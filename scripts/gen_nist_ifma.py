@@ -2131,7 +2131,7 @@ def estimate(prog, ports=True):
 # the instructions a map was made from with those that went into the Rust file.
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-MAP_KERNELS = (("p256", "add"), ("p256", "double"), ("p256", "madd"), ("p256", "madd4"))
+MAP_KERNELS = (("p256", "add"), ("p256", "double"), ("p256", "madd"), ("p256", "madd4"), ("p256", "to_fp4"))
 MAP_DIR = os.path.join(_HERE, "nist_ifma_proof_map")
 RUST_PATH = os.path.join(_HERE, "..", "crates", "ic-ec", "src", "nist", "ifma_kernels.rs")
 MAP_ABOUT = ("Proof map of the kernel `%s`: the scheduled graph, what each node means, the "
@@ -2303,6 +2303,12 @@ class MapAlloc(Alloc):
                     c = [x for x in self.g.nodes if x.op == "bcast" and x.imm == s[1]]
                     assert len(c) == 1
                     ops.append({"node": c[0].id, "const": s[1]})
+                elif s[0] == "const_v":
+                    # a constant vector read from the table as the memory
+                    # operand (to_fp4's c_out), as `const_b` for a broadcast
+                    c = [x for x in self.g.nodes if x.op == "cvec" and x.imm == s[1]]
+                    assert len(c) == 1
+                    ops.append({"node": c[0].id, "const": list(s[1])})
                 elif s[0] == "mem" and s[1] == "t":
                     nid = [k for k, v in self.spill.items() if v == s[2]]
                     ops.append({"node": nid[-1], "spill": s[2]})
