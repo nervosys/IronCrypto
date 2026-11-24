@@ -1061,7 +1061,9 @@ instructions, failed nine of those.
   `EXT` are vector operations with no data-dependent behaviour in the
   architecture; Arm lists the crypto instructions among those covered by
   FEAT_DIT (data-independent timing). This library does not set
-  `PSTATE.DIT`, and the gate does not look at timing.
+  `PSTATE.DIT`, and the gate does not look at timing. (Since 2026-11-24 it
+  does, and the list was found not yet checked against Arm's text: see
+  "Arm's data-independent timing mode" below.)
 
 Probe count: seven on aarch64 alone, and the forty-four shared, fifty-one
 there, all passing. With 114 on x86-64 and 44 on each 32-bit target:
@@ -2223,3 +2225,44 @@ Until then Ed448 on those targets is outside this gate.
   either, calls refused again on x86-64, Ed448 required on 32-bit targets,
   and a hand-named callee accepted on either architecture -- fails the tests
   each time.
+
+## Arm's data-independent timing mode, 2026-11-24
+
+The ARMv8 backends now run with `PSTATE.DIT` set on a core that implements
+FEAT_DIT. `ic_core::dit::Guard` reads the mode, sets it if it was clear, and
+clears it on drop only if it set it, so a caller's own setting, or an
+enclosing guard, is left as it was. The guard is taken in the dispatchers,
+around each call into a kernel: the three AES entry points in `aes.rs`, the
+`PMULL` multiply and eight-block absorb in `gcm.rs`, and the four SHA-256 and
+SHA-512 compression calls in `sha2.rs`. It is not taken inside the kernels,
+so the seven aarch64 probes, which call the kernels directly, are unchanged.
+Detection is `ic_core::cpu::has_dit`: at run time with `std`, from
+`target_feature = "dit"` without it, and otherwise absent, in which case the
+guard does nothing. On a core without FEAT_DIT any access to the register is
+UNDEFINED, which is why nothing touches it before detection says yes.
+
+The accesses are `mrs`/`msr` on the register's encoding, `S3_3_C4_C2_5`; the
+disassembler, given FEAT_DIT, prints them as `DIT`. None is `nomem`, so each
+is a compiler barrier for memory: the kernels' loads of secret inputs stay
+after the set and their stores before the clear.
+
+What was run: `ic-core`'s tests, and the AES, GHASH and SHA-2 backends' tests
+with `aarch64-crypto`, under `qemu-aarch64` 10.0.13 with `-cpu max`, which
+implements FEAT_DIT, and `ic-core`'s under `-cpu cortex-a57`, which does not.
+The guard's test fails, as it should, with the set removed and with the clear
+removed. None of it has run on ARM hardware.
+
+Not established:
+
+- **Which instructions the mode covers.** The bullet above says Arm lists the
+  crypto instructions; that sentence carried no citation, and a check on
+  2026-11-24 could not read Arm's register page itself (only a search
+  summary of it, which names `AESE`/`AESD`/`AESMC`/`AESIMC`, `SHA256H` and
+  `PMULL`). `SHA512H`/`SHA512H2`/`SHA512SU0`/`SHA512SU1`, `RBIT`, `REV32`/
+  `REV64` and `EXT` were not checked at all. Until someone reads Arm's text,
+  setting the mode is a precaution, not a guarantee for these instructions.
+- **That the mode makes anything constant time.** It speaks to the timing of
+  the instructions it lists; branches and addresses are what the gate and
+  IronProof check, and they are unchanged.
+- **Speculation.** AWS-LC has proposed a speculation barrier after setting
+  the mode on Apple cores. Not done here.

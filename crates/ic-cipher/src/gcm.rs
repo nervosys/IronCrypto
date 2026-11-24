@@ -165,6 +165,9 @@ impl Ghash {
             all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std")
         ))]
         if self.accelerated {
+            // PSTATE.DIT for the kernel; see ic_core::dit.
+            #[cfg(target_arch = "aarch64")]
+            let _dit = ic_core::dit::Guard::enter();
             // SAFETY: `accelerated` is only true when `ghash_accelerated()`
             // confirmed the backend's features.
             unsafe { ghash_hw::mul(x, y) };
@@ -213,6 +216,9 @@ impl Ghash {
             all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std")
         ))]
         if self.accelerated {
+            // PSTATE.DIT for the kernel; see ic_core::dit.
+            #[cfg(target_arch = "aarch64")]
+            let _dit = ic_core::dit::Guard::enter();
             // SAFETY: `accelerated` is only true when `ghash_accelerated()`
             // confirmed the backend's features.
             unsafe { ghash_hw::mul(&mut self.acc, &self.h) };
@@ -239,6 +245,9 @@ impl Ghash {
                 self.high_powers = true;
             }
             let whole = data.len() - data.len() % (BLOCK_LEN * 8);
+            // PSTATE.DIT for the kernel; see ic_core::dit.
+            #[cfg(target_arch = "aarch64")]
+            let _dit = ic_core::dit::Guard::enter();
             // SAFETY: `accelerated` is only true when `ghash_accelerated()`
             // confirmed the backend's features, and `whole` is a
             // multiple of 128 bytes.
