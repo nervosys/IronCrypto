@@ -1061,6 +1061,27 @@ mod x86_keccak {
     }
 }
 
+// x86-64: BLAKE3 over eight whole chunks, one per lane, one block of assembly
+// on the sixteen `ymm` registers (`ic_hash::blake3::avx2`, generated). Keyed
+// BLAKE3 and its key derivation carry the key through every compression.
+#[cfg(target_arch = "x86_64")]
+mod x86_blake3 {
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_blake3_hash8(
+        input: &[u8; 8192],
+        key: &[u32; 8],
+        counter: u64,
+        flags: u32,
+        out: &mut [[u32; 8]; 8],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { ic_hash::blake3::ct_probes::blake3_hash8(input, key, counter, flags, out) }
+    }
+}
+
 // RSA's Montgomery products at 2048 bits: the portable CIOS product on every
 // target, and on x86-64 the MULX/ADCX/ADOX product and the AVX-512 IFMA
 // almost-Montgomery product. Their loops run over the public width; on x86-64

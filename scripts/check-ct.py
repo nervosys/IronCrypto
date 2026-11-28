@@ -118,6 +118,10 @@ X86_ONLY = (
     # four-lane permutation ML-KEM's and SHAKE's batched squeezes take where
     # AVX-512 is absent.
     "ct_keccak_x4_permute",
+    # BLAKE3 over eight whole chunks on AVX2, one block of assembly on the
+    # sixteen ymm registers under the key; its loop over the sixteen blocks of
+    # a chunk is a counter loop.
+    "ct_blake3_hash8",
     # Short messages: ChaCha20's two-block AVX2 kernel, two blocks side by
     # side in each register and its rounds written out, once and as two
     # pairs; ChaCha20's eight-block AVX2 kernel over a 512-byte group; the
@@ -395,6 +399,9 @@ X86_EXCUSE_CEILINGS = {
     # Keccak-f[1600] on eight states: the `dec`/`jnz` back edge over the twelve
     # passes of two rounds, the counter written nowhere else in the loop.
     "ct_keccak_x8_permute": {"counter loop": 1},
+    # BLAKE3 on eight chunks: the `dec`/`jnz` back edge over the sixteen blocks
+    # of a chunk, the counter written nowhere else in the loop.
+    "ct_blake3_hash8": {"counter loop": 1},
     # ChaCha20's eight-block AVX2 kernel: the double-round loop, `movl $10,
     # %eax`/`decl %eax`/`jne`, ten double rounds over a fixed count, the
     # counter written nowhere else in the loop.
@@ -1524,7 +1531,7 @@ X86_WIPED = (
     "ct_rsa_select_2048", "ct_rsa_select32_2048", "ct_rsa_select32_avx2_1024",
     "ct_rsa_select32_avx2_1536", "ct_rsa_select32_avx2_2048",
     "ct_rsa_ifma_pow_1024", "ct_rsa_ifma_pow_1536", "ct_rsa_ifma_pow_2048",
-    "ct_chacha20_zmm_group", "ct_keccak_x8_permute",
+    "ct_chacha20_zmm_group", "ct_keccak_x8_permute", "ct_blake3_hash8",
 )
 
 _VECTOR_REGISTER = re.compile(r"%[xyz]mm(\d+)\b")
