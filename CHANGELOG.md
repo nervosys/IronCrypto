@@ -3,6 +3,21 @@
 All twenty-two crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Changed
+
+- **`ic-hash`: BLAKE3 is faster on short inputs**, by about 30% at 32 bytes,
+  15% at 300 and 10% at 1 KiB (an in-process A/B against the previous code;
+  large inputs are unchanged). A compression reads the block through a
+  precomputed message schedule instead of permuting a copy of it six times,
+  a compression that only yields a chaining value writes it in place instead
+  of returning sixteen words to cut down and wipe, and `Drop` wipes the
+  chaining-value stack up to the deepest it has been rather than all 54
+  entries. Every wipe of data that still exists is kept; the copies that
+  needed wiping are gone. Outputs are unchanged, against the BLAKE3 team's
+  vectors in all three modes.
+
 ## 0.4.0
 
 0.4.0, not 0.3.3: it breaks compilation for code outside the workspace that

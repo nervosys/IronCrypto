@@ -19,6 +19,13 @@
 //! of the specification), with the same names, so the two read side by side.
 //! It computes the same tree as the SIMD and multi-threaded implementations,
 //! one chunk at a time, so it is not their speed on large inputs.
+//!
+//! It departs from the reference in two places, both for short inputs, where
+//! the bookkeeping around a compression cost more than the compression:
+//! rounds read the block through a precomputed schedule (`MSG_SCHEDULE`)
+//! instead of permuting a copy of it, and a compression that only produces a
+//! chaining value writes it in place (`compress_in_place`) instead of
+//! returning sixteen words for the caller to cut down and wipe.
 
 use ic_core::{Result, Zeroize};
 
@@ -55,28 +62,52 @@ fn g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my:
     state[b] = (state[b] ^ state[c]).rotate_right(7);
 }
 
-#[inline(always)]
-fn round(state: &mut [u32; 16], m: &[u32; 16]) {
-    g(state, 0, 4, 8, 12, m[0], m[1]);
-    g(state, 1, 5, 9, 13, m[2], m[3]);
-    g(state, 2, 6, 10, 14, m[4], m[5]);
-    g(state, 3, 7, 11, 15, m[6], m[7]);
-    g(state, 0, 5, 10, 15, m[8], m[9]);
-    g(state, 1, 6, 11, 12, m[10], m[11]);
-    g(state, 2, 7, 8, 13, m[12], m[13]);
-    g(state, 3, 4, 9, 14, m[14], m[15]);
-}
-
-fn permute(m: &mut [u32; 16]) {
-    let mut permuted = [0; 16];
-    for i in 0..16 {
-        permuted[i] = m[MSG_PERMUTATION[i]];
+/// Which message word each round reads at each position: round 0 reads the
+/// block as it is, and each later round reads it through one more
+/// application of [`MSG_PERMUTATION`], exactly as the reference
+/// implementation's `permute` leaves it.
+///
+/// The reference permutes a copy of the block six times per compression. Read
+/// through this table instead, a compression never copies the block, so there
+/// is no copy of the message to wipe; and the indices are constants, so
+/// nothing here depends on the data. Computed from `MSG_PERMUTATION` rather
+/// than written out, so the two cannot disagree.
+const MSG_SCHEDULE: [[usize; 16]; 7] = {
+    let mut s = [[0usize; 16]; 7];
+    let mut i = 0;
+    while i < 16 {
+        s[0][i] = i;
+        i += 1;
     }
-    *m = permuted;
+    let mut r = 1;
+    while r < 7 {
+        let mut i = 0;
+        while i < 16 {
+            s[r][i] = s[r - 1][MSG_PERMUTATION[i]];
+            i += 1;
+        }
+        r += 1;
+    }
+    s
+};
+
+/// One round, reading the block through round `r`'s schedule.
+#[inline(always)]
+fn scheduled_round(state: &mut [u32; 16], m: &[u32; 16], r: usize) {
+    let s = &MSG_SCHEDULE[r];
+    g(state, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+    g(state, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+    g(state, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+    g(state, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+    g(state, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+    g(state, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+    g(state, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+    g(state, 3, 4, 9, 14, m[s[14]], m[s[15]]);
 }
 
-/// Seven rounds, the message permuted between each.
-fn compress(
+/// The seven rounds, leaving the state before its feed-forward.
+#[inline(always)]
+fn rounds(
     chaining_value: &[u32; 8],
     block_words: &[u32; 16],
     counter: u64,
@@ -91,25 +122,46 @@ fn compress(
         IV[0], IV[1], IV[2], IV[3],
         counter_low, counter_high, block_len, flags,
     ];
-    let mut block = *block_words;
     for r in 0..7 {
-        round(&mut state, &block);
-        if r < 6 {
-            permute(&mut block);
-        }
+        scheduled_round(&mut state, block_words, r);
     }
+    state
+}
+
+/// The reference's `compress`, all sixteen output words: what a root block
+/// is made of.
+fn compress(
+    chaining_value: &[u32; 8],
+    block_words: &[u32; 16],
+    counter: u64,
+    block_len: u32,
+    flags: u32,
+) -> [u32; 16] {
+    let mut state = rounds(chaining_value, block_words, counter, block_len, flags);
     for i in 0..8 {
         state[i] ^= state[i + 8];
         state[i + 8] ^= chaining_value[i];
     }
-    block.zeroize();
     state
 }
 
-fn first_8_words(compression_output: &[u32; 16]) -> [u32; 8] {
-    let mut out = [0u32; 8];
-    out.copy_from_slice(&compression_output[..8]);
-    out
+/// The first eight words of [`compress`], written over the chaining value:
+/// every compression that is not a root block, which is nearly all of them.
+///
+/// The other eight words are never formed, so a caller has no sixteen-word
+/// output to wipe; what remains is the new chaining value, which lives where
+/// the old one did and is wiped with it.
+fn compress_in_place(
+    chaining_value: &mut [u32; 8],
+    block_words: &[u32; 16],
+    counter: u64,
+    block_len: u32,
+    flags: u32,
+) {
+    let state = rounds(chaining_value, block_words, counter, block_len, flags);
+    for i in 0..8 {
+        chaining_value[i] = state[i] ^ state[i + 8];
+    }
 }
 
 fn words_from_le_bytes(bytes: &[u8], words: &mut [u32]) {
@@ -138,15 +190,14 @@ impl Drop for Output {
 
 impl Output {
     fn chaining_value(&self) -> [u32; 8] {
-        let mut words = compress(
-            &self.input_chaining_value,
+        let mut cv = self.input_chaining_value;
+        compress_in_place(
+            &mut cv,
             &self.block_words,
             self.counter,
             self.block_len,
             self.flags,
         );
-        let cv = first_8_words(&words);
-        words.zeroize();
         cv
     }
 
@@ -215,15 +266,14 @@ impl ChunkState {
             if self.block_len as usize == BLOCK_LEN {
                 let mut block_words = [0u32; 16];
                 words_from_le_bytes(&self.block, &mut block_words);
-                let mut words = compress(
-                    &self.chaining_value,
+                let flags = self.flags | self.start_flag();
+                compress_in_place(
+                    &mut self.chaining_value,
                     &block_words,
                     self.chunk_counter,
                     BLOCK_LEN as u32,
-                    self.flags | self.start_flag(),
+                    flags,
                 );
-                self.chaining_value = first_8_words(&words);
-                words.zeroize();
                 block_words.zeroize();
                 self.blocks_compressed += 1;
                 self.block = [0; BLOCK_LEN];
@@ -270,13 +320,19 @@ pub struct Blake3 {
     // Room for 54 subtree chaining values: 2^54 chunks is 2^64 bytes.
     cv_stack: [[u32; 8]; 54],
     cv_stack_len: u8,
+    // The most entries the stack has ever held. Popping leaves an entry's
+    // words where they were, so everything below this mark may hold a
+    // chaining value and everything above it is still the zeroes `new` wrote.
+    // The wipe stops here: an input of one chunk never touches the stack, and
+    // wiping all 54 entries was most of what hashing a short input cost.
+    cv_stack_high: u8,
     flags: u32,
 }
 
 impl Drop for Blake3 {
     fn drop(&mut self) {
         self.key_words.zeroize();
-        for cv in self.cv_stack.iter_mut() {
+        for cv in self.cv_stack[..self.cv_stack_high as usize].iter_mut() {
             cv.zeroize();
         }
     }
@@ -300,6 +356,7 @@ impl Blake3 {
             key_words,
             cv_stack: [[0; 8]; 54],
             cv_stack_len: 0,
+            cv_stack_high: 0,
             flags,
         }
     }
@@ -339,6 +396,7 @@ impl Blake3 {
     fn push_stack(&mut self, cv: [u32; 8]) {
         self.cv_stack[self.cv_stack_len as usize] = cv;
         self.cv_stack_len += 1;
+        self.cv_stack_high = self.cv_stack_high.max(self.cv_stack_len);
     }
 
     fn pop_stack(&mut self) -> [u32; 8] {
@@ -498,6 +556,41 @@ mod tests {
         }
         assert_eq!(whole, pieces);
         assert_eq!(whole[..32], h.finalize().unwrap());
+    }
+
+    /// `Drop` wipes the chaining-value stack only below `cv_stack_high`, so
+    /// nothing at or above that mark may ever hold anything but zeroes. Fed in
+    /// pieces past several subtree merges, the stack grows and shrinks; after
+    /// every piece the entries above the mark are still zero, and the mark is
+    /// at least the current depth.
+    #[test]
+    fn nothing_above_the_stack_high_water_mark_needs_wiping() {
+        let data: Vec<u8> = (0..23 * CHUNK_LEN as u32)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let mut h = Blake3::new_keyed(&[9u8; 32]);
+        let mut deepest = 0;
+        for piece in data.chunks(700) {
+            h.update(piece);
+            deepest = deepest.max(h.cv_stack_len);
+            assert!(h.cv_stack_high >= h.cv_stack_len);
+            assert_eq!(h.cv_stack_high, deepest);
+            for cv in &h.cv_stack[h.cv_stack_high as usize..] {
+                assert_eq!(cv, &[0u32; 8]);
+            }
+        }
+        assert!(deepest >= 3, "the input never reached a deep enough tree");
+    }
+
+    /// The schedule is the reference's permutation applied round by round.
+    #[test]
+    fn the_schedule_is_the_permutation_applied_round_by_round() {
+        let mut m: [usize; 16] = core::array::from_fn(|i| i);
+        for row in MSG_SCHEDULE.iter() {
+            assert_eq!(row, &m);
+            let prev = m;
+            m = core::array::from_fn(|i| prev[MSG_PERMUTATION[i]]);
+        }
     }
 
     /// Streaming matches one-shot across block, chunk and subtree boundaries.
