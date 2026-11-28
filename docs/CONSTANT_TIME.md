@@ -2252,3 +2252,10 @@ the compiler could drop is involved. The probe is in `X86_WIPED`.
 It passes. A `cmp`/`je` on the first key word, put before the key's
 broadcast, fails it, and so does leaving `ymm5` out of the final zeroing;
 restored, it passes.
+
+`ct_blake3_parents8` is the same template over eight parent nodes: each is
+one block, two chaining values side by side, so the lanes are 64 bytes
+apart, there is no loop, the counter is zero and the flags carry `PARENT`.
+Its inputs are the key and chaining values derived from the keyed input. No
+branch at all; in `X86_WIPED`. The same `cmp`/`je` on a key word, in this
+block, fails it as `ct_blake3_parents8: je`.
