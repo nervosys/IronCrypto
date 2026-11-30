@@ -1017,7 +1017,7 @@ const MLDSA_CONSTRAINTS: [Constraint; 2] = [
             id: "deploy-post-quantum-in-a-hybrid",
             requirement: "Sign with a classical scheme alongside this one and require both signatures to check.",
             consequence: "Lattice cryptanalysis is young. A hybrid stays secure if either half survives; ML-DSA alone bets everything on the newer one.",
-            severity: Severity::Serious,
+            severity: Severity::Critical,
         },
         Constraint {
             id: "supply-randomness-or-choose-determinism",
@@ -1141,7 +1141,7 @@ const MLKEM_CONSTRAINTS: [Constraint; 2] = [
                           and derive the session key from both.",
             consequence: "Lattice cryptanalysis is young. A hybrid stays secure if either \
                           half survives; ML-KEM alone bets everything on the newer one.",
-            severity: Severity::Serious,
+            severity: Severity::Critical,
         },
         Constraint {
             id: "do-not-reveal-decapsulation-failures",
@@ -1151,6 +1151,58 @@ const MLKEM_CONSTRAINTS: [Constraint; 2] = [
                           ciphertext from a good one. Reporting the difference rebuilds the \
                           decryption oracle the transform removes. Note the boundary: decapsulation can still return an error for a malformed *key*, and that one should be surfaced, because its answer does not depend on the ciphertext and so reveals nothing about it.",
             severity: Severity::Critical,
+        },
+    ];
+
+const XWING_P: [Param; 4] = [
+    Param {
+        name: "encapsulation-key",
+        unit: Unit::Bytes,
+        min: 1216,
+        max: 1216,
+        recommended: 1216,
+        note: "ML-KEM-768's 1184 bytes, then the X25519 public key's 32.",
+    },
+    Param {
+        name: "decapsulation-key",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "A seed; both component keys are derived from it with SHAKE256.",
+    },
+    Param {
+        name: "ciphertext",
+        unit: Unit::Bytes,
+        min: 1120,
+        max: 1120,
+        recommended: 1120,
+        note: "ML-KEM-768's 1088 bytes, then the X25519 ephemeral public key's 32.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "Already the output of SHA3-256 over both secrets and the X25519 transcript.",
+    },
+];
+
+/// X-Wing's rules: the implicit rejection it inherits from ML-KEM, and the
+/// draft's status.
+const XWING_CONSTRAINTS: [Constraint; 2] = [
+        Constraint {
+            id: "do-not-reveal-decapsulation-failures",
+            requirement: "Return the shared secret decapsulation gives you, whatever it is, and never signal that a ciphertext was malformed.",
+            consequence: "A tampered ML-KEM half is implicitly rejected, as in ML-KEM itself; reporting the difference rebuilds the decryption oracle the transform removes. The one error decapsulation returns, for a small-order X25519 half, depends only on public bytes and reveals nothing.",
+            severity: Severity::Critical,
+        },
+        Constraint {
+            id: "pin-the-draft-revision",
+            requirement: "Interoperate only with peers implementing draft-connolly-cfrg-xwing-kem-11, and say so in the protocol.",
+            consequence: "X-Wing is not yet an RFC. A later revision may change the label or the key layout, and two parties on different revisions derive different secrets with no error.",
+            severity: Severity::Serious,
         },
     ];
 
@@ -2966,6 +3018,31 @@ pub static REGISTRY: &[Entry] = &[
                 once: it runs the modulus check and computes `A^T` and `H(ek)` at construction, so \
                 each call does only the per-message work. `PreparedDecapsulationKey` does the same \
                 for decapsulation after the hash check, and wipes its secret when dropped.",
+    },
+    Entry {
+        id: "x-wing",
+        name: "X-Wing (ML-KEM-768 + X25519)",
+        aliases: &["xwing", "x-wing-kem"],
+        summary: "Hybrid key encapsulation: ML-KEM-768 and X25519 under a SHA3-256 combiner, secure while either holds.",
+        class: Class::Kem,
+        family: "Hybrid KEM",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 192, quantum: 192 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-connolly-cfrg-xwing-kem-11", "FIPS 203", "RFC 7748", "FIPS 202"],
+        params: &XWING_P,
+        constraints: &XWING_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
+            Edge { relation: Relation::BuiltOn, target: "x25519" },
+            Edge { relation: Relation::BuiltOn, target: "sha3-256" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+        ],
+        performance: Performance::Fast,
+        rust_path: if_built("ic_hpke::xwing::XWing"),
+        example: if_built("let mut sk = [0u8; 32];\nlet mut pk = [0u8; 1216];\nic_hpke::xwing::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_hpke::xwing::encapsulate(&mut rng, &pk, &mut ct, &mut secret)?;\nic_hpke::xwing::decapsulate(&sk, &ct, &mut secret)?;"),
+        notes: "draft-connolly-cfrg-xwing-kem-11, an Internet-Draft, not yet an RFC. The shared secret is SHA3-256(ss_M || ss_X || ct_X || pk_X || label), so it stays secret while either ML-KEM-768 or X25519 does: the hybrid that ML-KEM's own entry asks for, packaged so a caller cannot get the combination wrong. The decapsulation key is a 32-byte seed, expanded with SHAKE256. Checked against the draft's three test vectors (its repository's spec/test-vectors.json at commit 984c2f7, the same as Appendix C), every byte of key, ciphertext and secret. One difference from the draft: a small-order X25519 public key or ciphertext is refused with an error, as ic_ec::X25519 refuses it everywhere, where the draft would hash an all-zero secret; an honest party never produces one. An attacker has to break both halves, so the strength is ML-KEM-768's, and if lattices fall it is X25519's 128 bits classically. Not approved-mode, since X25519 is not.",
     },
     Entry {
         id: "ml-kem-512",

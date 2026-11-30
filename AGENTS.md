@@ -69,6 +69,10 @@ them with reasons. A test fails if this list and that one disagree.
   least 600 000 iterations and 16 bytes of fresh salt.
 - **Never write a key into the code.** Derive it from a key exchange, draw it
   from `ic_drbg::Rng::from_os()`, or load it from a secret store at run time.
+- **Never deploy ML-KEM or ML-DSA alone.** Lattice cryptanalysis is young.
+  Use `ic_hpke::xwing` for key agreement and `ic_sig::composite` or
+  `ic_slhdsa` for signatures. Under FIPS, pair ML-KEM with ECDH and ML-DSA
+  with ECDSA, and require both halves.
 - **Never use raw OS bytes as key material.** Use `ic_drbg::Rng::from_os()`.
 - **Never use a raw X25519 or ECDH shared secret as a key.** Run it through
   HKDF with both public keys as `info`, or use `ic_hpke`.

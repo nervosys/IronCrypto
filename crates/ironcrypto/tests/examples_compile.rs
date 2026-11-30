@@ -1284,6 +1284,33 @@ fn every_example_is_compiled_or_exempt() {
     );
 }
 
+/// X-Wing: the example's three calls, compiled, and the two secrets shown to
+/// agree.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn xwing_example_compiles_and_matches() -> Result<()> {
+    let mut rng = drbg::Rng::from_entropy(&[0x58; 48], b"x-wing example")?;
+    let mut ct = [0u8; ic_hpke::xwing::CIPHERTEXT_LEN];
+    let mut secret = [0u8; 32];
+
+    let mut sk = [0u8; 32];
+    let mut pk = [0u8; 1216];
+    ic_hpke::xwing::generate_key_pair(&mut rng, &mut sk, &mut pk)?;
+    ic_hpke::xwing::encapsulate(&mut rng, &pk, &mut ct, &mut secret)?;
+    let sent = secret;
+    ic_hpke::xwing::decapsulate(&sk, &ct, &mut secret)?;
+    assert_eq!(sent, secret);
+    check_example(
+        "x-wing",
+        "let mut sk = [0u8; 32];
+let mut pk = [0u8; 1216];
+ic_hpke::xwing::generate_key_pair(&mut rng, &mut sk, &mut pk)?;
+ic_hpke::xwing::encapsulate(&mut rng, &pk, &mut ct, &mut secret)?;
+ic_hpke::xwing::decapsulate(&sk, &ct, &mut secret)?;",
+    );
+    Ok(())
+}
+
 /// HPKE: the sender's two calls, compiled, then opened by the recipient so
 /// the example is shown to do what it says.
 #[test]

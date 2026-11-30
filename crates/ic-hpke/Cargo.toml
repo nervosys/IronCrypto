@@ -1,6 +1,6 @@
 [package]
 name = "ic-hpke"
-description = "HPKE (RFC 9180) base mode with DHKEM(X25519, HKDF-SHA256) and DHKEM(P-384, HKDF-SHA384) for IronCrypto"
+description = "HPKE (RFC 9180) base mode with DHKEM(X25519, HKDF-SHA256) and DHKEM(P-384, HKDF-SHA384), and the X-Wing hybrid KEM, for IronCrypto"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ publish.workspace = true
 
 [features]
 default = ["std"]
-std = ["ic-core/std", "ic-hash/std", "ic-mac/std", "ic-cipher/std", "ic-ec/std", "ic-kdf/std"]
+std = ["ic-core/std", "ic-hash/std", "ic-mac/std", "ic-cipher/std", "ic-ec/std", "ic-kdf/std", "ic-mlkem/std"]
 
 # `ic_approved_only` leaves out every algorithm FIPS approved mode does not
 # permit; see docs/FIPS.md.
@@ -28,7 +28,10 @@ ic-mac = { workspace = true }
 ic-cipher = { workspace = true }
 ic-ec = { workspace = true }
 ic-kdf = { workspace = true }
+ic-mlkem = { workspace = true }
 
 # For the documentation example's random source only.
 [dev-dependencies]
 ic-drbg = { workspace = true, features = ["std"] }
+# For reading X-Wing's published test vectors.
+ic-json = { workspace = true }

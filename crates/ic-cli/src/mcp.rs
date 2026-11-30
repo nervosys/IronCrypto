@@ -1513,14 +1513,16 @@ mod tests {
         );
         let b = body(&r);
         assert_eq!(b.get("status").unwrap().as_str(), Some("ok"));
-        assert_eq!(b.get("recommended").unwrap().as_str(), Some("ml-kem-768"));
-        // And it still carries the advice that matters more than the choice.
+        // Since 2026-11-30 the answer is the hybrid, X-Wing, and ML-KEM-768
+        // alone is listed as rejected, with the reason.
+        assert_eq!(b.get("recommended").unwrap().as_str(), Some("x-wing"));
         assert!(
-            b.get("mustObserve")
+            b.get("rejected")
                 .and_then(|c| c.as_array())
-                .is_some_and(|cs| cs.iter().any(|c| c.get("id").and_then(Json::as_str)
-                    == Some("deploy-post-quantum-in-a-hybrid"))),
-            "the hybrid constraint is missing from the recommendation"
+                .is_some_and(|cs| cs
+                    .iter()
+                    .any(|c| c.get("id").and_then(Json::as_str) == Some("ml-kem-768"))),
+            "ML-KEM-768 alone is not listed as rejected"
         );
     }
 

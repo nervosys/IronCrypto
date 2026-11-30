@@ -999,10 +999,10 @@ mod tests {
         // used to assert "no recommendation" because ML-KEM-768 was not
         // vector-tested, and it is checked against ACVP now.
         let out = run(&["recommend", "agree-key", "--post-quantum"]).unwrap();
-        assert!(out.contains("use: ml-kem-768"), "{out}");
+        // The hybrid since 2026-11-30, never ML-KEM-768 alone.
+        assert!(out.contains("use: x-wing"), "{out}");
         assert!(!out.contains("use: x25519"), "{out}");
-        // The hybrid advice has to come with it.
-        assert!(out.contains("hybrid"), "{out}");
+        assert!(!out.contains("use: ml-kem-768"), "{out}");
     }
 
     #[test]

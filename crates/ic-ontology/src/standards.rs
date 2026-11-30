@@ -1438,6 +1438,22 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "draft-connolly-cfrg-xwing-kem-11",
+        title: "X-Wing: general-purpose hybrid post-quantum KEM",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/11/",
+        summary: "ML-KEM-768 and X25519 under a SHA3-256 combiner that also hashes the X25519 \
+                  ciphertext and public key, so the shared secret holds while either component \
+                  does. An individual Internet-Draft, not yet an RFC: its label and layout may \
+                  change before it becomes one. Its three test vectors, also in Appendix C, are \
+                  the ones this library is checked against.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "draft-irtf-cfrg-xchacha-03",
         title: "XChaCha: eXtended-nonce ChaCha and AEAD_XChaCha20_Poly1305",
         body: Body::Ietf,

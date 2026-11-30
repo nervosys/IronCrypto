@@ -235,6 +235,7 @@ mod tests {
                 "hpke-x25519-sha256",
                 "hpke-p384-sha384",
                 "ml-kem-768",
+                "x-wing",
                 "ml-kem-512",
                 "ml-kem-1024"
             ]

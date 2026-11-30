@@ -3,6 +3,30 @@
 All twenty-two crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Changed
+
+- **`ic recommend --post-quantum` no longer names a lattice scheme alone.**
+  Key agreement gets X-Wing and signing gets the ML-DSA-65 + Ed25519
+  composite, with SLH-DSA as the alternative that rests on no lattice; ML-KEM
+  and ML-DSA alone are listed as rejected, with the reason. Under a FIPS
+  policy, where neither hybrid is approved, the pure scheme is still named,
+  with the rule to pair it with ECDH or ECDSA. Lattice cryptanalysis is young,
+  and a hybrid keeps the classical half's security if it breaks.
+- **`deploy-post-quantum-in-a-hybrid` is critical**, not serious, on every
+  ML-KEM and ML-DSA entry, and a new rule, `no-lattice-alone` ("Never deploy
+  ML-KEM or ML-DSA alone."), is in `ic_ontology::RULES`, `ic rules`, the MCP
+  greeting and `AGENTS.md`.
+
+### Added
+
+- **X-Wing** (`ic_hpke::xwing`), draft-connolly-cfrg-xwing-kem-11: ML-KEM-768
+  and X25519 under a SHA3-256 combiner. Checked against the draft's three test
+  vectors, every byte; a self-test in `ic-fips`; an ontology entry. A
+  small-order X25519 half is refused rather than hashed, the one difference
+  from the draft. Not approved-mode, since X25519 is not.
+
 ## 0.4.0
 
 0.4.0, not 0.3.3: it breaks compilation for code outside the workspace that

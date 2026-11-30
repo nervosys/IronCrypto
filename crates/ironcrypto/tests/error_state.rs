@@ -1481,6 +1481,39 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         ciphertext, hpke384_sealed,
         "hpke: no plaintext was released"
     );
+
+    // X-Wing: no key from a seed, no encapsulation, no decapsulation, and
+    // no shared secret written by any of them.
+    let mut xw_sk = [0u8; hpke::xwing::DECAPS_KEY_LEN];
+    let mut xw_pk = [0u8; hpke::xwing::ENCAPS_KEY_LEN];
+    let mut xw_ct = [0u8; hpke::xwing::CIPHERTEXT_LEN];
+    let mut xw_ss = [0u8; hpke::xwing::SHARED_SECRET_LEN];
+    seen.refused(
+        "x-wing",
+        "generate_key_pair",
+        hpke::xwing::generate_key_pair(&mut rng, &mut xw_sk, &mut xw_pk),
+    );
+    seen.refused(
+        "x-wing",
+        "generate_key_pair_derand",
+        hpke::xwing::generate_key_pair_derand(&[7u8; 32], &mut xw_pk),
+    );
+    seen.refused(
+        "x-wing",
+        "encapsulate_derand",
+        hpke::xwing::encapsulate_derand(&xw_pk, &[9u8; 64], &mut xw_ct, &mut xw_ss),
+    );
+    seen.refused(
+        "x-wing",
+        "decapsulate",
+        hpke::xwing::decapsulate(&[7u8; 32], &xw_ct, &mut xw_ss),
+    );
+    assert_eq!(
+        xw_pk,
+        [0u8; hpke::xwing::ENCAPS_KEY_LEN],
+        "x-wing: no key written"
+    );
+    assert_eq!(xw_ss, [0u8; 32], "x-wing: no shared secret written");
     assert_eq!(out, [0u8; 64], "nothing above wrote to the shared buffer");
     assert_eq!(block, [0u8; 16]);
 

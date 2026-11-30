@@ -655,6 +655,7 @@ fn hammered_here() -> Vec<&'static str> {
         "ml-kem-1024",
         "hpke-x25519-sha256",
         "hpke-p384-sha384",
+        "x-wing",
         "hss-lms",
         "slh-dsa",
         "passphrase-seal",
@@ -1203,6 +1204,53 @@ fn hpke_p384_is_total_on_its_encapsulation() {
     let mut rx = p384::setup_receiver(&enc, &recipient, b"info", aead).unwrap();
     rx.open_in_place(b"aad", &mut body, &tag).unwrap();
     assert_eq!(&body, b"a genuine message");
+}
+
+/// X-Wing is total on the bytes an attacker sends: the ciphertext and the
+/// encapsulation key.
+///
+/// A random ciphertext decapsulates to a secret, never an error and never a
+/// panic: its ML-KEM half is implicitly rejected, and a random X25519 half is
+/// a point of large order with overwhelming probability. An all-zero X25519
+/// half, of small order, is the one ciphertext refused. A random
+/// encapsulation key is refused by ML-KEM's modulus check or encapsulated to;
+/// either way nothing panics.
+#[test]
+fn xwing_is_total_on_hostile_input() {
+    use hpke::xwing;
+    let mut rng = Rng::new(0x7857);
+    let mut drbg = drbg::Rng::from_entropy(&[0x58u8; 32], b"hostile-input x-wing").unwrap();
+    let mut sk = [0u8; xwing::DECAPS_KEY_LEN];
+    let mut pk = [0u8; xwing::ENCAPS_KEY_LEN];
+    xwing::generate_key_pair(&mut drbg, &mut sk, &mut pk).unwrap();
+
+    let mut secret = [0u8; xwing::SHARED_SECRET_LEN];
+    for _ in 0..40 {
+        let mut ct = [0u8; xwing::CIPHERTEXT_LEN];
+        rng.fill(&mut ct);
+        xwing::decapsulate(&sk, &ct, &mut secret)
+            .expect("a random ciphertext must decapsulate to a secret");
+    }
+
+    let mut ct = [0u8; xwing::CIPHERTEXT_LEN];
+    rng.fill(&mut ct);
+    for b in &mut ct[xwing::CIPHERTEXT_LEN - 32..] {
+        *b = 0;
+    }
+    assert!(xwing::decapsulate(&sk, &ct, &mut secret).is_err());
+
+    for _ in 0..40 {
+        let mut hostile = [0u8; xwing::ENCAPS_KEY_LEN];
+        rng.fill(&mut hostile);
+        let mut ct = [0u8; xwing::CIPHERTEXT_LEN];
+        let _ = xwing::encapsulate(&mut drbg, &hostile, &mut ct, &mut secret);
+    }
+
+    // A genuine key still works afterwards, both ways.
+    let mut sent = [0u8; 32];
+    xwing::encapsulate(&mut drbg, &pk, &mut ct, &mut sent).unwrap();
+    xwing::decapsulate(&sk, &ct, &mut secret).unwrap();
+    assert_eq!(sent, secret);
 }
 
 /// HSS/LMS verification is total on everything it is handed.

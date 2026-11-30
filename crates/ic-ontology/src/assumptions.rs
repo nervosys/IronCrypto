@@ -412,6 +412,9 @@ mod tests {
                 "mldsa44-ed25519-sha512",
                 "mldsa65-ed25519-sha512",
                 "mldsa87-ed448-shake256",
+                // X-Wing rests on ML-KEM-768 and X25519 in the same way: a
+                // lattice break leaves its X25519 half standing.
+                "x-wing",
             ]
         );
         // nothing hash-based or symmetric is on that list, which is the

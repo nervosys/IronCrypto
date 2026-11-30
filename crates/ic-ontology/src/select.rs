@@ -504,14 +504,42 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                         None,
                     ],
                 ),
-                // A post-quantum policy leaves neither classical scheme, and
-                // there are three ML-KEM parameter sets to choose between.
-                (None, None) => match available("ml-kem-768") {
-                    Some(m) => (
+                // A post-quantum policy leaves neither classical scheme. The
+                // answer is a hybrid, never ML-KEM alone: lattice
+                // cryptanalysis is young, and X-Wing keeps X25519's strength
+                // if it falls. Under FIPS, where X25519 is not approved,
+                // ML-KEM is named with the rule to pair it with an approved
+                // curve.
+                (None, None) => match (available("x-wing"), available("ml-kem-768")) {
+                    (Some(x), _) => (
+                        x,
+                        "X-Wing combines ML-KEM-768 with X25519 under SHA3-256, so the shared \
+                         secret holds while either does. Prefer it to ML-KEM alone: lattice \
+                         cryptanalysis is young, and a hybrid keeps today's security if it \
+                         breaks. It is an Internet-Draft; pin revision 11 with your peers.",
+                        available("ml-kem-768"),
+                        [
+                            Some(Rejected {
+                                id: "ml-kem-768",
+                                reason:
+                                    "Only as one half of a hybrid. Alone it bets everything on \
+                                         Module-LWE; combine it with ECDH on P-256 or P-384 \
+                                         where a FIPS policy rules out X25519.",
+                            }),
+                            Some(Rejected {
+                                id: "ml-kem-1024",
+                                reason: "Category 5, for a policy that requires it, and like any \
+                                         ML-KEM set only as one half of a hybrid.",
+                            }),
+                            None,
+                        ],
+                    ),
+                    (None, Some(m)) => (
                         m,
                         "ML-KEM-768 is FIPS 203's middle parameter set, security category 3, and \
-                         the one most protocols standardise on. Deploy it in a hybrid with X25519 \
-                         or a NIST curve, and derive the session key from both secrets.",
+                         the one most protocols standardise on. Never deploy it alone: run ECDH on \
+                         P-256 or P-384 beside it and derive the session key from both secrets \
+                         (SP 800-56C), so a lattice break leaves the curve's security standing.",
                         available("ml-kem-1024"),
                         [
                             Some(Rejected {
@@ -529,7 +557,7 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                             None,
                         ],
                     ),
-                    None => fallback(base),
+                    (None, None) => fallback(base),
                 },
             }
         }
@@ -587,15 +615,43 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                         }),
                     ],
                 ),
-                // A post-quantum policy leaves neither classical scheme, and
-                // there are three ML-DSA parameter sets to choose between.
-                (None, None) => match available("ml-dsa-65") {
-                    Some(m) => (
+                // A post-quantum policy leaves neither classical scheme. The
+                // answer is a composite, never ML-DSA alone, with SLH-DSA as
+                // the alternative that rests on no lattice at all. Under
+                // FIPS, where Ed25519 is not approved, ML-DSA is named with
+                // the rule to sign with ECDSA beside it.
+                (None, None) => match (available("mldsa65-ed25519-sha512"), available("ml-dsa-65"))
+                {
+                    (Some(c), _) => (
+                        c,
+                        "The ML-DSA-65 + Ed25519 composite signs with both and verifies only if \
+                         both check, so it stands while either does. Prefer it to ML-DSA alone: \
+                         lattice cryptanalysis is young. It is an Internet-Draft; pin revision 19 \
+                         with your peers.",
+                        available("slh-dsa"),
+                        [
+                            Some(Rejected {
+                                id: "ml-dsa-65",
+                                reason: "Only beside a classical signature that must also verify. \
+                                         Alone it bets everything on Module-LWE and Module-SIS.",
+                            }),
+                            Some(Rejected {
+                                id: "slh-dsa",
+                                reason: "Rests on hash functions alone, so no lattice result \
+                                         touches it, and approved under FIPS 205; signatures are \
+                                         8 to 50 KB and signing is slow. Choose it where that \
+                                         independence matters more than size.",
+                            }),
+                            None,
+                        ],
+                    ),
+                    (None, Some(m)) => (
                         m,
-                        "ML-DSA-65 is FIPS 204's middle parameter set, security category 3. Sign \
-                         with a classical scheme alongside it and require both signatures to \
-                         check.",
-                        available("ml-dsa-87"),
+                        "ML-DSA-65 is FIPS 204's middle parameter set, security category 3. Never \
+                         deploy it alone: sign with ECDSA on P-256 or P-384 beside it and require \
+                         both signatures to check, so a lattice break leaves the curve's security \
+                         standing. SLH-DSA, also approved, rests on no lattice at all.",
+                        available("slh-dsa"),
                         [
                             Some(Rejected {
                                 id: "ml-dsa-44",
@@ -612,7 +668,7 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                             None,
                         ],
                     ),
-                    None => fallback(base),
+                    (None, None) => fallback(base),
                 },
             }
         }
@@ -675,6 +731,7 @@ fn fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Severity;
 
     /// The detected policies differ from their constants in exactly one field.
     ///
@@ -786,26 +843,76 @@ mod tests {
     /// vouch for. They are checked against NIST's published ACVP vectors now --
     /// 50 cases for the KEM, 55 for the signature scheme -- so the status is
     /// `Available` and the answer exists.
+    ///
+    /// Since 2026-11-30 the answer is a hybrid: X-Wing for key agreement and
+    /// the ML-DSA-65 + Ed25519 composite for signatures, with ML-KEM and
+    /// ML-DSA alone listed as rejected. Lattice cryptanalysis is young, and a
+    /// hybrid keeps the classical half's security if it breaks.
     #[test]
     fn a_post_quantum_policy_now_has_answers() {
+        if cfg!(ic_approved_only) {
+            // Neither hybrid is in the build: the pure schemes come back,
+            // and `a_lattice_scheme_is_never_recommended_alone` holds them to
+            // the critical rule.
+            let r = recommend(Intent::AgreeKey, Policy::POST_QUANTUM).unwrap();
+            assert_eq!(r.primary.id, "ml-kem-768");
+            let r = recommend(Intent::SignData, Policy::POST_QUANTUM).unwrap();
+            assert_eq!(r.primary.id, "ml-dsa-65");
+            return;
+        }
         let r = recommend(Intent::AgreeKey, Policy::POST_QUANTUM).unwrap();
-        assert_eq!(r.primary.id, "ml-kem-768");
+        assert_eq!(r.primary.id, "x-wing");
         assert!(r.primary.strength.quantum >= 128);
+        assert!(r.rejected.iter().flatten().any(|x| x.id == "ml-kem-768"));
 
         let r = recommend(Intent::SignData, Policy::POST_QUANTUM).unwrap();
-        assert_eq!(r.primary.id, "ml-dsa-65");
+        assert_eq!(r.primary.id, "mldsa65-ed25519-sha512");
         assert!(r.primary.strength.quantum >= 128);
+        // the alternative rests on no lattice at all
+        assert_eq!(r.alternative.map(|e| e.id), Some("slh-dsa"));
+        assert!(r.rejected.iter().flatten().any(|x| x.id == "ml-dsa-65"));
+    }
 
-        // The hybrid advice has to survive becoming available. It is the one
-        // piece of guidance a caller most needs here and the easiest to lose
-        // while editing an entry's status.
-        let r = recommend(Intent::AgreeKey, Policy::POST_QUANTUM).unwrap();
-        assert!(
-            r.must_observe
-                .iter()
-                .any(|c| c.id == "deploy-post-quantum-in-a-hybrid"),
-            "ml-kem-768 no longer tells the caller to deploy it in a hybrid"
-        );
+    /// No post-quantum policy, with or without FIPS, recommends a lattice
+    /// scheme alone without the rule to pair it, at critical severity.
+    ///
+    /// Under FIPS neither hybrid is approved (X25519 and Ed25519 are not), so
+    /// the pure scheme is named; what keeps that safe is the constraint that
+    /// travels with it. This is the test that fails if the constraint is
+    /// dropped or weakened while an entry is edited.
+    #[test]
+    fn a_lattice_scheme_is_never_recommended_alone() {
+        let fips_pq = Policy {
+            require_fips: true,
+            min_classical_bits: 128,
+            min_quantum_bits: 128,
+            aes_hardware: false,
+        };
+        for policy in [Policy::POST_QUANTUM, fips_pq] {
+            for intent in [Intent::AgreeKey, Intent::SignData] {
+                let Ok(r) = recommend(intent, policy) else {
+                    continue;
+                };
+                if r.primary.id.starts_with("ml-kem") || r.primary.id.starts_with("ml-dsa") {
+                    let hybrid = r
+                        .must_observe
+                        .iter()
+                        .find(|c| c.id == "deploy-post-quantum-in-a-hybrid")
+                        .unwrap_or_else(|| panic!("{} has no hybrid rule", r.primary.id));
+                    assert_eq!(hybrid.severity, Severity::Critical, "{}", r.primary.id);
+                }
+            }
+        }
+        if !cfg!(ic_approved_only) {
+            assert_eq!(
+                recommend(Intent::AgreeKey, fips_pq).unwrap().primary.id,
+                "ml-kem-768"
+            );
+            assert_eq!(
+                recommend(Intent::SignData, fips_pq).unwrap().primary.id,
+                "ml-dsa-65"
+            );
+        }
     }
 
     /// Declining is still what happens when nothing fits.

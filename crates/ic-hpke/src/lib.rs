@@ -71,6 +71,7 @@ use ic_mac::{HmacSha256, HmacSha384};
 
 pub mod opaque;
 pub mod p384;
+pub mod xwing;
 
 /// `DHKEM(X25519, HKDF-SHA256)`, RFC 9180 section 7.1.
 pub const KEM_ID: u16 = 0x0020;
