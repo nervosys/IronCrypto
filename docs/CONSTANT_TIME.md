@@ -1062,8 +1062,8 @@ instructions, failed nine of those.
   architecture; Arm lists the crypto instructions among those covered by
   FEAT_DIT (data-independent timing). This library does not set
   `PSTATE.DIT`, and the gate does not look at timing. (Since 2026-11-24 it
-  does, and the list was found not yet checked against Arm's text: see
-  "Arm's data-independent timing mode" below.)
+  does; what Arm's text says the mode covers, and what was not checked, is
+  under "Arm's data-independent timing mode" below.)
 
 Probe count: seven on aarch64 alone, and the forty-four shared, fifty-one
 there, all passing. With 114 on x86-64 and 44 on each 32-bit target:
@@ -2254,13 +2254,25 @@ removed. None of it has run on ARM hardware.
 
 Not established:
 
-- **Which instructions the mode covers.** The bullet above says Arm lists the
-  crypto instructions; that sentence carried no citation, and a check on
-  2026-11-24 could not read Arm's register page itself (only a search
-  summary of it, which names `AESE`/`AESD`/`AESMC`/`AESIMC`, `SHA256H` and
-  `PMULL`). `SHA512H`/`SHA512H2`/`SHA512SU0`/`SHA512SU1`, `RBIT`, `REV32`/
-  `REV64` and `EXT` were not checked at all. Until someone reads Arm's text,
-  setting the mode is a precaution, not a guarantee for these instructions.
+- **Which instructions the mode covers, and what it promises.** Read on
+  2026-11-24 in a transcription of Arm's own SysReg XML (A-profile release
+  2026-03, the `DIT` register page, mirrored at kib.kiev.ua/x86docs/ARM/XML/;
+  the 2024-03 release at df.lth.se/~getz/ARM/SysReg/), not on
+  developer.arm.com, whose pages could not be fetched. Its list of
+  data-independent-time instructions names `AESE`/`AESD`/`AESMC`/`AESIMC`,
+  `PMULL`/`PMULL2`, `SHA256H`/`SHA256H2`/`SHA256SU0`/`SHA256SU1`,
+  `SHA512H`/`SHA512H2`/`SHA512SU0`/`SHA512SU1`, `EXT`, vector
+  `RBIT`/`REV32`/`REV64`, vector `EOR`/`AND`/`ORR`, and `LD1`/`ST1`. The
+  2024-03 text of the bit says that with it set "the timing of every load and
+  store instruction is insensitive to the value of the data being loaded or
+  stored" -- the data, not the address -- and that the listed instructions
+  take "a time which is independent of" their register values and the NZCV
+  flags. The 2026-03 text says it in terms of a "data-independent-time
+  sequence", defined in DDI 0487's "About PSTATE.DIT", which was not read.
+  Not checked: every instruction the kernels use one by one (moves, `INS`,
+  `DUP`, the vector `ADD` forms), and the text against Arm's own site.
+  PSTATE.DIT is saved to and restored from SPSR bit 24 on exceptions
+  (`SPSR_EL1` page, same transcription).
 - **That the mode makes anything constant time.** It speaks to the timing of
   the instructions it lists; branches and addresses are what the gate and
   IronProof check, and they are unchanged.
