@@ -77,8 +77,14 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "no-lattice-alone",
         rule: "Never deploy ML-KEM or ML-DSA alone.",
-        why: "Lattice cryptanalysis is young. A hybrid stays secure while either half does, so a               break of Module-LWE leaves the classical half's security standing; a lattice               scheme alone bets everything on the newer assumption.",
-        instead: "ic_hpke::xwing (X-Wing, ML-KEM-768 with X25519) for key agreement;                   ic_sig::composite (ML-DSA with Ed25519 or Ed448, both required) for                   signatures, or ic_slhdsa, which rests on hash functions alone. Under FIPS,                   run ECDH on P-256 or P-384 beside ML-KEM and derive the key from both, and                   sign with ECDSA beside ML-DSA and require both.",
+        why: "Lattice cryptanalysis is young. A hybrid stays secure while either half does, so a \
+              break of Module-LWE leaves the classical half's security standing; a lattice \
+              scheme alone bets everything on the newer assumption.",
+        instead: "ic_hpke::xwing (X-Wing, ML-KEM-768 with X25519) for key agreement; \
+                  ic_sig::composite (ML-DSA with Ed25519 or Ed448, both required) for \
+                  signatures, or ic_slhdsa, which rests on hash functions alone. Under FIPS, \
+                  run ECDH on P-256 or P-384 beside ML-KEM and derive the key from both, and \
+                  sign with ECDSA beside ML-DSA and require both.",
         severity: Severity::Critical,
     },
     Rule {
@@ -124,6 +130,17 @@ mod tests {
                 "duplicate {}",
                 r.id
             );
+        }
+    }
+
+    #[test]
+    fn prose_has_no_whitespace_runs() {
+        // A string continued without its trailing backslash keeps the next
+        // line's indentation, and the rule then prints with a gap in it.
+        for r in RULES {
+            for text in [r.rule, r.why, r.instead] {
+                assert!(!text.contains("  "), "{}: {text:?}", r.id);
+            }
         }
     }
 

@@ -20,7 +20,7 @@
 //!
 //! The draft's three test vectors (its repository's `spec/test-vectors.json`
 //! at commit 984c2f7a93b8f8d8f8073ebb53f9f4ce50b5babd, the same as its
-//! Appendix C), in the tests below and in [`self_test`]. ML-KEM-768 and
+//! Appendix C), in the tests below and in [`XWing`'s self-test](XWing). ML-KEM-768 and
 //! X25519 are each checked against their own standards' vectors in their
 //! crates.
 //!
