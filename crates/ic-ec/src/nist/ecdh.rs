@@ -494,7 +494,7 @@ mod tests {
         // right-hand side is a non-residue.
         let mut x = C::Field::ONE;
         loop {
-            let rhs = x.square().mul(&x).sub(&x.triple()).add(&C::B);
+            let rhs = C::curve_rhs(&x);
             let root = C::sqrt(&rhs);
             if root.square() != rhs {
                 break;
@@ -554,5 +554,61 @@ mod tests {
         prepared_refusals::<P256>();
         prepared_refusals::<P384>();
         prepared_refusals::<P521>();
+    }
+
+    #[cfg(not(ic_approved_only))]
+    mod other_curves {
+        use super::*;
+        use crate::brainpool::p256r1::BrainpoolP256r1;
+        use crate::brainpool::p384r1::BrainpoolP384r1;
+        use crate::brainpool::p512r1::BrainpoolP512r1;
+        use crate::secp256k1::Secp256k1;
+
+        #[test]
+        fn the_comb_and_prepared_keys_are_right_on_the_other_curves() {
+            for entries in [
+                entries_are_small::<Secp256k1>(),
+                entries_are_small::<BrainpoolP256r1>(),
+                entries_are_small::<BrainpoolP384r1>(),
+                entries_are_small::<BrainpoolP512r1>(),
+            ] {
+                assert!(entries >= 1);
+            }
+            assert!(comb_agrees_with_the_ladder::<Secp256k1>() > 0);
+            assert!(comb_agrees_with_the_ladder::<BrainpoolP256r1>() > 0);
+            assert!(comb_agrees_with_the_ladder::<BrainpoolP384r1>() > 0);
+            assert!(comb_agrees_with_the_ladder::<BrainpoolP512r1>() > 0);
+            assert_eq!(prepared_matches_unprepared::<Secp256k1>(11, 10), 60);
+            assert_eq!(prepared_matches_unprepared::<BrainpoolP256r1>(12, 10), 60);
+            assert_eq!(prepared_matches_unprepared::<BrainpoolP384r1>(13, 6), 36);
+            assert_eq!(prepared_matches_unprepared::<BrainpoolP512r1>(14, 4), 24);
+            prepared_edges::<Secp256k1>();
+            prepared_edges::<BrainpoolP256r1>();
+            prepared_edges::<BrainpoolP384r1>();
+            prepared_edges::<BrainpoolP512r1>();
+            prepared_refusals::<Secp256k1>();
+            prepared_refusals::<BrainpoolP256r1>();
+            prepared_refusals::<BrainpoolP384r1>();
+            prepared_refusals::<BrainpoolP512r1>();
+        }
+
+        #[test]
+        fn the_comb_is_right_where_only_the_complete_addition_is_on_the_other_curves() {
+            fn run<C: HasGeneratorTable>() {
+                let g = Point::<C>::generator();
+                let comb = Comb::new(&g);
+                for k in &exceptional_scalars::<C>(8) {
+                    assert!(
+                        bool::from(comb.mul(k).ct_eq(&g.mul_scalar_ladder(k))),
+                        "{}",
+                        C::NAME
+                    );
+                }
+            }
+            run::<Secp256k1>();
+            run::<BrainpoolP256r1>();
+            run::<BrainpoolP384r1>();
+            run::<BrainpoolP512r1>();
+        }
     }
 }

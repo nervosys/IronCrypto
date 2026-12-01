@@ -44,6 +44,7 @@ ic-core = { workspace = true }
 ic-hash = { workspace = true }
 ic-mac = { workspace = true }
 
-# For reading Wycheproof's X448 vectors.
+# The Wycheproof files (X448, secp256k1, brainpool) are JSON. `ic-json` is this workspace's own parser, and
+# only the tests read it.
 [dev-dependencies]
 ic-json = { workspace = true }

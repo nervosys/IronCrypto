@@ -122,6 +122,43 @@ fn main() {
         ("ECDH P-521", agree::<ic_ec::p521::EcdhP521>),
         #[cfg(not(ic_approved_only))]
         ("X25519", agree::<ic_ec::x25519::X25519>),
+        #[cfg(not(ic_approved_only))]
+        (
+            "ECDSA secp256k1",
+            sign_and_verify::<ic_ec::secp256k1::EcdsaSecp256k1Sha256>,
+        ),
+        #[cfg(not(ic_approved_only))]
+        ("ECDH secp256k1", agree::<ic_ec::secp256k1::EcdhSecp256k1>),
+        #[cfg(not(ic_approved_only))]
+        (
+            "ECDSA bpP256r1",
+            sign_and_verify::<ic_ec::brainpool::p256r1::EcdsaBrainpoolP256r1Sha256>,
+        ),
+        #[cfg(not(ic_approved_only))]
+        (
+            "ECDH bpP256r1",
+            agree::<ic_ec::brainpool::p256r1::EcdhBrainpoolP256r1>,
+        ),
+        #[cfg(not(ic_approved_only))]
+        (
+            "ECDSA bpP384r1",
+            sign_and_verify::<ic_ec::brainpool::p384r1::EcdsaBrainpoolP384r1Sha384>,
+        ),
+        #[cfg(not(ic_approved_only))]
+        (
+            "ECDH bpP384r1",
+            agree::<ic_ec::brainpool::p384r1::EcdhBrainpoolP384r1>,
+        ),
+        #[cfg(not(ic_approved_only))]
+        (
+            "ECDSA bpP512r1",
+            sign_and_verify::<ic_ec::brainpool::p512r1::EcdsaBrainpoolP512r1Sha512>,
+        ),
+        #[cfg(not(ic_approved_only))]
+        (
+            "ECDH bpP512r1",
+            agree::<ic_ec::brainpool::p512r1::EcdhBrainpoolP512r1>,
+        ),
     ];
 
     // The counter must see an allocation when one happens, or a pass means

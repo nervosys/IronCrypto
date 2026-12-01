@@ -659,4 +659,23 @@ mod tests {
         curve::<P256>();
         curve::<P384>();
     }
+
+    /// The nonce transcription against the code, on curves whose hash is the
+    /// order's width: secp256k1 and the three Brainpool curves.
+    #[cfg(not(ic_approved_only))]
+    mod other_curves {
+        use super::*;
+        use crate::brainpool::p256r1::BrainpoolP256r1;
+        use crate::brainpool::p384r1::BrainpoolP384r1;
+        use crate::brainpool::p512r1::BrainpoolP512r1;
+        use crate::secp256k1::Secp256k1;
+
+        #[test]
+        fn nonces_after_rejection_follow_rfc_6979_on_the_other_curves() {
+            nonces_agree::<Secp256k1>();
+            nonces_agree::<BrainpoolP256r1>();
+            nonces_agree::<BrainpoolP384r1>();
+            nonces_agree::<BrainpoolP512r1>();
+        }
+    }
 }

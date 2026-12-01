@@ -362,4 +362,21 @@ mod tests {
         check::<P256>();
         check::<P384>();
     }
+
+    #[cfg(not(ic_approved_only))]
+    mod other_curves {
+        use super::*;
+        use crate::brainpool::p256r1::BrainpoolP256r1;
+        use crate::brainpool::p384r1::BrainpoolP384r1;
+        use crate::brainpool::p512r1::BrainpoolP512r1;
+        use crate::secp256k1::Secp256k1;
+
+        #[test]
+        fn the_joint_chain_agrees_on_the_other_curves() {
+            agrees::<Secp256k1>(12);
+            agrees::<BrainpoolP256r1>(10);
+            agrees::<BrainpoolP384r1>(5);
+            agrees::<BrainpoolP512r1>(3);
+        }
+    }
 }

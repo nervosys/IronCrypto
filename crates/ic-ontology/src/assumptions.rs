@@ -249,6 +249,14 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("ecdsa-p256-sha256", &[Assumption::EcDiscreteLog]),
     ("ecdsa-p384-sha384", &[Assumption::EcDiscreteLog]),
     ("ecdsa-p521-sha512", &[Assumption::EcDiscreteLog]),
+    ("ecdh-secp256k1", &[Assumption::EcDiscreteLog]),
+    ("ecdsa-secp256k1-sha256", &[Assumption::EcDiscreteLog]),
+    ("ecdh-brainpoolp256r1", &[Assumption::EcDiscreteLog]),
+    ("ecdsa-brainpoolp256r1-sha256", &[Assumption::EcDiscreteLog]),
+    ("ecdh-brainpoolp384r1", &[Assumption::EcDiscreteLog]),
+    ("ecdsa-brainpoolp384r1-sha384", &[Assumption::EcDiscreteLog]),
+    ("ecdh-brainpoolp512r1", &[Assumption::EcDiscreteLog]),
+    ("ecdsa-brainpoolp512r1-sha512", &[Assumption::EcDiscreteLog]),
     // the OPRF's one-more-gap Diffie-Hellman is a P-256 assumption
     ("oprf-p256-sha256", &[Assumption::EcDiscreteLog]),
     // lattices

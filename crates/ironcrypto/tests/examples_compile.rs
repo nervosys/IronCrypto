@@ -1633,3 +1633,64 @@ fn shamir_example_compiles_and_matches() -> Result<()> {
     assert_eq!(recovered, key);
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// secp256k1 and the Brainpool r1 curves.
+// ---------------------------------------------------------------------------
+
+/// ECDSA and ECDH on the curves outside the NIST set. Their examples name the
+/// module path, so they do not go through `ecdsa_family`.
+macro_rules! other_curve_examples {
+    ($($ecdsa_id:literal, $ecdh_id:literal, $path:literal, $ecdsa:ty, $ecdh:ty, $ecdsa_name:literal, $ecdh_name:literal, $w:literal);* $(;)?) => {
+        #[test]
+        fn other_curve_examples_compile_and_match() -> Result<()> {
+            let msg: &[u8] = b"message";
+            $({
+                // Every order here is above 0x0707..07, so a constant fill is
+                // a valid private key.
+                let sk = [0x07u8; $w];
+                let mut pk = [0u8; 1 + 2 * $w];
+                <$ecdsa>::public_key(&sk, &mut pk)?;
+                let mut sig = [0u8; 2 * $w];
+                <$ecdsa>::sign(&sk, msg, &mut sig)?;
+                <$ecdsa>::verify(&pk, msg, &sig)?;
+                check_example(
+                    $ecdsa_id,
+                    concat!(
+                        "ic_ec::", $path, "::", $ecdsa_name, "::sign(&sk, msg, &mut sig)?;\n",
+                        "ic_ec::", $path, "::", $ecdsa_name, "::verify(&pk, msg, &sig)?;"
+                    ),
+                );
+
+                let my_sk = [0x07u8; $w];
+                let mut peer_pk = [0u8; 1 + 2 * $w];
+                <$ecdh>::public_key(&[0x05u8; $w], &mut peer_pk)?;
+                let mut shared = [0u8; $w];
+                <$ecdh>::agree(&my_sk, &peer_pk, &mut shared)?;
+                check_example(
+                    $ecdh_id,
+                    concat!(
+                        "ic_ec::", $path, "::", $ecdh_name,
+                        "::agree(&my_sk, &peer_pk, &mut shared)?;"
+                    ),
+                );
+            })*
+            Ok(())
+        }
+    };
+}
+
+other_curve_examples! {
+    "ecdsa-secp256k1-sha256", "ecdh-secp256k1", "secp256k1",
+        ec::secp256k1::EcdsaSecp256k1Sha256, ec::secp256k1::EcdhSecp256k1,
+        "EcdsaSecp256k1Sha256", "EcdhSecp256k1", 32;
+    "ecdsa-brainpoolp256r1-sha256", "ecdh-brainpoolp256r1", "brainpool::p256r1",
+        ec::brainpool::p256r1::EcdsaBrainpoolP256r1Sha256, ec::brainpool::p256r1::EcdhBrainpoolP256r1,
+        "EcdsaBrainpoolP256r1Sha256", "EcdhBrainpoolP256r1", 32;
+    "ecdsa-brainpoolp384r1-sha384", "ecdh-brainpoolp384r1", "brainpool::p384r1",
+        ec::brainpool::p384r1::EcdsaBrainpoolP384r1Sha384, ec::brainpool::p384r1::EcdhBrainpoolP384r1,
+        "EcdsaBrainpoolP384r1Sha384", "EcdhBrainpoolP384r1", 48;
+    "ecdsa-brainpoolp512r1-sha512", "ecdh-brainpoolp512r1", "brainpool::p512r1",
+        ec::brainpool::p512r1::EcdsaBrainpoolP512r1Sha512, ec::brainpool::p512r1::EcdhBrainpoolP512r1,
+        "EcdsaBrainpoolP512r1Sha512", "EcdhBrainpoolP512r1", 64;
+}

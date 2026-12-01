@@ -19,7 +19,25 @@
 use super::arith::Field;
 use ic_core::ct::Choice;
 
-/// A short Weierstrass curve `y^2 = x^3 - 3x + b` over a prime field.
+/// How a curve's coefficient `a` enters the doubling formula.
+///
+/// Every NIST prime curve has `a = -3`, which the doubling exploits
+/// (`dbl-2001-b`); secp256k1 has `a = 0`; the Brainpool `r1` curves have a
+/// pseudo-random `a`. The group law, the mixed addition and everything built on
+/// them do not involve `a` at all: only the doubling and the curve equation do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ACoefficient {
+    /// `a = -3`: `alpha = 3 (X - Z^2)(X + Z^2)`.
+    MinusThree,
+    /// `a = 0`: `alpha = 3 X^2`.
+    Zero,
+    /// Any other `a`, which the curve supplies as [`Curve::A`]:
+    /// `alpha = 3 X^2 + a Z^4`.
+    General,
+}
+
+/// A short Weierstrass curve `y^2 = x^3 + a x + b` over a prime field, with
+/// `a = -3` unless the curve says otherwise ([`Curve::A_FORM`]).
 pub trait Curve: Sized {
     /// The coordinate field, GF(p).
     type Field: Field;
@@ -41,10 +59,26 @@ pub trait Curve: Sized {
 
     /// The curve coefficient `b`.
     const B: Self::Field;
+    /// How `a` enters the doubling; `a = -3` unless the curve says otherwise.
+    const A_FORM: ACoefficient = ACoefficient::MinusThree;
+    /// The curve coefficient `a`, read only where [`Self::A_FORM`] is
+    /// [`ACoefficient::General`].
+    const A: Self::Field = <Self::Field as Field>::ZERO;
     /// The base point x-coordinate.
     const GX: Self::Field;
     /// The base point y-coordinate.
     const GY: Self::Field;
+
+    /// The right-hand side of the curve equation, `x^3 + a x + b`.
+    #[inline]
+    fn curve_rhs(x: &Self::Field) -> Self::Field {
+        let x3 = x.square().mul(x);
+        match Self::A_FORM {
+            ACoefficient::MinusThree => x3.sub(&x.triple()).add(&Self::B),
+            ACoefficient::Zero => x3.add(&Self::B),
+            ACoefficient::General => x3.add(&x.mul(&Self::A)).add(&Self::B),
+        }
+    }
 
     /// Square root in the coordinate field.
     ///
@@ -229,7 +263,10 @@ impl<C: Curve> Point<C> {
         self.z.is_zero()
     }
 
-    /// Point doubling (`dbl-2001-b`, specialized for `a = -3`).
+    /// Point doubling (`dbl-2001-b`, specialized for `a = -3`; for other `a`
+    /// the same formula with `alpha = 3 X^2 + a Z^4`, the general `dbl-2001-b`
+    /// of the Explicit-Formulas Database, which `dbl-2001-b` is the `a = -3`
+    /// case of).
     #[inline]
     pub fn double(&self) -> Self {
         if let Some([x, y, z]) = C::double_fast(&self.x, &self.y, &self.z) {
@@ -246,9 +283,13 @@ impl<C: Curve> Point<C> {
         let gamma = self.y.square();
         let beta = self.x.mul(&gamma);
 
-        // alpha = 3*(X - delta)*(X + delta), which is 3*X^2 - 3*Z^4 and is
-        // where the a = -3 saving comes from.
-        let alpha = self.x.sub(&delta).mul(&self.x.add(&delta)).triple();
+        // alpha = 3*X^2 + a*Z^4. For a = -3 that is 3*(X - delta)*(X + delta),
+        // where the saving comes from; for a = 0 it is 3*X^2.
+        let alpha = match C::A_FORM {
+            ACoefficient::MinusThree => self.x.sub(&delta).mul(&self.x.add(&delta)).triple(),
+            ACoefficient::Zero => self.x.square().triple(),
+            ACoefficient::General => self.x.square().triple().add(&delta.square().mul(&C::A)),
+        };
 
         let beta4 = beta.double().double();
         let beta8 = beta4.double();
@@ -983,15 +1024,10 @@ impl<C: Curve> Point<C> {
 }
 
 impl<C: Curve> AffinePoint<C> {
-    /// Whether this point satisfies `y^2 = x^3 - 3x + b`.
+    /// Whether this point satisfies `y^2 = x^3 + a x + b`.
     pub fn is_on_curve(&self) -> Choice {
         let lhs = self.y.square();
-        let rhs = self
-            .x
-            .square()
-            .mul(&self.x)
-            .sub(&self.x.triple())
-            .add(&C::B);
+        let rhs = C::curve_rhs(&self.x);
         lhs.ct_eq(&rhs)
     }
 
@@ -1037,8 +1073,8 @@ impl<C: Curve> AffinePoint<C> {
         if bytes.len() == 1 + f && (bytes[0] == 0x02 || bytes[0] == 0x03) {
             let x = C::field_from_slice(&bytes[1..])?;
 
-            // y^2 = x^3 - 3x + b
-            let y2 = x.square().mul(&x).sub(&x.triple()).add(&C::B);
+            // y^2 = x^3 + a x + b
+            let y2 = C::curve_rhs(&x);
             let y = C::sqrt(&y2);
             // Squaring the candidate root is what detects a non-residue, i.e.
             // an x that is not on the curve at all.
@@ -1156,11 +1192,13 @@ mod tests {
             if !bool::from(y1.ct_eq(&y2)) || bool::from(y1.is_zero()) {
                 return None; // P + (-P)
             }
-            // Doubling: (3x^2 - 3) / 2y, since a = -3.
-            x1.square()
-                .sub(&C::Field::ONE)
-                .triple()
-                .mul(&y1.double().invert())
+            // Doubling: (3x^2 + a) / 2y.
+            let a = match C::A_FORM {
+                ACoefficient::MinusThree => C::Field::ONE.triple().neg(),
+                ACoefficient::Zero => C::Field::ZERO,
+                ACoefficient::General => C::A,
+            };
+            x1.square().triple().add(&a).mul(&y1.double().invert())
         } else {
             y2.sub(&y1).mul(&x2.sub(&x1).invert())
         };
@@ -1424,5 +1462,49 @@ mod tests {
             + shared_doublings_agree::<P384>()
             + shared_doublings_agree::<P521>();
         assert!(checked >= 90, "only {checked} comparisons ran");
+    }
+
+    // secp256k1 (a = 0) and the Brainpool r1 curves (general a) through the
+    // same checks as the NIST curves: the doubling is the one formula that
+    // involves `a`, and the affine reference above uses the textbook slope.
+    #[cfg(not(ic_approved_only))]
+    mod other_curves {
+        use super::*;
+        use crate::brainpool::p256r1::BrainpoolP256r1;
+        use crate::brainpool::p384r1::BrainpoolP384r1;
+        use crate::brainpool::p512r1::BrainpoolP512r1;
+        use crate::secp256k1::Secp256k1;
+
+        #[test]
+        fn the_group_law_agrees_with_affine_on_the_other_curves() {
+            assert!(the_group_law_agrees_with_affine::<Secp256k1>() == 12);
+            assert!(the_group_law_agrees_with_affine::<BrainpoolP256r1>() == 12);
+            assert!(the_group_law_agrees_with_affine::<BrainpoolP384r1>() == 12);
+            assert!(the_group_law_agrees_with_affine::<BrainpoolP512r1>() == 12);
+        }
+
+        #[test]
+        fn the_windowed_multiplication_agrees_with_the_ladder_on_the_other_curves() {
+            assert!(windowed_agrees_with_the_ladder::<Secp256k1>() >= 30);
+            assert!(windowed_agrees_with_the_ladder::<BrainpoolP256r1>() >= 30);
+            assert!(windowed_agrees_with_the_ladder::<BrainpoolP384r1>() >= 30);
+            assert!(windowed_agrees_with_the_ladder::<BrainpoolP512r1>() >= 30);
+        }
+
+        #[test]
+        fn the_shared_doubling_verification_agrees_on_the_other_curves() {
+            assert!(shared_doublings_agree::<Secp256k1>() >= 30);
+            assert!(shared_doublings_agree::<BrainpoolP256r1>() >= 30);
+            assert!(shared_doublings_agree::<BrainpoolP384r1>() >= 30);
+            assert!(shared_doublings_agree::<BrainpoolP512r1>() >= 30);
+        }
+
+        #[test]
+        fn edge_scalars_agree_on_the_other_curves() {
+            assert!(edge_scalars_agree::<Secp256k1>() > 0);
+            assert!(edge_scalars_agree::<BrainpoolP256r1>() > 0);
+            assert!(edge_scalars_agree::<BrainpoolP384r1>() > 0);
+            assert!(edge_scalars_agree::<BrainpoolP512r1>() > 0);
+        }
     }
 }

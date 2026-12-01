@@ -142,6 +142,26 @@ all of them.
   - `ic recommend encrypt-message` answers as before. `ic seal` and `ic open`
     take the CCM, SIV and OCB3 ids.
 
+- **secp256k1 and the Brainpool r1 curves**: ECDSA and ECDH on secp256k1
+  (`ic_ec::secp256k1`, SEC 2 v2.0 section 2.4.1) and on brainpoolP256r1,
+  brainpoolP384r1 and brainpoolP512r1 (`ic_ec::brainpool`, RFC 5639 sections
+  3.4, 3.6 and 3.7; the twisted t1 curves are not offered), each with the SHA-2
+  hash of its size. They run the NIST curves' generic code
+  (Montgomery field, windowed constant-time scalar multiplication, RFC 6979
+  nonces, SEC1 decoding with the on-curve check, prepared peer keys); the one
+  change to it is the doubling, which now takes `a = 0` and a general `a` as
+  well as `a = -3` (`ACoefficient`). They have no assembly, so they are slower
+  than P-256 and P-384. Checked against C2SP Wycheproof's ECDH and ECDSA sets
+  for every one (ASN.1 and P1363 signatures), every case run and accounted
+  for, against RFC 7027 Appendix A, and against 24 signatures from an
+  independent RFC 6979 implementation. Eight self-tests in `ic-fips`, eight
+  ontology entries, SEC 2, RFC 5639 and RFC 7027 in the standards
+  knowledgebase, and `ic verify` takes the four signature schemes. SP 800-186
+  Appendix H allows both groups of curves, for interoperability and for
+  blockchain applications; the ontology marks all of them `not-approved`, so
+  approved mode refuses them and `--cfg ic_approved_only` leaves them out.
+  `recommend` does not change.
+
 ## 0.4.0
 
 0.4.0, not 0.3.3: it breaks compilation for code outside the workspace that

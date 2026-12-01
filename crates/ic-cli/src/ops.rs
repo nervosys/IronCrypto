@@ -805,6 +805,10 @@ pub const VERIFY_ALGORITHMS: &[&str] = &[
     "ecdsa-p256-sha256",
     "ecdsa-p384-sha384",
     "ecdsa-p521-sha512",
+    "ecdsa-secp256k1-sha256",
+    "ecdsa-brainpoolp256r1-sha256",
+    "ecdsa-brainpoolp384r1-sha384",
+    "ecdsa-brainpoolp512r1-sha512",
     "ml-dsa-44",
     "ml-dsa-65",
     "ml-dsa-87",
@@ -891,6 +895,24 @@ pub fn verify_signature(
         "ecdsa-p521-sha512" => answer(ic_ec::p521::EcdsaP521Sha512::verify(
             public_key, message, signature,
         )),
+        "ecdsa-secp256k1-sha256" => answer(ic_ec::secp256k1::EcdsaSecp256k1Sha256::verify(
+            public_key, message, signature,
+        )),
+        "ecdsa-brainpoolp256r1-sha256" => answer(
+            ic_ec::brainpool::p256r1::EcdsaBrainpoolP256r1Sha256::verify(
+                public_key, message, signature,
+            ),
+        ),
+        "ecdsa-brainpoolp384r1-sha384" => answer(
+            ic_ec::brainpool::p384r1::EcdsaBrainpoolP384r1Sha384::verify(
+                public_key, message, signature,
+            ),
+        ),
+        "ecdsa-brainpoolp512r1-sha512" => answer(
+            ic_ec::brainpool::p512r1::EcdsaBrainpoolP512r1Sha512::verify(
+                public_key, message, signature,
+            ),
+        ),
         "ml-dsa-44" => mldsa!(sign44),
         "ml-dsa-65" => mldsa!(sign),
         "ml-dsa-87" => mldsa!(sign87),

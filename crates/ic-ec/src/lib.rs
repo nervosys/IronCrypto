@@ -43,7 +43,10 @@
 //! accordingly so `ic-fips` blocks them in approved mode, and the
 //! `ic_approved_only` cfg leaves them out of the build. The approved curves
 //! are here too: ECDSA and ECDH over P-256, P-384 and P-521, in [`p256`],
-//! [`p384`] and [`p521`].
+//! [`p384`] and [`p521`]. Beside them, for interoperability, are secp256k1
+//! ([`secp256k1`]) and the Brainpool `r1` curves ([`brainpool`]), which SP
+//! 800-186 allows in its Appendix H but which this library does not count as
+//! approved.
 #![cfg_attr(not(feature = "std"), no_std)]
 // `deny` rather than `forbid`, so that the x86-64 assembly can be allowed it
 // and nothing else: `fe64` and `f51x4` for Curve25519, `avx512` to ask the
@@ -124,22 +127,40 @@ pub(crate) mod avx512;
 #[doc(hidden)]
 pub mod ct_probes;
 mod nist;
+// The instantiation macro for the prime curves that are not NIST's.
+#[cfg(not(ic_approved_only))]
+mod weierstrass;
+// brainpoolP256r1, P384r1 and P512r1 (RFC 5639), and secp256k1 (SEC 2): both
+// outside the approved set the ontology records, so left out of
+// `ic_approved_only` builds.
+#[cfg(not(ic_approved_only))]
+pub mod brainpool;
 pub mod p256;
 pub mod p384;
 pub mod p521;
 #[cfg(not(ic_approved_only))]
 mod scalar;
 #[cfg(not(ic_approved_only))]
+pub mod secp256k1;
+#[cfg(not(ic_approved_only))]
 pub mod x25519;
 #[cfg(not(ic_approved_only))]
 pub mod x448;
 
+#[cfg(not(ic_approved_only))]
+pub use brainpool::p256r1::{EcdhBrainpoolP256r1, EcdsaBrainpoolP256r1Sha256};
+#[cfg(not(ic_approved_only))]
+pub use brainpool::p384r1::{EcdhBrainpoolP384r1, EcdsaBrainpoolP384r1Sha384};
+#[cfg(not(ic_approved_only))]
+pub use brainpool::p512r1::{EcdhBrainpoolP512r1, EcdsaBrainpoolP512r1Sha512};
 #[cfg(not(ic_approved_only))]
 pub use ed25519::{Ed25519, Ed25519Key, Ed25519VerifyKey};
 #[cfg(not(ic_approved_only))]
 pub use ed448::{Ed448, Ed448Key, Ed448VerifyKey};
 pub use p256::{EcdhP256, EcdsaP256Sha256};
 pub use p384::{EcdhP384, EcdsaP384Sha384};
+#[cfg(not(ic_approved_only))]
+pub use secp256k1::{EcdhSecp256k1, EcdsaSecp256k1Sha256};
 #[cfg(not(ic_approved_only))]
 pub use x25519::X25519;
 #[cfg(not(ic_approved_only))]
@@ -243,6 +264,13 @@ pub fn prepare() {
     p256::P256::prepare_generator_table();
     p384::P384::prepare_generator_table();
     p521::P521::prepare_generator_table();
+    #[cfg(not(ic_approved_only))]
+    {
+        secp256k1::Secp256k1::prepare_generator_table();
+        brainpool::p256r1::BrainpoolP256r1::prepare_generator_table();
+        brainpool::p384r1::BrainpoolP384r1::prepare_generator_table();
+        brainpool::p512r1::BrainpoolP512r1::prepare_generator_table();
+    }
     #[cfg(all(feature = "std", not(ic_approved_only)))]
     ed25519::prepare_tables();
     #[cfg(all(feature = "std", not(ic_approved_only)))]
@@ -263,4 +291,20 @@ pub const EC_IDS: &[&str] = &[
     "ecdsa-p256-sha256",
     "ecdh-p384",
     "ecdsa-p384-sha384",
+    #[cfg(not(ic_approved_only))]
+    "ecdh-secp256k1",
+    #[cfg(not(ic_approved_only))]
+    "ecdsa-secp256k1-sha256",
+    #[cfg(not(ic_approved_only))]
+    "ecdh-brainpoolp256r1",
+    #[cfg(not(ic_approved_only))]
+    "ecdsa-brainpoolp256r1-sha256",
+    #[cfg(not(ic_approved_only))]
+    "ecdh-brainpoolp384r1",
+    #[cfg(not(ic_approved_only))]
+    "ecdsa-brainpoolp384r1-sha384",
+    #[cfg(not(ic_approved_only))]
+    "ecdh-brainpoolp512r1",
+    #[cfg(not(ic_approved_only))]
+    "ecdsa-brainpoolp512r1-sha512",
 ];

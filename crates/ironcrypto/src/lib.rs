@@ -195,6 +195,14 @@ pub mod prelude {
     pub use ic_ec::p384::{EcdhP384, EcdsaP384Sha384};
     pub use ic_ec::p521::{EcdhP521, EcdsaP521Sha512};
     #[cfg(not(ic_approved_only))]
+    pub use ic_ec::{EcdhBrainpoolP256r1, EcdsaBrainpoolP256r1Sha256};
+    #[cfg(not(ic_approved_only))]
+    pub use ic_ec::{EcdhBrainpoolP384r1, EcdsaBrainpoolP384r1Sha384};
+    #[cfg(not(ic_approved_only))]
+    pub use ic_ec::{EcdhBrainpoolP512r1, EcdsaBrainpoolP512r1Sha512};
+    #[cfg(not(ic_approved_only))]
+    pub use ic_ec::{EcdhSecp256k1, EcdsaSecp256k1Sha256};
+    #[cfg(not(ic_approved_only))]
     pub use ic_ec::{Ed25519, X25519, X448};
     #[cfg(not(ic_approved_only))]
     pub use ic_hash::{Blake2b, Blake2s, Blake3};

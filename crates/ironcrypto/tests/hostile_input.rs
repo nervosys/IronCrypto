@@ -195,6 +195,44 @@ fn ecdsa_verification_is_total_and_sound() {
     ec::p521::EcdsaP521Sha512::sign(&sk, message, &mut sig).unwrap();
     let deep = hammer_signature::<ec::p521::EcdsaP521Sha512>(&mut rng, &pk, &sig, message);
     assert!(deep > 80, "too few candidates reached P-521: {deep}");
+
+    // secp256k1 and the Brainpool r1 curves: the same hostile keys and
+    // signatures, through each curve's own verifier. A `deep` count is the
+    // proof the candidates got past the length checks into the arithmetic.
+    macro_rules! other_curve {
+        ($scheme:ty, $sk:expr, $pk:literal, $sig:literal) => {{
+            let sk = $sk;
+            let mut pk = [0u8; $pk];
+            <$scheme>::public_key(&sk, &mut pk).unwrap();
+            let mut sig = [0u8; $sig];
+            <$scheme>::sign(&sk, message, &mut sig).unwrap();
+            let deep = hammer_signature::<$scheme>(&mut rng, &pk, &sig, message);
+            assert!(
+                deep > 80,
+                "too few candidates reached {}: {deep}",
+                stringify!($scheme)
+            );
+        }};
+    }
+    other_curve!(ec::secp256k1::EcdsaSecp256k1Sha256, [13u8; 32], 65, 64);
+    other_curve!(
+        ec::brainpool::p256r1::EcdsaBrainpoolP256r1Sha256,
+        [14u8; 32],
+        65,
+        64
+    );
+    other_curve!(
+        ec::brainpool::p384r1::EcdsaBrainpoolP384r1Sha384,
+        [15u8; 48],
+        97,
+        96
+    );
+    other_curve!(
+        ec::brainpool::p512r1::EcdsaBrainpoolP512r1Sha512,
+        [16u8; 64],
+        129,
+        128
+    );
 }
 
 #[test]
@@ -901,7 +939,7 @@ fn key_agreement_rejects_hostile_peer_keys() {
     // the input that leaks the private scalar a few bits at a time. Each curve
     // validates in its own field arithmetic, so P-256 passing says nothing
     // about the other two: only P-256 was checked here before.
-    for (id, hammer) in NIST_AGREEMENTS {
+    for (id, hammer) in NIST_AGREEMENTS.iter().chain(OTHER_CURVE_AGREEMENTS) {
         hammer(&mut rng);
         assert!(!id.is_empty());
     }
@@ -964,6 +1002,24 @@ static NIST_AGREEMENTS: &[Target] = &[
     }),
 ];
 
+/// The same for secp256k1 and the Brainpool r1 curves: point decoding and the
+/// on-curve check are what an invalid-curve attack on any of them has to get
+/// past, and each curve validates in its own field.
+static OTHER_CURVE_AGREEMENTS: &[Target] = &[
+    ("ecdh-secp256k1", |rng| {
+        hammer_ecdh::<ec::secp256k1::EcdhSecp256k1, 32, 65>(rng, 5)
+    }),
+    ("ecdh-brainpoolp256r1", |rng| {
+        hammer_ecdh::<ec::brainpool::p256r1::EcdhBrainpoolP256r1, 32, 65>(rng, 6)
+    }),
+    ("ecdh-brainpoolp384r1", |rng| {
+        hammer_ecdh::<ec::brainpool::p384r1::EcdhBrainpoolP384r1, 48, 97>(rng, 7)
+    }),
+    ("ecdh-brainpoolp512r1", |rng| {
+        hammer_ecdh::<ec::brainpool::p512r1::EcdhBrainpoolP512r1, 64, 129>(rng, 8)
+    }),
+];
+
 // ---------------------------------------------------------------------------
 // Coverage
 // ---------------------------------------------------------------------------
@@ -993,12 +1049,17 @@ fn hammered_here() -> Vec<&'static str> {
     let mut ids: Vec<&'static str> = Vec::new();
     ids.extend(AEADS.iter().map(|(id, _)| *id));
     ids.extend(NIST_AGREEMENTS.iter().map(|(id, _)| *id));
+    ids.extend(OTHER_CURVE_AGREEMENTS.iter().map(|(id, _)| *id));
     // Named individually because their hammering is not table-driven: each
     // needs a differently shaped key and signature.
     ids.extend([
         "ecdsa-p256-sha256",
         "ecdsa-p384-sha384",
         "ecdsa-p521-sha512",
+        "ecdsa-secp256k1-sha256",
+        "ecdsa-brainpoolp256r1-sha256",
+        "ecdsa-brainpoolp384r1-sha384",
+        "ecdsa-brainpoolp512r1-sha512",
         "ed25519",
         "ed448",
         "mldsa44-ed25519-sha512",

@@ -186,6 +186,45 @@ static CASTS: &[Cast] = &[
     ("ecdsa-p384-sha384", ic_ec::p384::EcdsaP384Sha384::self_test),
     ("ecdh-p521", ic_ec::p521::EcdhP521::self_test),
     ("ecdsa-p521-sha512", ic_ec::p521::EcdsaP521Sha512::self_test),
+    // secp256k1 and the Brainpool r1 curves: not approved, so not in the
+    // approved-only build.
+    #[cfg(not(ic_approved_only))]
+    ("ecdh-secp256k1", ic_ec::secp256k1::EcdhSecp256k1::self_test),
+    #[cfg(not(ic_approved_only))]
+    (
+        "ecdsa-secp256k1-sha256",
+        ic_ec::secp256k1::EcdsaSecp256k1Sha256::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "ecdh-brainpoolp256r1",
+        ic_ec::brainpool::p256r1::EcdhBrainpoolP256r1::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "ecdsa-brainpoolp256r1-sha256",
+        ic_ec::brainpool::p256r1::EcdsaBrainpoolP256r1Sha256::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "ecdh-brainpoolp384r1",
+        ic_ec::brainpool::p384r1::EcdhBrainpoolP384r1::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "ecdsa-brainpoolp384r1-sha384",
+        ic_ec::brainpool::p384r1::EcdsaBrainpoolP384r1Sha384::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "ecdh-brainpoolp512r1",
+        ic_ec::brainpool::p512r1::EcdhBrainpoolP512r1::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "ecdsa-brainpoolp512r1-sha512",
+        ic_ec::brainpool::p512r1::EcdsaBrainpoolP512r1Sha512::self_test,
+    ),
     // Constructions
     #[cfg(not(ic_approved_only))]
     ("hpke-x25519-sha256", ic_hpke::Hpke::self_test),
@@ -833,7 +872,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 111;
+pub const TEST_COUNT: usize = 119;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -938,7 +977,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "bc80c51391fca1c321dfe77eb8ecf5a419c5d00db3cd73a2b77f1573212daba9";
+const INTEGRITY_TAG: &str = "31be7e564c62ae8fedaa73ae839f8b6f5a1eb56ffce4714ef7de26673d585af0";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

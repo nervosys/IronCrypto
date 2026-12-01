@@ -173,6 +173,10 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     let p256 = ecdsa!(ec::p256::EcdsaP256Sha256);
     let p384 = ecdsa!(ec::p384::EcdsaP384Sha384);
     let p521 = ecdsa!(ec::p521::EcdsaP521Sha512);
+    let k1 = ecdsa!(ec::secp256k1::EcdsaSecp256k1Sha256);
+    let bp256 = ecdsa!(ec::brainpool::p256r1::EcdsaBrainpoolP256r1Sha256);
+    let bp384 = ecdsa!(ec::brainpool::p384r1::EcdsaBrainpoolP384r1Sha384);
+    let bp512 = ecdsa!(ec::brainpool::p512r1::EcdsaBrainpoolP512r1Sha512);
     let ed = ecdsa!(ec::Ed25519);
     let ed_key = ec::Ed25519Key::from_seed(&ed.0).unwrap();
     let ed_verify = ec::Ed25519VerifyKey::from_bytes(&ed.1).unwrap();
@@ -210,6 +214,10 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     let dh256 = ecdh!(ec::p256::EcdhP256);
     let dh384 = ecdh!(ec::p384::EcdhP384);
     let dh521 = ecdh!(ec::p521::EcdhP521);
+    let dhk1 = ecdh!(ec::secp256k1::EcdhSecp256k1);
+    let dhbp256 = ecdh!(ec::brainpool::p256r1::EcdhBrainpoolP256r1);
+    let dhbp384 = ecdh!(ec::brainpool::p384r1::EcdhBrainpoolP384r1);
+    let dhbp512 = ecdh!(ec::brainpool::p512r1::EcdhBrainpoolP512r1);
     let x = ecdh!(ec::X25519);
     let x448 = ecdh!(ec::X448);
     // And each NIST curve's peer key prepared, while the module works.
@@ -225,6 +233,7 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     let prepared256 = prepared!(p256, dh256);
     let prepared384 = prepared!(p384, dh384);
     let prepared521 = prepared!(p521, dh521);
+    let prepared_k1 = prepared!(secp256k1, dhk1);
 
     // RSA: one key, a signature under each of the six algorithms.
     let rsa_key = rsa::generate(2048, &mut rng).unwrap();
@@ -976,6 +985,26 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     signature!("ecdsa-p256-sha256", ec::p256::EcdsaP256Sha256, p256);
     signature!("ecdsa-p384-sha384", ec::p384::EcdsaP384Sha384, p384);
     signature!("ecdsa-p521-sha512", ec::p521::EcdsaP521Sha512, p521);
+    signature!(
+        "ecdsa-secp256k1-sha256",
+        ec::secp256k1::EcdsaSecp256k1Sha256,
+        k1
+    );
+    signature!(
+        "ecdsa-brainpoolp256r1-sha256",
+        ec::brainpool::p256r1::EcdsaBrainpoolP256r1Sha256,
+        bp256
+    );
+    signature!(
+        "ecdsa-brainpoolp384r1-sha384",
+        ec::brainpool::p384r1::EcdsaBrainpoolP384r1Sha384,
+        bp384
+    );
+    signature!(
+        "ecdsa-brainpoolp512r1-sha512",
+        ec::brainpool::p512r1::EcdsaBrainpoolP512r1Sha512,
+        bp512
+    );
     signature!("ed25519", ec::Ed25519, ed);
     seen.refused("ed25519", "key sign", ed_key.sign(message, &mut out));
     seen.refused("ed25519", "key verify", ed_verify.verify(message, &ed.2));
@@ -1035,6 +1064,22 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     agreement!("ecdh-p256", ec::p256::EcdhP256, dh256);
     agreement!("ecdh-p384", ec::p384::EcdhP384, dh384);
     agreement!("ecdh-p521", ec::p521::EcdhP521, dh521);
+    agreement!("ecdh-secp256k1", ec::secp256k1::EcdhSecp256k1, dhk1);
+    agreement!(
+        "ecdh-brainpoolp256r1",
+        ec::brainpool::p256r1::EcdhBrainpoolP256r1,
+        dhbp256
+    );
+    agreement!(
+        "ecdh-brainpoolp384r1",
+        ec::brainpool::p384r1::EcdhBrainpoolP384r1,
+        dhbp384
+    );
+    agreement!(
+        "ecdh-brainpoolp512r1",
+        ec::brainpool::p512r1::EcdhBrainpoolP512r1,
+        dhbp512
+    );
     agreement!("x25519", ec::X25519, x);
     agreement!("x448", ec::X448, x448);
     // The prepared peer keys: none can be built, and one built before the
@@ -1055,6 +1100,7 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     prepared_refuses!("ecdh-p256", p256, dh256, prepared256);
     prepared_refuses!("ecdh-p384", p384, dh384, prepared384);
     prepared_refuses!("ecdh-p521", p521, dh521, prepared521);
+    prepared_refuses!("ecdh-secp256k1", secp256k1, dhk1, prepared_k1);
 
     let mut rsa_out = [0u8; 256];
     seen.refused(
