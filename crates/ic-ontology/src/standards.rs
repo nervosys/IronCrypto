@@ -726,18 +726,57 @@ const RFC8554_REQS: [Requirement; 2] = [
     },
 ];
 
-const RFC8017_REQS: [Requirement; 1] = [Requirement {
-    id: "rfc-8017-no-signature-parsing",
-    section: "8.2.2",
-    obligation: Obligation::Should,
-    statement: "PKCS#1 v1.5 verification should re-encode the expected block and compare, \
+const RFC8017_REQS: [Requirement; 2] = [
+    Requirement {
+        id: "rfc-8017-oaep-single-error",
+        section: "7.1.2",
+        obligation: Obligation::Shall,
+        statement: "OAEP decryption shall not reveal which of its checks failed, by the error or \
+                    by timing: the leading byte, the label hash and the padding are all one \
+                    decryption error.",
+        rationale: "Manger's 2001 attack decrypts a ciphertext from an oracle that tells the \
+                    leading-byte failure from the other two.",
+        applies_to: &["rsa-oaep-sha256", "rsa-oaep-sha384", "rsa-oaep-sha512"],
+        compliance: Compliance::Met {
+            file: "crates/ic-rsa/src/oaep.rs",
+            symbol: "each_step_three_check_is_enforced",
+        },
+    },
+    Requirement {
+        id: "rfc-8017-no-signature-parsing",
+        section: "8.2.2",
+        obligation: Obligation::Should,
+        statement: "PKCS#1 v1.5 verification should re-encode the expected block and compare, \
                 rather than parsing the recovered block.",
-    rationale: "Parsing is where the Bleichenbacher 2006 forgeries came from: a lenient parser \
+        rationale:
+            "Parsing is where the Bleichenbacher 2006 forgeries came from: a lenient parser \
                 accepts padding with attacker-chosen bytes after the digest.",
-    applies_to: &["rsa-pkcs1-sha256"],
+        applies_to: &["rsa-pkcs1-sha256"],
+        compliance: Compliance::Met {
+            file: "crates/ic-rsa/src/pkcs1.rs",
+            symbol: "encoding_matches_an_independent_construction",
+        },
+    },
+];
+
+const SP80056A_REQS: [Requirement; 1] = [Requirement {
+    id: "sp-800-56a-ffc-public-key-validation",
+    section: "5.6.2.3.1",
+    obligation: Obligation::Shall,
+    statement: "A finite-field Diffie-Hellman public key from a peer shall be checked to lie in \
+                [2, p - 2] and, in a safe-prime group, to satisfy y^q = 1 mod p.",
+    rationale: "A key of small order, or p - 1, confines the shared secret to a few values and \
+                leaks bits of the private key.",
+    applies_to: &[
+        "ffdhe2048",
+        "ffdhe3072",
+        "ffdhe4096",
+        "ffdhe6144",
+        "ffdhe8192",
+    ],
     compliance: Compliance::Met {
-        file: "crates/ic-rsa/src/pkcs1.rs",
-        symbol: "encoding_matches_an_independent_construction",
+        file: "crates/ic-rsa/src/ffdh.rs",
+        symbol: "validate_public",
     },
 }];
 
@@ -996,7 +1035,22 @@ pub static STANDARDS: &[Standard] = &[
         superseded_by: &[],
         url: "https://doi.org/10.6028/NIST.SP.800-56A",
         summary: "Diffie-Hellman and ECDH key establishment, including the public-key \
-                  validation an implementation must perform on a peer's contribution.",
+                  validation an implementation must perform on a peer's contribution, and \
+                  the safe-prime groups of appendix D that RFC 7919 names.",
+        requirements: &SP80056A_REQS,
+    },
+    Standard {
+        id: "SP 800-56B",
+        title: "Recommendation for Pair-Wise Key-Establishment Using Integer Factorization \
+                Cryptography",
+        body: Body::Nist,
+        scope: Scope::Algorithm,
+        year: 2019,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.6028/NIST.SP.800-56Br2",
+        summary: "RSA key transport and agreement (RSA-OAEP, KTS-OAEP), revision 2, with the \
+                  requirement that a failed decryption not say why.",
         requirements: &NO_REQS,
     },
     Standard {
@@ -1345,6 +1399,20 @@ pub static STANDARDS: &[Standard] = &[
         superseded_by: &[],
         url: "https://www.rfc-editor.org/rfc/rfc7748",
         summary: "Curve25519 and Curve448, and the X25519 and X448 functions over them.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 7919",
+        title: "Negotiated Finite Field Diffie-Hellman Ephemeral Parameters for TLS",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2016,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc7919",
+        summary: "The five named safe-prime groups ffdhe2048 to ffdhe8192, derived from the \
+                  digits of e, with their strengths and the shortest private exponents that \
+                  keep them.",
         requirements: &NO_REQS,
     },
     Standard {

@@ -406,6 +406,7 @@ macro_rules! disabled_messages {
 disabled_messages! {
     Rsa => "rsa",
     EcDiscreteLog => "ec-discrete-log",
+    FfDiscreteLog => "ff-discrete-log",
     ModuleLwe => "module-lwe",
     ModuleSis => "module-sis",
     Aes => "aes",

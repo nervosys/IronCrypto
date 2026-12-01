@@ -863,6 +863,213 @@ const RSA_PSS_P: [Param; 4] = [
     },
 ];
 
+const RSA_OAEP_P: [Param; 4] = [
+    RSA_SIG_P[0],
+    RSA_SIG_P[1],
+    Param {
+        name: "ciphertext",
+        unit: Unit::Bytes,
+        min: 256,
+        max: 512,
+        recommended: 256,
+        note: "Always exactly the modulus size.",
+    },
+    Param {
+        name: "message",
+        unit: Unit::Bytes,
+        min: 0,
+        max: 446,
+        recommended: 32,
+        note: "At most the modulus size minus twice the hash length minus 2: 190 bytes at 2048 \
+               bits with SHA-256, 446 at 4096. Transport a key, not a document. The label is \
+               optional, empty by default, and not secret.",
+    },
+];
+
+const RSA_OAEP_ONE_ERROR: Constraint = Constraint {
+    id: "oaep-decryption-error-indistinguishable",
+    requirement: "Report every failed OAEP decryption as the same error, with the same timing, \
+                  and tell the peer nothing about which check failed.",
+    consequence: "An oracle that separates 'the first byte was not zero' from 'the label hash \
+                  or the padding was wrong' decrypts any ciphertext with a few thousand queries \
+                  (Manger, 2001).",
+    severity: Severity::Critical,
+};
+
+const RSA_OAEP_KEY_TRANSPORT: Constraint = Constraint {
+    id: "oaep-for-key-transport-only",
+    requirement: "Use RSA-OAEP to transport a fresh symmetric key, and derive the message \
+                  keys from it; do not use it to encrypt data in bulk.",
+    consequence: "The message is short, the operation slow, and a transported key carries no \
+                  forward secrecy: whoever later holds the private key reads every key it \
+                  protected.",
+    severity: Severity::Advisory,
+};
+
+const FFDH_VALIDATE_PEER: Constraint = Constraint {
+    id: "validate-ffdh-peer-public-key",
+    requirement: "Accept a peer's public key only if 2 <= y <= p - 2 and y^q = 1 (mod p), \
+                  with q = (p - 1) / 2 (SP 800-56A Rev. 3 section 5.6.2.3.1).",
+    consequence: "A key of small order, or p - 1, confines the shared secret to a handful of \
+                  values and lets a malicious peer learn bits of the private key from how you \
+                  use it.",
+    severity: Severity::Critical,
+};
+
+const FFDH_ONLY_NAMED_GROUPS: Constraint = Constraint {
+    id: "ffdh-named-groups-only",
+    requirement: "Use only the RFC 7919 groups, never a prime or generator a peer supplies.",
+    consequence: "A group that is not a safe prime, or whose generator has small order, makes \
+                  the discrete logarithm easy; a prime of 1024 bits has been broken by a \
+                  state-level adversary (Logjam).",
+    severity: Severity::Critical,
+};
+
+const FFDHE2048_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 256,
+        recommended: 32,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 32 bytes (256 bits, above \
+               RFC 7919's 225) with the top bit set; any length up to the prime's is accepted, \
+               and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 256,
+        max: 256,
+        recommended: 256,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 256,
+        max: 256,
+        recommended: 256,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
+const FFDHE3072_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 384,
+        recommended: 40,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 40 bytes (320 bits, above \
+               RFC 7919's 275) with the top bit set; any length up to the prime's is accepted, \
+               and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 384,
+        max: 384,
+        recommended: 384,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 384,
+        max: 384,
+        recommended: 384,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
+const FFDHE4096_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 512,
+        recommended: 48,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 48 bytes (384 bits, above \
+               RFC 7919's 325) with the top bit set; any length up to the prime's is accepted, \
+               and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 512,
+        max: 512,
+        recommended: 512,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 512,
+        max: 512,
+        recommended: 512,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
+const FFDHE6144_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 768,
+        recommended: 56,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 56 bytes (448 bits, above \
+               RFC 7919's 375) with the top bit set; any length up to the prime's is accepted, \
+               and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 768,
+        max: 768,
+        recommended: 768,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 768,
+        max: 768,
+        recommended: 768,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
+const FFDHE8192_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 1024,
+        recommended: 64,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 64 bytes (512 bits, above \
+               RFC 7919's 400) with the top bit set; any length up to the prime's is accepted, \
+               and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 1024,
+        max: 1024,
+        recommended: 1024,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 1024,
+        max: 1024,
+        recommended: 1024,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
 const RSA_MIN_MODULUS: Constraint = Constraint {
     id: "rsa-modulus-at-least-2048-bits",
     requirement: "Use a modulus of at least 2048 bits.",
@@ -3407,6 +3614,106 @@ pub static REGISTRY: &[Entry] = &[
                 checks and expands the key once.",
     },
     Entry {
+        id: "ffdhe2048",
+        name: "FFDHE-2048",
+        aliases: &[],
+        summary: "Finite-field Diffie-Hellman over RFC 7919's 2048-bit safe prime: the smallest group approved, for interoperability.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(103),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 7919", "SP 800-56A"],
+        params: &FFDHE2048_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Ffdhe2048",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Ffdhe2048::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Ffdhe2048::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 103 bits is RFC 7919's own estimate (appendix A); SP 800-56A Rev. 3 appendix D and SP 800-57 give 112. Approved there as a safe-prime group. Private keys are 32 bytes with the top bit set (RFC 7919 section 5.2 asks for at least 225 bits). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Exponentiation is the constant-time fixed window RSA signs with, with its fast backends. The only group with a published known-answer test (NIST ACVP KAS-FFC-SSC sample); the other four have none, in RFC 7919 or elsewhere, and rest on the prime being re-derived from the RFC's formula, 2^q = 1, and property tests. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
+        id: "ffdhe3072",
+        name: "FFDHE-3072",
+        aliases: &[],
+        summary: "FFDH over RFC 7919's 3072 bits.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(125),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 7919", "SP 800-56A"],
+        params: &FFDHE3072_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Ffdhe3072",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Ffdhe3072::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Ffdhe3072::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 125 bits is RFC 7919's own estimate (appendix A); SP 800-56A Rev. 3 appendix D and SP 800-57 give 128. Approved there as a safe-prime group. Private keys are 40 bytes with the top bit set (RFC 7919 section 5.2 asks for at least 275 bits). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Exponentiation is the constant-time fixed window RSA signs with, with its fast backends. No published known-answer test exists; see ffdhe2048. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
+        id: "ffdhe4096",
+        name: "FFDHE-4096",
+        aliases: &[],
+        summary: "FFDH over RFC 7919's 4096 bits.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(150),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 7919", "SP 800-56A"],
+        params: &FFDHE4096_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Ffdhe4096",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Ffdhe4096::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Ffdhe4096::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 150 bits is RFC 7919's own estimate (appendix A); SP 800-56A Rev. 3 appendix D and SP 800-57 give 152. Approved there as a safe-prime group. Private keys are 48 bytes with the top bit set (RFC 7919 section 5.2 asks for at least 325 bits). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Exponentiation is the constant-time fixed window RSA signs with, with its fast backends. No published known-answer test exists; see ffdhe2048. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
+        id: "ffdhe6144",
+        name: "FFDHE-6144",
+        aliases: &[],
+        summary: "FFDH over RFC 7919's 6144 bits.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(175),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 7919", "SP 800-56A"],
+        params: &FFDHE6144_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Ffdhe6144",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Ffdhe6144::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Ffdhe6144::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 175 bits is RFC 7919's own estimate (appendix A); SP 800-56A Rev. 3 appendix D and SP 800-57 give 176. Approved there as a safe-prime group. Private keys are 56 bytes with the top bit set (RFC 7919 section 5.2 asks for at least 375 bits). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Beyond the 4096 bits the assembly backends handle, exponentiation is the same constant-time algorithm over the portable Montgomery code, and slow. No published known-answer test exists; see ffdhe2048. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
+        id: "ffdhe8192",
+        name: "FFDHE-8192",
+        aliases: &[],
+        summary: "FFDH over RFC 7919's 8192 bits.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(192),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 7919", "SP 800-56A"],
+        params: &FFDHE8192_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Ffdhe8192",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Ffdhe8192::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Ffdhe8192::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 192 bits is RFC 7919's own estimate (appendix A); SP 800-56A Rev. 3 appendix D and SP 800-57 give 200. Approved there as a safe-prime group. Private keys are 64 bytes with the top bit set (RFC 7919 section 5.2 asks for at least 400 bits). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Beyond the 4096 bits the assembly backends handle, exponentiation is the same constant-time algorithm over the portable Montgomery code, and slow. No published known-answer test exists; see ffdhe2048. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
         id: "ml-kem-768",
         name: "ML-KEM-768",
         aliases: &["kyber768", "kyber"],
@@ -4887,6 +5194,66 @@ assert!(ic_mldsa::sign87::verify(&pk, msg, ctx, &sig));",
         example: "ic_rsa::PssSha512::sign(&key, msg, &mut rng, &mut sig)?;",
         notes: "Needs a 2048-bit modulus or larger to fit a 64-byte hash beside a 64-byte salt; \
                 this library refuses anything smaller regardless.",
+    },
+    Entry {
+        id: "rsa-oaep-sha256",
+        name: "RSAES-OAEP with SHA-256",
+        aliases: &["rsa-oaep", "rsaes-oaep"],
+        summary: "RSA key transport: OAEP padding, randomized, with a label and MGF1 over the same hash. The only RSA encryption padding offered.",
+        class: Class::Kem,
+        family: "RSA",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(112),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 8017", "SP 800-56B"],
+        params: &RSA_OAEP_P,
+        constraints: &[RSA_MIN_MODULUS, RSA_OAEP_ONE_ERROR, RSA_OAEP_KEY_TRANSPORT],
+        edges: &[Edge { relation: Relation::BuiltOn, target: "sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::OaepSha256",
+        example: "ic_rsa::OaepSha256::encrypt(key.public_key(), msg, b\"\", &mut rng, &mut ct)?;\nlet n = ic_rsa::OaepSha256::decrypt(&key, &ct, b\"\", &mut out)?;",
+        notes: "Decryption checks the padding without a branch and returns one error for every failure, so there is no Manger oracle. The output buffer must hold the longest message the key can carry, which is written whole, zero-padded, with its length returned. The hash is also the MGF1 hash; SHA-1 and mixed pairs are not offered. Approved for key transport by SP 800-56B Rev. 2 (RSA-OAEP, KTS-OAEP). Tested against Project Wycheproof, which is not a standard; RFC 8017 publishes no OAEP vectors.",
+    },
+    Entry {
+        id: "rsa-oaep-sha384",
+        name: "RSAES-OAEP with SHA-384",
+        aliases: &[],
+        summary: "OAEP over SHA-384, with MGF1 over SHA-384.",
+        class: Class::Kem,
+        family: "RSA",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(112),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 8017", "SP 800-56B"],
+        params: &RSA_OAEP_P,
+        constraints: &[RSA_MIN_MODULUS, RSA_OAEP_ONE_ERROR, RSA_OAEP_KEY_TRANSPORT],
+        edges: &[Edge { relation: Relation::BuiltOn, target: "sha2-384" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::OaepSha384",
+        example: "ic_rsa::OaepSha384::encrypt(key.public_key(), msg, b\"\", &mut rng, &mut ct)?;\nlet n = ic_rsa::OaepSha384::decrypt(&key, &ct, b\"\", &mut out)?;",
+        notes: "A 2048-bit modulus carries 158 bytes under SHA-384. See rsa-oaep-sha256 for the rest.",
+    },
+    Entry {
+        id: "rsa-oaep-sha512",
+        name: "RSAES-OAEP with SHA-512",
+        aliases: &[],
+        summary: "OAEP over SHA-512, with MGF1 over SHA-512.",
+        class: Class::Kem,
+        family: "RSA",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(112),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 8017", "SP 800-56B"],
+        params: &RSA_OAEP_P,
+        constraints: &[RSA_MIN_MODULUS, RSA_OAEP_ONE_ERROR, RSA_OAEP_KEY_TRANSPORT],
+        edges: &[Edge { relation: Relation::BuiltOn, target: "sha2-512" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::OaepSha512",
+        example: "ic_rsa::OaepSha512::encrypt(key.public_key(), msg, b\"\", &mut rng, &mut ct)?;\nlet n = ic_rsa::OaepSha512::decrypt(&key, &ct, b\"\", &mut out)?;",
+        notes: "A 2048-bit modulus carries 126 bytes under SHA-512. See rsa-oaep-sha256 for the rest.",
     },
     Entry {
         id: "3des",

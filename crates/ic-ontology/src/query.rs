@@ -237,7 +237,8 @@ mod tests {
         // the filter keeps it -- and that is the point of the filter, not a
         // failure of it. ML-KEM-512 and ML-KEM-1024 joined it once their own
         // ACVP vectors passed. HPKE is in the class too: its core is a KEM, and
-        // the class has no closer member for public-key encryption.
+        // the class has no closer member for public-key encryption. RSA-OAEP, key
+        // transport, is there for the same reason.
         let kems: Vec<&str> = Query::new()
             .class(Class::Kem)
             .available_only()
@@ -253,7 +254,10 @@ mod tests {
                 "x-wing",
                 "mlkem1024-p384",
                 "ml-kem-512",
-                "ml-kem-1024"
+                "ml-kem-1024",
+                "rsa-oaep-sha256",
+                "rsa-oaep-sha384",
+                "rsa-oaep-sha512"
             ]
         );
 

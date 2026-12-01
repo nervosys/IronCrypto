@@ -25,7 +25,10 @@
 //! must never be used for anything else.
 
 use crate::key::{RsaPrivateKey, RsaPublicKey};
-use crate::{Pkcs1Sha256, Pkcs1Sha384, Pkcs1Sha512, PssSha256, PssSha384, PssSha512};
+use crate::{
+    OaepSha256, OaepSha384, OaepSha512, Pkcs1Sha256, Pkcs1Sha384, Pkcs1Sha512, PssSha256,
+    PssSha384, PssSha512,
+};
 use ic_core::traits::SelfTest;
 use ic_core::{ensure, Result};
 
@@ -236,6 +239,205 @@ pss_kat!(PssSha256, ic_hash::Sha256, KAT_PSS_SHA256, "rsa-pss-sha256");
 pss_kat!(PssSha384, ic_hash::Sha384, KAT_PSS_SHA384, "rsa-pss-sha384");
 pss_kat!(PssSha512, ic_hash::Sha512, KAT_PSS_SHA512, "rsa-pss-sha512");
 
+// ---- RSAES-OAEP ----------------------------------------------------------
+//
+// Not pinned from this implementation, unlike the signatures above. Each set is a
+// `valid` case of Project Wycheproof's RSAES-OAEP decryption vectors
+// (https://github.com/C2SP/wycheproof/tree/12fd3aaf33eb/testvectors_v1, the file
+// and tcId named on each constant) with the key's primes from the same file.
+// The self-test decrypts the published ciphertext and compares the published
+// message, then round-trips a message through this implementation's own
+// encrypt and decrypt, since encryption is randomized.
+
+/// First prime of rsa_oaep_2048_sha256_mgf1sha256_test.json tcId 8.
+const OAEP_SHA256_P: &str = concat!(
+    "dc431050f782e894fb5248247d98cb7d58b8d1e24f3b55d041c56e4de086b0d5",
+    "bb028bda42eeb5d234d5681e5809d415e6a289ad4cfbf78f978f6c35814f50ee",
+    "bff1c5b80a69f788e81e6bab5ddaa78369d659d143ec6f17e79813a575cfad9c",
+    "569156b90113e2e9110ad9e7b48a1c9348a6e653321191290ea36cfb3a5b18f1",
+);
+
+/// Second prime of rsa_oaep_2048_sha256_mgf1sha256_test.json tcId 8.
+const OAEP_SHA256_Q: &str = concat!(
+    "bd1a81e7977f9898122273ae3222b598ea5fb19eb4eabc38308a5e32196603b2",
+    "e500ffb79f5b886816611debc472fac45544070beb057c941378a6868af3b7a0",
+    "3d3f9880ec47d5e089b94fbde542aba9ae8d72c57088d7abf5b131f39098f7bc",
+    "160f90536abc9492fd4e06f3ed7299d4b97bb03677207d95669f140cfbc20f25",
+);
+
+/// Ciphertext of rsa_oaep_2048_sha256_mgf1sha256_test.json tcId 8.
+const OAEP_SHA256_CT: &str = concat!(
+    "6583e2f176aa7e7f655d2c53497349c156c8851fb23325589e85fb83bfa85734",
+    "6caba222cdaa3234e71564154298c24dbb85e18822a1d5e7faa47863a64d7687",
+    "4a3cbc70f4d9f137426a344c473fac1dd7008a9973765e9f66c5b492535a647c",
+    "273c4f78ceb5aa7ba963a2142f2ce4a81f804c002b9b2eabb3c75e80a3c6ceaf",
+    "e5384a544c672a5d28d32bb87115f43eb79775fd9b3f4a2f6e6a89368bdd95ef",
+    "1d014877b60afdb1234acd57653a65459f01b2fbe381f22a739504b4897a7e6c",
+    "33b6349b276db6083abad9c169405859b800c812237634b503de6ada43013c1d",
+    "86697a135be78a9784576d796d62aa7819e2ea0e2d902ffdd9cfdd1ae66212ee",
+);
+
+/// Message of rsa_oaep_2048_sha256_mgf1sha256_test.json tcId 8.
+const OAEP_SHA256_MSG: &str = "313233343030";
+
+/// Label of rsa_oaep_2048_sha256_mgf1sha256_test.json tcId 8.
+const OAEP_SHA256_LABEL: &str = "0000000000000000";
+
+/// First prime of rsa_oaep_2048_sha384_mgf1sha384_test.json tcId 8.
+const OAEP_SHA384_P: &str = concat!(
+    "ef885b87e25c29d1ee431d1f4ace787c4f882e92d12c4b2766c84f89263106ef",
+    "0be0ddc4de3bf061a2ba46ffe7c132ae67d337f04dc66daeb9de553791f4989f",
+    "50b224c981812b5388d1c2b5d53349a61393bf6611995b6988f143c278ccc260",
+    "cfe82a6ac4a6409807eab32664b7ee3f1c41dfe567e097fd7afe8520871a1c53",
+);
+
+/// Second prime of rsa_oaep_2048_sha384_mgf1sha384_test.json tcId 8.
+const OAEP_SHA384_Q: &str = concat!(
+    "dbca582288c81a30d6581f272050a5fea773d711301bdd6ecac7214e00c0fcb9",
+    "498f1e585086b14463cc89a02c2e77a89271c058c6f69f3cd13553994d8a76cf",
+    "62ad9e275217720d62eb6e888ec4509cea474b53f37b458fc956dd31df3bb6ec",
+    "7de659e88e7e709fe3be6a8d37264c3d20e7d088276ce7651a403c68d6c47ea5",
+);
+
+/// Ciphertext of rsa_oaep_2048_sha384_mgf1sha384_test.json tcId 8.
+const OAEP_SHA384_CT: &str = concat!(
+    "a59ed1881782b3a151254fd0102d0c78269ce015a542767763d786bbb88d7c76",
+    "4e6a2449f49bb8313430ed480ce6d65583502f647f439ffb578cba6267ddb492",
+    "dc74ffab44cebbc11df44fa6e83899719c7432e509ae3a58717f452bdb531f01",
+    "b70f9541cadb504b942f82b1032a5daa27179d83dc63e0f342d5f769fafc0750",
+    "6874704fab17d61cbda698a201fa42738fb21e9ef8828cfa0e0b4a5ee86e639d",
+    "69642748cc764a4fa27fdb18c422f1257b9a7caaf2430e6a347bbaa170b77fc7",
+    "f2aab7ad2673324c17acff7f67cc00525483c5a390c084eceb0ddea637f09cc1",
+    "158638eedead7b38a14e9939c555cfb1881dae08479d838c1dc1af3b81348305",
+);
+
+/// Message of rsa_oaep_2048_sha384_mgf1sha384_test.json tcId 8.
+const OAEP_SHA384_MSG: &str = "313233343030";
+
+/// Label of rsa_oaep_2048_sha384_mgf1sha384_test.json tcId 8.
+const OAEP_SHA384_LABEL: &str = "0000000000000000";
+
+/// First prime of rsa_oaep_2048_sha512_mgf1sha512_test.json tcId 8.
+const OAEP_SHA512_P: &str = concat!(
+    "e74a124759a174de33185996b3b437c24ed248203d674a87bcc2e76a667be3f5",
+    "4ac15e8f04e4c5e540f4e19f402a71d37d39756dcefbfaefb380095b6cfbdf4d",
+    "78dd20cf085a1f127610e3b7102ca6bde1825941ab602e9b72c08e4533ac5031",
+    "7138e10bf7edfea30f52ee91ea6628c2cc65e76bafc02eb9d21ab66ad374ef27",
+);
+
+/// Second prime of rsa_oaep_2048_sha512_mgf1sha512_test.json tcId 8.
+const OAEP_SHA512_Q: &str = concat!(
+    "d793b4f5514921bfbc47a1e45faa043eea03f052bce600ec4f5c62b014a7c45a",
+    "eb3f4bc02160e7b12dee135e44b227a31854ca833ac706d14670ab5932a269c9",
+    "b6f9188acb93e698b4a7dff65bb9c963c2e02b2cea3f2d5cb254e07b61679289",
+    "6e37550cb38171c4c32e0a6543bbe6acd4e99abeaba1340a961017412b57bc0f",
+);
+
+/// Ciphertext of rsa_oaep_2048_sha512_mgf1sha512_test.json tcId 8.
+const OAEP_SHA512_CT: &str = concat!(
+    "38ead5cec1622d62e9f27eb7bb9d369fc13cf7d21256c5df8958dffa1df2dfba",
+    "e006c80ac45ebc3044a20f8ba024b73c2e03185a9e4d975fe3075e6e11787116",
+    "d1ddabf2af65904ec9a5b145dbf167872d066ef490c4b9a724000c44425cd334",
+    "48288e883fd01ad915b8a4d9d3c65fc0c12d5c5bcb78b323db20ba07e57a1882",
+    "0e1154e9460d71b92f85aed92c2128c83e598564138a97e0379966459364be6a",
+    "a166a8b62cf7c5b8062d99e98fad155c9f0f1c8629e43a45674563f0d142c309",
+    "605ba2dcb048a9d5c58feba16b5b2c988d93741e84ec47f1cbfeee540f10dac1",
+    "20734143c80e98725c609ac249558f8ac58cb21769941102af34aaf02d538c55",
+);
+
+/// Message of rsa_oaep_2048_sha512_mgf1sha512_test.json tcId 8.
+const OAEP_SHA512_MSG: &str = "313233343030";
+
+/// Label of rsa_oaep_2048_sha512_mgf1sha512_test.json tcId 8.
+const OAEP_SHA512_LABEL: &str = "0000000000000000";
+
+/// A known-answer test for one OAEP scheme: the published ciphertext decrypts to
+/// the published message under the published label, and a fresh encryption
+/// round-trips.
+macro_rules! oaep_kat {
+    ($scheme:ty, $hash:ty, $p:ident, $q:ident, $ct:ident, $msg:ident, $label:ident, $id:literal) => {
+        impl SelfTest for $scheme {
+            fn self_test() -> Result<()> {
+                let key = RsaPrivateKey::from_primes(&unhex_128($p)?, &unhex_128($q)?, KAT_E)?;
+                let fail = || ic_core::err!(SelfTestFailed, $id);
+
+                let mut msg = [0u8; 64];
+                let msg_len = $msg.len() / 2;
+                ic_core::codec::hex_decode($msg.as_bytes(), &mut msg[..msg_len])?;
+                let mut label = [0u8; 16];
+                let label_len = $label.len() / 2;
+                ic_core::codec::hex_decode($label.as_bytes(), &mut label[..label_len])?;
+
+                let mut out = [0u8; 256];
+                let got = <$scheme>::decrypt(&key, &unhex_256($ct)?, &label[..label_len], &mut out)
+                    .map_err(|_| fail())?;
+                ensure!(
+                    ic_core::ct::verify(&msg[..msg_len], &out[..got]),
+                    SelfTestFailed,
+                    $id
+                );
+
+                // Encryption is randomized, so it is checked by a round trip
+                // with a fixed seed, and by refusing the wrong label.
+                use ic_core::traits::internal::Digest;
+                let mut ct = [0u8; 256];
+                crate::oaep::encrypt_with_seed::<$hash>(
+                    key.public_key(),
+                    &msg[..msg_len],
+                    &label[..label_len],
+                    &KAT_SALT[..<$hash>::OUTPUT_LEN],
+                    &mut ct,
+                )
+                .map_err(|_| fail())?;
+                let got = <$scheme>::decrypt(&key, &ct, &label[..label_len], &mut out)
+                    .map_err(|_| fail())?;
+                ensure!(
+                    ic_core::ct::verify(&msg[..msg_len], &out[..got]),
+                    SelfTestFailed,
+                    $id
+                );
+                ensure!(
+                    <$scheme>::decrypt(&key, &ct, b"other label", &mut out).is_err(),
+                    SelfTestFailed,
+                    $id
+                );
+                Ok(())
+            }
+        }
+    };
+}
+
+oaep_kat!(
+    OaepSha256,
+    ic_hash::Sha256,
+    OAEP_SHA256_P,
+    OAEP_SHA256_Q,
+    OAEP_SHA256_CT,
+    OAEP_SHA256_MSG,
+    OAEP_SHA256_LABEL,
+    "rsa-oaep-sha256"
+);
+oaep_kat!(
+    OaepSha384,
+    ic_hash::Sha384,
+    OAEP_SHA384_P,
+    OAEP_SHA384_Q,
+    OAEP_SHA384_CT,
+    OAEP_SHA384_MSG,
+    OAEP_SHA384_LABEL,
+    "rsa-oaep-sha384"
+);
+oaep_kat!(
+    OaepSha512,
+    ic_hash::Sha512,
+    OAEP_SHA512_P,
+    OAEP_SHA512_Q,
+    OAEP_SHA512_CT,
+    OAEP_SHA512_MSG,
+    OAEP_SHA512_LABEL,
+    "rsa-oaep-sha512"
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +450,9 @@ mod tests {
         PssSha256::self_test().expect("rsa-pss-sha256");
         PssSha384::self_test().expect("rsa-pss-sha384");
         PssSha512::self_test().expect("rsa-pss-sha512");
+        OaepSha256::self_test().expect("rsa-oaep-sha256");
+        OaepSha384::self_test().expect("rsa-oaep-sha384");
+        OaepSha512::self_test().expect("rsa-oaep-sha512");
     }
 
     /// The same pinned signatures with every multiplication forced onto the
@@ -264,6 +469,12 @@ mod tests {
             PssSha256::self_test().expect("rsa-pss-sha256");
             PssSha384::self_test().expect("rsa-pss-sha384");
             PssSha512::self_test().expect("rsa-pss-sha512");
+            OaepSha256::self_test().expect("rsa-oaep-sha256");
+            OaepSha384::self_test().expect("rsa-oaep-sha384");
+            OaepSha512::self_test().expect("rsa-oaep-sha512");
+            OaepSha256::self_test().expect("rsa-oaep-sha256");
+            OaepSha384::self_test().expect("rsa-oaep-sha384");
+            OaepSha512::self_test().expect("rsa-oaep-sha512");
         });
     }
 

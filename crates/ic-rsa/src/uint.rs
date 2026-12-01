@@ -599,7 +599,7 @@ pub(crate) fn cios(t: &mut [u64], a: &[u64], b: &[u64], n: &[u64], n0inv: u64, o
 /// `L^2` for the reduction, against `2L^2` for [`cios`].
 #[inline(always)]
 #[allow(clippy::needless_range_loop)]
-fn sqr(t: &mut [u64], a: &[u64], n: &[u64], n0inv: u64, out: &mut [u64]) {
+pub(crate) fn sqr(t: &mut [u64], a: &[u64], n: &[u64], n0inv: u64, out: &mut [u64]) {
     let limbs = n.len();
     let (a, out) = (&a[..limbs], &mut out[..limbs]);
     let t = &mut t[..2 * limbs];
@@ -710,7 +710,7 @@ pub(crate) fn select<const N: usize>(
 }
 
 /// `-m^-1 mod 2^64`, by Newton iteration.
-const fn neg_inv(m0: u64) -> u64 {
+pub(crate) const fn neg_inv(m0: u64) -> u64 {
     let mut inv = m0;
     let mut i = 0;
     while i < 6 {

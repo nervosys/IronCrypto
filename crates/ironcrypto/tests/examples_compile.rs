@@ -1362,6 +1362,74 @@ fn rsa_examples_compile_and_match() -> Result<()> {
         "rsa-pss-sha512",
         "ic_rsa::PssSha512::sign(&key, msg, &mut rng, &mut sig)?;",
     );
+
+    // RSA-OAEP: encrypted, decrypted, and the message back.
+    macro_rules! oaep_example {
+        ($id:literal, $scheme:ident) => {{
+            let mut ct = vec![0u8; key.size()];
+            let mut out = vec![0u8; rsa::$scheme::max_message_len(key.size())];
+            rsa::$scheme::encrypt(key.public_key(), msg, b"", &mut gen, &mut ct)?;
+            let n = rsa::$scheme::decrypt(&key, &ct, b"", &mut out)?;
+            assert_eq!(&out[..n], msg);
+            check_example(
+                $id,
+                concat!(
+                    "ic_rsa::",
+                    stringify!($scheme),
+                    "::encrypt(key.public_key(), msg, b\"\", &mut rng, &mut ct)?;\nlet n = ic_rsa::",
+                    stringify!($scheme),
+                    "::decrypt(&key, &ct, b\"\", &mut out)?;"
+                ),
+            );
+        }};
+    }
+    oaep_example!("rsa-oaep-sha256", OaepSha256);
+    oaep_example!("rsa-oaep-sha384", OaepSha384);
+    oaep_example!("rsa-oaep-sha512", OaepSha512);
+    Ok(())
+}
+
+/// Finite-field Diffie-Hellman: the example's calls, compiled, and the two
+/// shared secrets shown to agree.
+#[test]
+fn ffdh_examples_compile_and_match() -> Result<()> {
+    let mut rng = drbg::Rng::from_entropy(&[0x5eu8; 32], b"examples/ffdh")?;
+    macro_rules! ffdh_example {
+        ($id:literal, $scheme:ident, $run:expr) => {{
+            use ironcrypto::prelude::KeyAgreement;
+            // The large groups are compiled and their example checked, but not
+            // run here: a debug build takes the better part of a minute for each.
+            // `ffdh.rs`'s own tests run every group.
+            if $run {
+                let mut sk = vec![0u8; rsa::$scheme::PRIVATE_KEY_LEN];
+                let mut pk = vec![0u8; rsa::$scheme::PUBLIC_KEY_LEN];
+                let mut shared = vec![0u8; rsa::$scheme::SHARED_SECRET_LEN];
+                rsa::$scheme::generate_key_pair(&mut rng, &mut sk, &mut pk)?;
+                let mut peer_sk = vec![0u8; rsa::$scheme::PRIVATE_KEY_LEN];
+                let mut peer_pk = vec![0u8; rsa::$scheme::PUBLIC_KEY_LEN];
+                rsa::$scheme::generate_key_pair(&mut rng, &mut peer_sk, &mut peer_pk)?;
+                rsa::$scheme::agree(&sk, &peer_pk, &mut shared)?;
+                let mut theirs = vec![0u8; rsa::$scheme::SHARED_SECRET_LEN];
+                rsa::$scheme::agree(&peer_sk, &pk, &mut theirs)?;
+                assert_eq!(shared, theirs);
+            }
+            check_example(
+                $id,
+                concat!(
+                    "ic_rsa::",
+                    stringify!($scheme),
+                    "::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::",
+                    stringify!($scheme),
+                    "::agree(&sk, &peer_pk, &mut shared)?;"
+                ),
+            );
+        }};
+    }
+    ffdh_example!("ffdhe2048", Ffdhe2048, true);
+    ffdh_example!("ffdhe3072", Ffdhe3072, true);
+    ffdh_example!("ffdhe4096", Ffdhe4096, false);
+    ffdh_example!("ffdhe6144", Ffdhe6144, false);
+    ffdh_example!("ffdhe8192", Ffdhe8192, false);
     Ok(())
 }
 

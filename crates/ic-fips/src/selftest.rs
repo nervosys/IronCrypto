@@ -214,6 +214,16 @@ static CASTS: &[Cast] = &[
     ("rsa-pss-sha256", ic_rsa::PssSha256::self_test),
     ("rsa-pss-sha384", ic_rsa::PssSha384::self_test),
     ("rsa-pss-sha512", ic_rsa::PssSha512::self_test),
+    ("rsa-oaep-sha256", ic_rsa::OaepSha256::self_test),
+    ("rsa-oaep-sha384", ic_rsa::OaepSha384::self_test),
+    ("rsa-oaep-sha512", ic_rsa::OaepSha512::self_test),
+    // Finite-field Diffie-Hellman: ffdhe2048 against a NIST ACVP sample vector, the
+    // others by pairwise consistency, since none has a published vector.
+    ("ffdhe2048", ic_rsa::Ffdhe2048::self_test),
+    ("ffdhe3072", ic_rsa::Ffdhe3072::self_test),
+    ("ffdhe4096", ic_rsa::Ffdhe4096::self_test),
+    ("ffdhe6144", ic_rsa::Ffdhe6144::self_test),
+    ("ffdhe8192", ic_rsa::Ffdhe8192::self_test),
 ];
 
 /// PBKDF2-HMAC-SHA256 known-answer test.
@@ -823,13 +833,13 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 103;
+pub const TEST_COUNT: usize = 111;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(ic_approved_only)]
-pub const TEST_COUNT: usize = 69;
+pub const TEST_COUNT: usize = 77;
 
 /// Run every known-answer test and summarize the results.
 ///
@@ -928,11 +938,11 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "6a36a8b80d8dcdf2f90170c87f9320cd7d613c3d444466f68cccedf2bd9a1727";
+const INTEGRITY_TAG: &str = "bc80c51391fca1c321dfe77eb8ecf5a419c5d00db3cd73a2b77f1573212daba9";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]
-const INTEGRITY_TAG: &str = "2adcbb2f31e14476121eb87df18529d9a06a1309233cd58e08bba2f1b395501b";
+const INTEGRITY_TAG: &str = "cb70b00915c51d7d29a07a5fc5695f20c02bb84036754360e2b4672b2be763b9";
 
 #[cfg(test)]
 mod tests {

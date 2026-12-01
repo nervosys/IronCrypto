@@ -67,6 +67,35 @@ all of them.
   attack is a factor of 5, against Argon2id's 2.1 and 1.33. `recommend
   hash-password` still answers Argon2id. A CAST each.
 
+
+- **RSA-OAEP** (`ic_rsa::{OaepSha256, OaepSha384, OaepSha512}`, RFC 8017
+  section 7.1), for key transport, with a label and MGF1 over the same hash.
+  The decryption checks `Y == 0`, the label hash and the padding on every call
+  without a branch or an early exit, moves the message with a fixed sequence of
+  conditional moves, and returns one error for every failure, so there is no
+  Manger oracle; a failure leaves the output zero. SHA-1 is not offered. Tested
+  against all 247 cases of Project Wycheproof's seven RSA-OAEP files
+  (116 valid, 131 invalid), stored in `crates/ic-rsa/tests/data/`; RFC 8017 has
+  no OAEP vectors. Ontology entries `rsa-oaep-sha256`, `-sha384` and
+  `-sha512` (class KEM, approved for key transport by SP 800-56B Rev. 2, with
+  the constraint `oaep-decryption-error-indistinguishable`), CASTs from
+  Wycheproof cases, and `SP 800-56B` and `rfc-8017-oaep-single-error` in the
+  standards. Breaking the separator check and dropping the label-hash
+  comparison each fail the tests.
+- **Finite-field Diffie-Hellman over the five RFC 7919 groups**
+  (`ic_rsa::{Ffdhe2048, Ffdhe3072, Ffdhe4096, Ffdhe6144, Ffdhe8192}`,
+  `KeyAgreement`). The exponentiation is the constant-time fixed window RSA
+  signs with, and for 6144 and 8192 bits, which the assembly backends do not
+  take, the same algorithm over the portable Montgomery code. A peer key is
+  accepted only if 2 <= y <= p - 2 and y^q = 1 (SP 800-56A Rev. 3
+  5.6.2.3.1); a shared secret of 1 is refused. Each prime is re-derived in a
+  test from RFC 7919's formula. ffdhe2048 is tested against NIST's ACVP sample
+  vectors; **the other four groups have no known-answer test anywhere**, and
+  their CASTs are pairwise-consistency tests. Ontology entries `ffdhe2048` to
+  `ffdhe8192` (approved, SP 800-56A Rev. 3 appendix D; strengths 103 to 192 as
+  RFC 7919 gives them), `RFC 7919` in the standards, and the new assumption
+  `ff-discrete-log`. Eight CASTs: `TEST_COUNT` is 100 (73 in an approved-only
+  build). Dropping the `y^q = 1` check fails a test.
 - **Findings on assumptions.** `Assumption::findings` (and `findings` in
   `ic ontology assumptions --json`) records published results on a hardness
   assumption, dated and sourced, with whether each reaches a parameter set

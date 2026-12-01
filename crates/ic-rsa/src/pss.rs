@@ -25,7 +25,7 @@ const MAX_HASH: usize = 64;
 
 /// MGF1 (RFC 8017 B.2.1): `Hash(seed || counter)` concatenated until `out` is
 /// full, with the counter a four-byte big-endian integer.
-fn mgf1<H: Digest>(seed: &[u8], out: &mut [u8]) {
+pub(crate) fn mgf1<H: Digest>(seed: &[u8], out: &mut [u8]) {
     for (counter, chunk) in (0u32..).zip(out.chunks_mut(H::OUTPUT_LEN)) {
         let mut h = H::new();
         h.update(seed);

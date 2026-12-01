@@ -1097,6 +1097,64 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "verify",
         rsa::PssSha512::verify(&rsa_public, message, &rsa_sigs[5]),
     );
+    // RSA-OAEP and finite-field Diffie-Hellman. The module refuses before it
+    // reads any input, so the ciphertext and the keys need not be genuine.
+    let mut oaep_ct = vec![0u8; 256];
+    let mut oaep_out = vec![0u8; 190];
+    seen.refused(
+        "rsa-oaep-sha256",
+        "encrypt",
+        rsa::OaepSha256::encrypt(&rsa_public, message, b"", &mut rng, &mut oaep_ct),
+    );
+    seen.refused(
+        "rsa-oaep-sha256",
+        "decrypt",
+        rsa::OaepSha256::decrypt(&rsa_key, &rsa_sigs[3], b"", &mut oaep_out),
+    );
+    seen.refused(
+        "rsa-oaep-sha384",
+        "decrypt",
+        rsa::OaepSha384::decrypt(&rsa_key, &rsa_sigs[3], b"", &mut oaep_out),
+    );
+    seen.refused(
+        "rsa-oaep-sha512",
+        "decrypt",
+        rsa::OaepSha512::decrypt(&rsa_key, &rsa_sigs[3], b"", &mut oaep_out),
+    );
+    assert_eq!(oaep_ct, vec![0u8; 256], "rsa-oaep: no ciphertext written");
+    assert_eq!(oaep_out, vec![0u8; 190], "rsa-oaep: no plaintext written");
+    macro_rules! ffdh_refuses {
+        ($id:literal, $scheme:ty) => {{
+            let mut pk = vec![0u8; <$scheme>::PUBLIC_KEY_LEN];
+            let mut shared = vec![0u8; <$scheme>::SHARED_SECRET_LEN];
+            seen.refused(
+                $id,
+                "public_key",
+                <$scheme>::public_key(&[0x91u8; 32], &mut pk),
+            );
+            seen.refused(
+                $id,
+                "agree",
+                <$scheme>::agree(&[0x91u8; 32], &[2u8; 1024][..pk.len()], &mut shared),
+            );
+            seen.refused(
+                $id,
+                "generate_key_pair",
+                <$scheme>::generate_key_pair(
+                    &mut rng,
+                    &mut [0u8; 64][..<$scheme>::PRIVATE_KEY_LEN],
+                    &mut pk,
+                ),
+            );
+            assert!(pk.iter().all(|b| *b == 0), "{}: no key", $id);
+            assert!(shared.iter().all(|b| *b == 0), "{}: no secret", $id);
+        }};
+    }
+    ffdh_refuses!("ffdhe2048", rsa::Ffdhe2048);
+    ffdh_refuses!("ffdhe3072", rsa::Ffdhe3072);
+    ffdh_refuses!("ffdhe4096", rsa::Ffdhe4096);
+    ffdh_refuses!("ffdhe6144", rsa::Ffdhe6144);
+    ffdh_refuses!("ffdhe8192", rsa::Ffdhe8192);
     assert_eq!(rsa_out, [0u8; 256], "nothing was signed");
     assert_eq!(
         rsa_public

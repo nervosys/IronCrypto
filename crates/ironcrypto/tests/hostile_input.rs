@@ -331,6 +331,196 @@ fn rsa_verification_is_total_and_sound() {
     assert!(rsa::Pkcs1Sha256::verify(public, message, &n).is_err());
 }
 
+/// RSA-OAEP decryption is total on a ciphertext an attacker chooses, and says
+/// nothing about why it refused.
+///
+/// This is the Manger oracle's precondition: every refusal, whatever the
+/// ciphertext, is the same error with the same text, and a refusal leaves the
+/// output buffer zero. A ciphertext that is not below the modulus, one of the
+/// wrong length and one with a flipped bit are all the same refusal. The
+/// padding-level distinctions (a leading byte, a label hash, a separator) are
+/// unreachable from outside with a random key, so
+/// `ic-rsa`'s `each_step_three_check_is_enforced` builds them by hand.
+#[test]
+fn rsa_oaep_decryption_is_total_and_uniform() {
+    use ironcrypto::core_types::ErrorKind;
+    let mut rng = Rng::new(0x0aea);
+    let mut gen = drbg::Rng::from_entropy(&[0x5du8; 32], b"hostile-input/oaep").unwrap();
+    let key = rsa::generate(2048, &mut gen).expect("key generation");
+    let public = key.public_key();
+    let k = key.size();
+    let mut n = vec![0u8; k];
+    public.modulus_bytes(&mut n).unwrap();
+
+    macro_rules! hammer {
+        ($scheme:ident) => {{
+            let max = rsa::$scheme::max_message_len(k);
+            let message = b"a transported key, thirty-two by";
+            let mut ct = vec![0u8; k];
+            rsa::$scheme::encrypt(public, message, b"label", &mut gen, &mut ct).unwrap();
+            let mut out = vec![0xa5u8; max];
+            let len = rsa::$scheme::decrypt(&key, &ct, b"label", &mut out).unwrap();
+            assert_eq!(&out[..len], message);
+
+            // The one refusal every failure must be, text and all.
+            let mut want: Option<String> = None;
+            let mut refused = |ct: &[u8], label: &[u8], what: &str| {
+                let mut out = vec![0xa5u8; max];
+                let e = rsa::$scheme::decrypt(&key, ct, label, &mut out)
+                    .expect_err(&format!("{}: {what} was accepted", stringify!($scheme)));
+                assert_eq!(e.kind(), ErrorKind::AuthenticationFailed, "{what}");
+                assert!(out.iter().all(|b| *b == 0), "{what}: output not cleared");
+                let text = format!("{e:?}");
+                match &want {
+                    Some(w) => assert_eq!(&text, w, "{what}: a different refusal"),
+                    None => want = Some(text),
+                }
+            };
+            for bad in hostile_inputs(&mut rng, k, 30) {
+                refused(&bad, b"label", "a hostile ciphertext");
+            }
+            for _ in 0..40 {
+                let mut bad = ct.clone();
+                let at = rng.below(bad.len());
+                bad[at] ^= 1 << rng.below(8);
+                refused(&bad, b"label", "a mutated ciphertext");
+            }
+            refused(&ct, b"other", "the wrong label");
+            refused(&ct, b"", "no label");
+            refused(&n, b"label", "a ciphertext equal to the modulus");
+            let mut above = n.clone();
+            above[k - 1] = above[k - 1].wrapping_add(2);
+            refused(&above, b"label", "a ciphertext above the modulus");
+            // A ciphertext for the other hashes is garbage to this one too.
+            rsa::OaepSha384::encrypt(public, message, b"label", &mut gen, &mut ct).unwrap();
+            if stringify!($scheme) != "OaepSha384" {
+                refused(&ct, b"label", "a ciphertext under another hash");
+            }
+
+            // Still working afterwards.
+            let mut good = vec![0u8; k];
+            rsa::$scheme::encrypt(public, message, b"label", &mut gen, &mut good).unwrap();
+            let len = rsa::$scheme::decrypt(&key, &good, b"label", &mut out).unwrap();
+            assert_eq!(&out[..len], message);
+
+            // The public bounds are checked, apart from the oracle's refusal.
+            assert!(
+                rsa::$scheme::encrypt(public, &vec![0u8; max + 1], b"", &mut gen, &mut ct).is_err()
+            );
+            assert!(rsa::$scheme::decrypt(&key, &good, b"label", &mut out[..max - 1]).is_err());
+        }};
+    }
+    hammer!(OaepSha256);
+    hammer!(OaepSha384);
+    hammer!(OaepSha512);
+}
+
+/// Finite-field Diffie-Hellman refuses every peer key that is not a member of
+/// the group's prime-order subgroup, and never panics on the ones that are not
+/// even numbers of the right length.
+///
+/// Every group takes the structured keys that fail the cheap range and length
+/// checks, and one in range and outside the subgroup, which only `y^q = 1`
+/// catches. ffdhe2048 and ffdhe3072 also take random keys, which are in the
+/// subgroup half the time and so cannot all be refused; the wider groups do not,
+/// since a debug build takes seconds for each exponentiation. The three narrower groups
+/// are also shown to accept a genuine key.
+#[test]
+fn ffdh_peer_keys_are_total_on_hostile_input() {
+    use ironcrypto::prelude::{Algorithm, KeyAgreement};
+    let mut rng = Rng::new(0xffd4);
+    let mut gen = drbg::Rng::from_entropy(&[0x5du8; 32], b"hostile-input/ffdh").unwrap();
+
+    macro_rules! hammer {
+        ($scheme:ty, $random:expr, $non_member:expr, $exchange:expr) => {{
+            type S = $scheme;
+            let k = S::PUBLIC_KEY_LEN;
+            let mut sk = vec![0u8; S::PRIVATE_KEY_LEN];
+            let mut pk = vec![0u8; k];
+            S::generate_key_pair(&mut gen, &mut sk, &mut pk).unwrap();
+            let mut peer_sk = vec![0u8; S::PRIVATE_KEY_LEN];
+            let mut peer_pk = vec![0u8; k];
+            S::generate_key_pair(&mut gen, &mut peer_sk, &mut peer_pk).unwrap();
+            let mut out = vec![0u8; k];
+
+            let mut bad: Vec<Vec<u8>> = vec![
+                vec![0u8; k],
+                vec![0xffu8; k],
+                Vec::new(),
+                vec![0u8; k - 1],
+                vec![0u8; k + 1],
+            ];
+            let mut one = vec![0u8; k];
+            one[k - 1] = 1;
+            bad.push(one);
+            // The lengths and the cheap boundaries: 0xff.. is above p, and p
+            // itself is above p - 2.
+            let mut minus_one = vec![0xffu8; k];
+            minus_one[k - 1] = 0xfe;
+            bad.push(minus_one);
+            // A small number that is in range and outside the subgroup: a
+            // quadratic non-residue, which Python's `pow(v, (p - 1) // 2, p)`
+            // says is not 1 for this prime (3 and 5 and 7 are not all
+            // non-residues in every group, so each group names its own).
+            let mut non_member = vec![0u8; k];
+            non_member[k - 1] = $non_member;
+            bad.push(non_member);
+            for y in &bad {
+                assert!(
+                    S::agree(&sk, y, &mut out).is_err(),
+                    "{}: a hostile peer key was accepted",
+                    S::NAME
+                );
+                assert!(out.iter().all(|b| *b == 0), "{}: secret written", S::NAME);
+            }
+            // A hostile private key is refused whatever the peer.
+            for x in [
+                vec![],
+                vec![0u8],
+                vec![1u8],
+                vec![0u8; k],
+                vec![0xffu8; k + 1],
+            ] {
+                assert!(S::agree(&x, &peer_pk, &mut out).is_err());
+                assert!(S::public_key(&x, &mut out).is_err());
+            }
+            // Random keys are in the subgroup half the time, so they are not
+            // all refused. What is asserted is that `agree` and
+            // `validate_public_key` give one verdict, that a refusal writes
+            // nothing, and that an acceptance writes a secret that is neither
+            // 0 nor 1.
+            let random: usize = $random;
+            for _ in 0..random {
+                let mut v = vec![0u8; k];
+                rng.fill(&mut v);
+                v[0] &= 0x7f;
+                out.fill(0);
+                let verdict = S::validate_public_key(&v);
+                let agreed = S::agree(&sk, &v, &mut out);
+                assert_eq!(verdict.is_ok(), agreed.is_ok(), "{}", S::NAME);
+                if agreed.is_ok() {
+                    assert!(out.iter().any(|b| *b != 0));
+                } else {
+                    assert!(out.iter().all(|b| *b == 0));
+                }
+            }
+            // The genuine exchange still works (not run for the two widest, whose
+            // exchange `ic-rsa`'s tests run).
+            if $exchange {
+                S::agree(&sk, &peer_pk, &mut out).unwrap();
+                let mut theirs = vec![0u8; k];
+                S::agree(&peer_sk, &pk, &mut theirs).unwrap();
+                assert_eq!(out, theirs);
+            }
+        }};
+    }
+    hammer!(rsa::Ffdhe2048, 10, 7, true);
+    hammer!(rsa::Ffdhe3072, 1, 5, true);
+    hammer!(rsa::Ffdhe4096, 0, 7, true);
+    hammer!(rsa::Ffdhe6144, 0, 5, false);
+    hammer!(rsa::Ffdhe8192, 0, 5, false);
+}
+
 // ---------------------------------------------------------------------------
 // Authenticated decryption
 // ---------------------------------------------------------------------------
@@ -816,6 +1006,14 @@ fn hammered_here() -> Vec<&'static str> {
         "mldsa87-ed448-shake256",
         "rsa-pkcs1-sha256",
         "rsa-pss-sha256",
+        "rsa-oaep-sha256",
+        "rsa-oaep-sha384",
+        "rsa-oaep-sha512",
+        "ffdhe2048",
+        "ffdhe3072",
+        "ffdhe4096",
+        "ffdhe6144",
+        "ffdhe8192",
         "x25519",
         "x448",
         "ml-kem-768",

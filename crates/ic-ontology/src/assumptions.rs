@@ -57,6 +57,9 @@ pub enum Assumption {
     Blowfish,
     /// DES as a pseudorandom permutation, for 3DES.
     Des,
+    /// Discrete logarithms and the Diffie-Hellman problems in the safe-prime
+    /// groups of RFC 7919.
+    FfDiscreteLog,
 }
 
 impl Assumption {
@@ -76,6 +79,7 @@ impl Assumption {
         Assumption::Md5,
         Assumption::Blowfish,
         Assumption::Des,
+        Assumption::FfDiscreteLog,
     ];
 
     /// Stable kebab-case identifier.
@@ -95,6 +99,7 @@ impl Assumption {
             Assumption::Md5 => "md5",
             Assumption::Blowfish => "blowfish",
             Assumption::Des => "des",
+            Assumption::FfDiscreteLog => "ff-discrete-log",
         }
     }
 
@@ -117,6 +122,9 @@ impl Assumption {
             Assumption::Md5 => "MD5 resists preimages; its collision resistance is already broken.",
             Assumption::Blowfish => "Blowfish is indistinguishable from a random permutation.",
             Assumption::Des => "DES is indistinguishable from a random permutation, so 3DES is too.",
+            Assumption::FfDiscreteLog => {
+                "Discrete logarithms and the Diffie-Hellman problems in the RFC 7919 safe-prime groups are infeasible."
+            }
         }
     }
 
@@ -257,6 +265,15 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("rsa-pss-sha256", &[Assumption::Rsa]),
     ("rsa-pss-sha384", &[Assumption::Rsa]),
     ("rsa-pss-sha512", &[Assumption::Rsa]),
+    ("rsa-oaep-sha256", &[Assumption::Rsa]),
+    ("rsa-oaep-sha384", &[Assumption::Rsa]),
+    ("rsa-oaep-sha512", &[Assumption::Rsa]),
+    // finite-field Diffie-Hellman
+    ("ffdhe2048", &[Assumption::FfDiscreteLog]),
+    ("ffdhe3072", &[Assumption::FfDiscreteLog]),
+    ("ffdhe4096", &[Assumption::FfDiscreteLog]),
+    ("ffdhe6144", &[Assumption::FfDiscreteLog]),
+    ("ffdhe8192", &[Assumption::FfDiscreteLog]),
     // XMSS has no edges to its hashes; RFC 8391 and SP 800-208 offer both
     ("xmss", &[Assumption::Sha2, Assumption::Keccak]),
     // OPAQUE only pairs with its key stretching function in the registry, but

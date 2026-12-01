@@ -33,3 +33,6 @@ ic-hash = { workspace = true }
 # DRBG is needed only to run the tests and the doc examples.
 [dev-dependencies]
 ic-drbg = { workspace = true, features = ["std"] }
+# For reading Wycheproof's RSA-OAEP vectors and their PKCS#8 keys.
+ic-json = { workspace = true }
+ic-pkix = { workspace = true }
