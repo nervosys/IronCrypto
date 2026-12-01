@@ -1041,6 +1041,12 @@ mod tests {
             .collect();
         assert!(hit.contains(&"ml-kem-768") && hit.contains(&"ml-dsa-65"));
         assert!(!hit.contains(&"slh-dsa"));
+        // the result of 2026-11-30, dated, sourced, and not reaching FIPS 203's sets
+        let findings = list[0].get("findings").unwrap().as_array().unwrap();
+        assert!(findings.iter().any(|f| {
+            f.get("date").and_then(|d| d.as_str()) == Some("2026-11-30")
+                && f.get("reaches_implemented_parameters") == Some(&ic_json::Json::Bool(false))
+        }));
 
         // show carries the same answer for one entry
         let show = run(&["ontology", "show", "pkcs8-pbes2", "--json"]).unwrap();

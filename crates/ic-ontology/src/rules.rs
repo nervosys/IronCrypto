@@ -77,9 +77,11 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "no-lattice-alone",
         rule: "Never deploy ML-KEM or ML-DSA alone.",
-        why: "Lattice cryptanalysis is young. A hybrid stays secure while either half does, so a \
-              break of Module-LWE leaves the classical half's security standing; a lattice \
-              scheme alone bets everything on the newer assumption.",
+        why: "Lattice cryptanalysis is young: a quantum algorithm of 2026 already solves \
+              Module-LWE at large ring degrees, though not at the standards' own. A hybrid \
+              stays secure while either half does, so a break of Module-LWE leaves the \
+              classical half's security standing; a lattice scheme alone bets everything on \
+              the newer assumption.",
         instead: "ic_hpke::xwing (X-Wing, ML-KEM-768 with X25519) for key agreement; \
                   ic_sig::composite (ML-DSA with Ed25519 or Ed448, both required) for \
                   signatures, or ic_slhdsa, which rests on hash functions alone. Under FIPS, \

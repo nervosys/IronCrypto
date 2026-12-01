@@ -585,6 +585,26 @@ const COMPOSITE_CONSTRAINTS: [Constraint; 2] = [
     },
 ];
 
+// The highest parameter set, after the quantum Module-LWE result of
+// 2026-11-30 and CIRG's statement on it (see `Assumption::ModuleLwe`'s
+// findings). Carried by the lower parameter sets only.
+const PREFER_CATEGORY_5_COMPOSITE: Constraint = Constraint {
+    id: "prefer-the-highest-security-level",
+    requirement: "Use the ML-DSA-87 + Ed448 composite wherever the application can carry \
+                  its size and time, and say why where it cannot.",
+    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
+                  degrees of 2^29 and above. It does not reach FIPS 204's degree of 256, but \
+                  CIRG expects it to improve and recommends the highest level each \
+                  application can support, which leaves the most margin if it does.",
+    severity: Severity::Serious,
+};
+
+const COMPOSITE_LOWER_CONSTRAINTS: [Constraint; 3] = [
+    COMPOSITE_CONSTRAINTS[0],
+    COMPOSITE_CONSTRAINTS[1],
+    PREFER_CATEGORY_5_COMPOSITE,
+];
+
 const P256_KA_P: [Param; 3] = [
     Param {
         name: "private-key",
@@ -1027,6 +1047,26 @@ const MLDSA_CONSTRAINTS: [Constraint; 2] = [
         },
     ];
 
+// The highest parameter set, after the quantum Module-LWE result of
+// 2026-11-30 and CIRG's statement on it (see `Assumption::ModuleLwe`'s
+// findings). Carried by the lower parameter sets only.
+const PREFER_CATEGORY_5_DSA: Constraint = Constraint {
+    id: "prefer-the-highest-security-level",
+    requirement: "Use ML-DSA-87 wherever the application can carry its size and time, and \
+                  say why where it cannot.",
+    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
+                  degrees of 2^29 and above. It does not reach FIPS 204's degree of 256, but \
+                  CIRG expects it to improve and recommends the highest level each \
+                  application can support, which leaves the most margin if it does.",
+    severity: Severity::Serious,
+};
+
+const MLDSA_LOWER_CONSTRAINTS: [Constraint; 3] = [
+    MLDSA_CONSTRAINTS[0],
+    MLDSA_CONSTRAINTS[1],
+    PREFER_CATEGORY_5_DSA,
+];
+
 const MLDSA44_P: [Param; 4] = [
     Param {
         name: "verification-key",
@@ -1205,6 +1245,44 @@ const XWING_CONSTRAINTS: [Constraint; 2] = [
             severity: Severity::Serious,
         },
     ];
+
+// The highest parameter set, after the quantum Module-LWE result of
+// 2026-11-30 and CIRG's statement on it (see `Assumption::ModuleLwe`'s
+// findings). Carried by the lower parameter sets only.
+const PREFER_CATEGORY_5_KEM: Constraint = Constraint {
+    id: "prefer-the-highest-security-level",
+    requirement: "Use ML-KEM-1024 wherever the application can carry its size and time, \
+                  and say why where it cannot.",
+    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
+                  degrees of 2^29 and above. It does not reach FIPS 203's degree of 256, but \
+                  CIRG expects it to improve and recommends the highest level each \
+                  application can support, which leaves the most margin if it does.",
+    severity: Severity::Serious,
+};
+
+const PREFER_CATEGORY_5_XWING: Constraint = Constraint {
+    id: "prefer-the-highest-security-level",
+    requirement: "X-Wing's lattice half is ML-KEM-768. Where the application can carry \
+                  category 5, use ML-KEM-1024 with ECDH on P-384 beside it and derive the \
+                  key from both.",
+    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
+                  degrees of 2^29 and above. It does not reach FIPS 203's degree of 256, but \
+                  CIRG expects it to improve and recommends the highest level each \
+                  application can support, which leaves the most margin if it does.",
+    severity: Severity::Serious,
+};
+
+const MLKEM_LOWER_CONSTRAINTS: [Constraint; 3] = [
+    MLKEM_CONSTRAINTS[0],
+    MLKEM_CONSTRAINTS[1],
+    PREFER_CATEGORY_5_KEM,
+];
+
+const XWING_LOWER_CONSTRAINTS: [Constraint; 3] = [
+    XWING_CONSTRAINTS[0],
+    XWING_CONSTRAINTS[1],
+    PREFER_CATEGORY_5_XWING,
+];
 
 const MLKEM512_P: [Param; 4] = [
     Param {
@@ -2998,7 +3076,7 @@ pub static REGISTRY: &[Entry] = &[
         status: ImplStatus::Available,
         standards: &["FIPS 203"],
         params: &MLKEM768_P,
-        constraints: &MLKEM_CONSTRAINTS,
+        constraints: &MLKEM_LOWER_CONSTRAINTS,
         edges: &[
             Edge { relation: Relation::Supersedes, target: "x25519" },
             Edge { relation: Relation::PairsWith, target: "x25519" },
@@ -3032,7 +3110,7 @@ pub static REGISTRY: &[Entry] = &[
         status: NOT_APPROVED_STATUS,
         standards: &["draft-connolly-cfrg-xwing-kem-11", "FIPS 203", "RFC 7748", "FIPS 202"],
         params: &XWING_P,
-        constraints: &XWING_CONSTRAINTS,
+        constraints: &XWING_LOWER_CONSTRAINTS,
         edges: &[
             Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
             Edge { relation: Relation::BuiltOn, target: "x25519" },
@@ -3057,7 +3135,7 @@ pub static REGISTRY: &[Entry] = &[
         status: ImplStatus::Available,
         standards: &["FIPS 203"],
         params: &MLKEM512_P,
-        constraints: &MLKEM_CONSTRAINTS,
+        constraints: &MLKEM_LOWER_CONSTRAINTS,
         edges: &[
             Edge { relation: Relation::PairsWith, target: "x25519" },
             Edge { relation: Relation::BuiltOn, target: "shake128" },
@@ -3196,7 +3274,7 @@ pub static REGISTRY: &[Entry] = &[
         status: NOT_APPROVED_STATUS,
         standards: &["draft-ietf-lamps-pq-composite-sigs-19", "FIPS 204", "RFC 8032"],
         params: &COMPOSITE_44_ED25519_P,
-        constraints: &COMPOSITE_CONSTRAINTS,
+        constraints: &COMPOSITE_LOWER_CONSTRAINTS,
         edges: &[
             Edge { relation: Relation::BuiltOn, target: "ml-dsa-44" },
             Edge { relation: Relation::BuiltOn, target: "ed25519" },
@@ -3227,7 +3305,7 @@ pub static REGISTRY: &[Entry] = &[
         status: NOT_APPROVED_STATUS,
         standards: &["draft-ietf-lamps-pq-composite-sigs-19", "FIPS 204", "RFC 8032"],
         params: &COMPOSITE_65_ED25519_P,
-        constraints: &COMPOSITE_CONSTRAINTS,
+        constraints: &COMPOSITE_LOWER_CONSTRAINTS,
         edges: &[
             Edge { relation: Relation::BuiltOn, target: "ml-dsa-65" },
             Edge { relation: Relation::BuiltOn, target: "ed25519" },
@@ -3915,7 +3993,7 @@ pub static REGISTRY: &[Entry] = &[
         status: ImplStatus::Available,
         standards: &["FIPS 204"],
         params: &MLDSA65_P,
-        constraints: &MLDSA_CONSTRAINTS,
+        constraints: &MLDSA_LOWER_CONSTRAINTS,
         edges: &[
             Edge { relation: Relation::Supersedes, target: "ecdsa-p256-sha256" },
             Edge { relation: Relation::PairsWith, target: "ecdsa-p256-sha256" },
@@ -3945,7 +4023,7 @@ assert!(ic_mldsa::sign::verify(&pk, msg, ctx, &sig));",
         status: ImplStatus::Available,
         standards: &["FIPS 204"],
         params: &MLDSA44_P,
-        constraints: &MLDSA_CONSTRAINTS,
+        constraints: &MLDSA_LOWER_CONSTRAINTS,
         edges: &[
             Edge { relation: Relation::PairsWith, target: "ecdsa-p256-sha256" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },

@@ -508,16 +508,21 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                 // answer is a hybrid, never ML-KEM alone: lattice
                 // cryptanalysis is young, and X-Wing keeps X25519's strength
                 // if it falls. Under FIPS, where X25519 is not approved,
-                // ML-KEM is named with the rule to pair it with an approved
-                // curve.
-                (None, None) => match (available("x-wing"), available("ml-kem-768")) {
+                // ML-KEM-1024 is named with the rule to pair it with P-384:
+                // the highest level, as CIRG's statement of 2026-11-30
+                // recommends after a quantum Module-LWE algorithm (see
+                // `Assumption::ModuleLwe`'s findings).
+                (None, None) => match (available("x-wing"), available("ml-kem-1024")) {
                     (Some(x), _) => (
                         x,
                         "X-Wing combines ML-KEM-768 with X25519 under SHA3-256, so the shared \
                          secret holds while either does. Prefer it to ML-KEM alone: lattice \
                          cryptanalysis is young, and a hybrid keeps today's security if it \
-                         breaks. It is an Internet-Draft; pin revision 11 with your peers.",
-                        available("ml-kem-768"),
+                         breaks. It is an Internet-Draft; pin revision 11 with your peers. Its \
+                         lattice half is category 3; where the application can carry category \
+                         5, run ML-KEM-1024 with ECDH on P-384 beside it and derive the key \
+                         from both.",
+                        available("ml-kem-1024"),
                         [
                             Some(Rejected {
                                 id: "ml-kem-768",
@@ -528,19 +533,23 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                             }),
                             Some(Rejected {
                                 id: "ml-kem-1024",
-                                reason: "Category 5, for a policy that requires it, and like any \
-                                         ML-KEM set only as one half of a hybrid.",
+                                reason: "Category 5, the most margin if quantum attacks on \
+                                         Module-LWE improve, and like any ML-KEM set only as one \
+                                         half of a hybrid: with ECDH on P-384, at about a third \
+                                         more size and time than X-Wing.",
                             }),
                             None,
                         ],
                     ),
                     (None, Some(m)) => (
                         m,
-                        "ML-KEM-768 is FIPS 203's middle parameter set, security category 3, and \
-                         the one most protocols standardise on. Never deploy it alone: run ECDH on \
-                         P-256 or P-384 beside it and derive the session key from both secrets \
-                         (SP 800-56C), so a lattice break leaves the curve's security standing.",
-                        available("ml-kem-1024"),
+                        "ML-KEM-1024 is FIPS 203's highest parameter set, security category 5. \
+                         After a 2026 quantum algorithm for Module-LWE at large ring degrees, \
+                         which does not reach FIPS 203's, CIRG recommends the highest level each \
+                         application can support. Never deploy it alone: run ECDH on P-384 \
+                         beside it and derive the session key from both secrets (SP 800-56C), \
+                         so a lattice break leaves the curve's security standing.",
+                        available("ml-kem-768"),
                         [
                             Some(Rejected {
                                 id: "ml-kem-512",
@@ -550,9 +559,11 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                                          Choose it deliberately where size dominates.",
                             }),
                             Some(Rejected {
-                                id: "ml-kem-1024",
-                                reason: "Category 5, for a policy that requires it, at roughly \
-                                         a third more size and time than ML-KEM-768.",
+                                id: "ml-kem-768",
+                                reason: "Category 3, the set most protocols standardise on, at \
+                                         about three quarters of ML-KEM-1024's size and time. \
+                                         Choose it where the application cannot carry \
+                                         category 5, and say so.",
                             }),
                             None,
                         ],
@@ -619,21 +630,24 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                 // answer is a composite, never ML-DSA alone, with SLH-DSA as
                 // the alternative that rests on no lattice at all. Under
                 // FIPS, where Ed25519 is not approved, ML-DSA is named with
-                // the rule to sign with ECDSA beside it.
-                (None, None) => match (available("mldsa65-ed25519-sha512"), available("ml-dsa-65"))
+                // the rule to sign with ECDSA beside it. Both at category 5,
+                // as CIRG's statement of 2026-11-30 recommends.
+                (None, None) => match (available("mldsa87-ed448-shake256"), available("ml-dsa-87"))
                 {
                     (Some(c), _) => (
                         c,
-                        "The ML-DSA-65 + Ed25519 composite signs with both and verifies only if \
+                        "The ML-DSA-87 + Ed448 composite signs with both and verifies only if \
                          both check, so it stands while either does. Prefer it to ML-DSA alone: \
-                         lattice cryptanalysis is young. It is an Internet-Draft; pin revision 19 \
-                         with your peers.",
+                         lattice cryptanalysis is young. Category 5, the highest, as CIRG \
+                         recommends after a 2026 quantum algorithm for module lattices at large \
+                         ring degrees. It is an Internet-Draft; pin revision 19 with your peers.",
                         available("slh-dsa"),
                         [
                             Some(Rejected {
-                                id: "ml-dsa-65",
-                                reason: "Only beside a classical signature that must also verify. \
-                                         Alone it bets everything on Module-LWE and Module-SIS.",
+                                id: "mldsa65-ed25519-sha512",
+                                reason: "Category 3, with signatures about a quarter smaller. \
+                                         Choose it where the application cannot carry \
+                                         category 5, and say so.",
                             }),
                             Some(Rejected {
                                 id: "slh-dsa",
@@ -642,15 +656,21 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                                          8 to 50 KB and signing is slow. Choose it where that \
                                          independence matters more than size.",
                             }),
-                            None,
+                            Some(Rejected {
+                                id: "ml-dsa-87",
+                                reason: "Only beside a classical signature that must also verify. \
+                                         Alone it bets everything on Module-LWE and Module-SIS.",
+                            }),
                         ],
                     ),
                     (None, Some(m)) => (
                         m,
-                        "ML-DSA-65 is FIPS 204's middle parameter set, security category 3. Never \
-                         deploy it alone: sign with ECDSA on P-256 or P-384 beside it and require \
-                         both signatures to check, so a lattice break leaves the curve's security \
-                         standing. SLH-DSA, also approved, rests on no lattice at all.",
+                        "ML-DSA-87 is FIPS 204's highest parameter set, security category 5, as \
+                         CIRG recommends after a 2026 quantum algorithm for module lattices at \
+                         large ring degrees, which does not reach FIPS 204's. Never deploy it \
+                         alone: sign with ECDSA on P-384 beside it and require both signatures \
+                         to check, so a lattice break leaves the curve's security standing. \
+                         SLH-DSA, also approved, rests on no lattice at all.",
                         available("slh-dsa"),
                         [
                             Some(Rejected {
@@ -661,9 +681,10 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                                          Choose it deliberately where size dominates.",
                             }),
                             Some(Rejected {
-                                id: "ml-dsa-87",
-                                reason: "Category 5, for a policy that requires it, with \
-                                         signatures about two fifths larger than ML-DSA-65's.",
+                                id: "ml-dsa-65",
+                                reason: "Category 3, with signatures about a quarter smaller. \
+                                         Choose it where the application cannot carry \
+                                         category 5, and say so.",
                             }),
                             None,
                         ],
@@ -845,9 +866,11 @@ mod tests {
     /// `Available` and the answer exists.
     ///
     /// Since 2026-11-30 the answer is a hybrid: X-Wing for key agreement and
-    /// the ML-DSA-65 + Ed25519 composite for signatures, with ML-KEM and
+    /// the ML-DSA-87 + Ed448 composite for signatures, with ML-KEM and
     /// ML-DSA alone listed as rejected. Lattice cryptanalysis is young, and a
-    /// hybrid keeps the classical half's security if it breaks.
+    /// hybrid keeps the classical half's security if it breaks. Signatures
+    /// are at category 5, as CIRG's statement of that day recommends; X-Wing
+    /// is category 3, and ML-KEM-1024 is its alternative.
     #[test]
     fn a_post_quantum_policy_now_has_answers() {
         if cfg!(ic_approved_only) {
@@ -855,22 +878,28 @@ mod tests {
             // and `a_lattice_scheme_is_never_recommended_alone` holds them to
             // the critical rule.
             let r = recommend(Intent::AgreeKey, Policy::POST_QUANTUM).unwrap();
-            assert_eq!(r.primary.id, "ml-kem-768");
+            assert_eq!(r.primary.id, "ml-kem-1024");
             let r = recommend(Intent::SignData, Policy::POST_QUANTUM).unwrap();
-            assert_eq!(r.primary.id, "ml-dsa-65");
+            assert_eq!(r.primary.id, "ml-dsa-87");
             return;
         }
         let r = recommend(Intent::AgreeKey, Policy::POST_QUANTUM).unwrap();
         assert_eq!(r.primary.id, "x-wing");
         assert!(r.primary.strength.quantum >= 128);
         assert!(r.rejected.iter().flatten().any(|x| x.id == "ml-kem-768"));
+        assert_eq!(r.alternative.map(|e| e.id), Some("ml-kem-1024"));
 
         let r = recommend(Intent::SignData, Policy::POST_QUANTUM).unwrap();
-        assert_eq!(r.primary.id, "mldsa65-ed25519-sha512");
-        assert!(r.primary.strength.quantum >= 128);
+        assert_eq!(r.primary.id, "mldsa87-ed448-shake256");
+        assert!(r.primary.strength.quantum >= 192);
         // the alternative rests on no lattice at all
         assert_eq!(r.alternative.map(|e| e.id), Some("slh-dsa"));
-        assert!(r.rejected.iter().flatten().any(|x| x.id == "ml-dsa-65"));
+        assert!(r.rejected.iter().flatten().any(|x| x.id == "ml-dsa-87"));
+        assert!(r
+            .rejected
+            .iter()
+            .flatten()
+            .any(|x| x.id == "mldsa65-ed25519-sha512"));
     }
 
     /// No post-quantum policy, with or without FIPS, recommends a lattice
@@ -904,13 +933,14 @@ mod tests {
             }
         }
         if !cfg!(ic_approved_only) {
+            // the highest parameter sets, as CIRG recommends
             assert_eq!(
                 recommend(Intent::AgreeKey, fips_pq).unwrap().primary.id,
-                "ml-kem-768"
+                "ml-kem-1024"
             );
             assert_eq!(
                 recommend(Intent::SignData, fips_pq).unwrap().primary.id,
-                "ml-dsa-65"
+                "ml-dsa-87"
             );
         }
     }

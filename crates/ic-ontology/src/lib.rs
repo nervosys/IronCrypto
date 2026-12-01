@@ -71,7 +71,7 @@ pub mod frameworks;
 
 pub mod runtime;
 
-pub use assumptions::{affected_by, rests_on, Assumption, Assumptions};
+pub use assumptions::{affected_by, rests_on, Assumption, Assumptions, Finding};
 pub use query::{all, get, related, Query};
 pub use registry::REGISTRY;
 pub use rules::{Rule, RULES};

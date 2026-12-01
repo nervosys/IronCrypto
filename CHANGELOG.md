@@ -7,8 +7,23 @@ all of them.
 
 ### Changed
 
+- **Post-quantum answers are at category 5**, after the quantum module-lattice
+  result of 2026-11-30 ("Galactic Quasi-Polynomial Quantum Algorithms for
+  Integral and Module Lattices") and the CIRG statement on it, which
+  recommends the highest security level each application can support. The
+  algorithms need ring degrees of 2^29 and above and do not reach ML-KEM's or
+  ML-DSA's degree of 256; nothing implemented here is broken. Signing under
+  `--post-quantum` gets the ML-DSA-87 + Ed448 composite; under
+  `--fips --post-quantum`, ML-KEM-1024 with ECDH P-384 and ML-DSA-87 with
+  ECDSA P-384. Key agreement
+  stays X-Wing, whose lattice half is ML-KEM-768, with ML-KEM-1024 beside
+  ECDH P-384 as the category-5 alternative.
+- **The lower parameter sets carry `prefer-the-highest-security-level`**
+  (serious): ML-KEM-512 and -768, X-Wing, ML-DSA-44 and -65, and the
+  ML-DSA-44 and -65 composites.
+
 - **`ic recommend --post-quantum` no longer names a lattice scheme alone.**
-  Key agreement gets X-Wing and signing gets the ML-DSA-65 + Ed25519
+  Key agreement gets X-Wing and signing gets the ML-DSA-87 + Ed448
   composite, with SLH-DSA as the alternative that rests on no lattice; ML-KEM
   and ML-DSA alone are listed as rejected, with the reason. Under a FIPS
   policy, where neither hybrid is approved, the pure scheme is still named,
@@ -20,6 +35,11 @@ all of them.
   greeting and `AGENTS.md`.
 
 ### Added
+
+- **Findings on assumptions.** `Assumption::findings` (and `findings` in
+  `ic ontology assumptions --json`) records published results on a hardness
+  assumption, dated and sourced, with whether each reaches a parameter set
+  implemented here. Module-LWE and Module-SIS carry the result of 2026-11-30.
 
 - **X-Wing** (`ic_hpke::xwing`), draft-connolly-cfrg-xwing-kem-11: ML-KEM-768
   and X25519 under a SHA3-256 combiner. Checked against the draft's three test

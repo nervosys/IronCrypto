@@ -77,6 +77,33 @@ pub fn assumptions_json(only: Option<&str>) -> Result<Json, String> {
                             ("id", Json::str(a.id())),
                             ("summary", Json::str(a.summary())),
                             (
+                                "findings",
+                                Json::Array(
+                                    a.findings()
+                                        .iter()
+                                        .map(|f| {
+                                            Json::object([
+                                                ("date", Json::str(f.date)),
+                                                ("summary", Json::str(f.summary)),
+                                                (
+                                                    "reaches_implemented_parameters",
+                                                    Json::Bool(f.reaches_implemented_parameters),
+                                                ),
+                                                (
+                                                    "sources",
+                                                    Json::Array(
+                                                        f.sources
+                                                            .iter()
+                                                            .map(|u| Json::str(*u))
+                                                            .collect(),
+                                                    ),
+                                                ),
+                                            ])
+                                        })
+                                        .collect(),
+                                ),
+                            ),
+                            (
                                 "affected",
                                 Json::Array(
                                     ic_ontology::affected_by(*a)

@@ -120,6 +120,18 @@ impl Assumption {
         }
     }
 
+    /// Published results that bear on the assumption, oldest first: what
+    /// each shows, and whether it reaches a parameter set this library
+    /// implements. Empty where nothing is recorded, which is not a claim
+    /// that nothing has been published.
+    pub const fn findings(self) -> &'static [Finding] {
+        match self {
+            Assumption::ModuleLwe => &[MODULE_LWE_2026_11_30],
+            Assumption::ModuleSis => &[MODULE_SIS_2026_11_30],
+            _ => &[],
+        }
+    }
+
     /// The variant with this identifier.
     pub fn from_id(id: &str) -> Option<Assumption> {
         Assumption::ALL.iter().copied().find(|a| a.id() == id)
@@ -129,6 +141,58 @@ impl Assumption {
         1 << (self as u32)
     }
 }
+
+/// A published result bearing on an assumption.
+#[derive(Debug, Clone, Copy)]
+pub struct Finding {
+    /// When it was published, as `YYYY-MM-DD`.
+    pub date: &'static str,
+    /// What it shows, and how far it reaches.
+    pub summary: &'static str,
+    /// Whether it reaches a parameter set this library implements. A result
+    /// that does not may still be the reason to prefer a larger one.
+    pub reaches_implemented_parameters: bool,
+    /// Where to read it, and the response to it this library follows.
+    pub sources: &'static [&'static str],
+}
+
+/// The sources for the two findings of 2026-11-30. The Lean statements were
+/// read for the bounds quoted below: `lattices/PaperDefs/P01/Cases.lean`.
+const LATTICE_2026_11_30_SOURCES: &[&str] = &[
+    "https://www.alphaxiv.org/abs/2611.quantum-algorithms-module-lattices",
+    "https://github.com/anthropics/formal-math/tree/main/lattices",
+    "https://cirg.org/statements/1/",
+];
+
+const MODULE_LWE_2026_11_30: Finding = Finding {
+    date: "2026-11-30",
+    summary: "Galactic Quasi-Polynomial Quantum Algorithms for Integral and Module Lattices \
+              (Anthropic), formalized in Lean: a quantum algorithm solves random search \
+              Module-LWE with short secret and error in quasi-polynomial time when the module \
+              rank is polylogarithmic in the ring degree. Its key and message recovery for \
+              ML-KEM-like schemes, and its recovery of s1 from an ML-DSA-like public key, need a \
+              ring degree of at least 2^29 or 2^30; FIPS 203 and 204 fix it at 256, and the \
+              authors state that the algorithms are not practical for ML-KEM's and ML-DSA's \
+              parameter sets. No classical improvement was found. CIRG expects the attack to \
+              improve, recommends the highest security level each application can support and \
+              hybrids, and this library follows both.",
+    reaches_implemented_parameters: false,
+    sources: LATTICE_2026_11_30_SOURCES,
+};
+
+const MODULE_SIS_2026_11_30: Finding = Finding {
+    date: "2026-11-30",
+    summary: "The same paper: a quantum algorithm finds a nonzero kernel vector, within the \
+              paper's own norm bound, of every Module-SIS matrix with more columns than rows, \
+              in time 2^(O(m^8 log^2 n)) for m columns over a ring of degree n of at least 32. \
+              The bound is asymptotic, with an unstated constant, and its norm bound has not \
+              been compared here with FIPS 204's; the authors state that the algorithms are \
+              not practical for ML-DSA's parameter sets. No classical improvement was found. \
+              CIRG recommends the highest security level each application can support and \
+              hybrids, and this library follows both.",
+    reaches_implemented_parameters: false,
+    sources: LATTICE_2026_11_30_SOURCES,
+};
 
 /// The assumptions primitives declare themselves. Entries not listed here
 /// inherit theirs through their edges.
@@ -279,6 +343,69 @@ mod tests {
 
     fn ids(a: Assumption) -> std::vec::Vec<&'static str> {
         affected_by(a).map(|e| e.id).collect()
+    }
+
+    /// The lattice result of 2026-11-30 is recorded on both lattice
+    /// assumptions, as not reaching the implemented parameter sets, and each
+    /// lower parameter set carries the constraint to prefer the highest one.
+    #[test]
+    fn the_lattice_findings_are_recorded_and_acted_on() {
+        for a in [Assumption::ModuleLwe, Assumption::ModuleSis] {
+            let f = a.findings();
+            assert!(f.iter().any(|f| f.date == "2026-11-30"), "{}", a.id());
+            assert!(f.iter().all(|f| !f.reaches_implemented_parameters));
+        }
+        for id in [
+            "ml-kem-512",
+            "ml-kem-768",
+            "x-wing",
+            "ml-dsa-44",
+            "ml-dsa-65",
+            "mldsa44-ed25519-sha512",
+            "mldsa65-ed25519-sha512",
+        ] {
+            let e = crate::get(id).unwrap();
+            let c = e
+                .constraints
+                .iter()
+                .find(|c| c.id == "prefer-the-highest-security-level")
+                .unwrap_or_else(|| panic!("{id} does not point to the highest level"));
+            assert_eq!(c.severity, crate::Severity::Serious, "{id}");
+        }
+        // The highest sets are what the constraint points to.
+        for id in ["ml-kem-1024", "ml-dsa-87", "mldsa87-ed448-shake256"] {
+            let e = crate::get(id).unwrap();
+            assert!(
+                e.constraints
+                    .iter()
+                    .all(|c| c.id != "prefer-the-highest-security-level"),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn findings_are_dated_sourced_and_clean() {
+        for a in Assumption::ALL {
+            for f in a.findings() {
+                let d = f.date.as_bytes();
+                assert!(
+                    d.len() == 10
+                        && d[4] == b'-'
+                        && d[7] == b'-'
+                        && d.iter()
+                            .enumerate()
+                            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit()),
+                    "{}: {}",
+                    a.id(),
+                    f.date
+                );
+                assert!(
+                    !f.sources.is_empty() && f.sources.iter().all(|u| u.starts_with("https://"))
+                );
+                assert!(!f.summary.contains("  "), "{}: {:?}", a.id(), f.summary);
+            }
+        }
     }
 
     #[test]
