@@ -120,6 +120,10 @@ static CASTS: &[Cast] = &[
     #[cfg(not(ic_approved_only))]
     ("argon2id", argon2id_self_test),
     #[cfg(not(ic_approved_only))]
+    ("argon2d", argon2d_self_test),
+    #[cfg(not(ic_approved_only))]
+    ("argon2i", argon2i_self_test),
+    #[cfg(not(ic_approved_only))]
     ("scrypt", ic_kdf::scrypt::self_test),
     #[cfg(not(ic_approved_only))]
     ("yescrypt", ic_kdf::yescrypt::self_test),
@@ -152,6 +156,8 @@ static CASTS: &[Cast] = &[
     // Elliptic curve
     #[cfg(not(ic_approved_only))]
     ("x25519", ic_ec::X25519::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("x448", ic_ec::X448::self_test),
     #[cfg(not(ic_approved_only))]
     ("ed25519", ic_ec::Ed25519::self_test),
     #[cfg(not(ic_approved_only))]
@@ -741,10 +747,11 @@ fn ml_dsa_65_self_test() -> Result<()> {
     Ok(())
 }
 
-/// Argon2id known-answer test: RFC 9106 section 5.3.
+/// Argon2 known-answer test for one variant: RFC 9106 section 5, whose three
+/// vectors share one set of inputs.
 #[cfg(not(ic_approved_only))]
-fn argon2id_self_test() -> Result<()> {
-    use ic_kdf::argon2::{argon2_full, Argon2Params, Variant};
+fn argon2_matches(variant: ic_kdf::argon2::Variant, tag: &[u8]) -> Result<bool> {
+    use ic_kdf::argon2::{argon2_full, Argon2Params};
 
     let params = Argon2Params {
         memory_kib: 32,
@@ -753,7 +760,7 @@ fn argon2id_self_test() -> Result<()> {
     };
     let mut got = [0u8; 32];
     argon2_full(
-        Variant::Argon2id,
+        variant,
         &params,
         &[0x01u8; 32],
         &[0x02u8; 16],
@@ -762,11 +769,40 @@ fn argon2id_self_test() -> Result<()> {
         &mut got,
     )?;
     let mut want = [0u8; 32];
-    ic_core::codec::hex_decode(
+    ic_core::codec::hex_decode(tag, &mut want)?;
+    Ok(ic_core::ct::verify(&want, &got))
+}
+
+/// Argon2id: RFC 9106 section 5.3.
+#[cfg(not(ic_approved_only))]
+fn argon2id_self_test() -> Result<()> {
+    let ok = argon2_matches(
+        ic_kdf::argon2::Variant::Argon2id,
         b"0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659",
-        &mut want,
     )?;
-    ic_core::ensure!(ic_core::ct::verify(&want, &got), SelfTestFailed, "argon2id");
+    ic_core::ensure!(ok, SelfTestFailed, "argon2id");
+    Ok(())
+}
+
+/// Argon2d: RFC 9106 section 5.1.
+#[cfg(not(ic_approved_only))]
+fn argon2d_self_test() -> Result<()> {
+    let ok = argon2_matches(
+        ic_kdf::argon2::Variant::Argon2d,
+        b"512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb",
+    )?;
+    ic_core::ensure!(ok, SelfTestFailed, "argon2d");
+    Ok(())
+}
+
+/// Argon2i: RFC 9106 section 5.2.
+#[cfg(not(ic_approved_only))]
+fn argon2i_self_test() -> Result<()> {
+    let ok = argon2_matches(
+        ic_kdf::argon2::Variant::Argon2i,
+        b"c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8",
+    )?;
+    ic_core::ensure!(ok, SelfTestFailed, "argon2i");
     Ok(())
 }
 
@@ -775,7 +811,7 @@ fn argon2id_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 92;
+pub const TEST_COUNT: usize = 95;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -880,7 +916,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "022c96bbdc78e65974df1b0ce0036b5bcba4258f0b30549a9bd95282ef2c2d16";
+const INTEGRITY_TAG: &str = "48df6a3d3c9db623bcea332bdd8579cc677bb0bbdc3b265ab5073f782eda3b20";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

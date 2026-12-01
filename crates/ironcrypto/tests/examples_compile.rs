@@ -785,6 +785,26 @@ fn derivation_examples_compile_and_match() -> Result<()> {
         "argon2(Variant::Argon2id, &Argon2Params::INTERACTIVE, password, salt, &mut key)?;",
     );
 
+    {
+        for (id, variant) in [("argon2d", Variant::Argon2d), ("argon2i", Variant::Argon2i)] {
+            argon2(
+                variant,
+                &Argon2Params::INTERACTIVE,
+                password,
+                salt,
+                &mut key,
+            )?;
+            // The example text names the variant; the literals are written out so
+            // that what is served is what compiles.
+            let example = if id == "argon2d" {
+                "argon2(Variant::Argon2d, &Argon2Params::INTERACTIVE, password, salt, &mut key)?;"
+            } else {
+                "argon2(Variant::Argon2i, &Argon2Params::INTERACTIVE, password, salt, &mut key)?;"
+            };
+            check_example(id, example);
+        }
+    }
+
     // PBKDF2's iteration count is advice about cost, not a correctness
     // parameter. Both branches compile, so the advertised call is type-checked
     // exactly as the registry serves it; the cheap branch is what runs unless
@@ -865,6 +885,18 @@ fn key_agreement_examples_compile_and_match() -> Result<()> {
         "x25519",
         "ic_ec::X25519::agree(&my_sk, &peer_pk, &mut shared)?;",
     );
+
+    {
+        let my_sk = [0x07u8; 56];
+        let mut peer_pk = [0u8; 56];
+        let mut shared = [0u8; 56];
+        ec::X448::public_key(&[0x05u8; 56], &mut peer_pk)?;
+        ec::X448::agree(&my_sk, &peer_pk, &mut shared)?;
+        check_example(
+            "x448",
+            "ic_ec::X448::agree(&my_sk, &peer_pk, &mut shared)?;",
+        );
+    }
 
     let my_sk = [0x07u8; 32];
     let mut peer_pk = [0u8; 65];

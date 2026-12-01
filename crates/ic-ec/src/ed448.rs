@@ -109,11 +109,11 @@ fn mask64(c: Choice) -> u64 {
 
 /// An element of GF(p). Every limb is below 2^57 between operations.
 #[derive(Clone, Copy)]
-struct Fe([u64; 8]);
+pub(crate) struct Fe(pub(crate) [u64; 8]);
 
 impl Fe {
-    const ZERO: Fe = Fe([0; 8]);
-    const ONE: Fe = Fe([1, 0, 0, 0, 0, 0, 0, 0]);
+    pub(crate) const ZERO: Fe = Fe([0; 8]);
+    pub(crate) const ONE: Fe = Fe([1, 0, 0, 0, 0, 0, 0, 0]);
 
     /// Carry limbs below 2^63 down to 56 bits, folding the carry out of the
     /// top back in at 2^0 and 2^224. Limbs 0 and 4 can be left up to 2^7 over.
@@ -129,7 +129,7 @@ impl Fe {
         Fe(l)
     }
 
-    fn add(&self, b: &Fe) -> Fe {
+    pub(crate) fn add(&self, b: &Fe) -> Fe {
         let mut l = [0u64; 8];
         for (i, x) in l.iter_mut().enumerate() {
             *x = self.0[i] + b.0[i];
@@ -137,7 +137,7 @@ impl Fe {
         Fe::carry(l)
     }
 
-    fn sub(&self, b: &Fe) -> Fe {
+    pub(crate) fn sub(&self, b: &Fe) -> Fe {
         let mut l = [0u64; 8];
         for (i, x) in l.iter_mut().enumerate() {
             *x = self.0[i] + TWO_P[i] - b.0[i];
@@ -149,7 +149,7 @@ impl Fe {
         Fe::ZERO.sub(self)
     }
 
-    fn mul(&self, b: &Fe) -> Fe {
+    pub(crate) fn mul(&self, b: &Fe) -> Fe {
         let (a, b) = (&self.0, &b.0);
         let mut c = [0u128; 15];
         for i in 0..8 {
@@ -163,7 +163,7 @@ impl Fe {
     /// `self * self`, with each cross product computed once and doubled:
     /// 36 limb products where `mul` takes 64. Each column holds what `mul`'s
     /// would, so the bounds `reduce_wide` relies on are the same.
-    fn square(&self) -> Fe {
+    pub(crate) fn square(&self) -> Fe {
         let a = &self.0;
         let mut c = [0u128; 15];
         for i in 0..8 {
@@ -238,12 +238,12 @@ impl Fe {
 
     /// `self^(p - 2)`: the inverse, and zero for zero.
     /// p - 2 = 4 * ((p - 3) / 4) + 1.
-    fn invert(&self) -> Fe {
+    pub(crate) fn invert(&self) -> Fe {
         self.pow_p34().square_n(2).mul(self)
     }
 
     /// The canonical encoding: 56 bytes, little-endian, below p.
-    fn to_bytes(self) -> [u8; 56] {
+    pub(crate) fn to_bytes(self) -> [u8; 56] {
         let l = Fe::carry(self.0).0;
         // The value is below 2p, so subtracting p once, and adding it back if
         // that borrowed, reduces it. The borrow out of the top is -1 or 0.
@@ -299,7 +299,7 @@ impl Fe {
     }
 
     /// `other` if `c` is set, `self` otherwise.
-    fn select(&self, other: &Fe, c: Choice) -> Fe {
+    pub(crate) fn select(&self, other: &Fe, c: Choice) -> Fe {
         let m = mask64(c);
         let mut l = self.0;
         for (x, y) in l.iter_mut().zip(other.0.iter()) {

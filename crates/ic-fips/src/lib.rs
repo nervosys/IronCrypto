@@ -600,7 +600,10 @@ mod tests {
             "chacha20-poly1305",
             "ed25519",
             "x25519",
+            "x448",
             "argon2id",
+            "argon2d",
+            "argon2i",
             "blake3",
             "md5",
         ] {

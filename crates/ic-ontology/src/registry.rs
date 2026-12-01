@@ -462,6 +462,33 @@ const X25519_P: [Param; 3] = [
     },
 ];
 
+const X448_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 56,
+        max: 56,
+        recommended: 56,
+        note: "Clamped internally per RFC 7748.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 56,
+        max: 56,
+        recommended: 56,
+        note: "Montgomery u-coordinate.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 56,
+        max: 56,
+        recommended: 56,
+        note: "Feed through a KDF before use.",
+    },
+];
+
 const ED25519_P: [Param; 3] = [
     Param {
         name: "private-key",
@@ -2493,6 +2520,88 @@ pub static REGISTRY: &[Entry] = &[
                 Argon2id replacement when one is due.",
     },
     Entry {
+        id: "argon2d",
+        name: "Argon2d",
+        aliases: &[],
+        summary: "Memory-hard hashing with data-dependent memory access: for settings with no \
+                  side-channel threat. Prefer Argon2id for passwords.",
+        class: Class::PasswordKdf,
+        family: "Argon2",
+        purposes: &[Purpose::PasswordHashing],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 9106"],
+        params: &ARGON2_P,
+        constraints: &[
+            SALT_REQUIRED,
+            Constraint {
+                id: "argon2d-leaks-through-memory-timing",
+                requirement: "Use Argon2d only where side-channel attacks are out of scope, as \
+                              on a backend that no adversary can run code beside; otherwise \
+                              use Argon2id.",
+                consequence: "Its memory access depends on the password, so an adversary who \
+                              can observe cache or memory timing on the same machine can learn \
+                              about the password from it.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[Edge { relation: Relation::BuiltOn, target: "blake2b" }],
+        performance: Performance::DeliberatelySlow,
+        rust_path: if_built("ic_kdf::argon2"),
+        example: if_built("use ic_kdf::argon2::{argon2, Argon2Params, Variant};\nargon2(Variant::Argon2d, &Argon2Params::INTERACTIVE, password, salt, &mut key)?;"),
+        notes: "RFC 9106 section 1: \"Argon2d uses data-dependent memory access, which makes it \
+                suitable for cryptocurrencies and proof-of-work applications with no threats \
+                from side-channel timing attacks.\" Section 4: Argon2d \"is optimized for \
+                settings where the adversary does not get regular access to system memory or \
+                CPU, i.e., they cannot run side-channel attacks based on the timing \
+                information\", and if you \"do not know the difference between the types or \
+                you consider side-channel attacks to be a viable threat, choose Argon2id\". \
+                Implemented because stored hashes and protocols name it, not as a choice for \
+                storing passwords. Checked against RFC 9106 section 5.1.",
+    },
+    Entry {
+        id: "argon2i",
+        name: "Argon2i",
+        aliases: &[],
+        summary: "Memory-hard hashing with data-independent memory access; weaker against \
+                  time-memory trade-offs than Argon2id, which is preferred.",
+        class: Class::PasswordKdf,
+        family: "Argon2",
+        purposes: &[Purpose::PasswordHashing],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 9106"],
+        params: &ARGON2_P,
+        constraints: &[
+            SALT_REQUIRED,
+            Constraint {
+                id: "argon2i-weaker-tradeoff-resistance",
+                requirement: "Prefer Argon2id. If Argon2i is required, use three or more passes \
+                              and spend memory before passes.",
+                consequence: "At one or two passes the best known time-space trade-off attack \
+                              cuts Argon2i's time-area product by a factor of 5, where RFC \
+                              9106 puts the best attack on Argon2id at about 2.1 for one pass \
+                              and 1.33 for more.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[Edge { relation: Relation::BuiltOn, target: "blake2b" }],
+        performance: Performance::DeliberatelySlow,
+        rust_path: if_built("ic_kdf::argon2"),
+        example: if_built("use ic_kdf::argon2::{argon2, Argon2Params, Variant};\nargon2(Variant::Argon2i, &Argon2Params::INTERACTIVE, password, salt, &mut key)?;"),
+        notes: "RFC 9106 section 1: \"Argon2i uses data-independent memory access, which is \
+                preferred for password hashing and password-based key derivation\", and \
+                \"Argon2i makes more passes over the memory to protect from trade-off \
+                attacks\"; Argon2id \"works as Argon2i for the first half of the first pass \
+                over the memory and as Argon2d for the rest, thus providing both side-channel \
+                attack protection and brute-force cost savings due to time-memory \
+                trade-offs\". The attack factors are section 7.2's. RFC 9106 requires \
+                Argon2id and makes the other two optional. Implemented because stored hashes \
+                and protocols name it; prefer Argon2id. Checked against RFC 9106 section 5.2.",
+    },
+    Entry {
         id: "blake2b",
         name: "BLAKE2b",
         aliases: &["blake2"],
@@ -2858,6 +2967,33 @@ pub static REGISTRY: &[Entry] = &[
         rust_path: if_built("ic_ec::X25519"),
         example: if_built("use ic_core::traits::KeyAgreement;\nic_ec::X25519::agree(&my_sk, &peer_pk, &mut shared)?;"),
         notes: "Shor breaks this outright; pair it with ML-KEM in a hybrid once that lands.",
+    },
+    Entry {
+        id: "x448",
+        name: "X448",
+        aliases: &["curve448", "ecdh-x448"],
+        summary: "Diffie-Hellman on Curve448, at about the 224-bit level; not FIPS-approved here.",
+        class: Class::KeyAgreement,
+        family: "Curve448",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(224),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 7748"],
+        params: &X448_P,
+        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-512" }],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_ec::X448"),
+        example: if_built("use ic_core::traits::KeyAgreement;\nic_ec::X448::agree(&my_sk, &peer_pk, &mut shared)?;"),
+        notes: "Shor breaks this outright, as it does X25519. Keys, public keys and shared \
+                secrets are 56 bytes. A u-coordinate of p or above is reduced, as RFC 7748 \
+                requires, and an all-zero result is refused. Not a new default: prefer X25519 \
+                unless a specification asks for Curve448, and use a post-quantum hybrid where \
+                the data must outlast a quantum computer. SP 800-186 lists Curve448 for key \
+                agreement, but this implementation is not validated, and the ontology reports \
+                it as not-approved, as it does X25519. It runs on Ed448's field, written for \
+                clarity and constant time rather than speed.",
     },
     Entry {
         id: "shamir-gf256",

@@ -540,6 +540,25 @@ fn key_agreement_rejects_hostile_peer_keys() {
         );
     }
 
+    // X448 takes any 56 bytes as a u-coordinate too, and refuses the same
+    // small-order points: u = 0 and u = 1 (RFC 7748 section 6.2 allows the
+    // all-zero check).
+    let sk448 = [0x77u8; 56];
+    let mut shared448 = [0u8; 56];
+    for bad in hostile_inputs(&mut rng, 56, 30) {
+        let _ = ec::X448::agree(&sk448, &bad, &mut shared448);
+    }
+    for low in [[0u8; 56], {
+        let mut v = [0u8; 56];
+        v[0] = 1;
+        v
+    }] {
+        assert!(
+            ec::X448::agree(&sk448, &low, &mut shared448).is_err(),
+            "a low-order X448 peer key produced a shared secret"
+        );
+    }
+
     // The NIST curves must reject a point that is not on the curve, which is
     // the input that leaks the private scalar a few bits at a time. Each curve
     // validates in its own field arithmetic, so P-256 passing says nothing
@@ -650,6 +669,7 @@ fn hammered_here() -> Vec<&'static str> {
         "rsa-pkcs1-sha256",
         "rsa-pss-sha256",
         "x25519",
+        "x448",
         "ml-kem-768",
         "ml-kem-512",
         "ml-kem-1024",

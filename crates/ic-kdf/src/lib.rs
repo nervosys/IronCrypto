@@ -75,6 +75,10 @@ pub const KDF_IDS: &[&str] = &[
     #[cfg(not(ic_approved_only))]
     "argon2id",
     #[cfg(not(ic_approved_only))]
+    "argon2d",
+    #[cfg(not(ic_approved_only))]
+    "argon2i",
+    #[cfg(not(ic_approved_only))]
     "bcrypt",
     "hkdf-sha2-256",
     "hkdf-sha2-384",

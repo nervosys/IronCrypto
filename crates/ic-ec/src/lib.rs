@@ -131,6 +131,8 @@ pub mod p521;
 mod scalar;
 #[cfg(not(ic_approved_only))]
 pub mod x25519;
+#[cfg(not(ic_approved_only))]
+pub mod x448;
 
 #[cfg(not(ic_approved_only))]
 pub use ed25519::{Ed25519, Ed25519Key, Ed25519VerifyKey};
@@ -140,6 +142,8 @@ pub use p256::{EcdhP256, EcdsaP256Sha256};
 pub use p384::{EcdhP384, EcdsaP384Sha384};
 #[cfg(not(ic_approved_only))]
 pub use x25519::X25519;
+#[cfg(not(ic_approved_only))]
+pub use x448::X448;
 
 /// The implementation P-256's and P-384's scalar multiplications run on here.
 ///
@@ -249,6 +253,8 @@ pub fn prepare() {
 pub const EC_IDS: &[&str] = &[
     #[cfg(not(ic_approved_only))]
     "x25519",
+    #[cfg(not(ic_approved_only))]
+    "x448",
     #[cfg(not(ic_approved_only))]
     "ed25519",
     #[cfg(not(ic_approved_only))]

@@ -43,3 +43,7 @@ required-features = ["std"]
 ic-core = { workspace = true }
 ic-hash = { workspace = true }
 ic-mac = { workspace = true }
+
+# For reading Wycheproof's X448 vectors.
+[dev-dependencies]
+ic-json = { workspace = true }

@@ -232,6 +232,7 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("hchacha20", &[Assumption::ChaCha]),
     // elliptic curves
     ("x25519", &[Assumption::EcDiscreteLog]),
+    ("x448", &[Assumption::EcDiscreteLog]),
     ("ed25519", &[Assumption::EcDiscreteLog]),
     ("ed448", &[Assumption::EcDiscreteLog]),
     ("ecdh-p256", &[Assumption::EcDiscreteLog]),

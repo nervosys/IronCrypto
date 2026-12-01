@@ -189,7 +189,7 @@ pub mod prelude {
     pub use ic_ec::p384::{EcdhP384, EcdsaP384Sha384};
     pub use ic_ec::p521::{EcdhP521, EcdsaP521Sha512};
     #[cfg(not(ic_approved_only))]
-    pub use ic_ec::{Ed25519, X25519};
+    pub use ic_ec::{Ed25519, X25519, X448};
     #[cfg(not(ic_approved_only))]
     pub use ic_hash::{Blake2b, Blake2s, Blake3};
     pub use ic_hash::{CShake128, CShake256};
@@ -339,6 +339,17 @@ mod tests {
         assert_eq!(p("private-key"), Some(X25519::PRIVATE_KEY_LEN));
         assert_eq!(p("public-key"), Some(X25519::PUBLIC_KEY_LEN));
         assert_eq!(p("shared-secret"), Some(X25519::SHARED_SECRET_LEN));
+
+        let e = ic_ontology::get("x448").unwrap();
+        let p = |name: &str| {
+            e.params
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.recommended as usize)
+        };
+        assert_eq!(p("private-key"), Some(X448::PRIVATE_KEY_LEN));
+        assert_eq!(p("public-key"), Some(X448::PUBLIC_KEY_LEN));
+        assert_eq!(p("shared-secret"), Some(X448::SHARED_SECRET_LEN));
 
         let e = ic_ontology::get("ed25519").unwrap();
         let p = |name: &str| {

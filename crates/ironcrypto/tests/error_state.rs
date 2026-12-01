@@ -185,6 +185,7 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     let dh384 = ecdh!(ec::p384::EcdhP384);
     let dh521 = ecdh!(ec::p521::EcdhP521);
     let x = ecdh!(ec::X25519);
+    let x448 = ecdh!(ec::X448);
     // And each NIST curve's peer key prepared, while the module works.
     macro_rules! prepared {
         ($curve:ident, $made:expr) => {{
@@ -816,6 +817,16 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             &mut out[..32],
         ),
     );
+    for (id, variant) in [
+        ("argon2d", kdf::Variant::Argon2d),
+        ("argon2i", kdf::Variant::Argon2i),
+    ] {
+        seen.refused(
+            id,
+            "derive",
+            kdf::argon2(variant, &small, b"password", &[1u8; 16], &mut out[..32]),
+        );
+    }
     assert_eq!(out, [0u8; 64], "a refused derivation wrote nothing");
 
     // Random generation: no new generator, and one made before gives nothing.
@@ -934,6 +945,7 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     agreement!("ecdh-p384", ec::p384::EcdhP384, dh384);
     agreement!("ecdh-p521", ec::p521::EcdhP521, dh521);
     agreement!("x25519", ec::X25519, x);
+    agreement!("x448", ec::X448, x448);
     // The prepared peer keys: none can be built, and one built before the
     // failure agrees to nothing after it.
     macro_rules! prepared_refuses {

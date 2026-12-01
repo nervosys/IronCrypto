@@ -49,6 +49,24 @@ all of them.
   assumption named. `ic recommend --without <assumption>` (repeatable) and a
   `without` array on the MCP `crypto_recommend` tool expose it.
 
+- **X448** (`ic_ec::X448`), RFC 7748 section 5's Montgomery ladder on the
+  Curve448 field that Ed448 already uses, with constant-time swaps, the
+  scalar clamped as the RFC says and an all-zero shared secret refused, as
+  X25519's is. Tested against RFC 7748 section 5.2's two vectors and its
+  iterated test at 1 and 1,000 iterations (1,000,000 behind `#[ignore]`),
+  section 6.2's exchange, and all 510 cases of Wycheproof's `x448_test.json`.
+  Ontology entry `x448` (224-bit classical, not approved here, as X25519).
+  Not a new default: no recommendation changed. A CAST is registered
+  (`TEST_COUNT` 95).
+
+- **Argon2d and Argon2i in the ontology.** The two variants were implemented
+  and tested against RFC 9106 sections 5.1 and 5.2 but had no entries. Each
+  has one now, with a serious constraint quoting RFC 9106: Argon2d's data-
+  dependent memory access leaks through timing, so use it only where
+  side channels are out of scope; Argon2i's one- and two-pass trade-off
+  attack is a factor of 5, against Argon2id's 2.1 and 1.33. `recommend
+  hash-password` still answers Argon2id. A CAST each.
+
 - **Findings on assumptions.** `Assumption::findings` (and `findings` in
   `ic ontology assumptions --json`) records published results on a hardness
   assumption, dated and sourced, with whether each reaches a parameter set
