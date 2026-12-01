@@ -126,6 +126,32 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     }
     let mut wrapped = [0u8; 40];
     cipher::Aes256Kw::wrap(&key32, &[1u8; 32], &mut wrapped).unwrap();
+    // The CCM, SIV, OCB3 and XTS types, which share neither a type nor a key
+    // length with the AEADs above. Two keys for XTS, whose halves must differ.
+    let key64: [u8; 64] = core::array::from_fn(|i| i as u8);
+    let ccm128 = cipher::Aes128Ccm::new(&key32[..16]).unwrap();
+    let ccm256 = cipher::Aes256Ccm::new(&key32).unwrap();
+    let siv_256 = cipher::AesSiv256::new(&key32).unwrap();
+    let siv_512 = cipher::AesSiv512::new(&key64).unwrap();
+    let ocb128 = cipher::Aes128Ocb3::new(&key32[..16]).unwrap();
+    let ocb256 = cipher::Aes256Ocb3::new(&key32).unwrap();
+    let xts128 = cipher::Aes128Xts::new(&key64[..32]).unwrap();
+    let xts256 = cipher::Aes256Xts::new(&key64).unwrap();
+    let mut modes_sealed = [[0u8; 16]; 6];
+    let mut modes_tags = [[0u8; 16]; 6];
+    macro_rules! seal_before {
+        ($i:literal, $made:expr) => {
+            $made
+                .seal_detached(&nonce, b"", &mut modes_sealed[$i], &mut modes_tags[$i])
+                .unwrap()
+        };
+    }
+    seal_before!(0, ccm128);
+    seal_before!(1, ccm256);
+    seal_before!(2, siv_256);
+    seal_before!(3, siv_512);
+    seal_before!(4, ocb128);
+    seal_before!(5, ocb256);
 
     let mut hmac_drbg256 = drbg::HmacDrbgSha256::instantiate(&[1u8; 48], &[2u8; 16], b"").unwrap();
     let mut hmac_drbg512 = drbg::HmacDrbgSha512::instantiate(&[1u8; 48], &[2u8; 16], b"").unwrap();
@@ -470,6 +496,71 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             ciphertext, xsealed,
             "{id}: a refused open released no plaintext"
         );
+    }
+    // The AEADs that take their nonce and tag lengths from the slices passed
+    // in, and the ones that are not trait-compatible.
+    macro_rules! newer_aead {
+        ($id:literal, $ty:ty, $made:expr, $index:literal, $key:expr) => {{
+            seen.refused($id, "new", <$ty>::new($key));
+            let mut data = [0u8; 16];
+            let mut t = [0u8; 16];
+            seen.refused(
+                $id,
+                "seal",
+                $made.seal_detached(&[9u8; 12], b"", &mut data, &mut t),
+            );
+            assert_eq!(data, [0u8; 16], "{}: a refused seal encrypted nothing", $id);
+            let mut ciphertext = modes_sealed[$index];
+            seen.refused(
+                $id,
+                "open",
+                $made.open_detached(&nonce, b"", &mut ciphertext, &modes_tags[$index]),
+            );
+            assert_eq!(
+                ciphertext, modes_sealed[$index],
+                "{}: a refused open released no plaintext",
+                $id
+            );
+        }};
+    }
+    newer_aead!("aes-128-ccm", cipher::Aes128Ccm, ccm128, 0, &key32[..16]);
+    newer_aead!("aes-256-ccm", cipher::Aes256Ccm, ccm256, 1, &key32);
+    newer_aead!("aes-siv-256", cipher::AesSiv256, siv_256, 2, &key32);
+    newer_aead!("aes-siv-512", cipher::AesSiv512, siv_512, 3, &key64);
+    newer_aead!("aes-128-ocb3", cipher::Aes128Ocb3, ocb128, 4, &key32[..16]);
+    newer_aead!("aes-256-ocb3", cipher::Aes256Ocb3, ocb256, 5, &key32);
+    // SIV also opens and seals over a vector of strings, not only [aad, nonce].
+    {
+        let mut data = [0u8; 16];
+        let mut t = [0u8; 16];
+        seen.refused(
+            "aes-siv-256",
+            "seal_ads",
+            siv_256.seal_ads(&[b"a", b"b"], &mut data, &mut t),
+        );
+        seen.refused(
+            "aes-siv-512",
+            "open_ads",
+            siv_512.open_ads(&[b"a"], &mut data, &t),
+        );
+    }
+    // XTS has no tag: a key, an encryption and a decryption.
+    seen.refused("aes-128-xts", "new", cipher::Aes128Xts::new(&key64[..32]));
+    seen.refused("aes-256-xts", "new", cipher::Aes256Xts::new(&key64));
+    for (id, result_e, result_d) in [
+        (
+            "aes-128-xts",
+            xts128.encrypt(&[0u8; 16], &mut [1u8; 32]),
+            xts128.decrypt(&[0u8; 16], &mut [1u8; 32]),
+        ),
+        (
+            "aes-256-xts",
+            xts256.encrypt(&[0u8; 16], &mut [1u8; 32]),
+            xts256.decrypt(&[0u8; 16], &mut [1u8; 32]),
+        ),
+    ] {
+        seen.refused(id, "encrypt", result_e);
+        seen.refused(id, "decrypt", result_d);
     }
     // The sealer is those AEADs behind a counter.
     assert_eq!(

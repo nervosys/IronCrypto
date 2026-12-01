@@ -8,3 +8,8 @@
 *.md      text eol=lf
 *.yml     text eol=lf
 *.json    text eol=lf
+
+# Published vector files kept byte for byte as their publisher served them
+# (NIST's .rsp files are CRLF), so a reader can check them against the
+# archive's hash given in docs/FIPS.md.
+testvectors/sources/** -text

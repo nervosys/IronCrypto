@@ -51,6 +51,10 @@ that effort in the most confusing way available.
 |---|---|---|
 | `aes-kw.json` | `key`, `pt`, `ct` | RFC 3394 section 4. **Bundled** — this one is in the repository, and is what proves the harness itself works |
 | `aes-gcm-siv.json` | `key`, `nonce`, `aad`, `pt`, `ct` (ciphertext with the tag appended) | RFC 8452 Appendix C |
+| `aes-ccm.json` | `key`, `nonce`, `aad`, `pt`, `ct`, `tag`, `source`, `result` | RFC 3610 section 8, SP 800-38C appendix C.1 to C.3, Wycheproof `aes_ccm_test.json`. **Bundled**, from `scripts/gen_aead_modes_vectors.py` |
+| `aes-siv.json` | `key`, `ad`, `pt`, `ct` (the SIV, then the ciphertext), `source`, `result` | RFC 5297 appendix A.1, Wycheproof `aes_siv_cmac_test.json`. **Bundled** |
+| `aes-ocb3.json` | `key`, `nonce`, `aad`, `pt`, `ct`, `tag`, `source`, `result` | RFC 7253 appendix A. **Bundled** |
+| `aes-xts.json` | `key`, `tweak`, `pt`, `ct`, `source`, `result`; CAVP records add `direction` and `bits` | IEEE 1619 annex B (Linux `testmgr.h`, Botan `xts.vec`), NIST CAVP XTSGenAES (the .rsp files in `sources/nist-cavp-xts/`), Wycheproof `aes_xts_test.json`. **Bundled** |
 | `ml-kem-768-keygen.json` | `d`, `z`, `ek`, `dk` | ACVP `ML-KEM-keyGen-FIPS203`, `AFT` groups. **Bundled** |
 | `ml-kem-768-encap.json` | `ek`, `m`, `c`, `k` | ACVP `ML-KEM-encapDecap-FIPS203`, encapsulation `AFT` groups. **Bundled** |
 | `ml-kem-512-keygen.json`, `ml-kem-1024-keygen.json` | as for 768 | the same file, `ML-KEM-512` and `ML-KEM-1024` groups. **Bundled** |

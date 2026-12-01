@@ -84,6 +84,34 @@ all of them.
   vectors, every byte; a self-test in `ic-fips`; an ontology entry. A
   small-order X25519 half is refused rather than hashed, the one difference
   from the draft. Not approved-mode, since X25519 is not.
+- **AES-CCM, AES-SIV, AES-OCB3 and AES-XTS** (`ic_cipher::{Aes128Ccm,
+  Aes256Ccm, AesSiv256, AesSiv512, Aes128Ocb3, Aes256Ocb3, Aes128Xts,
+  Aes256Xts}`; ontology `aes-{128,256}-ccm`, `aes-siv-{256,512}`,
+  `aes-{128,256}-ocb3`, `aes-{128,256}-xts`). A self-test for each in
+  `ic-fips`, so 100 known-answer tests, 69 under `ic_approved_only`.
+  - CCM, SP 800-38C and RFC 3610: nonces of 7 to 13 bytes and even tags of 4 to
+    16, taken from the lengths of the slices passed in, and nothing else. All
+    four SP 800-38C appendix C examples (C.4 has a 65 536-byte AAD, so the long
+    length encoding), all 24 RFC 3610 packet vectors, and Wycheproof's
+    `aes_ccm_test.json`. Approved.
+  - SIV, RFC 5297: 256- and 512-bit keys (AES-128 and AES-256 under CMAC and CTR),
+    an `Aead` over `[aad, nonce]` and `seal_ads`/`open_ads` over RFC 5297's
+    vector of up to 126 strings. RFC 5297 A.1 and A.2, the intermediate values
+    it prints, SP 800-38B's CMAC vectors, and Wycheproof's SIV-CMAC file. The
+    384-bit key is not provided. Not approved.
+  - OCB3, RFC 7253: nonces of 1 to 15 bytes, tags of 16, 12 and 8. All sixteen
+    appendix A samples, the 96-bit-tag sample, the internal values it prints for
+    `Stretch` and `Offset_0`, and the iterated check for all nine key and tag
+    sizes. Not approved.
+  - XTS, SP 800-38E and IEEE 1619-2018: AES-128 and AES-256, data units of 16
+    bytes to 16 MiB with ciphertext stealing, and a key whose halves are equal is
+    refused. IEEE 1619 annex B, its ciphertext-stealing
+    cases, every record of NIST CAVP XTSGenAES (1400 used, 600 skipped for lengths that are not whole bytes) and Wycheproof's `aes_xts_test.json`. Unauthenticated,
+    for storage only, and registered with the same `requires-separate-mac`
+    constraint as AES-CBC and AES-CTR plus a critical `storage-encryption-only`.
+    Approved.
+  - `ic recommend encrypt-message` answers as before. `ic seal` and `ic open`
+    take the CCM, SIV and OCB3 ids.
 
 ## 0.4.0
 

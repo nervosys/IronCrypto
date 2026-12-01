@@ -96,6 +96,8 @@ mod pmull;
 #[allow(unsafe_code, missing_docs)]
 #[doc(hidden)]
 pub mod ct_probes;
+// AES-CCM (SP 800-38C, RFC 3610), from the block cipher alone.
+pub mod ccm;
 // GHASH via CLMUL when the CPU has it.
 #[allow(unsafe_code)]
 pub mod gcm;
@@ -123,13 +125,22 @@ mod gcm_x86_asm;
 pub mod gf;
 pub mod keywrap;
 pub mod modes;
+// AES-OCB3 (RFC 7253): an IETF mode, not an approved one.
+#[cfg(not(ic_approved_only))]
+pub mod ocb3;
 #[cfg(not(ic_approved_only))]
 pub mod polyval;
 pub mod sealer;
 #[cfg(not(ic_approved_only))]
 pub mod shamir;
+// AES-SIV (RFC 5297): an IETF construction, not an approved one.
+#[cfg(not(ic_approved_only))]
+pub mod siv;
+// AES-XTS (IEEE 1619, SP 800-38E): confidentiality for storage only.
+pub mod xts;
 
 pub use aes::{Aes128, Aes192, Aes256};
+pub use ccm::{Aes128Ccm, Aes256Ccm};
 #[cfg(not(ic_approved_only))]
 pub use chacha::{chacha20_xor, ChaCha20Poly1305, Poly1305, XChaCha20Poly1305};
 pub use gcm::{Aes128Gcm, Aes192Gcm, Aes256Gcm, GcmLimits};
@@ -137,13 +148,28 @@ pub use gcm::{Aes128Gcm, Aes192Gcm, Aes256Gcm, GcmLimits};
 pub use gcm_siv::{Aes128GcmSiv, Aes256GcmSiv};
 pub use keywrap::{Aes128Kw, Aes128Kwp, Aes192Kw, Aes192Kwp, Aes256Kw, Aes256Kwp};
 pub use modes::{cbc_decrypt, cbc_encrypt, ctr_xor, pkcs7_pad, pkcs7_unpad};
+#[cfg(not(ic_approved_only))]
+pub use ocb3::{Aes128Ocb3, Aes256Ocb3};
 pub use sealer::{Opener, Sealer};
+#[cfg(not(ic_approved_only))]
+pub use siv::{AesSiv256, AesSiv512};
+pub use xts::{Aes128Xts, Aes256Xts};
 
 /// Ontology identifiers for the AEADs this crate provides.
 pub const AEAD_IDS: &[&str] = &[
     "aes-128-gcm",
     "aes-192-gcm",
     "aes-256-gcm",
+    "aes-128-ccm",
+    "aes-256-ccm",
+    #[cfg(not(ic_approved_only))]
+    "aes-siv-256",
+    #[cfg(not(ic_approved_only))]
+    "aes-siv-512",
+    #[cfg(not(ic_approved_only))]
+    "aes-128-ocb3",
+    #[cfg(not(ic_approved_only))]
+    "aes-256-ocb3",
     #[cfg(not(ic_approved_only))]
     "chacha20-poly1305",
     #[cfg(not(ic_approved_only))]

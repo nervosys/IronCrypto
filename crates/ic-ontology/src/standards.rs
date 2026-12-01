@@ -927,6 +927,22 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "SP 800-38C",
+        title: "Recommendation for Block Cipher Modes of Operation: The CCM Mode for \
+                Authentication and Confidentiality",
+        body: Body::Nist,
+        scope: Scope::Algorithm,
+        year: 2004,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.6028/NIST.SP.800-38C",
+        summary: "AES-CCM: a CBC-MAC over a formatted encoding of the nonce, associated data \
+                  and payload, and counter-mode encryption of both payload and MAC. Nonces of \
+                  7 to 13 bytes, tags of 4 to 16 even, and a payload limit that shrinks as the \
+                  nonce grows. Appendix C carries four examples.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "SP 800-38D",
         title: "Recommendation for Block Cipher Modes of Operation: Galois/Counter Mode (GCM) \
                 and GMAC",
@@ -951,6 +967,22 @@ pub static STANDARDS: &[Standard] = &[
         url: "https://doi.org/10.6028/NIST.SP.800-38F",
         summary: "AES-KW and AES-KWP, the deterministic authenticated modes for wrapping key \
                   material. Deterministic on purpose: there is no nonce to get wrong.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "SP 800-38E",
+        title: "Recommendation for Block Cipher Modes of Operation: The XTS-AES Mode for \
+                Confidentiality on Storage Devices",
+        body: Body::Nist,
+        scope: Scope::Algorithm,
+        year: 2010,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.6028/NIST.SP.800-38E",
+        summary: "Approves IEEE 1619's XTS-AES for the confidentiality of data on storage \
+                  devices, and for nothing else. Adds to the IEEE standard that the two key \
+                  halves must differ and that a data unit is at most 2^20 blocks. Provides no \
+                  integrity.",
         requirements: &NO_REQS,
     },
     Standard {
@@ -1510,6 +1542,68 @@ pub static STANDARDS: &[Standard] = &[
         summary: "The nonce-misuse-resistant mode. Repeating a nonce leaks only whether two \
                   plaintexts were equal, rather than costing the authentication key as it does \
                   in GCM. Appendix C carries the vectors this library still wants.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 3610",
+        title: "Counter with CBC-MAC (CCM)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2003,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc3610",
+        summary: "CCM as 802.11i uses it, the same construction SP 800-38C approves. Section \
+                  8 carries 24 packet vectors with every intermediate value, which is what \
+                  makes a wrong B0 flags byte findable.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 5297",
+        title: "Synthetic Initialization Vector (SIV) Authenticated Encryption Using the \
+                Advanced Encryption Standard (AES)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2008,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc5297",
+        summary: "AES-SIV: deterministic authenticated encryption from S2V, a CMAC-based PRF \
+                  over a vector of strings, and CTR mode keyed by its output. Appendix A \
+                  carries a deterministic example and a nonce-based one with two \
+                  associated-data strings.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 7253",
+        title: "The OCB Authenticated-Encryption Algorithm",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2014,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc7253",
+        summary: "OCB3 with AES: single-pass authenticated encryption, one block-cipher call \
+                  per block. Appendix A carries sixteen samples, the internal values of one, \
+                  and an iterated check that covers every key size and tag length it defines.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "IEEE 1619-2018",
+        title: "IEEE Standard for Cryptographic Protection of Data on Block-Oriented Storage \
+                Devices",
+        body: Body::Literature,
+        scope: Scope::Algorithm,
+        year: 2018,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.1109/IEEESTD.2019.8637988",
+        summary: "XTS-AES, the tweakable mode of the storage-encryption standard, with \
+                  ciphertext stealing for data units that are not a multiple of 16 bytes. It \
+                  revises the 2007 edition; SP 800-38E is what adds that the two key halves \
+                  must differ. A paid publication of the IEEE, not a document of a standards \
+                  body this registry has a category for, so it is cited by DOI like the \
+                  literature.",
         requirements: &NO_REQS,
     },
     Standard {

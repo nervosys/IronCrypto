@@ -159,6 +159,33 @@ const NOT_COLLISION_RESISTANT: Constraint = Constraint {
     severity: Severity::Critical,
 };
 
+const CCM_OFFLINE: Constraint = Constraint {
+    id: "message-length-known-first",
+    requirement: "Hold the whole message before sealing, and keep it under the limit the \
+                  nonce length leaves: 65 535 bytes at 13 bytes, more as the nonce shortens.",
+    consequence: "The length is written into the first block, so CCM cannot stream, and a \
+                  message past the limit is refused rather than truncated.",
+    severity: Severity::Advisory,
+};
+
+const SIV_TWO_PASS: Constraint = Constraint {
+    id: "two-passes-over-the-plaintext",
+    requirement: "Do not use this for data that must stream.",
+    consequence: "The tag is computed over the whole plaintext and the encryption keyed by it, \
+                  so encryption cannot begin until the end of the message has been read.",
+    severity: Severity::Advisory,
+};
+
+const XTS_STORAGE_ONLY: Constraint = Constraint {
+    id: "storage-encryption-only",
+    requirement: "Use XTS only to encrypt data at rest on a storage device, one data unit per \
+                  tweak, and keep each data unit under 2^20 blocks.",
+    consequence: "XTS is approved by SP 800-38E for that purpose alone. Used on messages or \
+                  records it gives no integrity, lets an attacker swap, replay or roll back \
+                  units undetected, and leaks which blocks of a unit changed.",
+    severity: Severity::Critical,
+};
+
 // ---------------------------------------------------------------------------
 // Shared parameter sets
 // ---------------------------------------------------------------------------
@@ -985,6 +1012,134 @@ const PARALLELHASH_P: [Param; 3] = [
         note: "Part of the computation, not a tuning knob: two block sizes give two digests.",
     },
     TUPLEHASH_P[1],
+];
+
+const CCM_P: [Param; 3] = [
+    Param {
+        name: "key",
+        unit: Unit::Bytes,
+        min: 16,
+        max: 32,
+        recommended: 32,
+        note: "16 or 32 bytes.",
+    },
+    Param {
+        name: "nonce",
+        unit: Unit::Bytes,
+        min: 7,
+        max: 13,
+        recommended: 12,
+        note: "SP 800-38C allows 7 to 13 bytes, and the length fixes the longest message: \
+               payload < 2^(8q) bytes with q = 15 - nonce length, so 13 bytes caps it at 65 535.",
+    },
+    Param {
+        name: "tag",
+        unit: Unit::Bytes,
+        min: 4,
+        max: 16,
+        recommended: 16,
+        note: "Even lengths only: 4, 6, 8, 10, 12, 14 or 16. Anything under 8 forges with \
+               meaningful probability; use 16 unless a protocol fixes it.",
+    },
+];
+
+const SIV_256_P: [Param; 3] = [
+    Param {
+        name: "key",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "Two AES-128 keys back to back: the CMAC key, then the CTR key.",
+    },
+    Param {
+        name: "nonce",
+        unit: Unit::Bytes,
+        min: 1,
+        max: u64::MAX,
+        recommended: 16,
+        note: "Optional in RFC 5297, where it is just the last associated-data string; the \
+               trait interface takes one of at least a byte. Reuse costs only equality.",
+    },
+    Param {
+        name: "tag",
+        unit: Unit::Bytes,
+        min: 16,
+        max: 16,
+        recommended: 16,
+        note: "The synthetic IV, which is also the tag.",
+    },
+];
+
+const SIV_512_P: [Param; 3] = [
+    Param {
+        name: "key",
+        unit: Unit::Bytes,
+        min: 64,
+        max: 64,
+        recommended: 64,
+        note: "Two AES-256 keys back to back: the CMAC key, then the CTR key.",
+    },
+    SIV_256_P[1],
+    SIV_256_P[2],
+];
+
+const OCB3_P: [Param; 3] = [
+    Param {
+        name: "key",
+        unit: Unit::Bytes,
+        min: 16,
+        max: 32,
+        recommended: 32,
+        note: "16 or 32 bytes.",
+    },
+    Param {
+        name: "nonce",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 15,
+        recommended: 12,
+        note: "RFC 7253 allows up to 120 bits. Never repeat one under a key.",
+    },
+    Param {
+        name: "tag",
+        unit: Unit::Bytes,
+        min: 8,
+        max: 16,
+        recommended: 16,
+        note: "16, 12 or 8 bytes, the lengths RFC 7253 defines. The length is mixed into the \
+               first offset, so a truncated tag does not verify.",
+    },
+];
+
+const XTS_P: [Param; 3] = [
+    Param {
+        name: "key",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 64,
+        recommended: 64,
+        note: "Two AES keys back to back, 32 or 64 bytes. The halves must differ \
+               (SP 800-38E, FIPS 140-3 IG C.I).",
+    },
+    Param {
+        name: "tweak",
+        unit: Unit::Bytes,
+        min: 16,
+        max: 16,
+        recommended: 16,
+        note: "The data unit's position, usually its sector number as a little-endian 128-bit \
+               integer. Not secret, and must differ between data units.",
+    },
+    Param {
+        name: "data-unit",
+        unit: Unit::Bytes,
+        min: 16,
+        max: 16_777_216,
+        recommended: 4096,
+        note: "At least one block; any length from there, by ciphertext stealing. At most 2^20 \
+               blocks under one tweak.",
+    },
 ];
 
 const GCM_SIV_P: [Param; 4] = [
@@ -3768,6 +3923,233 @@ pub static REGISTRY: &[Entry] = &[
         rust_path: if_built("ic_cipher::Aes128GcmSiv"),
         example: if_built("let c = ic_cipher::Aes128GcmSiv::new(key)?;"),
         notes: "See aes-256-gcm-siv. Same construction, smaller key.",
+    },
+    Entry {
+        id: "aes-256-ccm",
+        name: "AES-256-CCM",
+        aliases: &["aes256ccm", "ccm"],
+        summary: "Counter mode with CBC-MAC: an approved AEAD that needs only the block cipher.",
+        class: Class::Aead,
+        family: "AES-CCM",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38C", "RFC 3610"],
+        params: &CCM_P,
+        constraints: &[UNIQUE_NONCE, NONCE_COUNTER, CCM_OFFLINE],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-256" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-gcm" },
+        ],
+        performance: Performance::Slow,
+        rust_path: "ic_cipher::Aes256Ccm",
+        example: "use ic_core::traits::Aead;\nlet c = ic_cipher::Aes256Ccm::new(key)?;\nc.seal_detached(nonce, aad, &mut buf, &mut tag)?; // nonce 7..=13 bytes, tag 4..=16 even",
+        notes: "For protocols that dictate it: 802.11i, Bluetooth LE, Zigbee, TLS_AES_*_CCM. \
+                Prefer AES-GCM otherwise. The nonce and tag lengths are the lengths of the \
+                slices passed in, and anything SP 800-38C does not define is refused. The \
+                message length must be known up front, and a 13-byte nonce limits it to 65 535 \
+                bytes. Checked against SP 800-38C appendix C, RFC 3610's 24 packet vectors and \
+                Wycheproof's CCM file.",
+    },
+    Entry {
+        id: "aes-128-ccm",
+        name: "AES-128-CCM",
+        aliases: &["aes128ccm"],
+        summary: "AES-CCM at the 128-bit key size.",
+        class: Class::Aead,
+        family: "AES-CCM",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(128),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38C", "RFC 3610"],
+        params: &CCM_P,
+        constraints: &[UNIQUE_NONCE, NONCE_COUNTER, CCM_OFFLINE],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-128" },
+            Edge { relation: Relation::SupersededBy, target: "aes-128-gcm" },
+        ],
+        performance: Performance::Slow,
+        rust_path: "ic_cipher::Aes128Ccm",
+        example: "let c = ic_cipher::Aes128Ccm::new(key)?;",
+        notes: "See aes-256-ccm. The key size every CCM deployment in the field uses.",
+    },
+    Entry {
+        id: "aes-siv-512",
+        name: "AES-SIV-512",
+        aliases: &["aes-siv", "siv"],
+        summary: "Deterministic authenticated encryption that needs no nonce, over AES-256.",
+        class: Class::Aead,
+        family: "AES-SIV",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication],
+        strength: Strength { classical: 256, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 5297", "SP 800-38B"],
+        params: &SIV_512_P,
+        constraints: &[
+            NONCE_MISUSE_RESISTANT,
+            Constraint {
+                id: "equal-plaintexts-are-visible",
+                requirement: "Accept that two identical messages under the same key, associated \
+                              data and nonce produce identical ciphertexts.",
+                consequence: "Encryption is deterministic by design. That is the trade for \
+                              misuse resistance, and it does leak equality.",
+                severity: Severity::Advisory,
+            },
+            SIV_TWO_PASS,
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-256" },
+            Edge { relation: Relation::BuiltOn, target: "cmac-aes-256" },
+        ],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_cipher::AesSiv512"),
+        example: if_built("let c = ic_cipher::AesSiv512::new(key)?; // 64 bytes: CMAC key then CTR key\nc.seal_ads(&[header, nonce], &mut buf, &mut tag)?;"),
+        notes: "RFC 5297. The key is two AES keys, so 512 bits is AES-256 and 256 bits is \
+                AES-128; the 384-bit form is not provided. seal_ads takes RFC 5297's vector of \
+                associated-data strings, up to 126, with the nonce as the last one; the Aead \
+                trait takes [aad, nonce]. Deterministic mode, with no nonce at all, is seal_ads \
+                with the one string. The tag is the synthetic IV and sits in front of the \
+                ciphertext in RFC 5297's layout; here it is returned apart. Not FIPS-approved: \
+                an IETF construction. Checked against RFC 5297 A.1 and A.2 and Wycheproof's \
+                SIV-CMAC file.",
+    },
+    Entry {
+        id: "aes-siv-256",
+        name: "AES-SIV-256",
+        aliases: &[],
+        summary: "AES-SIV with a 256-bit key: two AES-128 keys.",
+        class: Class::Aead,
+        family: "AES-SIV",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication],
+        strength: Strength { classical: 128, quantum: 64 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 5297", "SP 800-38B"],
+        params: &SIV_256_P,
+        constraints: &[
+            NONCE_MISUSE_RESISTANT,
+            Constraint {
+                id: "equal-plaintexts-are-visible",
+                requirement: "Accept that two identical messages under the same key, associated \
+                              data and nonce produce identical ciphertexts.",
+                consequence: "Encryption is deterministic by design. That is the trade for \
+                              misuse resistance, and it does leak equality.",
+                severity: Severity::Advisory,
+            },
+            SIV_TWO_PASS,
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-128" },
+            Edge { relation: Relation::BuiltOn, target: "cmac-aes-128" },
+            Edge { relation: Relation::SupersededBy, target: "aes-siv-512" },
+        ],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_cipher::AesSiv256"),
+        example: if_built("let c = ic_cipher::AesSiv256::new(key)?; // 32 bytes\nc.seal_ads(&[header], &mut buf, &mut tag)?;"),
+        notes: "See aes-siv-512. RFC 5297's own examples use this size.",
+    },
+    Entry {
+        id: "aes-256-ocb3",
+        name: "AES-256-OCB3",
+        aliases: &["ocb3", "ocb", "aes-ocb3"],
+        summary: "One-pass authenticated encryption with one cipher call per block.",
+        class: Class::Aead,
+        family: "AES-OCB",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 7253"],
+        params: &OCB3_P,
+        constraints: &[UNIQUE_NONCE, NONCE_COUNTER],
+        edges: &[Edge { relation: Relation::BuiltOn, target: "aes-256" }],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_cipher::Aes256Ocb3"),
+        example: if_built("use ic_core::traits::Aead;\nlet c = ic_cipher::Aes256Ocb3::new(key)?;\nc.seal_detached(nonce, aad, &mut buf, &mut tag)?; // nonce 1..=15 bytes"),
+        notes: "RFC 7253. Not FIPS-approved: an IETF mode, not a NIST one. Its patents were \
+                abandoned in 2021. Taken from the lengths of the slices passed in: a 1 to 15 \
+                byte nonce, and a tag of 16, 12 or 8 bytes. Checked against all of RFC 7253 \
+                appendix A, including the iterated check for every key and tag size. This \
+                implementation processes one block at a time; it does not yet use the \
+                parallelism OCB allows.",
+    },
+    Entry {
+        id: "aes-128-ocb3",
+        name: "AES-128-OCB3",
+        aliases: &[],
+        summary: "AES-OCB3 at the 128-bit key size.",
+        class: Class::Aead,
+        family: "AES-OCB",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(128),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 7253"],
+        params: &OCB3_P,
+        constraints: &[UNIQUE_NONCE, NONCE_COUNTER],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-128" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-ocb3" },
+        ],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_cipher::Aes128Ocb3"),
+        example: if_built("let c = ic_cipher::Aes128Ocb3::new(key)?;"),
+        notes: "See aes-256-ocb3.",
+    },
+    Entry {
+        id: "aes-256-xts",
+        name: "AES-256-XTS",
+        aliases: &["xts", "aes-xts", "aes256xts"],
+        summary: "Tweakable encryption for data at rest on a storage device. Unauthenticated.",
+        class: Class::CipherMode,
+        family: "AES",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38E", "IEEE 1619-2018"],
+        params: &XTS_P,
+        constraints: &[AEAD_NOT_RAW, XTS_STORAGE_ONLY],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-256" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-gcm" },
+        ],
+        performance: Performance::Slow,
+        rust_path: "ic_cipher::Aes256Xts",
+        example: "let c = ic_cipher::Aes256Xts::new(key)?; // 64 bytes; the halves must differ\nc.encrypt(&ic_cipher::xts::tweak_from_sector(n), &mut sector)?;",
+        notes: "SP 800-38E, for the confidentiality of data on storage devices and nothing \
+                else. There is no tag: an attacker who can write to the medium can roll back or \
+                swap sectors undetected, and a flipped bit garbles one 16-byte block. The two \
+                halves of the key must differ, which `new` enforces (FIPS 140-3 IG C.I). A data \
+                unit is 16 bytes to 16 MiB, with ciphertext stealing for lengths that are not \
+                a multiple of 16. Checked against IEEE 1619 annex B, the standard's \
+                ciphertext-stealing cases, CAVP XTSGenAES cases and Wycheproof.",
+    },
+    Entry {
+        id: "aes-128-xts",
+        name: "AES-128-XTS",
+        aliases: &["aes128xts"],
+        summary: "AES-XTS with a 256-bit key: two AES-128 keys.",
+        class: Class::CipherMode,
+        family: "AES",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength::symmetric(128),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38E", "IEEE 1619-2018"],
+        params: &XTS_P,
+        constraints: &[AEAD_NOT_RAW, XTS_STORAGE_ONLY],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-128" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-xts" },
+        ],
+        performance: Performance::Slow,
+        rust_path: "ic_cipher::Aes128Xts",
+        example: "let c = ic_cipher::Aes128Xts::new(key)?; // 32 bytes; the halves must differ",
+        notes: "See aes-256-xts. The size disk-encryption defaults use.",
     },
     Entry {
         id: "tuplehash128",

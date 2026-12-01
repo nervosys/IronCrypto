@@ -161,6 +161,10 @@ fn is_keyed_type(path: &str) -> bool {
     [
         "Gcm",
         "GcmSiv",
+        "Ccm",
+        "AesSiv",
+        "Ocb3",
+        "Xts",
         "ChaCha20Poly1305",
         "Sealer",
         "Opener",

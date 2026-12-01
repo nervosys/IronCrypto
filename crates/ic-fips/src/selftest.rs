@@ -97,6 +97,18 @@ static CASTS: &[Cast] = &[
     ("aes-128-gcm", ic_cipher::Aes128Gcm::self_test),
     ("aes-192-gcm", ic_cipher::Aes192Gcm::self_test),
     ("aes-256-gcm", ic_cipher::Aes256Gcm::self_test),
+    ("aes-128-ccm", ic_cipher::Aes128Ccm::self_test),
+    ("aes-256-ccm", ic_cipher::Aes256Ccm::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("aes-siv-256", ic_cipher::AesSiv256::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("aes-siv-512", ic_cipher::AesSiv512::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("aes-128-ocb3", ic_cipher::Aes128Ocb3::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("aes-256-ocb3", ic_cipher::Aes256Ocb3::self_test),
+    ("aes-128-xts", ic_cipher::Aes128Xts::self_test),
+    ("aes-256-xts", ic_cipher::Aes256Xts::self_test),
     #[cfg(not(ic_approved_only))]
     ("chacha20-poly1305", ic_cipher::ChaCha20Poly1305::self_test),
     #[cfg(not(ic_approved_only))]
@@ -811,13 +823,13 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 95;
+pub const TEST_COUNT: usize = 103;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(ic_approved_only)]
-pub const TEST_COUNT: usize = 65;
+pub const TEST_COUNT: usize = 69;
 
 /// Run every known-answer test and summarize the results.
 ///
@@ -916,11 +928,11 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "48df6a3d3c9db623bcea332bdd8579cc677bb0bbdc3b265ab5073f782eda3b20";
+const INTEGRITY_TAG: &str = "6a36a8b80d8dcdf2f90170c87f9320cd7d613c3d444466f68cccedf2bd9a1727";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]
-const INTEGRITY_TAG: &str = "746abd90be71ddef833252f53c27ad849c462d54319a2d98a23204422424a6ac";
+const INTEGRITY_TAG: &str = "2adcbb2f31e14476121eb87df18529d9a06a1309233cd58e08bba2f1b395501b";
 
 #[cfg(test)]
 mod tests {

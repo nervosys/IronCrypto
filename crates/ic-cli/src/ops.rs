@@ -723,6 +723,18 @@ pub fn seal_hex(
             .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
         "aes-256-gcm-siv" => ic_cipher::Aes256GcmSiv::new(key)
             .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
+        "aes-128-ccm" => ic_cipher::Aes128Ccm::new(key)
+            .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
+        "aes-256-ccm" => ic_cipher::Aes256Ccm::new(key)
+            .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
+        "aes-siv-256" => ic_cipher::AesSiv256::new(key)
+            .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
+        "aes-siv-512" => ic_cipher::AesSiv512::new(key)
+            .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
+        "aes-128-ocb3" => ic_cipher::Aes128Ocb3::new(key)
+            .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
+        "aes-256-ocb3" => ic_cipher::Aes256Ocb3::new(key)
+            .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
         other => return Err(format!("unknown AEAD '{other}'; try aes-256-gcm")),
     }
     .map_err(|e| e.to_string())?;
@@ -762,6 +774,24 @@ pub fn open_bytes(
         }
         "aes-256-gcm-siv" => {
             ic_cipher::Aes256GcmSiv::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
+        }
+        "aes-128-ccm" => {
+            ic_cipher::Aes128Ccm::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
+        }
+        "aes-256-ccm" => {
+            ic_cipher::Aes256Ccm::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
+        }
+        "aes-siv-256" => {
+            ic_cipher::AesSiv256::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
+        }
+        "aes-siv-512" => {
+            ic_cipher::AesSiv512::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
+        }
+        "aes-128-ocb3" => {
+            ic_cipher::Aes128Ocb3::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
+        }
+        "aes-256-ocb3" => {
+            ic_cipher::Aes256Ocb3::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
         }
         other => return Err(format!("unknown AEAD '{other}'; try aes-256-gcm")),
     }

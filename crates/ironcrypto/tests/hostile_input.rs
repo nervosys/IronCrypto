@@ -458,7 +458,155 @@ static AEADS: &[Target] = &[
     ("aes-256-gcm-siv", |rng| {
         hammer_aead(rng, &cipher::Aes256GcmSiv::new(&[0x33u8; 32]).unwrap(), 12)
     }),
+    ("aes-128-ccm", |rng| {
+        hammer_aead(rng, &cipher::Aes128Ccm::new(&[0x55u8; 16]).unwrap(), 12)
+    }),
+    ("aes-256-ccm", |rng| {
+        hammer_aead(rng, &cipher::Aes256Ccm::new(&[0x55u8; 32]).unwrap(), 12)
+    }),
+    ("aes-siv-256", |rng| {
+        hammer_aead(rng, &cipher::AesSiv256::new(&[0x66u8; 32]).unwrap(), 12)
+    }),
+    ("aes-siv-512", |rng| {
+        hammer_aead(rng, &cipher::AesSiv512::new(&[0x66u8; 64]).unwrap(), 12)
+    }),
+    ("aes-128-ocb3", |rng| {
+        hammer_aead(rng, &cipher::Aes128Ocb3::new(&[0x77u8; 16]).unwrap(), 12)
+    }),
+    ("aes-256-ocb3", |rng| {
+        hammer_aead(rng, &cipher::Aes256Ocb3::new(&[0x77u8; 32]).unwrap(), 12)
+    }),
 ];
+
+/// CCM, SIV and OCB3 take their nonce and tag lengths from the slices they are
+/// given, so `hammer_aead`, which holds both fixed, leaves most of their
+/// parsing surface alone. Here the lengths are the hostile part: every nonce
+/// length from 0 to 20 and every tag length from 0 to 20, over ciphertexts of
+/// every shape.
+///
+/// A shape the standard does not define must be refused; a refused seal must
+/// leave its buffer alone; a refused open must leave nothing but zeros; and a
+/// seal that succeeds must open. Nothing here may panic.
+fn hammer_parameterised<A: Aead>(rng: &mut Rng, aead: &A) {
+    for nonce_len in 0..=20usize {
+        for tag_len in 0..=20usize {
+            let mut nonce = vec![0u8; nonce_len];
+            rng.fill(&mut nonce);
+            let len = rng.below(70);
+            let mut plain = vec![0u8; len];
+            rng.fill(&mut plain);
+
+            let mut buf = plain.clone();
+            let mut tag = vec![0u8; tag_len];
+            match aead.seal_detached(&nonce, b"aad", &mut buf, &mut tag) {
+                Ok(()) => {
+                    let mut back = buf.clone();
+                    aead.open_detached(&nonce, b"aad", &mut back, &tag)
+                        .unwrap_or_else(|e| {
+                            panic!(
+                                "{}: sealed {nonce_len}/{tag_len} and refused: {e:?}",
+                                A::NAME
+                            )
+                        });
+                    assert_eq!(back, plain, "{}: {nonce_len}/{tag_len}", A::NAME);
+                    // And one changed byte of the tag, whatever its length.
+                    if tag_len > 0 {
+                        let mut bad = tag.clone();
+                        bad[rng.below(tag_len)] ^= 1 << rng.below(8);
+                        let mut again = buf.clone();
+                        assert!(
+                            aead.open_detached(&nonce, b"aad", &mut again, &bad)
+                                .is_err(),
+                            "{}: {nonce_len}/{tag_len} accepted a changed tag",
+                            A::NAME
+                        );
+                        assert!(again.iter().all(|b| *b == 0), "{}: released", A::NAME);
+                    }
+                }
+                Err(_) => assert_eq!(buf, plain, "{}: a refused seal changed the data", A::NAME),
+            }
+
+            // Garbage as a ciphertext and a tag: refused, and wiped.
+            let mut junk = vec![0u8; len];
+            rng.fill(&mut junk);
+            let mut junk_tag = vec![0u8; tag_len];
+            rng.fill(&mut junk_tag);
+            let mut buf = junk.clone();
+            if aead
+                .open_detached(&nonce, b"aad", &mut buf, &junk_tag)
+                .is_ok()
+            {
+                // A 4-byte tag guessed at random: 2^-32 per try, and none of
+                // these seeds hit it. If one ever does, say so rather than
+                // fail on luck.
+                assert!(tag_len <= 4, "{}: forged tag accepted", A::NAME);
+            } else {
+                assert!(buf.iter().all(|b| *b == 0), "{}: released", A::NAME);
+            }
+        }
+    }
+}
+
+#[test]
+fn parameterised_aeads_refuse_every_shape_the_standard_does_not_define() {
+    let mut rng = Rng::new(0x7777);
+    hammer_parameterised(&mut rng, &cipher::Aes128Ccm::new(&[0x55u8; 16]).unwrap());
+    hammer_parameterised(&mut rng, &cipher::Aes256Ccm::new(&[0x55u8; 32]).unwrap());
+    hammer_parameterised(&mut rng, &cipher::AesSiv256::new(&[0x66u8; 32]).unwrap());
+    hammer_parameterised(&mut rng, &cipher::AesSiv512::new(&[0x66u8; 64]).unwrap());
+    hammer_parameterised(&mut rng, &cipher::Aes128Ocb3::new(&[0x77u8; 16]).unwrap());
+    hammer_parameterised(&mut rng, &cipher::Aes256Ocb3::new(&[0x77u8; 32]).unwrap());
+}
+
+/// XTS has no tag, so nothing can be "forged"; what can go wrong is a length
+/// the mode cannot take. Every data-unit length from 0 to 100, every tweak
+/// length from 0 to 20, and both directions: no panic, a refusal leaves the
+/// data alone, and a unit that encrypts decrypts.
+#[test]
+fn xts_is_total_on_hostile_lengths() {
+    let mut rng = Rng::new(0x8888);
+    let mut key = [0u8; 64];
+    rng.fill(&mut key);
+    let c128 = cipher::Aes128Xts::new(&key[..32]).unwrap();
+    let c256 = cipher::Aes256Xts::new(&key).unwrap();
+    for data_len in 0..=100usize {
+        for tweak_len in 0..=20usize {
+            let mut tweak = vec![0u8; tweak_len];
+            rng.fill(&mut tweak);
+            let mut plain = vec![0u8; data_len];
+            rng.fill(&mut plain);
+            let valid = data_len >= 16 && tweak_len == 16;
+
+            macro_rules! each {
+                ($c:expr) => {{
+                    let mut buf = plain.clone();
+                    let sealed = $c.encrypt(&tweak, &mut buf);
+                    assert_eq!(sealed.is_ok(), valid, "{data_len}/{tweak_len}");
+                    if valid {
+                        assert_ne!(buf, plain);
+                        $c.decrypt(&tweak, &mut buf).unwrap();
+                        assert_eq!(buf, plain, "{data_len}/{tweak_len}");
+                    } else {
+                        assert_eq!(buf, plain, "a refused encrypt changed the data");
+                        assert!($c.decrypt(&tweak, &mut buf).is_err());
+                        assert_eq!(buf, plain, "a refused decrypt changed the data");
+                    }
+                }};
+            }
+            each!(c128);
+            each!(c256);
+        }
+    }
+    // Keys of the wrong length, and keys whose halves are equal.
+    for len in [0usize, 16, 31, 33, 48, 63, 65] {
+        assert!(
+            cipher::Aes128Xts::new(&key[..len.min(64)]).is_err(),
+            "{len}"
+        );
+    }
+    assert!(cipher::Aes128Xts::new(&[0u8; 32]).is_err());
+    assert!(cipher::Aes256Xts::new(&[0xffu8; 64]).is_err());
+}
 
 #[test]
 fn aead_opening_is_total_and_sound() {

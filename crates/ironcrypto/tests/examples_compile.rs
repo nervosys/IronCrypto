@@ -1234,6 +1234,84 @@ fn gcm_siv_examples_compile_and_match() -> Result<()> {
     Ok(())
 }
 
+/// CCM, SIV, OCB3 and XTS: the modes whose nonce and tag lengths, or key
+/// halves, are the caller's to get right.
+#[test]
+fn ccm_siv_ocb3_xts_examples_compile_and_match() -> Result<()> {
+    let nonce: &[u8] = &[0x13u8; 12];
+    let aad: &[u8] = b"aad";
+    let mut buf = [0x57u8; 16];
+    let mut tag = [0u8; 16];
+
+    let key: &[u8] = &[0x35u8; 32];
+    let c = cipher::Aes256Ccm::new(key)?;
+    c.seal_detached(nonce, aad, &mut buf, &mut tag)?; // nonce 7..=13 bytes, tag 4..=16 even
+    check_example(
+        "aes-256-ccm",
+        "let c = ic_cipher::Aes256Ccm::new(key)?;
+c.seal_detached(nonce, aad, &mut buf, &mut tag)?; // nonce 7..=13 bytes, tag 4..=16 even",
+    );
+    let key: &[u8] = &[0x35u8; 16];
+    let _c = cipher::Aes128Ccm::new(key)?;
+    check_example("aes-128-ccm", "let c = ic_cipher::Aes128Ccm::new(key)?;");
+
+    let header: &[u8] = b"header";
+    let key: &[u8] = &[0x36u8; 64];
+    let c = cipher::AesSiv512::new(key)?; // 64 bytes: CMAC key then CTR key
+    c.seal_ads(&[header, nonce], &mut buf, &mut tag)?;
+    check_example(
+        "aes-siv-512",
+        "let c = ic_cipher::AesSiv512::new(key)?; // 64 bytes: CMAC key then CTR key
+c.seal_ads(&[header, nonce], &mut buf, &mut tag)?;",
+    );
+    let key: &[u8] = &[0x36u8; 32];
+    let c = cipher::AesSiv256::new(key)?; // 32 bytes
+    c.seal_ads(&[header], &mut buf, &mut tag)?;
+    check_example(
+        "aes-siv-256",
+        "let c = ic_cipher::AesSiv256::new(key)?; // 32 bytes
+c.seal_ads(&[header], &mut buf, &mut tag)?;",
+    );
+
+    let key: &[u8] = &[0x37u8; 32];
+    let c = cipher::Aes256Ocb3::new(key)?;
+    c.seal_detached(nonce, aad, &mut buf, &mut tag)?; // nonce 1..=15 bytes
+    check_example(
+        "aes-256-ocb3",
+        "let c = ic_cipher::Aes256Ocb3::new(key)?;
+c.seal_detached(nonce, aad, &mut buf, &mut tag)?; // nonce 1..=15 bytes",
+    );
+    let key: &[u8] = &[0x37u8; 16];
+    let _c = cipher::Aes128Ocb3::new(key)?;
+    check_example("aes-128-ocb3", "let c = ic_cipher::Aes128Ocb3::new(key)?;");
+
+    // Two keys that differ, which XTS insists on.
+    let mut xts_key = [0x38u8; 64];
+    xts_key[63] = 0x39;
+    let key: &[u8] = &xts_key;
+    let n = 7u64;
+    let mut sector = [0x58u8; 512];
+    let c = cipher::Aes256Xts::new(key)?; // 64 bytes; the halves must differ
+    c.encrypt(&cipher::xts::tweak_from_sector(n), &mut sector)?;
+    check_example(
+        "aes-256-xts",
+        "let c = ic_cipher::Aes256Xts::new(key)?; // 64 bytes; the halves must differ
+c.encrypt(&ic_cipher::xts::tweak_from_sector(n), &mut sector)?;",
+    );
+    let key = {
+        let mut k = [0x38u8; 32];
+        k[31] = 0x39;
+        k
+    };
+    let key: &[u8] = &key;
+    let _c = cipher::Aes128Xts::new(key)?; // 32 bytes; the halves must differ
+    check_example(
+        "aes-128-xts",
+        "let c = ic_cipher::Aes128Xts::new(key)?; // 32 bytes; the halves must differ",
+    );
+    Ok(())
+}
+
 /// RSA, signing and verification across both paddings.
 #[test]
 fn rsa_examples_compile_and_match() -> Result<()> {
