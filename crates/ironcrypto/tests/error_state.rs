@@ -1514,6 +1514,40 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "x-wing: no key written"
     );
     assert_eq!(xw_ss, [0u8; 32], "x-wing: no shared secret written");
+
+    // MLKEM1024-P384: no key from a seed, no encapsulation, no decapsulation,
+    // and no shared secret written by any of them.
+    use hpke::mlkem1024_p384 as hk;
+    let mut hk_sk = [0u8; hk::DECAPS_KEY_LEN];
+    let mut hk_ek = [0u8; hk::ENCAPS_KEY_LEN];
+    let mut hk_ct = [0u8; hk::CIPHERTEXT_LEN];
+    let mut hk_ss = [0u8; hk::SHARED_SECRET_LEN];
+    seen.refused(
+        "mlkem1024-p384",
+        "generate_key_pair",
+        hk::generate_key_pair(&mut rng, &mut hk_sk, &mut hk_ek),
+    );
+    seen.refused(
+        "mlkem1024-p384",
+        "generate_key_pair_derand",
+        hk::generate_key_pair_derand(&[7u8; 32], &mut hk_ek),
+    );
+    seen.refused(
+        "mlkem1024-p384",
+        "encapsulate_derand",
+        hk::encapsulate_derand(&hk_ek, &[9u8; 80], &mut hk_ct, &mut hk_ss),
+    );
+    seen.refused(
+        "mlkem1024-p384",
+        "decapsulate",
+        hk::decapsulate(&[7u8; 32], &hk_ct, &mut hk_ss),
+    );
+    assert_eq!(
+        hk_ek,
+        [0u8; hk::ENCAPS_KEY_LEN],
+        "mlkem1024-p384: no key written"
+    );
+    assert_eq!(hk_ss, [0u8; 32], "mlkem1024-p384: no shared secret written");
     assert_eq!(out, [0u8; 64], "nothing above wrote to the shared buffer");
     assert_eq!(block, [0u8; 16]);
 

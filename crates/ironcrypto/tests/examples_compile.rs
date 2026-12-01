@@ -1311,6 +1311,33 @@ ic_hpke::xwing::decapsulate(&sk, &ct, &mut secret)?;",
     Ok(())
 }
 
+/// MLKEM1024-P384: the example's three calls, compiled, and the two secrets
+/// shown to agree.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn mlkem1024_p384_example_compiles_and_matches() -> Result<()> {
+    let mut rng = drbg::Rng::from_entropy(&[0x59; 48], b"mlkem1024-p384 example")?;
+    let mut ct = [0u8; ic_hpke::mlkem1024_p384::CIPHERTEXT_LEN];
+    let mut secret = [0u8; 32];
+
+    let mut sk = [0u8; 32];
+    let mut ek = [0u8; 1665];
+    ic_hpke::mlkem1024_p384::generate_key_pair(&mut rng, &mut sk, &mut ek)?;
+    ic_hpke::mlkem1024_p384::encapsulate(&mut rng, &ek, &mut ct, &mut secret)?;
+    let sent = secret;
+    ic_hpke::mlkem1024_p384::decapsulate(&sk, &ct, &mut secret)?;
+    assert_eq!(sent, secret);
+    check_example(
+        "mlkem1024-p384",
+        "let mut sk = [0u8; 32];
+let mut ek = [0u8; 1665];
+ic_hpke::mlkem1024_p384::generate_key_pair(&mut rng, &mut sk, &mut ek)?;
+ic_hpke::mlkem1024_p384::encapsulate(&mut rng, &ek, &mut ct, &mut secret)?;
+ic_hpke::mlkem1024_p384::decapsulate(&sk, &ct, &mut secret)?;",
+    );
+    Ok(())
+}
+
 /// HPKE: the sender's two calls, compiled, then opened by the recipient so
 /// the example is shown to do what it says.
 #[test]

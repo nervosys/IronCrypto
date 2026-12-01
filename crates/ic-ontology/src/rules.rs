@@ -82,7 +82,8 @@ pub const RULES: &[Rule] = &[
               stays secure while either half does, so a break of Module-LWE leaves the \
               classical half's security standing; a lattice scheme alone bets everything on \
               the newer assumption.",
-        instead: "ic_hpke::xwing (X-Wing, ML-KEM-768 with X25519) for key agreement; \
+        instead: "ic_hpke::mlkem1024_p384 (ML-KEM-1024 with ECDH on P-384, category 5) or \
+                  ic_hpke::xwing (X-Wing, ML-KEM-768 with X25519, smaller) for key agreement; \
                   ic_sig::composite (ML-DSA with Ed25519 or Ed448, both required) for \
                   signatures, or ic_slhdsa, which rests on hash functions alone. Under FIPS, \
                   run ECDH on P-256 or P-384 beside ML-KEM and derive the key from both, and \

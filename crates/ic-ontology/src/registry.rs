@@ -1263,8 +1263,8 @@ const PREFER_CATEGORY_5_KEM: Constraint = Constraint {
 const PREFER_CATEGORY_5_XWING: Constraint = Constraint {
     id: "prefer-the-highest-security-level",
     requirement: "X-Wing's lattice half is ML-KEM-768. Where the application can carry \
-                  category 5, use ML-KEM-1024 with ECDH on P-384 beside it and derive the \
-                  key from both.",
+                  category 5, use MLKEM1024-P384, ML-KEM-1024 with ECDH on P-384 under one \
+                  combiner.",
     consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
                   degrees of 2^29 and above. It does not reach FIPS 203's degree of 256, but \
                   CIRG expects it to improve and recommends the highest level each \
@@ -1283,6 +1283,58 @@ const XWING_LOWER_CONSTRAINTS: [Constraint; 3] = [
     XWING_CONSTRAINTS[1],
     PREFER_CATEGORY_5_XWING,
 ];
+
+const MLKEM1024_P384_P: [Param; 4] = [
+    Param {
+        name: "encapsulation-key",
+        unit: Unit::Bytes,
+        min: 1665,
+        max: 1665,
+        recommended: 1665,
+        note: "ML-KEM-1024's 1568 bytes, then the P-384 public key's 97 (SEC1 uncompressed).",
+    },
+    Param {
+        name: "decapsulation-key",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "A seed; both component keys are derived from it with SHAKE256.",
+    },
+    Param {
+        name: "ciphertext",
+        unit: Unit::Bytes,
+        min: 1665,
+        max: 1665,
+        recommended: 1665,
+        note: "ML-KEM-1024's 1568 bytes, then the P-384 ephemeral public key's 97.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "Already the output of SHA3-256 over both secrets and the P-384 transcript.",
+    },
+];
+
+/// MLKEM1024-P384's rules: the implicit rejection it inherits from ML-KEM, and
+/// the drafts' status.
+const MLKEM1024_P384_CONSTRAINTS: [Constraint; 2] = [
+        Constraint {
+            id: "do-not-reveal-decapsulation-failures",
+            requirement: "Return the shared secret decapsulation gives you, whatever it is, and never signal that a ciphertext was malformed.",
+            consequence: "A tampered ML-KEM half is implicitly rejected, as in ML-KEM itself; reporting the difference rebuilds the decryption oracle the transform removes. The one error decapsulation returns, for a P-384 half that is not a point on the curve, depends only on public bytes and reveals nothing.",
+            severity: Severity::Critical,
+        },
+        Constraint {
+            id: "pin-the-draft-revision",
+            requirement: "Interoperate only with peers implementing draft-irtf-cfrg-concrete-hybrid-kems-04 and draft-irtf-cfrg-hybrid-kems-12, and say so in the protocol.",
+            consequence: "MLKEM1024-P384 is not yet an RFC. A later revision may change the label, the seed expansion or the key layout, and two parties on different revisions derive different secrets with no error.",
+            severity: Severity::Serious,
+        },
+    ];
 
 const MLKEM512_P: [Param; 4] = [
     Param {
@@ -3121,6 +3173,31 @@ pub static REGISTRY: &[Entry] = &[
         rust_path: if_built("ic_hpke::xwing::XWing"),
         example: if_built("let mut sk = [0u8; 32];\nlet mut pk = [0u8; 1216];\nic_hpke::xwing::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_hpke::xwing::encapsulate(&mut rng, &pk, &mut ct, &mut secret)?;\nic_hpke::xwing::decapsulate(&sk, &ct, &mut secret)?;"),
         notes: "draft-connolly-cfrg-xwing-kem-11, an Internet-Draft, not yet an RFC. The shared secret is SHA3-256(ss_M || ss_X || ct_X || pk_X || label), so it stays secret while either ML-KEM-768 or X25519 does: the hybrid that ML-KEM's own entry asks for, packaged so a caller cannot get the combination wrong. The decapsulation key is a 32-byte seed, expanded with SHAKE256. Checked against the draft's three test vectors (its repository's spec/test-vectors.json at commit 984c2f7, the same as Appendix C), every byte of key, ciphertext and secret. One difference from the draft: a small-order X25519 public key or ciphertext is refused with an error, as ic_ec::X25519 refuses it everywhere, where the draft would hash an all-zero secret; an honest party never produces one. An attacker has to break both halves, so the strength is ML-KEM-768's, and if lattices fall it is X25519's 128 bits classically. Not approved-mode, since X25519 is not.",
+    },
+    Entry {
+        id: "mlkem1024-p384",
+        name: "MLKEM1024-P384 (ML-KEM-1024 + P-384)",
+        aliases: &["mlkem1024-p384-hybrid", "ml-kem-1024-p384"],
+        summary: "Hybrid key encapsulation at security category 5: ML-KEM-1024 and ECDH on P-384 under a SHA3-256 combiner, secure while either holds.",
+        class: Class::Kem,
+        family: "Hybrid KEM",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 256, quantum: 256 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-irtf-cfrg-concrete-hybrid-kems-04", "draft-irtf-cfrg-hybrid-kems-12", "FIPS 203", "SP 800-186", "FIPS 202"],
+        params: &MLKEM1024_P384_P,
+        constraints: &MLKEM1024_P384_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "ml-kem-1024" },
+            Edge { relation: Relation::BuiltOn, target: "ecdh-p384" },
+            Edge { relation: Relation::BuiltOn, target: "sha3-256" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+        ],
+        performance: Performance::Fast,
+        rust_path: if_built("ic_hpke::mlkem1024_p384::MlKem1024P384"),
+        example: if_built("let mut sk = [0u8; 32];\nlet mut ek = [0u8; 1665];\nic_hpke::mlkem1024_p384::generate_key_pair(&mut rng, &mut sk, &mut ek)?;\nic_hpke::mlkem1024_p384::encapsulate(&mut rng, &ek, &mut ct, &mut secret)?;\nic_hpke::mlkem1024_p384::decapsulate(&sk, &ct, &mut secret)?;"),
+        notes: "draft-irtf-cfrg-concrete-hybrid-kems-04 section 4.3 with the CG framework of draft-irtf-cfrg-hybrid-kems-12 section 5.5, Internet-Drafts, not yet RFCs. The shared secret is SHA3-256(ss_PQ || ss_T || ct_T || ek_T || label): the C2PRI combiner, which does not hash the ML-KEM ciphertext or key. It stays secret while either ML-KEM-1024 or ECDH on P-384 does. This is the category 5 hybrid, the highest level, which CIRG's statement of 2026-11-30 recommends where the application can carry it; X-Wing is the smaller category 3 one. The decapsulation key is a 32-byte seed, expanded with SHAKE256 to 112 bytes: ML-KEM's d and z, then the P-384 scalar, which fails rather than retries if it is zero or at least the order. Encapsulation takes 80 bytes of randomness, ML-KEM's message first. Checked against the draft's ten test vectors in Appendix B.3, every byte of key, ciphertext and secret; their randomness is one byte repeated, so the order of its split is checked separately against the rule. A P-384 public key or ciphertext that is not on the curve is refused. An attacker must break both halves, so the strength is the stronger half's, ML-KEM-1024's, classically and against a quantum attacker. Not approved-mode here: this module claims no approval for the combiner, a bare SHA3-256 over the concatenation.",
     },
     Entry {
         id: "ml-kem-512",

@@ -512,8 +512,32 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                 // the highest level, as CIRG's statement of 2026-11-30
                 // recommends after a quantum Module-LWE algorithm (see
                 // `Assumption::ModuleLwe`'s findings).
-                (None, None) => match (available("x-wing"), available("ml-kem-1024")) {
-                    (Some(x), _) => (
+                //
+                // Where the hybrid at category 5 is in the build, it comes
+                // first: MLKEM1024-P384, with X-Wing, smaller and more widely
+                // deployed, as the alternative.
+                (None, None) => match (
+                    available("mlkem1024-p384"),
+                    available("x-wing"),
+                    available("ml-kem-1024"),
+                ) {
+                    (Some(h), _, _) => (
+                        h,
+                        "MLKEM1024-P384 combines ML-KEM-1024 with ECDH on P-384 under SHA3-256,                          so the shared secret holds while either does, at security category 5.                          After a 2026 quantum algorithm for Module-LWE at large ring degrees,                          which does not reach FIPS 203's, CIRG recommends the highest level each                          application can support, and hybrids. It is an IRTF draft, not yet an                          RFC: pin revision 04 with your peers.",
+                        available("x-wing"),
+                        [
+                            Some(Rejected {
+                                id: "ml-kem-1024",
+                                reason: "Only as one half of a hybrid. Alone it bets everything                                          on Module-LWE.",
+                            }),
+                            Some(Rejected {
+                                id: "x-wing",
+                                reason: "Category 3, with a lattice half of ML-KEM-768. Smaller                                          and the more widely deployed: choose it where size                                          dominates, and say so.",
+                            }),
+                            None,
+                        ],
+                    ),
+                    (None, Some(x), _) => (
                         x,
                         "X-Wing combines ML-KEM-768 with X25519 under SHA3-256, so the shared \
                          secret holds while either does. Prefer it to ML-KEM alone: lattice \
@@ -541,7 +565,7 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                             None,
                         ],
                     ),
-                    (None, Some(m)) => (
+                    (None, None, Some(m)) => (
                         m,
                         "ML-KEM-1024 is FIPS 203's highest parameter set, security category 5. \
                          After a 2026 quantum algorithm for Module-LWE at large ring degrees, \
@@ -568,7 +592,7 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                             None,
                         ],
                     ),
-                    (None, None) => fallback(base),
+                    (None, None, None) => fallback(base),
                 },
             }
         }
@@ -865,12 +889,13 @@ mod tests {
     /// 50 cases for the KEM, 55 for the signature scheme -- so the status is
     /// `Available` and the answer exists.
     ///
-    /// Since 2026-11-30 the answer is a hybrid: X-Wing for key agreement and
+    /// Since 2026-11-30 the answer is a hybrid: MLKEM1024-P384 for key agreement and
     /// the ML-DSA-87 + Ed448 composite for signatures, with ML-KEM and
     /// ML-DSA alone listed as rejected. Lattice cryptanalysis is young, and a
     /// hybrid keeps the classical half's security if it breaks. Signatures
-    /// are at category 5, as CIRG's statement of that day recommends; X-Wing
-    /// is category 3, and ML-KEM-1024 is its alternative.
+    /// are at category 5, as CIRG's statement of that day recommends, and so
+    /// is key agreement now: MLKEM1024-P384, with X-Wing (category 3, smaller)
+    /// as the alternative.
     #[test]
     fn a_post_quantum_policy_now_has_answers() {
         if cfg!(ic_approved_only) {
@@ -884,10 +909,11 @@ mod tests {
             return;
         }
         let r = recommend(Intent::AgreeKey, Policy::POST_QUANTUM).unwrap();
-        assert_eq!(r.primary.id, "x-wing");
-        assert!(r.primary.strength.quantum >= 128);
-        assert!(r.rejected.iter().flatten().any(|x| x.id == "ml-kem-768"));
-        assert_eq!(r.alternative.map(|e| e.id), Some("ml-kem-1024"));
+        assert_eq!(r.primary.id, "mlkem1024-p384");
+        assert!(r.primary.strength.quantum >= 192);
+        assert!(r.rejected.iter().flatten().any(|x| x.id == "ml-kem-1024"));
+        assert!(r.rejected.iter().flatten().any(|x| x.id == "x-wing"));
+        assert_eq!(r.alternative.map(|e| e.id), Some("x-wing"));
 
         let r = recommend(Intent::SignData, Policy::POST_QUANTUM).unwrap();
         assert_eq!(r.primary.id, "mldsa87-ed448-shake256");

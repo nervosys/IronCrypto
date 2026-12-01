@@ -60,9 +60,10 @@
 //!   least 600 000 iterations and 16 bytes of fresh salt, or Argon2id.
 //! * **Never write a key into the code.** Derive it, draw it from
 //!   `ic_drbg::Rng::from_os()`, or load it at run time.
-//! * **Never deploy ML-KEM or ML-DSA alone.** Use `ic_hpke::xwing` for key
-//!   agreement and `ic_sig::composite` or `ic_slhdsa` for signatures; under
-//!   FIPS, pair them with ECDH and ECDSA and require both halves.
+//! * **Never deploy ML-KEM or ML-DSA alone.** Use `ic_hpke::mlkem1024_p384`
+//!   (or `ic_hpke::xwing`) for key agreement and `ic_sig::composite` or
+//!   `ic_slhdsa` for signatures; under FIPS, pair them with ECDH and ECDSA
+//!   and require both halves.
 //! * **Never use raw OS bytes as key material.** Use `ic_drbg::Rng::from_os()`.
 //! * **Never use a raw X25519 or ECDH shared secret as a key.** Run it through
 //!   HKDF with both public keys in `info`, or use `ic_hpke`.

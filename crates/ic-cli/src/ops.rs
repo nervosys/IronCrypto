@@ -1293,8 +1293,11 @@ mod tests {
         // against ACVP now, so it is offered.
         let pq = recommend_json("agree-key", false, true, false).unwrap();
         assert_eq!(pq.get("status").unwrap().as_str(), Some("ok"));
-        // The hybrid since 2026-11-30, not ML-KEM-768 alone.
-        assert_eq!(pq.get("recommended").unwrap().as_str(), Some("x-wing"));
+        // The category 5 hybrid since 2026-11-30, not ML-KEM alone.
+        assert_eq!(
+            pq.get("recommended").unwrap().as_str(),
+            Some("mlkem1024-p384")
+        );
 
         // Something genuinely unsatisfiable still declines, which is the
         // behaviour those lines were really there to protect: this asks for a

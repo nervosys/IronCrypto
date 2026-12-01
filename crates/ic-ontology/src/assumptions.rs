@@ -373,7 +373,12 @@ mod tests {
             assert_eq!(c.severity, crate::Severity::Serious, "{id}");
         }
         // The highest sets are what the constraint points to.
-        for id in ["ml-kem-1024", "ml-dsa-87", "mldsa87-ed448-shake256"] {
+        for id in [
+            "ml-kem-1024",
+            "mlkem1024-p384",
+            "ml-dsa-87",
+            "mldsa87-ed448-shake256",
+        ] {
             let e = crate::get(id).unwrap();
             assert!(
                 e.constraints
@@ -539,8 +544,10 @@ mod tests {
                 "mldsa44-ed25519-sha512",
                 "mldsa65-ed25519-sha512",
                 "mldsa87-ed448-shake256",
-                // X-Wing rests on ML-KEM-768 and X25519 in the same way: a
-                // lattice break leaves its X25519 half standing.
+                // MLKEM1024-P384 rests on ML-KEM-1024 and P-384, and X-Wing on
+                // ML-KEM-768 and X25519, in the same way: a lattice break
+                // leaves the curve half standing.
+                "mlkem1024-p384",
                 "x-wing",
             ]
         );

@@ -1454,6 +1454,35 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "draft-irtf-cfrg-concrete-hybrid-kems-04",
+        title: "Concrete Hybrid PQ/T Key Encapsulation Mechanisms",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://datatracker.ietf.org/doc/draft-irtf-cfrg-concrete-hybrid-kems/04/",
+        summary: "Three hybrid KEMs built with the CG framework: MLKEM768-X25519, MLKEM768-P256 and \
+                  MLKEM1024-P384, each a SHA3-256 combiner over an ML-KEM and a nominal group. An \
+                  Internet-Draft, not yet an RFC. Appendix B.3 carries the ten MLKEM1024-P384 vectors \
+                  this library is checked against.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "draft-irtf-cfrg-hybrid-kems-12",
+        title: "Hybrid PQ/T Key Encapsulation Mechanisms",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://datatracker.ietf.org/doc/draft-irtf-cfrg-hybrid-kems/12/",
+        summary: "The generic frameworks for combining a post-quantum KEM with a traditional one or a \
+                  nominal group, among them the CG framework with the C2PRI combiner, and the \
+                  properties each needs of its components. An Internet-Draft, not yet an RFC.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "draft-irtf-cfrg-xchacha-03",
         title: "XChaCha: eXtended-nonce ChaCha and AEAD_XChaCha20_Poly1305",
         body: Body::Ietf,

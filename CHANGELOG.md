@@ -15,9 +15,10 @@ all of them.
   ML-DSA's degree of 256; nothing implemented here is broken. Signing under
   `--post-quantum` gets the ML-DSA-87 + Ed448 composite; under
   `--fips --post-quantum`, ML-KEM-1024 with ECDH P-384 and ML-DSA-87 with
-  ECDSA P-384. Key agreement
-  stays X-Wing, whose lattice half is ML-KEM-768, with ML-KEM-1024 beside
-  ECDH P-384 as the category-5 alternative.
+  ECDSA P-384. Key agreement under `--post-quantum` is MLKEM1024-P384, the category 5 hybrid, with
+  X-Wing, whose lattice half is ML-KEM-768 and which is smaller, as the
+  alternative; under `--fips --post-quantum`, which neither hybrid meets,
+  ML-KEM-1024 with the rule to pair it with ECDH P-384.
 - **The lower parameter sets carry `prefer-the-highest-security-level`**
   (serious): ML-KEM-512 and -768, X-Wing, ML-DSA-44 and -65, and the
   ML-DSA-44 and -65 composites.
@@ -41,6 +42,13 @@ all of them.
   assumption, dated and sourced, with whether each reaches a parameter set
   implemented here. Module-LWE and Module-SIS carry the result of 2026-11-30.
 
+- **MLKEM1024-P384** (`ic_hpke::mlkem1024_p384`),
+  draft-irtf-cfrg-concrete-hybrid-kems-04 section 4.3 with the CG framework of
+  draft-irtf-cfrg-hybrid-kems-12: ML-KEM-1024 and ECDH on P-384 under a
+  SHA3-256 combiner, the category 5 hybrid. Checked against the draft's ten
+  test vectors, every byte; their randomness is one repeated byte, so the
+  order in which it is split is checked separately, against the rule. A
+  self-test in `ic-fips`; an ontology entry; not approved-mode.
 - **X-Wing** (`ic_hpke::xwing`), draft-connolly-cfrg-xwing-kem-11: ML-KEM-768
   and X25519 under a SHA3-256 combiner. Checked against the draft's three test
   vectors, every byte; a self-test in `ic-fips`; an ontology entry. A
