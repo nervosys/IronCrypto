@@ -51,6 +51,10 @@ pub enum ErrorKind {
     /// [`ProviderUnavailable`](Self::ProviderUnavailable) reports this one,
     /// so that nothing retries into a lockout.
     ProviderRefused,
+    /// The algorithm rests on a hardness assumption the operator has switched
+    /// off at run time, so the module refuses it. A hybrid that rests on the
+    /// assumption is refused too.
+    AssumptionDisabled,
     /// An internal invariant was violated — always a library bug.
     Internal,
 }
@@ -77,6 +81,7 @@ impl ErrorKind {
         ErrorKind::CounterExhausted,
         ErrorKind::ProviderUnavailable,
         ErrorKind::ProviderRefused,
+        ErrorKind::AssumptionDisabled,
         ErrorKind::Internal,
     ];
 
@@ -95,6 +100,7 @@ impl ErrorKind {
             Self::MalformedEncoding => "malformed-encoding",
             Self::ProviderUnavailable => "provider-unavailable",
             Self::ProviderRefused => "provider-refused",
+            Self::AssumptionDisabled => "assumption-disabled",
             Self::Internal => "internal",
         }
     }
@@ -117,6 +123,7 @@ impl ErrorKind {
                 | Self::MalformedEncoding
                 | Self::Unsupported
                 | Self::NotApprovedInFipsMode
+                | Self::AssumptionDisabled
                 | Self::CounterExhausted
         )
     }
@@ -209,6 +216,7 @@ mod tests {
                 ErrorKind::CounterExhausted => ErrorKind::CounterExhausted,
                 ErrorKind::ProviderUnavailable => ErrorKind::ProviderUnavailable,
                 ErrorKind::ProviderRefused => ErrorKind::ProviderRefused,
+                ErrorKind::AssumptionDisabled => ErrorKind::AssumptionDisabled,
                 ErrorKind::Internal => ErrorKind::Internal,
             }
         }
@@ -218,7 +226,7 @@ mod tests {
         // there. It does not catch one being dropped from `ALL`, because a
         // shorter list still maps each of its members to itself. This count
         // sits beside the match so the two are edited together.
-        assert_eq!(ErrorKind::ALL.len(), 13);
+        assert_eq!(ErrorKind::ALL.len(), 14);
 
         for kind in ErrorKind::ALL {
             assert_eq!(identify(*kind), *kind);

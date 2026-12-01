@@ -37,6 +37,18 @@ all of them.
 
 ### Added
 
+- **Algorithm agility: `ic_fips::disable_assumption`.** Stops using everything
+  that rests on one hardness assumption, at run time, without a rebuild. From
+  then on `check` and `guarded` refuse those algorithms with the new
+  `ErrorKind::AssumptionDisabled`, hybrids included, since a hybrid would
+  otherwise fall back to its classical half unnoticed. The switch is one-way
+  for the life of the process. `disabled_assumptions` reads it and
+  `policy_with_disabled` carries it into `recommend`. `Policy` gains
+  `excluded` and `Policy::without`; `recommend` never names a candidate that
+  rests on an excluded assumption and lists it in `rejected` with the
+  assumption named. `ic recommend --without <assumption>` (repeatable) and a
+  `without` array on the MCP `crypto_recommend` tool expose it.
+
 - **Findings on assumptions.** `Assumption::findings` (and `findings` in
   `ic ontology assumptions --json`) records published results on a hardness
   assumption, dated and sourced, with whether each reaches a parameter set

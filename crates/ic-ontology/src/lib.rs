@@ -34,8 +34,7 @@
 //! // not "the strongest one available".
 //! let outcome = recommend(
 //!     Intent::HashData,
-//!     Policy { require_fips: false, min_classical_bits: 0,
-//!              min_quantum_bits: 512, aes_hardware: false },
+//!     Policy { min_classical_bits: 0, min_quantum_bits: 512, ..Policy::DEFAULT },
 //! );
 //! assert_eq!(outcome.unwrap_err(), NoRecommendation::NothingSatisfiesPolicy);
 //! ```
@@ -175,6 +174,11 @@ pub mod errors {
              missing permission. The inputs were not at fault.",
             "Do not retry: a repeated attempt can lock a token. Report it to whoever administers \
              the key.",
+        ),
+        (
+            ErrorKind::AssumptionDisabled,
+            "The algorithm rests on a hardness assumption the operator disabled at run time with \n             ic_fips::disable_assumption. Hybrids that rest on it are refused too.",
+            "Choose an algorithm that does not rest on it: ask `ic recommend` with --without. The \n             switch is one-way for the life of the process.",
         ),
         (
             ErrorKind::Internal,

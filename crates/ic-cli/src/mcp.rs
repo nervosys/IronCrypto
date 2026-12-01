@@ -47,6 +47,14 @@ fn bool_prop(desc: &str) -> Json {
     ])
 }
 
+fn array_prop(desc: &str) -> Json {
+    Json::object([
+        ("type", Json::str("array")),
+        ("description", Json::str(desc)),
+        ("items", Json::object([("type", Json::str("string"))])),
+    ])
+}
+
 fn integer_prop(desc: &str) -> Json {
     Json::object([
         ("type", Json::str("integer")),
@@ -82,6 +90,21 @@ fn schema(props: Vec<(&str, Json)>, required: &[&str]) -> Json {
 
 fn arg<'a>(args: &'a Json, name: &str) -> Option<&'a str> {
     args.get(name).and_then(|v| v.as_str())
+}
+
+/// An optional array of strings, empty when absent. A non-string member is an error.
+fn string_list<'a>(args: &'a Json, name: &str) -> Result<Vec<&'a str>, String> {
+    match args.get(name) {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| format!("'{name}' must be an array of strings"))
+            })
+            .collect(),
+        Some(_) => Err(format!("'{name}' must be an array of strings")),
+    }
 }
 
 fn flag(args: &Json, name: &str) -> bool {
@@ -154,6 +177,14 @@ fn tools() -> Vec<Tool> {
                         ("fips", bool_prop("Require FIPS-approved algorithms only.")),
                         ("post_quantum", bool_prop("Require resistance to a quantum adversary.")),
                         ("aes_hardware", bool_prop("The target has AES hardware acceleration.")),
+                        (
+                            "without",
+                            array_prop(
+                                "Assumption ids to exclude, as `ic ontology assumptions` lists them \
+                                 (module-lwe, ec-discrete-log, ...). Nothing that rests on one is \
+                                 recommended, hybrids included.",
+                            ),
+                        ),
                     ],
                     &["intent"],
                 )
@@ -164,6 +195,7 @@ fn tools() -> Vec<Tool> {
                     flag(args, "fips"),
                     flag(args, "post_quantum"),
                     flag(args, "aes_hardware"),
+                    &string_list(args, "without")?,
                 )
             },
         },
@@ -1484,6 +1516,55 @@ mod tests {
 
     /// The behaviour this whole project exists for: under a FIPS policy, the
     /// tool must decline rather than hand back Ed25519.
+    #[test]
+    fn recommend_tool_takes_a_without_array() {
+        let r = call(
+            "crypto_recommend",
+            Json::object([
+                ("intent", Json::str("agree-key")),
+                ("post_quantum", Json::Bool(true)),
+                ("without", Json::Array(vec![Json::str("module-lwe")])),
+            ]),
+        );
+        let b = body(&r);
+        assert_eq!(b.get("status").unwrap().as_str(), Some("impossible"));
+        assert!(b
+            .get("recommended")
+            .is_some_and(|v| matches!(v, Json::Null)));
+
+        // Without it, the answer is the hybrid, as before.
+        let r = call(
+            "crypto_recommend",
+            Json::object([
+                ("intent", Json::str("agree-key")),
+                ("post_quantum", Json::Bool(true)),
+                ("without", Json::Array(vec![])),
+            ]),
+        );
+        assert_eq!(
+            body(&r).get("recommended").unwrap().as_str(),
+            Some("mlkem1024-p384")
+        );
+
+        // An unknown id, and a non-array, are refused rather than ignored.
+        for bad in [
+            Json::Array(vec![Json::str("lattices")]),
+            Json::str("module-lwe"),
+        ] {
+            let r = call(
+                "crypto_recommend",
+                Json::object([("intent", Json::str("agree-key")), ("without", bad)]),
+            );
+            assert!(
+                r.get("result")
+                    .and_then(|x| x.get("isError"))
+                    .and_then(Json::as_bool)
+                    .unwrap_or(false),
+                "{r:?}"
+            );
+        }
+    }
+
     #[test]
     fn recommend_tool_declines_rather_than_substituting() {
         // A FIPS policy must yield the approved scheme, not the convenient one.

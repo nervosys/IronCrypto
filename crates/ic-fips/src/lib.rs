@@ -42,10 +42,11 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use ic_core::{ensure, Error, ErrorKind, Result};
-use ic_ontology::{FipsStatus, ImplStatus};
+use ic_ontology::select::Policy;
+use ic_ontology::{Assumption, Assumptions, FipsStatus, ImplStatus};
 
 pub mod selftest;
 
@@ -244,6 +245,54 @@ pub fn enter_error_state() {
 }
 
 // ---------------------------------------------------------------------------
+// Algorithm agility: stopping a whole assumption family at run time
+// ---------------------------------------------------------------------------
+
+/// The assumptions an operator has switched off, as an
+/// [`Assumptions::bits`] mask.
+static DISABLED: AtomicU32 = AtomicU32::new(0);
+
+/// Stop using everything that rests on `a`, for the rest of the process.
+///
+/// From here, [`check`] -- and so [`guarded`] -- refuses every algorithm for
+/// which [`ic_ontology::rests_on`] contains `a`, with
+/// [`ErrorKind::AssumptionDisabled`]. That includes a hybrid: X-Wing rests on
+/// Module-LWE as well as on elliptic curves, and is refused when Module-LWE is
+/// disabled. Disabling means "stop using this". Letting a hybrid through would
+/// fall back to its classical half, and nobody would have noticed that the
+/// post-quantum half had gone.
+///
+/// The switch is one-way. Nothing re-enables an assumption, as nothing leaves
+/// the error state, so that code which runs later cannot quietly undo an
+/// operator's decision. Restart the process to take it back.
+///
+/// Use it when a result weakens an assumption (see
+/// [`ic_ontology::Assumption::findings`]) and a rebuild is too slow. Pair it
+/// with [`policy_with_disabled`], so that recommendations stop naming what
+/// [`check`] would refuse.
+///
+/// This gates [`check`] and [`guarded`], which is where the policy layer
+/// sits. A primitive called directly does not consult it, as with the approved
+/// mode.
+pub fn disable_assumption(a: Assumption) {
+    DISABLED.fetch_or(a.bit(), Ordering::SeqCst);
+}
+
+/// The assumptions disabled so far with [`disable_assumption`].
+pub fn disabled_assumptions() -> Assumptions {
+    Assumptions::from_bits(DISABLED.load(Ordering::SeqCst))
+}
+
+/// `policy`, also excluding every assumption disabled so far, so that
+/// [`ic_ontology::select::recommend`] never names what [`check`] would refuse.
+pub fn policy_with_disabled(policy: Policy) -> Policy {
+    Policy {
+        excluded: policy.excluded.union(disabled_assumptions()),
+        ..policy
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Service indicator
 // ---------------------------------------------------------------------------
 
@@ -321,11 +370,54 @@ pub fn check(algorithm_id: &str) -> Result<ServiceIndicator> {
         ));
     }
 
+    // Last, so that the answer a caller most needs wins: an algorithm that is
+    // unimplemented or unapproved says so before it says it was also switched
+    // off. Hybrids are refused as well: see `disable_assumption`.
+    if let Some(a) =
+        ic_ontology::rests_on(entry.id).and_then(|r| r.first_in(disabled_assumptions()))
+    {
+        return Err(Error::new(
+            ErrorKind::AssumptionDisabled,
+            disabled_message(a),
+        ));
+    }
+
     Ok(match entry.fips {
         FipsStatus::Approved | FipsStatus::Deprecated => ServiceIndicator::Approved,
         FipsStatus::AllowedAsComponent => ServiceIndicator::ApprovedAsComponent,
         FipsStatus::NotApproved | FipsStatus::Disallowed => ServiceIndicator::NotApproved,
     })
+}
+
+macro_rules! disabled_messages {
+    ($($v:ident => $id:literal),* $(,)?) => {
+        /// The message for an algorithm refused because `a` is disabled.
+        fn disabled_message(a: Assumption) -> &'static str {
+            match a {
+                $(Assumption::$v => concat!(
+                    "algorithm rests on ", $id, ", which was disabled with disable_assumption"
+                ),)*
+                _ => "algorithm rests on an assumption that was disabled with disable_assumption",
+            }
+        }
+    };
+}
+
+disabled_messages! {
+    Rsa => "rsa",
+    EcDiscreteLog => "ec-discrete-log",
+    ModuleLwe => "module-lwe",
+    ModuleSis => "module-sis",
+    Aes => "aes",
+    ChaCha => "chacha",
+    Salsa20 => "salsa20",
+    Sha2 => "sha-2",
+    Keccak => "keccak",
+    Blake2 => "blake2",
+    Sha1 => "sha-1",
+    Md5 => "md5",
+    Blowfish => "blowfish",
+    Des => "des",
 }
 
 /// Run `op` only if `algorithm_id` is permitted, returning the result along
@@ -360,6 +452,22 @@ holds no certificate number. Do not represent it as FIPS validated.";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The messages are written out by hand, because `Error::new` takes a
+    /// static string. Each must name its own assumption, by the id the
+    /// ontology and `ic recommend --without` use, so that an assumption added
+    /// later cannot fall through to the generic message unnoticed.
+    #[test]
+    fn each_disabled_message_names_its_assumption() {
+        for a in Assumption::ALL {
+            let m = disabled_message(*a);
+            assert!(
+                m.contains(&format!("rests on {},", a.id())),
+                "{}: {m:?}",
+                a.id()
+            );
+        }
+    }
 
     /// The module state is process-global, so the state-machine assertions run
     /// as one test rather than racing each other across threads. None of them

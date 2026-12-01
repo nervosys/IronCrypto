@@ -21,6 +21,7 @@
 //! assert!(hits.iter().any(|e| e.id == "aes-256-gcm"));
 //! ```
 
+use crate::assumptions::{rests_on, Assumptions};
 use crate::registry::REGISTRY;
 use crate::types::{Class, Entry, ImplStatus, Purpose};
 
@@ -38,6 +39,7 @@ pub struct Query {
     fips_only: bool,
     available_only: bool,
     family: Option<&'static str>,
+    excluded: Assumptions,
 }
 
 impl Query {
@@ -52,6 +54,7 @@ impl Query {
             fips_only: false,
             available_only: false,
             family: None,
+            excluded: Assumptions::EMPTY,
         }
     }
 
@@ -99,6 +102,12 @@ impl Query {
         self
     }
 
+    /// Drop every entry that rests on any of `excluded`; see [`rests_on`].
+    pub const fn excluding(mut self, excluded: Assumptions) -> Self {
+        self.excluded = excluded;
+        self
+    }
+
     /// Restrict to one family, e.g. `"SHA-2"`.
     pub const fn family(mut self, family: &'static str) -> Self {
         self.family = Some(family);
@@ -128,6 +137,12 @@ impl Query {
         }
         if let Some(f) = self.family {
             if e.family != f {
+                return false;
+            }
+        }
+        if !self.excluded.is_empty() {
+            // An entry the ontology cannot resolve rests on nothing it knows.
+            if rests_on(e.id).is_some_and(|r| r.intersects(self.excluded)) {
                 return false;
             }
         }

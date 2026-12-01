@@ -21,6 +21,7 @@
 //! # }
 //! ```
 
+use crate::assumptions::{rests_on, Assumption, Assumptions};
 use crate::query::Query;
 use crate::types::{Class, Constraint, Entry, ImplStatus, Purpose};
 
@@ -117,6 +118,14 @@ pub struct Policy {
     /// The portable backend has none, so absent a hardware backend this makes
     /// ChaCha20-Poly1305 the faster choice by a wide margin.
     pub aes_hardware: bool,
+    /// Assumptions the answer must not rest on, however the rest of the policy
+    /// reads. A candidate that rests on one is never the primary or the
+    /// alternative, and is listed in `rejected` with the assumption named. When
+    /// nothing is left, the answer is [`NoRecommendation::NothingSatisfiesPolicy`].
+    ///
+    /// This is how a deployment stops using a whole family at run time: see
+    /// `ic_fips::disable_assumption`.
+    pub excluded: Assumptions,
 }
 
 impl Policy {
@@ -127,6 +136,7 @@ impl Policy {
         min_classical_bits: 128,
         min_quantum_bits: 0,
         aes_hardware: false,
+        excluded: Assumptions::EMPTY,
     };
 
     /// Everything must be usable in the FIPS approved mode of operation.
@@ -135,7 +145,17 @@ impl Policy {
         min_classical_bits: 128,
         min_quantum_bits: 0,
         aes_hardware: false,
+        excluded: Assumptions::EMPTY,
     };
+
+    /// This policy, also excluding `a`: nothing that rests on it is
+    /// recommended. Chain it to exclude several.
+    pub const fn without(self, a: Assumption) -> Policy {
+        Policy {
+            excluded: self.excluded.with(a),
+            ..self
+        }
+    }
 
     /// The default policy, with `aes_hardware` filled in from the CPU.
     ///
@@ -172,6 +192,7 @@ impl Policy {
         min_classical_bits: 192,
         min_quantum_bits: 0,
         aes_hardware: false,
+        excluded: Assumptions::EMPTY,
     };
 
     /// Resist a future quantum adversary.
@@ -180,6 +201,7 @@ impl Policy {
         min_classical_bits: 128,
         min_quantum_bits: 128,
         aes_hardware: false,
+        excluded: Assumptions::EMPTY,
     };
 }
 
@@ -266,9 +288,12 @@ pub fn recommend(intent: Intent, policy: Policy) -> Result<Recommendation, NoRec
         base
     };
 
-    // Is there a suitable algorithm at all, implemented or not?
-    let any_suitable = base.run().next();
-    let available = base.available_only().run().next();
+    // Is there a suitable algorithm at all, implemented or not? The exclusion
+    // applies here too: an excluded algorithm is not "suitable but missing",
+    // it is ruled out, and nothing should suggest obtaining it elsewhere.
+    let excluding = base.excluding(policy.excluded);
+    let any_suitable = excluding.run().next();
+    let available = excluding.available_only().run().next();
 
     if available.is_none() {
         return match any_suitable {
@@ -277,7 +302,88 @@ pub fn recommend(intent: Intent, policy: Policy) -> Result<Recommendation, NoRec
         };
     }
 
-    Ok(build(intent, policy, base))
+    let mut rec = build(intent, policy, excluding);
+    if !policy.excluded.is_empty() {
+        // What the answer would have been without the exclusion, so that each
+        // candidate it removed is named rather than silently absent.
+        let unexcluded = build_if_any(intent, policy, base);
+        if let Some(u) = unexcluded {
+            for e in [Some(u.primary), u.alternative].into_iter().flatten() {
+                note_excluded(&mut rec, e, policy.excluded);
+            }
+            for r in u.rejected() {
+                if let Some(e) = crate::query::get(r.id) {
+                    note_excluded(&mut rec, e, policy.excluded);
+                }
+            }
+        }
+        // Whatever the curated text rejected for other reasons, but which also
+        // rests on an excluded assumption, is rejected for that, too.
+        for slot in rec.rejected.iter_mut().flatten() {
+            if let Some(e) = crate::query::get(slot.id) {
+                if let Some(a) = rests_on(e.id).and_then(|r| r.first_in(policy.excluded)) {
+                    slot.reason = excluded_reason(a);
+                }
+            }
+        }
+    }
+    Ok(rec)
+}
+
+/// [`build`], unless the policy leaves it nothing to rank.
+fn build_if_any(intent: Intent, policy: Policy, base: Query) -> Option<Recommendation> {
+    base.available_only().run().next()?;
+    Some(build(intent, policy, base))
+}
+
+/// Record that `e` was passed over because of an excluded assumption, if it
+/// rests on one and is not already listed. A full list gives up its last slot.
+fn note_excluded(rec: &mut Recommendation, e: &'static Entry, excluded: Assumptions) {
+    let Some(a) = rests_on(e.id).and_then(|r| r.first_in(excluded)) else {
+        return;
+    };
+    let reason = excluded_reason(a);
+    if let Some(slot) = rec.rejected.iter_mut().flatten().find(|r| r.id == e.id) {
+        slot.reason = reason;
+        return;
+    }
+    let item = Some(Rejected { id: e.id, reason });
+    match rec.rejected.iter_mut().find(|s| s.is_none()) {
+        Some(s) => *s = item,
+        None => rec.rejected[2] = item,
+    }
+}
+
+macro_rules! excluded_reasons {
+    ($($v:ident => $id:literal),* $(,)?) => {
+        /// The reason given for passing over an algorithm that rests on `a`.
+        fn excluded_reason(a: Assumption) -> &'static str {
+            #[allow(unreachable_patterns)] // the catch-all is for a variant added later
+            match a {
+                $(Assumption::$v => concat!(
+                    "Rests on the ", $id, " assumption, which this policy excludes."
+                ),)*
+                _ => "Rests on an assumption this policy excludes.",
+            }
+        }
+    };
+}
+
+excluded_reasons! {
+    Rsa => "rsa",
+    EcDiscreteLog => "ec-discrete-log",
+    ModuleLwe => "module-lwe",
+    ModuleSis => "module-sis",
+    Aes => "aes",
+    ChaCha => "chacha",
+    Salsa20 => "salsa20",
+    Sha2 => "sha-2",
+    Keccak => "keccak",
+    Blake2 => "blake2",
+    Sha1 => "sha-1",
+    Md5 => "md5",
+    Blowfish => "blowfish",
+    Des => "des",
 }
 
 /// Rank the available candidates for an intent.
@@ -335,7 +441,7 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                     ],
                 ),
                 (_, _, Some(c), None) => (c, "The only available authenticated cipher.", None, [None, None, None]),
-                _ => unreachable!("recommend() checked that a candidate exists"),
+                _ => fallback(base),
             }
         }
         Intent::HashData => {
@@ -942,6 +1048,7 @@ mod tests {
             min_classical_bits: 128,
             min_quantum_bits: 128,
             aes_hardware: false,
+            excluded: Assumptions::EMPTY,
         };
         for policy in [Policy::POST_QUANTUM, fips_pq] {
             for intent in [Intent::AgreeKey, Intent::SignData] {
@@ -990,6 +1097,7 @@ mod tests {
                 min_classical_bits: 0,
                 min_quantum_bits: 512,
                 aes_hardware: false,
+                excluded: Assumptions::EMPTY,
             },
         )
         .unwrap_err();
@@ -1003,6 +1111,7 @@ mod tests {
                 min_classical_bits: 512,
                 min_quantum_bits: 0,
                 aes_hardware: false,
+                excluded: Assumptions::EMPTY,
             },
         )
         .unwrap_err();
@@ -1078,6 +1187,7 @@ mod tests {
                                 min_classical_bits,
                                 min_quantum_bits,
                                 aes_hardware,
+                                excluded: Assumptions::EMPTY,
                             };
                             let Ok(r) = recommend(*intent, policy) else {
                                 declined += 1;
@@ -1216,5 +1326,136 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod exclusion_tests {
+    use super::*;
+
+    fn rests_on_any(id: &str, excluded: Assumptions) -> bool {
+        rests_on(id).is_some_and(|r| r.intersects(excluded))
+    }
+
+    /// Every post-quantum KEM here is lattice-based, so excluding Module-LWE
+    /// leaves nothing: the answer says so, and names nothing to fall back on.
+    #[test]
+    fn post_quantum_key_agreement_without_module_lwe_has_no_answer() {
+        let p = Policy::POST_QUANTUM.without(Assumption::ModuleLwe);
+        assert_eq!(
+            recommend(Intent::AgreeKey, p).unwrap_err(),
+            NoRecommendation::NothingSatisfiesPolicy
+        );
+        // The same policy without the exclusion has an answer.
+        assert!(recommend(Intent::AgreeKey, Policy::POST_QUANTUM).is_ok());
+    }
+
+    /// Hash-based signatures rest on neither lattice assumption.
+    #[test]
+    fn post_quantum_signing_without_the_lattice_assumptions_is_hash_based() {
+        let p = Policy::POST_QUANTUM
+            .without(Assumption::ModuleLwe)
+            .without(Assumption::ModuleSis);
+        let r = recommend(Intent::SignData, p).unwrap();
+        let excluded = p.excluded;
+        assert!(
+            r.primary.id.starts_with("slh-dsa") || r.primary.id.starts_with("lms"),
+            "{}",
+            r.primary.id
+        );
+        assert!(!rests_on_any(r.primary.id, excluded));
+        if let Some(a) = r.alternative {
+            assert!(!rests_on_any(a.id, excluded), "{}", a.id);
+        }
+        // What it would have chosen is listed, with the assumption named.
+        let ml = r
+            .rejected()
+            .find(|x| x.id.starts_with("ml-dsa"))
+            .expect("an ML-DSA entry is listed as rejected");
+        assert!(
+            ml.reason.contains("module-lwe") || ml.reason.contains("module-sis"),
+            "{}",
+            ml.reason
+        );
+        // And with only one of the two excluded, ML-DSA is still out.
+        let p = Policy::POST_QUANTUM.without(Assumption::ModuleSis);
+        if let Ok(r) = recommend(Intent::SignData, p) {
+            assert!(!r.primary.id.starts_with("ml-dsa"), "{}", r.primary.id);
+        }
+    }
+
+    /// No recommendation, primary or alternative, rests on an excluded
+    /// assumption, whichever one is excluded and whatever the intent.
+    #[test]
+    fn nothing_recommended_rests_on_an_excluded_assumption() {
+        let bases = [Policy::DEFAULT, Policy::FIPS_APPROVED, Policy::POST_QUANTUM];
+        for base in bases {
+            for a in Assumption::ALL {
+                let p = base.without(*a);
+                for intent in Intent::ALL {
+                    if let Ok(r) = recommend(*intent, p) {
+                        assert!(
+                            !rests_on_any(r.primary.id, p.excluded),
+                            "{} / {}: primary {} rests on {}",
+                            intent.id(),
+                            a.id(),
+                            r.primary.id,
+                            a.id()
+                        );
+                        if let Some(alt) = r.alternative {
+                            assert!(
+                                !rests_on_any(alt.id, p.excluded),
+                                "{} / {}: alternative {}",
+                                intent.id(),
+                                a.id(),
+                                alt.id
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Excluding what the answer does not rest on changes nothing.
+    #[test]
+    fn classical_encryption_without_lattice_assumptions_is_unchanged() {
+        let p = Policy::DEFAULT
+            .without(Assumption::ModuleLwe)
+            .without(Assumption::ModuleSis);
+        for base in [Policy::DEFAULT, Policy::FIPS_APPROVED] {
+            let with = recommend(
+                Intent::EncryptMessage,
+                Policy {
+                    excluded: p.excluded,
+                    ..base
+                },
+            )
+            .unwrap();
+            let without = recommend(Intent::EncryptMessage, base).unwrap();
+            assert_eq!(with.primary.id, without.primary.id);
+            assert_eq!(
+                with.alternative.map(|e| e.id),
+                without.alternative.map(|e| e.id)
+            );
+            assert_eq!(
+                with.rejected().map(|r| r.id).collect::<Vec<_>>(),
+                without.rejected().map(|r| r.id).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// Excluding what the primary rests on moves the answer, and says why.
+    #[cfg(not(ic_approved_only))]
+    #[test]
+    fn an_excluded_primary_is_listed_with_its_assumption() {
+        let p = Policy::DEFAULT.without(Assumption::ChaCha);
+        let r = recommend(Intent::EncryptMessage, p).unwrap();
+        assert_ne!(r.primary.id, "chacha20-poly1305");
+        let c = r
+            .rejected()
+            .find(|x| x.id == "chacha20-poly1305")
+            .expect("chacha20-poly1305 is listed as rejected");
+        assert!(c.reason.contains("chacha"), "{}", c.reason);
     }
 }

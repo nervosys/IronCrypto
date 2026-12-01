@@ -27,6 +27,7 @@ DISCOVERY
         --fips                      Require FIPS-approved algorithms
         --post-quantum              Require quantum resistance
         --aes-hardware              Target has AES acceleration
+        --without <assumption>      Exclude everything resting on it (repeatable)
     ontology list               List algorithms
         --class <class>             Filter by kind
         --purpose <purpose>         Filter by security goal
@@ -98,6 +99,19 @@ fn opt<'a>(args: &[&'a str], name: &str) -> Option<&'a str> {
         .filter(|v| !v.starts_with("--"))
 }
 
+/// Every value given to a repeatable flag, in order.
+fn opts<'a>(args: &[&'a str], name: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        if *a == name {
+            if let Some(v) = args.get(i + 1).filter(|v| !v.starts_with("--")) {
+                out.push(*v);
+            }
+        }
+    }
+    out
+}
+
 /// Flags that take a following value.
 ///
 /// A flag missing from this list still *works* through `opt`, but its value
@@ -113,6 +127,7 @@ const VALUED_FLAGS: &[&str] = &[
     "--iterations",
     "--purpose",
     "--state",
+    "--without",
 ];
 
 /// Positional arguments, in order, excluding flags and their values.
@@ -174,6 +189,7 @@ pub fn run(args: &[&str]) -> Result<String, String> {
                 has_flag(args, "--fips"),
                 has_flag(args, "--post-quantum"),
                 has_flag(args, "--aes-hardware"),
+                &opts(args, "--without"),
             )?;
             Ok(if want_json {
                 result.to_string()
@@ -1007,6 +1023,52 @@ mod tests {
     }
 
     #[test]
+    fn recommend_without_excludes_an_assumption_family() {
+        // Nothing post-quantum for key agreement is not lattice-based.
+        let out = run(&[
+            "recommend",
+            "agree-key",
+            "--post-quantum",
+            "--without",
+            "module-lwe",
+        ])
+        .unwrap();
+        assert!(out.contains("no recommendation"), "{out}");
+        assert!(!out.contains("use:"), "{out}");
+
+        // Repeatable; hash-based signatures remain, and the lattice scheme it
+        // passed over is named with the assumption.
+        let out = run(&[
+            "recommend",
+            "sign-data",
+            "--post-quantum",
+            "--without",
+            "module-lwe",
+            "--without",
+            "module-sis",
+            "--json",
+        ])
+        .unwrap();
+        let parsed = ic_json::parse(&out).unwrap();
+        assert!(parsed
+            .get("recommended")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| id.starts_with("slh-dsa")));
+        assert!(
+            out.contains("module-lwe") || out.contains("module-sis"),
+            "{out}"
+        );
+
+        // An unknown id is an error that lists the valid ones.
+        let err = run(&["recommend", "agree-key", "--without", "lattices"]).unwrap_err();
+        assert!(err.contains("unknown assumption 'lattices'"), "{err}");
+        assert!(
+            err.contains("module-lwe") && err.contains("ec-discrete-log"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn ontology_list_filters() {
         let all = run(&["ontology", "list"]).unwrap();
         assert!(all.contains("aes-256-gcm"));
@@ -1537,14 +1599,15 @@ mod tests {
     fn every_valued_flag_is_declared() {
         let source = include_str!("main.rs");
         let mut found: Vec<&str> = Vec::new();
-        let needle = "opt(args, \"";
-        let mut rest = source;
-        while let Some(at) = rest.find(needle) {
-            rest = &rest[at + needle.len()..];
-            if let Some(end) = rest.find('"') {
-                let flag = &rest[..end];
-                if flag.starts_with("--") && !found.contains(&flag) {
-                    found.push(flag);
+        for needle in ["opt(args, \"", "opts(args, \""] {
+            let mut rest = source;
+            while let Some(at) = rest.find(needle) {
+                rest = &rest[at + needle.len()..];
+                if let Some(end) = rest.find('"') {
+                    let flag = &rest[..end];
+                    if flag.starts_with("--") && !found.contains(&flag) {
+                        found.push(flag);
+                    }
                 }
             }
         }

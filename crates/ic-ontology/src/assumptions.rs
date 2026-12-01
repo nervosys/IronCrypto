@@ -137,7 +137,11 @@ impl Assumption {
         Assumption::ALL.iter().copied().find(|a| a.id() == id)
     }
 
-    const fn bit(self) -> u32 {
+    /// This assumption's bit in the mask [`Assumptions::bits`] returns.
+    ///
+    /// Positions follow declaration order and may change between releases:
+    /// keep a mask in memory, not on disk.
+    pub const fn bit(self) -> u32 {
         1 << (self as u32)
     }
 }
@@ -273,6 +277,39 @@ pub static UNCONDITIONAL: &[&str] = &["poly1305", "shamir-gf256"];
 pub struct Assumptions(u32);
 
 impl Assumptions {
+    /// The empty set.
+    pub const EMPTY: Assumptions = Assumptions(0);
+
+    /// The set with `a` added.
+    pub const fn with(self, a: Assumption) -> Assumptions {
+        Assumptions(self.0 | a.bit())
+    }
+
+    /// The members of both sets.
+    pub const fn union(self, other: Assumptions) -> Assumptions {
+        Assumptions(self.0 | other.0)
+    }
+
+    /// Whether the two sets share a member.
+    pub const fn intersects(self, other: Assumptions) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// The first member of `self` that is also in `other`.
+    pub fn first_in(self, other: Assumptions) -> Option<Assumption> {
+        Assumptions(self.0 & other.0).iter().next()
+    }
+
+    /// The set as a bit mask, for keeping in an atomic. See [`Assumption::bit`].
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// The set a mask from [`bits`](Self::bits) stands for.
+    pub const fn from_bits(bits: u32) -> Assumptions {
+        Assumptions(bits)
+    }
+
     /// Whether the set contains `a`.
     pub const fn contains(self, a: Assumption) -> bool {
         self.0 & a.bit() != 0

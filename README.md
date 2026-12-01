@@ -97,8 +97,7 @@ use ic_ontology::select::{recommend, Intent, NoRecommendation, Policy};
 // No hash on offer is this quantum-resistant.
 let outcome = recommend(
     Intent::HashData,
-    Policy { require_fips: false, min_classical_bits: 0,
-             min_quantum_bits: 512, aes_hardware: false },
+    Policy { min_classical_bits: 0, min_quantum_bits: 512, ..Policy::DEFAULT },
 );
 assert_eq!(outcome.unwrap_err(), NoRecommendation::NothingSatisfiesPolicy);
 ```

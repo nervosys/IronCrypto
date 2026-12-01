@@ -10,7 +10,7 @@ use ic_json::Json;
 use ic_ontology::frameworks::{self, Control, Framework};
 use ic_ontology::select::{recommend, Intent, NoRecommendation, Policy};
 use ic_ontology::standards::{self, Compliance, Requirement, Standard};
-use ic_ontology::{Entry, ImplStatus};
+use ic_ontology::{Assumption, Assumptions, Entry, ImplStatus};
 
 /// An entry with the relations that point *at* it as well as those it declares.
 ///
@@ -268,17 +268,33 @@ pub fn recommend_json(
     fips: bool,
     post_quantum: bool,
     aes_hardware: bool,
+    without: &[&str],
 ) -> Result<Json, String> {
     let parsed = Intent::from_id(intent)
         .ok_or_else(|| format!("unknown intent '{intent}'; try one of {}", intent_list()))?;
 
     // `--aes-hardware` forces the assumption on; otherwise it is detected, so
     // the recommendation reflects the machine the command is running on.
+    let mut excluded = Assumptions::EMPTY;
+    for id in without {
+        let a = Assumption::from_id(id).ok_or_else(|| {
+            format!(
+                "unknown assumption '{id}'; try one of {}",
+                Assumption::ALL
+                    .iter()
+                    .map(|a| a.id())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        excluded = excluded.with(a);
+    }
     let policy = Policy {
         require_fips: fips,
         min_classical_bits: 128,
         min_quantum_bits: if post_quantum { 128 } else { 0 },
         aes_hardware: aes_hardware || ic_ontology::runtime::backend().fast_bulk_symmetric(),
+        excluded,
     };
 
     match recommend(parsed, policy) {
@@ -346,9 +362,11 @@ pub fn recommend_json(
             ("recommended", Json::Null),
             (
                 "explanation",
-                Json::str(
-                    "No algorithm in the ontology satisfies this combination of intent and policy.",
-                ),
+                Json::str(if excluded.is_empty() {
+                    "No algorithm in the ontology satisfies this combination of intent and policy."
+                } else {
+                    "No algorithm in the ontology satisfies this combination of intent and \n                         policy once everything resting on the excluded assumptions is left out. \n                         Nothing is substituted: the excluded assumptions rule out every candidate."
+                }),
             ),
         ])),
     }
@@ -1275,13 +1293,13 @@ mod tests {
 
     #[test]
     fn recommend_json_reports_availability_honestly() {
-        let ok = recommend_json("encrypt-message", true, false, false).unwrap();
+        let ok = recommend_json("encrypt-message", true, false, false, &[]).unwrap();
         assert_eq!(ok.get("status").unwrap().as_str(), Some("ok"));
         assert_eq!(ok.get("recommended").unwrap().as_str(), Some("aes-256-gcm"));
 
         // Under a FIPS policy the approved scheme is chosen, never the
         // available-but-unapproved Ed25519.
-        let signing = recommend_json("sign-data", true, false, false).unwrap();
+        let signing = recommend_json("sign-data", true, false, false, &[]).unwrap();
         assert_eq!(signing.get("status").unwrap().as_str(), Some("ok"));
         assert_eq!(
             signing.get("recommended").unwrap().as_str(),
@@ -1291,7 +1309,7 @@ mod tests {
         // Post-quantum key agreement was the example of declining here, because
         // ML-KEM-768 was implemented but not vector-tested. It is checked
         // against ACVP now, so it is offered.
-        let pq = recommend_json("agree-key", false, true, false).unwrap();
+        let pq = recommend_json("agree-key", false, true, false, &[]).unwrap();
         assert_eq!(pq.get("status").unwrap().as_str(), Some("ok"));
         // The category 5 hybrid since 2026-11-30, not ML-KEM alone.
         assert_eq!(
@@ -1303,7 +1321,7 @@ mod tests {
         // behaviour those lines were really there to protect: this asks for a
         // FIPS-approved signature and gets one, and would rather have nothing
         // than Ed25519.
-        let signing = recommend_json("sign-data", true, false, false).unwrap();
+        let signing = recommend_json("sign-data", true, false, false, &[]).unwrap();
         assert_ne!(
             signing.get("recommended").unwrap().as_str(),
             Some("ed25519")

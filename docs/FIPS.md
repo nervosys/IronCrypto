@@ -127,6 +127,26 @@ fn main() -> ic_core::Result<()> {
 }
 ```
 
+### Stopping an assumption family
+
+`ic_fips::disable_assumption(Assumption::ModuleLwe)` makes `check` (and so
+`guarded`) refuse every algorithm that rests on that assumption, with
+`ErrorKind::AssumptionDisabled`, until the process exits. It is for the day a
+result weakens an assumption and a rebuild is too slow. Like the error state it
+is one-way: nothing re-enables an assumption, so code that runs later cannot
+undo an operator's decision. Hybrids are refused as well. X-Wing and
+MLKEM1024-P384 rest on Module-LWE, and letting them through would fall back to
+their classical halves without anyone noticing that the post-quantum half had
+gone. This is a policy-layer switch, like approved mode: a primitive called
+directly does not consult it.
+
+`ic_fips::policy_with_disabled(policy)` adds the disabled set to a selection
+policy, so `recommend` stops naming what `check` would refuse. `Policy::without`
+and `ic recommend --without <assumption>` (repeatable; the MCP tool takes a
+`without` array) do the same per call. If nothing remains, the answer is
+"impossible", never a substitute: every post-quantum KEM here is lattice-based,
+so `--post-quantum` key agreement without Module-LWE has no answer.
+
 ### A build with only the approved algorithms
 
 `check` refuses a non-approved algorithm only when it is asked. Building with
