@@ -245,10 +245,10 @@ impl<C: BlockCipher> Ocb<C> {
         let mut checksum = [0u8; BLOCK_LEN];
         let mut block_no = 0u64;
         let mut chunks = in_out.chunks_exact_mut(BLOCK_LEN);
+        let mut b = [0u8; BLOCK_LEN];
         for chunk in &mut chunks {
             block_no += 1;
             xor_into(&mut offset, &self.l[block_no.trailing_zeros() as usize]);
-            let mut b = [0u8; BLOCK_LEN];
             b.copy_from_slice(chunk);
             xor_into(&mut checksum, &b);
             xor_into(&mut b, &offset);
@@ -256,6 +256,7 @@ impl<C: BlockCipher> Ocb<C> {
             xor_into(&mut b, &offset);
             chunk.copy_from_slice(&b);
         }
+        b.zeroize();
         let rest = chunks.into_remainder();
         if !rest.is_empty() {
             xor_into(&mut offset, &self.l_star);
@@ -271,8 +272,9 @@ impl<C: BlockCipher> Ocb<C> {
             pad.zeroize();
             last.zeroize();
         }
-        let full = self.finish_tag(checksum, offset, aad_hash)?;
+        let mut full = self.finish_tag(checksum, offset, aad_hash)?;
         tag.copy_from_slice(&full[..tag.len()]);
+        full.zeroize();
         checksum.zeroize();
         offset.zeroize();
         Ok(())
@@ -331,10 +333,10 @@ impl<C: BlockCipher> Ocb<C> {
         let mut checksum = [0u8; BLOCK_LEN];
         let mut block_no = 0u64;
         let mut chunks = in_out.chunks_exact_mut(BLOCK_LEN);
+        let mut b = [0u8; BLOCK_LEN];
         for chunk in &mut chunks {
             block_no += 1;
             xor_into(&mut offset, &self.l[block_no.trailing_zeros() as usize]);
-            let mut b = [0u8; BLOCK_LEN];
             b.copy_from_slice(chunk);
             xor_into(&mut b, &offset);
             self.cipher.decrypt_block(&mut b)?;
@@ -342,6 +344,7 @@ impl<C: BlockCipher> Ocb<C> {
             xor_into(&mut checksum, &b);
             chunk.copy_from_slice(&b);
         }
+        b.zeroize();
         let rest = chunks.into_remainder();
         if !rest.is_empty() {
             xor_into(&mut offset, &self.l_star);

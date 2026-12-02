@@ -42,7 +42,11 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+#[cfg(not(target_has_atomic = "32"))]
+use core::sync::atomic::AtomicBool;
+#[cfg(target_has_atomic = "32")]
+use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use ic_core::{ensure, Error, ErrorKind, Result};
 use ic_ontology::select::Policy;
@@ -250,7 +254,15 @@ pub fn enter_error_state() {
 
 /// The assumptions an operator has switched off, as an
 /// [`Assumptions::bits`] mask.
+#[cfg(target_has_atomic = "32")]
 static DISABLED: AtomicU32 = AtomicU32::new(0);
+
+// Cortex-M0 supports atomic loads and stores. Give each assumption its own
+// one-way flag so an interrupt can disable another assumption without a lost
+// update. Assumption::ALL is ordered by enum discriminant.
+#[cfg(not(target_has_atomic = "32"))]
+static DISABLED: [AtomicBool; Assumption::ALL.len()] =
+    [const { AtomicBool::new(false) }; Assumption::ALL.len()];
 
 /// Stop using everything that rests on `a`, for the rest of the process.
 ///
@@ -275,12 +287,42 @@ static DISABLED: AtomicU32 = AtomicU32::new(0);
 /// sits. A primitive called directly does not consult it, as with the approved
 /// mode.
 pub fn disable_assumption(a: Assumption) {
+    #[cfg(target_has_atomic = "32")]
     DISABLED.fetch_or(a.bit(), Ordering::SeqCst);
+    #[cfg(not(target_has_atomic = "32"))]
+    DISABLED[a as usize].store(true, Ordering::SeqCst);
 }
 
 /// The assumptions disabled so far with [`disable_assumption`].
 pub fn disabled_assumptions() -> Assumptions {
-    Assumptions::from_bits(DISABLED.load(Ordering::SeqCst))
+    #[cfg(target_has_atomic = "32")]
+    {
+        Assumptions::from_bits(DISABLED.load(Ordering::SeqCst))
+    }
+    #[cfg(not(target_has_atomic = "32"))]
+    {
+        // Two equal scans give a snapshot between the scans. Each retry
+        // observes at least one new disabled flag, so retries are bounded.
+        let mut previous = read_disabled_flags();
+        loop {
+            let current = read_disabled_flags();
+            if current == previous {
+                return current;
+            }
+            previous = current;
+        }
+    }
+}
+
+#[cfg(not(target_has_atomic = "32"))]
+fn read_disabled_flags() -> Assumptions {
+    let mut disabled = Assumptions::EMPTY;
+    for (&a, flag) in Assumption::ALL.iter().zip(&DISABLED) {
+        if flag.load(Ordering::SeqCst) {
+            disabled = disabled.with(a);
+        }
+    }
+    disabled
 }
 
 /// `policy`, also excluding every assumption disabled so far, so that

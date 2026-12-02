@@ -424,6 +424,9 @@ fn generated_keys_have_the_stated_shape() {
     Ffdhe2048::validate_public_key(&pk).unwrap();
     let mut short = [0u8; 31];
     assert!(Ffdhe2048::generate_key_pair(&mut rng, &mut short, &mut pk).is_err());
+    let mut untouched = [0u8; 32];
+    assert!(Ffdhe2048::generate_key_pair(&mut rng, &mut untouched, &mut pk[..255]).is_err());
+    assert_eq!(untouched, [0u8; 32]);
     assert!(generate_private_key(&mut rng, &mut [0u8; 15]).is_err());
 }
 

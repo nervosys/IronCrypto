@@ -56,8 +56,7 @@ all of them.
   iterated test at 1 and 1,000 iterations (1,000,000 behind `#[ignore]`),
   section 6.2's exchange, and all 510 cases of Wycheproof's `x448_test.json`.
   Ontology entry `x448` (224-bit classical, not approved here, as X25519).
-  Not a new default: no recommendation changed. A CAST is registered
-  (`TEST_COUNT` 95).
+  Not a new default: no recommendation changed. A CAST is registered.
 
 - **Argon2d and Argon2i in the ontology.** The two variants were implemented
   and tested against RFC 9106 sections 5.1 and 5.2 but had no entries. Each
@@ -94,8 +93,9 @@ all of them.
   their CASTs are pairwise-consistency tests. Ontology entries `ffdhe2048` to
   `ffdhe8192` (approved, SP 800-56A Rev. 3 appendix D; strengths 103 to 192 as
   RFC 7919 gives them), `RFC 7919` in the standards, and the new assumption
-  `ff-discrete-log`. Eight CASTs: `TEST_COUNT` is 100 (73 in an approved-only
-  build). Dropping the `y^q = 1` check fails a test.
+  `ff-discrete-log`. Five CASTs (bringing the total with RSA-OAEP and the
+  other additions here to `TEST_COUNT` 119, 77 in an approved-only build).
+  Dropping the `y^q = 1` check fails a test.
 - **Findings on assumptions.** `Assumption::findings` (and `findings` in
   `ic ontology assumptions --json`) records published results on a hardness
   assumption, dated and sourced, with whether each reaches a parameter set
@@ -116,8 +116,8 @@ all of them.
 - **AES-CCM, AES-SIV, AES-OCB3 and AES-XTS** (`ic_cipher::{Aes128Ccm,
   Aes256Ccm, AesSiv256, AesSiv512, Aes128Ocb3, Aes256Ocb3, Aes128Xts,
   Aes256Xts}`; ontology `aes-{128,256}-ccm`, `aes-siv-{256,512}`,
-  `aes-{128,256}-ocb3`, `aes-{128,256}-xts`). A self-test for each in
-  `ic-fips`, so 100 known-answer tests, 69 under `ic_approved_only`.
+  `aes-{128,256}-ocb3`, `aes-{128,256}-xts`). Eight self-tests in `ic-fips`
+  (four of them included under `ic_approved_only`).
   - CCM, SP 800-38C and RFC 3610: nonces of 7 to 13 bytes and even tags of 4 to
     16, taken from the lengths of the slices passed in, and nothing else. All
     four SP 800-38C appendix C examples (C.4 has a 65 536-byte AAD, so the long

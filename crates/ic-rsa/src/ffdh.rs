@@ -13,7 +13,7 @@
 //! is 256, 320, 384, 448 and 512 bits, above RFC 7919 section 5.2's lower
 //! bounds of 225, 275, 325, 375 and 400, and above twice the strength of
 //! SP 800-56A Appendix D (224 to 400). A public key is `2^x mod p`, and a
-//! shared secret `y^x mod p`, both left-padded to the length of `p`. [`agree`]
+//! shared secret `y^x mod p`, both left-padded to the length of `p`. [`KeyAgreement::agree`]
 //! accepts a private key of any length up to that of `p`, which is how
 //! NIST's vectors, whose private keys are 256 bytes, are run; its length is
 //! public and sets the cost.
@@ -34,7 +34,7 @@
 //! [`Modulus::pow`](crate::uint::Modulus::pow), the fixed-window,
 //! masked-table-scan exponentiation RSA signs with, on its fast backends where
 //! the CPU has them. `uint::MAX_LIMBS` is 64 and the assembly's table stride is
-//! fixed at that, so 6144 and 8192 bits do not fit; those two run [`wide_pow`],
+//! fixed at that, so 6144 and 8192 bits do not fit; those two run `wide_pow`,
 //! which is the same algorithm over the portable Montgomery routines of
 //! `uint` (`cios`, `sqr`, `finish`), written once for any width. Both take
 //! four bits of the exponent per window, as many squarings and one product per
@@ -300,6 +300,7 @@ fn check_private<'a>(
 /// SP 800-56A Rev. 3 section 5.6.2.3.1 on a peer's public key: `|p|` bytes,
 /// `2 <= y <= p - 2`, and `y^q = 1 (mod p)` with `q = (p - 1) / 2`.
 fn validate_public(group: &Group, y: &[u8]) -> Result<()> {
+    ic_core::module::operational()?;
     let k = group.size();
     ensure!(y.len() == k, InvalidLength, "ffdh public key length");
     let refused = || ic_core::err!(InvalidParameter, "ffdh public key");
@@ -434,13 +435,23 @@ macro_rules! ffdhe {
                 private_key: &mut [u8],
                 public_key: &mut [u8],
             ) -> Result<()> {
+                ic_core::module::operational()?;
                 ensure!(
                     private_key.len() == Self::PRIVATE_KEY_LEN,
                     InvalidLength,
                     "ffdh private key buffer"
                 );
+                ensure!(
+                    public_key.len() == Self::PUBLIC_KEY_LEN,
+                    InvalidLength,
+                    "ffdh public key buffer"
+                );
                 generate_private_key(rng, private_key)?;
-                public_key_of(&$group, private_key, public_key)
+                let res = public_key_of(&$group, private_key, public_key);
+                if res.is_err() {
+                    private_key.zeroize();
+                }
+                res
             }
 
             /// Check a peer's public key as SP 800-56A Rev. 3 section

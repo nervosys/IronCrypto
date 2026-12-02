@@ -1185,6 +1185,11 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             );
             seen.refused(
                 $id,
+                "validate_public_key",
+                <$scheme>::validate_public_key(&[2u8; 1024][..pk.len()]),
+            );
+            seen.refused(
+                $id,
                 "generate_key_pair",
                 <$scheme>::generate_key_pair(
                     &mut rng,

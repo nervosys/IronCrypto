@@ -139,7 +139,7 @@ fn crypt<C: BlockCipher>(
     if rest != 0 {
         // t is now the tweak of block m-1, the last whole block; the partial
         // block m takes the next one.
-        let t_prev = t;
+        let mut t_prev = t;
         let mut t_next = t;
         mul_alpha(&mut t_next);
         let split = (full - 1) * BLOCK_LEN;
@@ -182,6 +182,8 @@ fn crypt<C: BlockCipher>(
             b.zeroize();
         }
         cc.zeroize();
+        t_prev.zeroize();
+        t_next.zeroize();
     }
     t.zeroize();
     Ok(())

@@ -1,6 +1,6 @@
 //! NIST ACVP sample vector for ffdhe2048: test case 1 of test group 1 of
 //! `KAS-FFC-SSC-Sp800-56Ar3` (dhEphem, ffdhe2048, AFT), from
-//! https://github.com/usnistgov/ACVP-Server/blob/b121fee031dc65d32c96f4109a42a10dacbe2076/gen-val/json-files/KAS-FFC-SSC-Sp800-56Ar3/internalProjection.json
+//! <https://github.com/usnistgov/ACVP-Server/blob/b121fee031dc65d32c96f4109a42a10dacbe2076/gen-val/json-files/KAS-FFC-SSC-Sp800-56Ar3/internalProjection.json>
 //! The same five cases are in `tests/data/ffdhe2048-acvp-kas-ffc-ssc-aft.json`.
 //! NIST publishes no sample vectors for the other four groups.
 

@@ -1,5 +1,5 @@
 //! The five RFC 7919 groups' primes, generated from Appendix A of the RFC's text
-//! (https://www.rfc-editor.org/rfc/rfc7919.txt, A.1 to A.5), uppercase hex as
+//! (<https://www.rfc-editor.org/rfc/rfc7919.txt>, A.1 to A.5), uppercase hex as
 //! printed, without the spaces. `ffdh::tests` re-derives every one of them from
 //! the formula the RFC states, so a transcription slip fails there.
 
