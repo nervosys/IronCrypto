@@ -134,8 +134,11 @@ impl Assumption {
     /// that nothing has been published.
     pub const fn findings(self) -> &'static [Finding] {
         match self {
-            Assumption::ModuleLwe => &[MODULE_LWE_2026_11_30],
-            Assumption::ModuleSis => &[MODULE_SIS_2026_11_30],
+            Assumption::Rsa | Assumption::EcDiscreteLog | Assumption::FfDiscreteLog => {
+                &[CLASSICAL_PK_2026_12_02]
+            }
+            Assumption::ModuleLwe => &[MODULE_LWE_2026_11_30, LATTICE_GOV_STATEMENT_2026_12_02],
+            Assumption::ModuleSis => &[MODULE_SIS_2026_11_30, LATTICE_GOV_STATEMENT_2026_12_02],
             _ => &[],
         }
     }
@@ -190,6 +193,37 @@ const MODULE_LWE_2026_11_30: Finding = Finding {
               hybrids, and this library follows both.",
     reaches_implemented_parameters: false,
     sources: LATTICE_2026_11_30_SOURCES,
+};
+
+const NSA_ONCD_CISA_2026_12_02_SOURCES: &[&str] = &[
+    "https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/",
+    "https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/",
+];
+
+const CLASSICAL_PK_2026_12_02: Finding = Finding {
+    date: "2026-12-02",
+    summary: "NSA advised National Security System owners, operators and vendors to immediately \
+              accelerate transition away from quantum-vulnerable public-key cryptography to CNSA \
+              2.0 (Immediate Actions to Push Toward Post-Quantum), prioritizing cryptographic \
+              inventory, firmware signatures and hardware roots of trust, TLS 1.3 with PQC \
+              profiles, PKI modernization and cryptographic agility. In a companion joint \
+              statement, ONCD, NSA and CISA noted frontier-AI disclosures touching cryptographic \
+              mathematics and assessed that they do not present an immediate and widespread threat \
+              to currently deployed cryptography while urging expedited modernization.",
+    reaches_implemented_parameters: false,
+    sources: NSA_ONCD_CISA_2026_12_02_SOURCES,
+};
+
+const LATTICE_GOV_STATEMENT_2026_12_02: Finding = Finding {
+    date: "2026-12-02",
+    summary: "ONCD, NSA and CISA issued a joint statement on frontier-AI disclosures touching \
+              cryptographic mathematics, assessing that recent advances do not present an \
+              immediate and widespread threat to currently deployed cryptography while urging \
+              expedited modernization and cryptographic agility; NSA simultaneously advised \
+              immediate transition to CNSA 2.0 (category-5 ML-KEM-1024 and ML-DSA-87, plus \
+              LMS/XMSS for firmware).",
+    reaches_implemented_parameters: false,
+    sources: NSA_ONCD_CISA_2026_12_02_SOURCES,
 };
 
 const MODULE_SIS_2026_11_30: Finding = Finding {
@@ -448,6 +482,35 @@ mod tests {
                     .iter()
                     .all(|c| c.id != "prefer-the-highest-security-level"),
                 "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_2026_12_02_advisories_are_recorded_on_public_key_and_lattice_assumptions() {
+        for a in [
+            Assumption::Rsa,
+            Assumption::EcDiscreteLog,
+            Assumption::FfDiscreteLog,
+            Assumption::ModuleLwe,
+            Assumption::ModuleSis,
+        ] {
+            let f = a.findings();
+            let adv = f
+                .iter()
+                .find(|entry| entry.date == "2026-12-02")
+                .unwrap_or_else(|| panic!("{} missing 2026-12-02 advisory", a.id()));
+            assert!(!adv.reaches_implemented_parameters, "{}", a.id());
+            assert!(
+                adv.sources.iter().any(|u| u.contains("/Article/4662430/"))
+                    && adv.sources.iter().any(|u| u.contains("/Article/4662453/")),
+                "{} missing NSA/ONCD/CISA source URLs",
+                a.id()
+            );
+            assert!(
+                f.windows(2).all(|w| w[0].date <= w[1].date),
+                "{} findings must be oldest first",
+                a.id()
             );
         }
     }

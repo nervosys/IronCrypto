@@ -19,9 +19,13 @@
 //! > Suite 2.0.
 //!
 //! -- and `draft-becker-cnsa2-tls-profile-05` section 4, which names AES-256
-//! in GCM and SHA-384 for HKDF. NSA's own advisory and FAQ were not read: its
-//! site refuses automated retrieval. So this records the suite's algorithms
-//! and none of its transition dates, which those drafts do not give.
+//! in GCM and SHA-384 for HKDF. On 2026-12-02 NSA issued Press Release Article
+//! 4662430 and companion guidance (*Immediate Actions to Push Toward
+//! Post-Quantum*) advising immediate acceleration toward CNSA 2.0 for National
+//! Security Systems -- prioritizing cryptographic inventory, firmware
+//! signatures and hardware roots of trust, TLS 1.3 with PQC profiles, PKI
+//! modernization and cryptographic agility. Full transition schedules from
+//! NSA's FAQ are not transcribed here.
 //!
 //! Being in the list is not being fit for a national security system.
 //! IronCrypto is not CMVP validated and is not an NSA-approved product; the
@@ -103,7 +107,10 @@ pub const CNSA_2_0: Profile = Profile {
               or SHA-512, and the stateful hash-based signatures LMS and XMSS.",
     source: "draft-jenkins-cnsa2-pkix-profile-05 section 3 and \
              draft-becker-cnsa2-tls-profile-05 sections 3 and 4, both NSA-authored, read on \
-             2026-10-08. NSA's advisory and FAQ were not read; no transition date is recorded.",
+             2026-10-08; supplemented by NSA Press Release Article 4662430 (2026-12-02, \
+             Immediate Actions to Push Toward Post-Quantum) advising immediate acceleration \
+             toward CNSA 2.0 (inventory, firmware signatures and hardware roots of trust, \
+             TLS 1.3 with PQC profiles, PKI modernization and crypto-agility).",
     members: &[
         Member {
             id: "ml-kem-1024",

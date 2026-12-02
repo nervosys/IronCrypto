@@ -37,6 +37,18 @@ all of them.
 
 ### Added
 
+- **2026-11-30 and 2026-12-02 federal advisories in the ontology and security
+  policy.** Recorded the 2026-12-02 NSA press release (Article 4662430,
+  *Immediate Actions to Push Toward Post-Quantum*) and ONCD/NSA/CISA joint
+  statement (Article 4662453) in `Assumption::findings()` on `rsa`,
+  `ec-discrete-log`, `ff-discrete-log`, `module-lwe`, and `module-sis`, and in
+  `CNSA_2_0`'s provenance; documented those two advisories alongside CISA's
+  2026-11-30 *Defending Against Malicious Use of Agentic Offensive Frameworks*
+  alert in `SECURITY.md` with the boundary between IronCrypto and the rest of
+  the IronSecurity stack. Updated `scripts/advisories.sh` review date to
+  2026-12-02 (0 RustSec vulnerabilities in compiled crates) and cleared git
+  hook variables around `cargo audit`.
+
 - **Algorithm agility: `ic_fips::disable_assumption`.** Stops using everything
   that rests on one hardness assumption, at run time, without a rebuild. From
   then on `check` and `guarded` refuse those algorithms with the new

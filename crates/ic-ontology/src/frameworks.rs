@@ -531,7 +531,14 @@ pub static CONTROLS: &[Control] = &[
             symbol: "Aes256Gcm",
             gap: "In a federal system this control is implemented with the cryptography SC-13 selects, which federal baselines assign as FIPS-validated or NSA-approved. IronCrypto has no CMVP certificate, so the mechanism exists here and a federal deployment cannot rest the control on it until a validated module does.",
         },
-        algorithms: &["aes-256-gcm", "chacha20-poly1305", "ecdh-p384", "ml-kem-768"],
+        algorithms: &[
+            "aes-256-gcm",
+            "chacha20-poly1305",
+            "ecdh-p384",
+            "ml-kem-768",
+            "ml-kem-1024",
+            "mlkem1024-p384",
+        ],
         standards: &["SP 800-38D", "SP 800-56A", "FIPS 203"],
     },
     Control {
@@ -659,7 +666,7 @@ pub static CONTROLS: &[Control] = &[
         framework: Framework::Sp80053,
         title: "Cryptography Management",
         description: "Ensure that cryptographic mechanisms used to provide defined controls are under configuration management. An enhancement of CM-3, in NIST's High baseline.",
-        bearing: "Configuration management is an organization's process. What a library can contribute is an exact, machine-readable account of what it contains: every algorithm with its status, and a bill of materials.",
+        bearing: "Configuration management is an organization's process. What a library can contribute is an exact, machine-readable account of what it contains -- every algorithm with its status, its hardness assumptions, and a bill of materials -- plus runtime assumption agility (ic_fips::disable_assumption) to cut off a weakened family without a rebuild.",
         compliance: Compliance::Partial {
             file: "crates/ic-cli/src/sbom.rs",
             symbol: "pub fn cyclonedx",
