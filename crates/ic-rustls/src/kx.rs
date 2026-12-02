@@ -10,7 +10,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use ic_core::traits::KeyAgreement as _;
-use ic_core::Zeroize;
+use ic_core::Zeroizing;
 use rustls::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
 use rustls::{Error, NamedGroup};
 
@@ -28,10 +28,10 @@ pub(crate) static SECP384R1: NistGroup = NistGroup {
 };
 
 /// Draw an ephemeral scalar from the OS-seeded DRBG.
-fn random_scalar(len: usize) -> Result<Vec<u8>, Error> {
+fn random_scalar(len: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
     let mut rng = ic_drbg::Rng::from_os()
         .map_err(|_| Error::General("the operating system entropy source failed".into()))?;
-    let mut scalar = alloc::vec![0u8; len];
+    let mut scalar = Zeroizing::new(alloc::vec![0u8; len]);
     rng.fill(&mut scalar)
         .map_err(|_| Error::General("the drbg failed to generate a scalar".into()))?;
     Ok(scalar)
@@ -69,26 +69,19 @@ impl SupportedKxGroup for X25519Group {
 
 #[cfg(not(ic_approved_only))]
 struct X25519Exchange {
-    secret: Vec<u8>,
+    secret: Zeroizing<Vec<u8>>,
     public: Vec<u8>,
-}
-
-#[cfg(not(ic_approved_only))]
-impl Drop for X25519Exchange {
-    fn drop(&mut self) {
-        self.secret.zeroize();
-    }
 }
 
 #[cfg(not(ic_approved_only))]
 impl ActiveKeyExchange for X25519Exchange {
     fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
-        let mut shared = [0u8; 32];
+        let mut shared = Zeroizing::new([0u8; 32]);
         // `agree` rejects the low-order points, which drive the shared secret
         // to zero whatever the private key is. RFC 7748 section 6.1 permits
         // either accepting or rejecting them; rejecting is what a TLS stack
         // wants, since a peer offering one is not doing key agreement.
-        ic_ec::X25519::agree(&self.secret, peer, &mut shared)
+        ic_ec::X25519::agree(&self.secret, peer, &mut shared[..])
             .map_err(|_| Error::PeerMisbehaved(rustls::PeerMisbehaved::InvalidKeyShare))?;
         Ok(SharedSecret::from(&shared[..]))
     }
@@ -153,19 +146,13 @@ impl SupportedKxGroup for NistGroup {
 
 struct NistExchange {
     group: NamedGroup,
-    secret: Vec<u8>,
+    secret: Zeroizing<Vec<u8>>,
     public: Vec<u8>,
-}
-
-impl Drop for NistExchange {
-    fn drop(&mut self) {
-        self.secret.zeroize();
-    }
 }
 
 impl ActiveKeyExchange for NistExchange {
     fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, Error> {
-        let mut shared = alloc::vec![0u8; self.secret.len()];
+        let mut shared = Zeroizing::new(alloc::vec![0u8; self.secret.len()]);
         // The peer's point is validated against the curve equation inside
         // `agree`. Skipping that is the invalid-curve attack, which recovers
         // the private scalar a few bits at a time from a point on a weaker
@@ -177,9 +164,7 @@ impl ActiveKeyExchange for NistExchange {
         };
         agreed.map_err(|_| Error::PeerMisbehaved(rustls::PeerMisbehaved::InvalidKeyShare))?;
 
-        let out = SharedSecret::from(&shared[..]);
-        shared.zeroize();
-        Ok(out)
+        Ok(SharedSecret::from(&shared[..]))
     }
 
     fn pub_key(&self) -> &[u8] {

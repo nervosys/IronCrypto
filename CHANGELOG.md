@@ -37,6 +37,11 @@ all of them.
 
 ### Added
 
+- **Hybrid-only TLS 1.3 with rustls.** Use
+  `ic_rustls::post_quantum_provider::<ic_mlkem::MlKem1024>()` to require
+  SecP384r1MLKEM1024 as specified by RFC 10024. The provider offers TLS 1.3
+  suites and a single hybrid group. Peers need a shared group to connect.
+
 - **2026-11-30 and 2026-12-02 federal advisories in the ontology and security
   policy.** Recorded the 2026-12-02 NSA press release (Article 4662430,
   *Immediate Actions to Push Toward Post-Quantum*) and ONCD/NSA/CISA joint

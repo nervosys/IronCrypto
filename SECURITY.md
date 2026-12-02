@@ -322,9 +322,14 @@ Three federal advisories bear on this library and the wider IronSecurity stack:
 - **Cryptographic inventory and runtime agility:** `ic ontology assumptions`,
   `ic sbom`, and `ic ontology controls` provide a machine-readable inventory of
   algorithms and their hardness assumptions; `ic_fips::disable_assumption` cuts
-  off a weakened assumption family at run time without a rebuild, and
+  off a weakened assumption family for guarded calls at run time, and
   `Policy::without` / `ic recommend --without` propagate that exclusion into
   algorithm selection.
+- **Hybrid TLS key establishment:** `ic-rustls` offers an opt-in provider
+  with SecP384r1MLKEM1024 as its only key exchange group. It requires TLS 1.3
+  and refuses peers that offer only classical groups. Certificate
+  authentication has its own algorithms and migration plan.
+  [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)
 - **Supply-chain and authentication hygiene (CISA AOF alert):** zero third-party
   dependencies across all cryptographic crates (`scripts/no-third-party.sh`),
   RustSec advisory floors (`scripts/advisories.sh`, reviewed 2026-12-02),
@@ -333,10 +338,9 @@ Three federal advisories bear on this library and the wider IronSecurity stack:
 
 **What belongs to higher layers of the IronSecurity stack (outside this repo):**
 
-- TLS 1.3 deployment and PQC profile enforcement without classical fallback
-  (owned by `IronSocketLayer` and service deployments; note that `ic-rustls`
-  currently exposes X25519, P-256, and P-384 key exchange only and does not yet
-  wire PQC key exchange groups).
+- Service deployments choose a TLS policy, verify peer support, record the
+  negotiated group and rotate certificate keys. IronSocketLayer provides
+  policy selection for its native TLS and QUIC stack.
 - Firmware signing in hardware roots of trust, XMSS verification (not
   implemented here), and CA / PKI trust-anchor lifecycle management.
 - CISA AOF operational defenses: reducing internet-facing exposure, fleet patch

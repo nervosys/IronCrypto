@@ -49,6 +49,7 @@
 //! | KDF | HKDF, as rustls's `HkdfUsingHmac` over the above |
 //! | Signatures | ECDSA P-256/SHA-256 and P-384/SHA-384; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512. All verified and produced |
 //! | Key exchange | X25519, ECDH P-256, ECDH P-384 |
+//! | Hybrid key exchange | TLS 1.3 SecP384r1MLKEM1024 via [`post_quantum_provider`] |
 //! | Randomness | SP 800-90A HMAC\_DRBG, seeded from the OS |
 //! | QUIC | Packet and header protection for all three AEADs, RFC 9001 |
 //!
@@ -77,6 +78,7 @@ extern crate alloc;
 mod aead;
 mod hash;
 mod hmac;
+mod hybrid_kx;
 mod kx;
 mod quic;
 mod sign;
@@ -84,6 +86,7 @@ mod verify;
 
 use alloc::sync::Arc;
 
+use ic_core::traits::MlKem1024;
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
 use rustls::pki_types::SignatureVerificationAlgorithm;
 use rustls::{SignatureScheme, SupportedCipherSuite};
@@ -104,6 +107,34 @@ pub fn provider() -> CryptoProvider {
         secure_random: &random::Random,
         key_provider: &sign::Keys,
     }
+}
+
+/// The TLS 1.3 provider that requires hybrid key exchange.
+///
+/// Uses SecP384r1MLKEM1024 ([RFC 10024]) as the sole key exchange group.
+/// Supply the `ic_mlkem::MlKem1024` backend from the application. A peer that
+/// offers only classical groups cannot negotiate with this provider.
+///
+/// Authentication continues to use the configured certificates and
+/// signature schemes.
+///
+/// Use fresh client and server configurations, session stores, and ticket
+/// keys when enabling this policy. Keep early data disabled for data that
+/// requires the protection of a fresh hybrid handshake.
+///
+/// [RFC 10024]: https://www.rfc-editor.org/rfc/rfc10024.html
+pub fn post_quantum_provider<K: MlKem1024 + 'static>() -> CryptoProvider {
+    let mut p = provider();
+    p.cipher_suites
+        .retain(|suite| matches!(suite, SupportedCipherSuite::Tls13(_)));
+    p.kx_groups.clear();
+    p.kx_groups.push(hybrid_kx::group::<K>());
+    p
+}
+
+/// The hybrid-only provider, ready to hand to a rustls builder.
+pub fn arc_post_quantum_provider<K: MlKem1024 + 'static>() -> Arc<CryptoProvider> {
+    Arc::new(post_quantum_provider::<K>())
 }
 
 /// The cipher suites this provider offers, strongest first.

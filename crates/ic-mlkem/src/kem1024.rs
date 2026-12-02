@@ -11,6 +11,38 @@
 
 crate::scheme::ml_kem!(MlKem1024, "ML-KEM-1024.", 4, 2, 2, 11, 5);
 
+impl ic_core::traits::Algorithm for MlKem1024 {
+    const ID: &'static str = "ml-kem-1024";
+    const NAME: &'static str = "ML-KEM-1024";
+}
+
+impl ic_core::traits::MlKem1024 for MlKem1024 {
+    fn keygen(
+        rng: &mut dyn ic_core::traits::RandomSource,
+        ek: &mut [u8; ENCAPS_KEY_LEN],
+        dk: &mut [u8; DECAPS_KEY_LEN],
+    ) -> ic_core::Result<()> {
+        Self::keygen(rng, ek, dk)
+    }
+
+    fn encapsulate(
+        rng: &mut dyn ic_core::traits::RandomSource,
+        ek: &[u8; ENCAPS_KEY_LEN],
+        ct: &mut [u8; CIPHERTEXT_LEN],
+        shared: &mut [u8; SHARED_SECRET_LEN],
+    ) -> ic_core::Result<()> {
+        Self::encapsulate(rng, ek, ct, shared)
+    }
+
+    fn decapsulate(
+        dk: &[u8; DECAPS_KEY_LEN],
+        ct: &[u8; CIPHERTEXT_LEN],
+        shared: &mut [u8; SHARED_SECRET_LEN],
+    ) -> ic_core::Result<()> {
+        Self::decapsulate(dk, ct, shared)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

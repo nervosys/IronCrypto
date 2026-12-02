@@ -379,6 +379,37 @@ pub trait RandomSource {
     fn fill(&mut self, out: &mut [u8]) -> Result<()>;
 }
 
+/// The FIPS 203 ML-KEM-1024 operations used by protocol adapters.
+///
+/// The fixed-size buffers carry the standard's wire encodings. Adapters that
+/// take this trait can use an ML-KEM-1024 implementation already linked into
+/// the same application.
+pub trait MlKem1024: Algorithm {
+    /// Generate a fresh encapsulation key and its secret decapsulation key.
+    fn keygen(
+        rng: &mut dyn RandomSource,
+        encapsulation_key: &mut [u8; 1568],
+        decapsulation_key: &mut [u8; 3168],
+    ) -> Result<()>;
+
+    /// Check the encapsulation key as in FIPS 203 §7.2, then produce a
+    /// ciphertext and shared secret with fresh randomness.
+    fn encapsulate(
+        rng: &mut dyn RandomSource,
+        encapsulation_key: &[u8; 1568],
+        ciphertext: &mut [u8; 1568],
+        shared_secret: &mut [u8; 32],
+    ) -> Result<()>;
+
+    /// Recover the shared secret. Use FIPS 203 implicit rejection whenever
+    /// ciphertext verification fails, returning the resulting secret.
+    fn decapsulate(
+        decapsulation_key: &[u8; 3168],
+        ciphertext: &[u8; 1568],
+        shared_secret: &mut [u8; 32],
+    ) -> Result<()>;
+}
+
 /// A Diffie-Hellman style key agreement scheme.
 pub trait KeyAgreement: Algorithm {
     /// Private key (scalar) length in bytes.
