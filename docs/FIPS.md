@@ -198,8 +198,10 @@ rustdocflags = ["--cfg", "ic_approved_only"]
 - **What arrives as data cannot be refused at compile time.** An Ed25519 public
   key in a certificate, or an Ed25519 private key handed to `ic_sig`'s signer
   or to `ic_rustls`'s key provider, is refused with `NotApprovedInFipsMode` at
-  run time. `ic_rustls` offers only its six AES-GCM suites, P-256 and P-384
-  for key exchange, and ECDSA and RSA signatures.
+  run time. The default `ic_rustls` provider offers its six AES-GCM suites,
+  P-256 and P-384 for key exchange, and ECDSA and RSA signatures. The opt-in
+  hybrid provider uses the TLS 1.3 AES-GCM suites and SecP384r1MLKEM1024
+  with the supplied ML-KEM-1024 backend.
 - **`ic-cli` is not part of it.** It is a tool that offers every algorithm.
 
 A cfg rather than a Cargo feature. Removing API is not additive, and Cargo

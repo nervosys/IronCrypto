@@ -120,10 +120,17 @@ const RESEED_INTERVAL: Constraint = Constraint {
     severity: Severity::Serious,
 };
 
-const VALIDATE_PEER_KEY: Constraint = Constraint {
+const REJECT_ZERO_MONTGOMERY_SECRET: Constraint = Constraint {
     id: "validate-peer-public-key",
     requirement: "Reject an all-zero shared secret, which signals a small-order peer key.",
     consequence: "A malicious peer can force a shared secret it already knows.",
+    severity: Severity::Critical,
+};
+
+const VALIDATE_WEIERSTRASS_PEER_KEY: Constraint = Constraint {
+    id: "validate-peer-public-key",
+    requirement: "Require a valid SEC1 encoding with canonical coordinates for a nonidentity point on the selected curve.",
+    consequence: "Using a point on the wrong curve can expose the private scalar. A valid shared point can have an x-coordinate of zero.",
     severity: Severity::Critical,
 };
 
@@ -3401,7 +3408,7 @@ pub static REGISTRY: &[Entry] = &[
         status: NOT_APPROVED_STATUS,
         standards: &["RFC 7748"],
         params: &X25519_P,
-        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[REJECT_ZERO_MONTGOMERY_SECRET, HASH_TRANSCRIPT],
         edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
         performance: Performance::Moderate,
         rust_path: if_built("ic_ec::X25519"),
@@ -3421,7 +3428,7 @@ pub static REGISTRY: &[Entry] = &[
         status: NOT_APPROVED_STATUS,
         standards: &["RFC 7748"],
         params: &X448_P,
-        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[REJECT_ZERO_MONTGOMERY_SECRET, HASH_TRANSCRIPT],
         edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-512" }],
         performance: Performance::Slow,
         rust_path: if_built("ic_ec::X448"),
@@ -3600,7 +3607,7 @@ pub static REGISTRY: &[Entry] = &[
         status: ImplStatus::Available,
         standards: &["SP 800-56A", "SP 800-186"],
         params: &P384_KA_P,
-        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[VALIDATE_WEIERSTRASS_PEER_KEY, HASH_TRANSCRIPT],
         edges: &[
             Edge { relation: Relation::PairsWith, target: "hkdf-sha2-384" },
             Edge { relation: Relation::Supersedes, target: "ecdh-p256" },
@@ -3680,7 +3687,7 @@ pub static REGISTRY: &[Entry] = &[
         status: ImplStatus::Available,
         standards: &["SP 800-56A", "SP 800-186"],
         params: &P256_KA_P,
-        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[VALIDATE_WEIERSTRASS_PEER_KEY, HASH_TRANSCRIPT],
         edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
         performance: Performance::Moderate,
         rust_path: "ic_ec::p256::EcdhP256",
@@ -4829,7 +4836,7 @@ pub static REGISTRY: &[Entry] = &[
         status: ImplStatus::Available,
         standards: &["SP 800-56A", "SP 800-186"],
         params: &P521_KA_P,
-        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[VALIDATE_WEIERSTRASS_PEER_KEY, HASH_TRANSCRIPT],
         edges: &[
             Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" },
             Edge { relation: Relation::Supersedes, target: "ecdh-p384" },
@@ -4907,7 +4914,7 @@ pub static REGISTRY: &[Entry] = &[
         status: NOT_APPROVED_STATUS,
         standards: &["SEC 2 v2.0", "SP 800-186"],
         params: &P256_KA_P,
-        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[VALIDATE_WEIERSTRASS_PEER_KEY, HASH_TRANSCRIPT],
         edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
         performance: Performance::Moderate,
         rust_path: if_built("ic_ec::secp256k1::EcdhSecp256k1"),
@@ -4948,7 +4955,7 @@ pub static REGISTRY: &[Entry] = &[
         status: NOT_APPROVED_STATUS,
         standards: &["RFC 5639", "RFC 7027", "SP 800-186"],
         params: &P256_KA_P,
-        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[VALIDATE_WEIERSTRASS_PEER_KEY, HASH_TRANSCRIPT],
         edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
         performance: Performance::Moderate,
         rust_path: if_built("ic_ec::brainpool::p256r1::EcdhBrainpoolP256r1"),
@@ -4989,7 +4996,7 @@ pub static REGISTRY: &[Entry] = &[
         status: NOT_APPROVED_STATUS,
         standards: &["RFC 5639", "RFC 7027", "SP 800-186"],
         params: &P384_KA_P,
-        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[VALIDATE_WEIERSTRASS_PEER_KEY, HASH_TRANSCRIPT],
         edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-384" }],
         performance: Performance::Slow,
         rust_path: if_built("ic_ec::brainpool::p384r1::EcdhBrainpoolP384r1"),
@@ -5030,7 +5037,7 @@ pub static REGISTRY: &[Entry] = &[
         status: NOT_APPROVED_STATUS,
         standards: &["RFC 5639", "RFC 7027", "SP 800-186"],
         params: &P512_KA_P,
-        constraints: &[VALIDATE_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[VALIDATE_WEIERSTRASS_PEER_KEY, HASH_TRANSCRIPT],
         edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-512" }],
         performance: Performance::Slow,
         rust_path: if_built("ic_ec::brainpool::p512r1::EcdhBrainpoolP512r1"),
