@@ -419,6 +419,11 @@ fn fast_for(keys: Option<&crate::aes::x86::Keys>, kernel: crate::gcm_x86::Kernel
     if !ghash_accelerated() {
         return None;
     }
+    // The secret `H` and its powers, built as a tree with `PCLMULQDQ`, pass
+    // through the vector registers; cleared on every way out
+    // (`ic_core::vregs`). IronProof's GCM results cover the kernels, not
+    // this key setup. No MCDT guard: nothing here is on Intel's list.
+    let _wipe = ic_core::vregs::Wipe::new();
     // SAFETY: `keys` exists only on the AES-NI backend, which is only chosen
     // after detecting `aes`, and `ghash_accelerated()` has just confirmed
     // `pclmulqdq` and `ssse3`. `HashKey::new` checks the wide kernel's

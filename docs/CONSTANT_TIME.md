@@ -2639,7 +2639,9 @@ of the scope it guards.
 | Poly1305 `finalize`, as an `x86-64-v4` build compiles it | accumulator limbs | `finalize` | once per message |
 | AES-NI `encrypt_blocks`, `ctr32_xor` | round keys, blocks | the dispatcher in `aes.rs` | once per call |
 | AES-NI mode kernels: `decrypt_blocks`, `cbc_encrypt`, `cbc_decrypt`, `cbc_mac` (CMAC, CCM, SIV), `ctr_xor_with`, `xts_blocks`, `ocb_blocks` | round keys, blocks, tweaks, offsets, the checksum | each one's dispatcher in `aes.rs` | once per call |
-| POLYVAL on `PCLMULQDQ` (AES-GCM-SIV) | powers of the secret key H, the accumulator | `polyval::Clmul::new` and `update_padded` | once per key and per call |
+| POLYVAL on `PCLMULQDQ` (AES-GCM-SIV) | powers of the secret key H, the accumulator | `polyval::Clmul::new` and `update_padded`; `Polyval::finish`, which moves the powers by value (found in the `x86-64-v4` build) | once per key, per call, per message |
+| AES key setup on AES-NI (`AESENCLAST` as the S-box, merged 2026-12-03) | the schedule's words | `aes::expand`, see below | once per key |
+| AES-GCM's H-power table, built as a tree with `PCLMULQDQ` | powers of the secret H | `gcm::fast_for`, around `HashKey::new`, see below | once per key |
 | Argon2 on AVX2 | block words | `fill_segment` (each thread) and `run` (the final block and hash) | once per segment and per hash |
 | ML-KEM, AVX2 and portable | polynomial coefficients | `scheme::mcdt_and_wipe` | once per operation |
 | ML-DSA key generation and signing | polynomial coefficients | `keygen`, `keygen_inner`, `sign_mu_core` | once per operation |
@@ -2751,13 +2753,23 @@ Not cleared, and why:
   time). A clear per block is paid per block; the round keys are in memory in
   the key object anyway, wiped on drop. The modes' multi-block kernels are
   cleared, above.
-- **AES key setup.** In the compiled `Aes256::new` (default build) the
-  480-byte `Keys` value is copied out of `Keys::load` with `memcpy`, which
-  common C libraries implement with vector registers, and the first sixteen
-  bytes of the raw key pass through `xmm0`; a clear inside setup would be
-  undone by those copies. That is the general limit: compiled Rust copies keys
-  and secrets through vector registers outside any kernel, and none of these
-  clears reaches what it does after them.
+- **What key setup leaves by moving the key.** AES key setup now computes
+  SubWord with `AESENCLAST` on an `xmm` register, and AES-GCM builds the
+  powers of H with `PCLMULQDQ`; both take a clear (`aes::expand`,
+  `gcm::fast_for`). But the finished key object is returned by value: the
+  compiled code copies it (`memcpy`, through vector registers) out of each
+  function and into the caller's binding after any clear inside setup has
+  run, so round keys and powers of H are left in `xmm2`..`xmm4` at the end
+  of `Aes256::new` and `Aes256Gcm::new` whatever setup clears. The residue
+  test therefore allows the key object's own bytes for these two, as it
+  allows every operation's output, and checks that nothing else remains.
+  With that allowance, deleting either clear fails nothing, in the default
+  and `x86-64-v4` builds: what setup computes besides the object is already
+  overwritten by the time it returns. The two clears are kept, at about 5 ns
+  per key, and are not shown by the test to remove anything. That is the
+  general limit: compiled Rust copies keys and secrets through vector
+  registers outside any kernel, and no clear reaches what it does after
+  them.
 - **GHASH's intrinsic paths, SHA-NI, the SHA-512 schedule on AVX2, Keccak and
   BLAKE2 outside ML-KEM and ML-DSA** (HMAC, HKDF, KMAC, SHAKE): per-call
   primitives inside longer operations, whose owning operations are where a

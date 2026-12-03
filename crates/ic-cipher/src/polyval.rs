@@ -286,6 +286,11 @@ impl Polyval {
 
     /// The accumulated value.
     pub fn finish(mut self) -> [u8; BLOCK_LEN] {
+        // Taking the state moves the powers of H by value, through vector
+        // registers in a build for an AVX-512 CPU (`-C target-cpu=x86-64-v4`,
+        // where the residue test found them); cleared on the way out
+        // (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
         match core::mem::replace(&mut self.backend, Backend::Finished) {
             // `Ghash` wipes itself as `finalize` drops it.
             Backend::Ghash(g) => byte_reverse(&g.finalize()),

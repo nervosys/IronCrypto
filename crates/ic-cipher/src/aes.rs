@@ -171,9 +171,8 @@ fn xor_in(dst: &mut [u8], src: &[u8]) {
 /// Expand a key using whichever backend is active.
 fn expand(key: &[u8]) -> Result<Keys> {
     // The portable schedule is always built: the accelerated backend consumes
-    // its output rather than duplicating the expansion.
-    let sched = portable::Schedule::expand(key)?;
-
+    // its output rather than duplicating the expansion. On AES-NI only its
+    // S-box comes from the hardware; see `portable::Schedule`.
     #[cfg(any(
         all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
         all(
@@ -183,10 +182,18 @@ fn expand(key: &[u8]) -> Result<Keys> {
         )
     ))]
     if aesni_available() {
-        // SAFETY: `aesni_available()` established the `aes` target feature.
-        let keys = unsafe { x86::Keys::load(&sched) };
+        // The schedule's S-box is `AESENCLAST` on an `xmm` register, so the
+        // key's words pass through the vector registers; cleared on every
+        // way out (`ic_core::vregs`). No MCDT guard: `AESENCLAST` is not on
+        // Intel's list.
+        let _wipe = ic_core::vregs::Wipe::new();
+        // SAFETY: `aesni_available()` established the `aes` target feature,
+        // which is all both calls require.
+        let keys = unsafe { x86::Keys::load(&x86::expand(key)?) };
         return Ok(Keys::Aesni(keys));
     }
+
+    let sched = portable::Schedule::expand(key)?;
 
     #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
     if armv8_aes_available() {
@@ -833,6 +840,40 @@ mod tests {
         fn cipher() -> Aes256 {
             <Aes256 as BlockCipher>::new(&[7u8; 32]).unwrap()
         }
+        // Key setup alone: the schedule's S-box is `AESENCLAST`, and AES-GCM
+        // builds the powers of its secret H with `PCLMULQDQ`. The output is
+        // the key object, which the compiled code moves by value through
+        // vector registers (`memcpy`) after any clear inside setup can run,
+        // so its bytes are allowed, as every test here allows its outputs;
+        // what may not remain is anything else the setup computed.
+        std::thread_local! {
+            static OBJECT: core::cell::RefCell<std::vec::Vec<u8>> = const { core::cell::RefCell::new(std::vec::Vec::new()) };
+        }
+        fn keep<T>(object: &T) {
+            // SAFETY: reads the bytes of a live value, as bytes to compare
+            // against and nothing else.
+            let bytes = unsafe {
+                core::slice::from_raw_parts(
+                    (object as *const T).cast::<u8>(),
+                    core::mem::size_of::<T>(),
+                )
+            };
+            OBJECT.with(|o| {
+                let mut o = o.borrow_mut();
+                o.clear();
+                o.extend_from_slice(bytes);
+            });
+        }
+        extern "sysv64" fn key_setup(_: *mut ()) {
+            let c = cipher();
+            keep(&c);
+            put(&[], &[]);
+        }
+        extern "sysv64" fn gcm_key_setup(_: *mut ()) {
+            let c = crate::Aes256Gcm::new(&[7u8; 32]).unwrap();
+            keep(&c);
+            put(&[], &[]);
+        }
         extern "sysv64" fn decrypt(_: *mut ()) {
             let mut data = [0x5au8; 160];
             cipher().decrypt_blocks(&mut data).unwrap();
@@ -895,8 +936,15 @@ mod tests {
             put(&data, &tag);
         }
         let mut left = std::vec::Vec::new();
+        // Reserved before the probe, so that no allocation happens inside it.
+        OBJECT.with(|o| o.borrow_mut().reserve(4096));
         for (name, run) in [
-            ("decrypt_blocks", decrypt as extern "sysv64" fn(*mut ())),
+            (
+                "aes-256 key setup",
+                key_setup as extern "sysv64" fn(*mut ()),
+            ),
+            ("aes-256-gcm key setup (H powers)", gcm_key_setup),
+            ("decrypt_blocks", decrypt),
             ("cbc_encrypt", cbc_enc),
             ("cbc_decrypt", cbc_dec),
             ("cbc_mac_blocks", cbc_mac),
@@ -912,7 +960,9 @@ mod tests {
             };
             assert_eq!(ic_core::mcdt::taken(), before, "{name}: MCDT guards taken");
             let out = OUT.with(|o| *o.borrow());
-            let stray = ic_core::vregs::stray_words(&regs, &[&out]);
+            let object = OBJECT.with(|o| o.borrow().clone());
+            OBJECT.with(|o| o.borrow_mut().clear());
+            let stray = ic_core::vregs::stray_words(&regs, &[&out, &object]);
             if !stray.is_empty() {
                 left.push(std::format!("{name} left in vector registers: {stray:x?}"));
             }
@@ -1038,6 +1088,45 @@ mod tests {
         let c = Aes128::new(&[0u8; 16]).unwrap();
         assert!(c.encrypt_block(&mut [0u8; 15]).is_err());
         assert!(c.encrypt_blocks(&mut [0u8; 17]).is_err());
+    }
+
+    /// The AES-NI `SubWord` is the S-box on every byte value in every
+    /// position, and the schedule built with it is the portable schedule, round
+    /// key for round key, over many keys of each length.
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"))]
+    #[test]
+    fn hardware_sub_word_expands_every_key_as_the_portable_one_does() {
+        if !aesni_available() {
+            return;
+        }
+        for b in 0..=255u8 {
+            let w = [b, b.wrapping_add(1), b.wrapping_mul(7), !b];
+            // SAFETY: AES-NI was detected above.
+            let got = unsafe { x86::sub_word(u32::from_le_bytes(w)) }.to_le_bytes();
+            assert_eq!(got, w.map(crate::gf::sbox), "{w:02x?}");
+        }
+        for key_len in [16usize, 24, 32] {
+            for seed in 0u32..200 {
+                let key: Vec<u8> = (0..key_len)
+                    .map(|i| {
+                        (seed.wrapping_mul(0x9e37_79b9).rotate_left(i as u32 * 5) as u8) ^ i as u8
+                    })
+                    .collect();
+                let want = portable::Schedule::expand(&key).unwrap();
+                // SAFETY: AES-NI was detected above.
+                let got = unsafe { x86::expand(&key) }.unwrap();
+                assert_eq!(got.rounds, want.rounds);
+                for r in 0..=want.rounds {
+                    assert_eq!(
+                        got.round_key(r),
+                        want.round_key(r),
+                        "len {key_len} seed {seed} round {r}"
+                    );
+                }
+            }
+        }
+        // SAFETY: AES-NI was detected above.
+        assert!(unsafe { x86::expand(&[0u8; 20]) }.is_err());
     }
 
     /// Whichever backend is active must agree with the portable one exactly.

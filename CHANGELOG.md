@@ -25,7 +25,9 @@ all of them.
   the low halves), Ed25519's basepoint multiplication, RSA's public IFMA
   exponentiation, ChaCha20 on AVX2, ChaCha20-Poly1305's short path, Poly1305
   on AVX2 and its `finalize`, AES-NI's batch, CTR, CBC, CBC-MAC, XTS and
-  OCB3 kernels, POLYVAL on `PCLMULQDQ`, the X25519 public key through the
+  OCB3 kernels, POLYVAL on `PCLMULQDQ`, AES key setup and AES-GCM's
+  H-power table (whose own by-value moves still leave the key's bytes; see
+  `docs/CONSTANT_TIME.md`), the X25519 public key through the
   Ed25519 basepoint table, Argon2,
   ML-KEM and ML-DSA; on AVX-512 CPUs it also zeroes `zmm16`..`zmm31` and
   `k1`..`k7`, which `vzeroall` does not reach and which an `x86-64-v4` build
