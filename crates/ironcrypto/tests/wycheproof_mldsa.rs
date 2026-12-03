@@ -190,39 +190,22 @@ fn wycheproof_mldsa_verify() {
 /// Cases in the three verify files.
 const VERIFY_CASES: usize = 180 + 210 + 241;
 
-/// The two `sign_noseed` cases a file flagged `InvalidPrivateKey` (tcIds 52
-/// and 53 for ML-DSA-44, 56 and 57 for -65, 47 and 48 for -87: a
-/// semi-expanded key whose `s1`, or `s2`, has a coefficient out of range)
-/// are left to the ignored test below, which **fails**: `sign` signs under
-/// all six where Wycheproof expects a refusal, and each signature verifies
-/// under the group's public key. Recorded and reported, not made to pass;
-/// see `docs/FIPS.md`.
+/// The two `sign_noseed` cases each file flags `InvalidPrivateKey` (tcIds
+/// 52 and 53 for ML-DSA-44, 56 and 57 for -65, 47 and 48 for -87) give a
+/// semi-expanded key whose `s1`, or `s2`, has a coefficient outside
+/// [-eta, eta], and must be refused. `sign` signed all six, and each
+/// signature verified, until it checked the range before signing.
 #[test]
 fn wycheproof_mldsa_sign() {
-    let tally = sign_files(false);
+    let tally = sign_files();
     // Cases in the six sign files, and the groups that carry a 32-byte seed.
     let cases = tally.values().sum::<usize>() - tally["key pair generated from the seed"];
     assert_eq!(cases, 86 + 73 + 105 + 78 + 96 + 69);
+    assert_eq!(tally["InvalidPrivateKey: signing refused"], 6);
 }
 
-/// Wycheproof's verdict on an expanded private key with an out-of-range
-/// coefficient: signing must refuse it. **This fails today**: `sign`
-/// decodes `s1` and `s2` without checking them against `eta`, and signs.
-/// `bit_unpack` maps any 3- or 4-bit field to `eta - x` with no range check.
-/// Such a key reaches `sign` only through `ic_mldsa` directly: `ic_pkix`
-/// parses the expanded-key-only form, but `ic_sig`'s signer refuses an
-/// ML-DSA private key without its seed and checks an expanded key against
-/// the one its seed gives. Run with `--ignored` to see it.
-#[test]
-#[ignore = "fails: ic_mldsa signs under an expanded key with out-of-range s1/s2 (Wycheproof InvalidPrivateKey)"]
-fn wycheproof_mldsa_sign_refuses_out_of_range_expanded_keys() {
-    let tally = sign_files(true);
-    assert_eq!(tally["invalid: signing refused"], 6);
-}
-
-/// Every sign file. `only_bad_keys` selects the `InvalidPrivateKey` cases
-/// alone; otherwise they are counted and not judged.
-fn sign_files(only_bad_keys: bool) -> Tally {
+/// Every case in the six sign files, judged.
+fn sign_files() -> Tally {
     let mut tally = Tally::new();
     for set in &sets() {
         for kind in ["seed", "noseed"] {
@@ -264,9 +247,6 @@ fn sign_files(only_bad_keys: bool) -> Tally {
                     let Some(msg) = str_field(case, "msg") else {
                         assert!(flags.iter().any(|f| f == "Internal"), "{at}: no msg");
                         assert!(valid, "{at}: an invalid mu-only case");
-                        if only_bad_keys {
-                            continue;
-                        }
                         let mu = unhex(str_field(case, "mu").unwrap());
                         let mut sig = vec![0u8; set.sig_len];
                         assert!((set.sign_mu)(sk, &mu, &rnd, &mut sig), "{at}: not signed");
@@ -276,22 +256,20 @@ fn sign_files(only_bad_keys: bool) -> Tally {
                         continue;
                     };
                     let bad_key = flags.iter().any(|f| f == "InvalidPrivateKey");
-                    if bad_key != only_bad_keys {
-                        if bad_key {
-                            count(
-                                &mut tally,
-                                "InvalidPrivateKey: recorded failure, ignored test",
-                            );
-                        }
-                        continue;
-                    }
                     let msg = unhex(msg);
                     let ctx = unhex(str_field(case, "ctx").unwrap_or(""));
                     let mut sig = vec![0u8; set.sig_len];
                     let signed = (set.sign)(sk, &msg, &ctx, &rnd, &mut sig);
                     if !valid {
                         assert!(!signed, "{at}: invalid and signed ({flags:?})");
-                        count(&mut tally, "invalid: signing refused");
+                        count(
+                            &mut tally,
+                            if bad_key {
+                                "InvalidPrivateKey: signing refused"
+                            } else {
+                                "invalid: signing refused"
+                            },
+                        );
                         continue;
                     }
                     assert!(signed, "{at}: valid and not signed");

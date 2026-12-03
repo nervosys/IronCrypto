@@ -347,6 +347,43 @@ macro_rules! ml_dsa {
         }
 
         #[cfg(test)]
+        mod key_range {
+            use super::*;
+
+            /// A semi-expanded key whose `s1` or `s2` holds an encoding above
+            /// `2 * eta` is refused by every signer, and one at `2 * eta`
+            /// (the coefficient `-eta`, in range) is not.
+            ///
+            /// Wycheproof's `InvalidPrivateKey` cases check the refusal with
+            /// real keys; this checks the boundary, which they do not pin,
+            /// at the first coefficient of `s1` and of `s2`.
+            #[test]
+            fn out_of_range_secrets_are_refused_at_the_boundary() {
+                let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                assert!(keygen(&[0x2b; 32], &mut pk, &mut sk));
+                let mask = ((1u16 << ETA_BITS) - 1) as u8;
+                let m = [0u8; MU_LEN];
+                for at in [SK_S1_AT, SK_S2_AT] {
+                    for (raw, accepted) in [(2 * ETA, true), (2 * ETA + 1, false)] {
+                        let mut bad = sk;
+                        bad[at] = (bad[at] & !mask) | raw as u8;
+                        let mut sig = [0u8; SIGNATURE_LEN];
+                        assert_eq!(
+                            sign(&bad, b"message", b"", &[0u8; 32], &mut sig),
+                            accepted,
+                            "sign, byte {at}, encoding {raw}"
+                        );
+                        assert_eq!(
+                            sign_mu(&bad, &m, &[0u8; 32], &mut sig),
+                            accepted,
+                            "sign_mu, byte {at}, encoding {raw}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[cfg(test)]
         mod streaming {
             use super::*;
 
@@ -612,6 +649,32 @@ macro_rules! ml_dsa {
             out.tr.copy_from_slice(&sk[64..128]);
         }
 
+        /// Whether every coefficient of `s1` and `s2` in `sk` lies in
+        /// [-eta, eta].
+        ///
+        /// FIPS 204's `skDecode` (Algorithm 25) maps every field to
+        /// `eta - x`, so an encoding above `2 * eta` decodes to a
+        /// coefficient outside the range key generation produces. Such a key
+        /// came from no ML-DSA key generation, and Wycheproof expects it to
+        /// be refused (`InvalidPrivateKey`). A key from a seed never fails
+        /// this.
+        ///
+        /// No branch depends on a coefficient: the sign bits of
+        /// `2 * eta - x` are collected and only the total is tested, and a
+        /// refusal says only that the key is malformed.
+        fn secrets_in_range(sk: &[u8; SECRET_KEY_LEN]) -> bool {
+            let mut over = 0i32;
+            let mut p = Poly::ZERO;
+            for chunk in sk[SK_S1_AT..SK_T0_AT].chunks(S_LEN) {
+                simple_bit_unpack(chunk, ETA_BITS, &mut p);
+                for &x in p.c.iter() {
+                    over |= 2 * ETA - x;
+                }
+            }
+            p.zeroize();
+            over >= 0
+        }
+
         /// `NTT(s1[i])`, decoded from `sk` where it is used.
         fn s1_hat(sk: &[u8; SECRET_KEY_LEN], i: usize) -> Poly {
             let mut p = Poly::ZERO;
@@ -683,7 +746,8 @@ macro_rules! ml_dsa {
         /// Sign `message` under `sk`, with `rnd` supplying the hedging randomness.
         ///
         /// Pass zeros for the deterministic variant. Returns `false` only if the
-        /// context is too long or the retry cap is reached; the latter means a bug or a
+        /// context is too long, `s1` or `s2` in `sk` has a coefficient outside
+        /// [-eta, eta], or the retry cap is reached; the last means a bug or a
         /// malformed key rather than bad luck.
         #[must_use = "a false return means no signature was produced"]
         pub fn sign(
@@ -790,7 +854,8 @@ macro_rules! ml_dsa {
         /// Nothing here can check that `mu` was formed from this key's `tr`
         /// and a framed message: a signer handed a `mu` signs it. Pass zeros
         /// as `rnd` for the deterministic variant. Returns `false` only if
-        /// the module is in its error state or the retry cap is reached.
+        /// the module is in its error state, `s1` or `s2` in `sk` has a
+        /// coefficient outside [-eta, eta], or the retry cap is reached.
         #[must_use = "a false return means no signature was produced"]
         pub fn sign_mu(
             sk: &[u8; SECRET_KEY_LEN],
@@ -831,6 +896,9 @@ macro_rules! ml_dsa {
             rnd: &[u8; 32],
             sig: &mut [u8; SIGNATURE_LEN],
         ) -> bool {
+            if !secrets_in_range(sk) {
+                return false;
+            }
             let mut rho_prime = [0u8; 64];
             h(&[&k.key, rnd, mu], &mut rho_prime);
 
