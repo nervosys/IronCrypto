@@ -80,6 +80,7 @@ for `ic-core`, the first crate of each release to upload:
 | 0.3.1 | 2026-10-17 03:54:00 | all twenty-two crates published from `0bc08d0` by the maintainer, after writing "release 0.3.1" and answering, on the notice, "Earlier notice suffices"; adds no location, no algorithm and no cryptographic functionality |
 | 0.3.2 | 2026-10-18 04:53:02 | all twenty-two crates published from `6431251` by the maintainer, after answering, on the notice, "Earlier notice suffices"; adds no location, no algorithm and no cryptographic functionality |
 | 0.4.0 | 2026-11-10 01:12:49 | all twenty-two crates published from `2ae9912` by the maintainer, after writing "publish" and replying "Sent" to the updated notice printed for them; adds no location; adds Ed448, composite ML-DSA signatures and PBES2-encrypted PKCS#8 |
+| 0.5.0 | 2026-12-03 20:02:27 | all twenty-three crates published from `684d474` by the maintainer, after the updated notice printed for them was reported "Export notice submitted."; adds one location, the package `ic-xmss`; adds algorithms (see the 0.5.0 entries below) |
 
 The first upload came 3 minutes 42 seconds after `332320e`.
 
@@ -749,6 +750,25 @@ and not looked up at the RFC Editor or the IETF datatracker.
 This records that reply. It does not record the sent message, its completed
 fields, its sending time or its recipients, none of which have been supplied
 here.
+
+## 0.5.0 release authorization
+
+0.5.0 adds one package, `ic-xmss`, so the locations are twenty-three. It
+adds cryptographic functionality 0.4.0 did not have; the printed notice
+lists it. It is a breaking release: `ic_ontology::Policy` gained the public
+field `excluded`.
+
+The maintainer asked for the release to be prepared, chose to cut it from the
+work already done as 0.5.0, chose "Print updated notice (Recommended)", and
+then wrote "Export notice submitted." Publication proceeds on them.
+
+The maintainer ran `git push origin integrate-vg2:master`, `git tag v0.5.0
+684d474`, `git push origin v0.5.0` and `cargo publish --workspace`, chained
+so that each ran only if the one before succeeded; the pre-push hook ran the
+full check and passed. GitHub shows `master` and `v0.5.0` at `684d474`. The
+crates.io API confirmed all twenty-three 0.5.0 packages live and not
+yanked. The first upload was `ic-core` at 2026-12-03 20:02:27 UTC and the
+last `ic-cli` at 20:03:20 UTC.
 
 ## Determination
 

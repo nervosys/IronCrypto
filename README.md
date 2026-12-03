@@ -186,7 +186,7 @@ The repository's release procedure requires recording a BIS/NSA notification
 before publication. [docs/RELEASING.md](docs/RELEASING.md) describes the procedure,
 and [docs/EXPORT.md](docs/EXPORT.md) its export considerations. The
 [notification record](docs/export/notification.md) records the user's reported
-submission and the 0.4.0 publication.
+submission and the 0.5.0 publication.
 
 The [source repository](https://github.com/nervosys/IronCrypto) is public.
 
