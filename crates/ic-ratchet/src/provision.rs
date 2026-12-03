@@ -5,7 +5,7 @@
 //! 1. The new device calls [`offer`]: an MLKEM1024-P384 key pair (the
 //!    registry's recommendation for post-quantum key agreement) and a random
 //!    16-byte channel id. Its QR code ([`ProvisioningOffer::qr`]) carries
-//!    `version || SHA3-256(ek) || channel id`, 49 bytes, a small code; the key
+//!    `version || SHA-384(ek) || channel id`, 65 bytes, a small code; the key
 //!    itself goes to the relay under the channel id.
 //! 2. The existing device scans the QR, fetches the key from the relay, and
 //!    calls [`provision`], which refuses a key whose hash is not the QR's,
@@ -21,27 +21,39 @@
 //! new device show the existing device's code without finding an
 //! encapsulation whose code collides with it, about `2^26.6` tries, during the
 //! user's comparison.
+//!
+//! The channel uses the CNSA 2.0 suite's primitives whatever the suite of the
+//! identity it carries: MLKEM1024-P384, SHA-384 for the QR's key hash (CNSA
+//! 2.0's preferred hash), HKDF-SHA-512 and AES-256-GCM. Version 1 used
+//! SHA3-256, HKDF-SHA-256 and ChaCha20-Poly1305; it is no longer read. The
+//! MLKEM1024-P384 combiner itself is SHA3-256 (see [`crate::sealed`] on D4).
 
 use crate::kdf::{hkdf, open_once, seal_once};
 use crate::prekey::DeviceId;
+use crate::suite::Suite;
 use crate::wire::{Key32, Reader, SecretBytes, Writer};
 use alloc::vec::Vec;
 use ic_core::traits::internal::Digest;
 use ic_core::traits::RandomSource;
 use ic_core::{ensure, Result, Zeroizing};
-use ic_hash::Sha3_256;
+use ic_hash::Sha384;
 use ic_hpke::mlkem1024_p384 as kem;
 
 const INFO: &[u8] = b"IronCrypto-ic-ratchet-v1 provisioning";
 const CONFIRM_INFO: &[u8] = b"IronCrypto-ic-ratchet-v1 provisioning confirmation";
-const VERSION: u8 = 1;
+/// Version 2: SHA-384, HKDF-SHA-512 and AES-256-GCM.
+const VERSION: u8 = 2;
+/// The channel's primitives: the CNSA suite's.
+const CHANNEL: Suite = Suite::Cnsa2;
+/// Length of the QR's key hash (SHA-384).
+const HASH_LEN: usize = 48;
 /// Length of the QR payload.
-pub const QR_LEN: usize = 1 + 32 + 16;
+pub const QR_LEN: usize = 1 + HASH_LEN + 16;
 
-fn hash(ek: &[u8]) -> [u8; 32] {
-    let mut h = Sha3_256::new();
+fn hash(ek: &[u8]) -> [u8; HASH_LEN] {
+    let mut h = Sha384::new();
     h.update(ek);
-    let mut out = [0u8; 32];
+    let mut out = [0u8; HASH_LEN];
     out.copy_from_slice(h.finalize().as_ref());
     out
 }
@@ -51,7 +63,8 @@ fn hash(ek: &[u8]) -> [u8; 32] {
 /// (account id, profile key).
 pub struct ProvisioningPayload {
     /// The identity's private keys, in the holder's export format (for a
-    /// `SoftwareIdentity`, `export_secret`'s 64 bytes).
+    /// `SoftwareIdentity`, `export_secret`'s output, which starts with its
+    /// suite code).
     pub identity_secret: SecretBytes,
     /// The device id assigned to the new device.
     pub device: DeviceId,
@@ -98,12 +111,12 @@ impl core::fmt::Debug for ProvisioningOffer {
 }
 
 impl ProvisioningOffer {
-    /// The QR code's payload: `version || SHA3-256(ek) || channel id`.
+    /// The QR code's payload: `version || SHA-384(ek) || channel id`.
     pub fn qr(&self) -> [u8; QR_LEN] {
         let mut out = [0u8; QR_LEN];
         out[0] = VERSION;
-        out[1..33].copy_from_slice(&hash(&self.ek));
-        out[33..].copy_from_slice(&self.channel);
+        out[1..1 + HASH_LEN].copy_from_slice(&hash(&self.ek));
+        out[1 + HASH_LEN..].copy_from_slice(&self.channel);
         out
     }
 
@@ -159,7 +172,13 @@ fn transcript(qr: &[u8; QR_LEN], ct: &[u8]) -> Vec<u8> {
 
 fn confirmation(ss: &Key32, transcript: &[u8]) -> Result<ConfirmationCode> {
     let mut wide = Zeroizing::new([0u8; 8]);
-    hkdf(&[], &[&ss[..]], &[CONFIRM_INFO, transcript], &mut wide[..])?;
+    hkdf(
+        CHANNEL,
+        &[],
+        &[&ss[..]],
+        &[CONFIRM_INFO, transcript],
+        &mut wide[..],
+    )?;
     let mut v = u64::from_be_bytes(*wide) % 100_000_000;
     let mut digits = [b'0'; 8];
     for d in digits.iter_mut().rev() {
@@ -197,7 +216,7 @@ pub fn provision(
         "ic-ratchet: provisioning key length"
     );
     ensure!(
-        ic_core::ct::verify(&hash(offered_key), &qr[1..33]),
+        ic_core::ct::verify(&hash(offered_key), &qr[1..1 + HASH_LEN]),
         AuthenticationFailed,
         "ic-ratchet: provisioning key does not match the QR"
     );
@@ -212,7 +231,7 @@ pub fn provision(
     let mut w = Writer::new();
     w.u8(VERSION).raw(&ct);
     let head = w.into_vec();
-    let sealed = seal_once(&ss, &[], &t, &head, &encode_payload(payload))?;
+    let sealed = seal_once(CHANNEL, &ss, &[], &t, &head, &encode_payload(payload))?;
     let mut message = head;
     message.extend_from_slice(&sealed);
     Ok((message, confirmation(&ss, &t)?))
@@ -232,7 +251,14 @@ impl ProvisioningSecret {
         let mut ss: Key32 = Zeroizing::new([0u8; 32]);
         kem::decapsulate(&self.sk, &ct, &mut ss)?;
         let t = transcript(&self.offer.qr(), &ct);
-        let body = open_once(&ss, &[], &t, &message[..1 + kem::CIPHERTEXT_LEN], r.rest())?;
+        let body = open_once(
+            CHANNEL,
+            &ss,
+            &[],
+            &t,
+            &message[..1 + kem::CIPHERTEXT_LEN],
+            r.rest(),
+        )?;
         let mut p = Reader::new(&body);
         let identity_secret = SecretBytes::from_slice(p.var()?);
         let device = DeviceId::read(&mut p)?;

@@ -22,14 +22,26 @@
 //!    used. Each message's AEAD key and nonce also depend on a fresh random
 //!    salt, so even then no `(key, nonce)` pair repeats; the peer refuses the
 //!    repeated message numbers. [`Session::generation`] lets the app notice.
+//!
+//! # Suites
+//!
+//! Every envelope, session and blob names its [`Suite`] in a byte that is
+//! authenticated with everything else: in an envelope it follows the magic
+//! byte and so is part of the prefix both AEADs bind; in a blob it is part of
+//! the header the AEAD binds. A session refuses an envelope of another suite
+//! with [`crate::SUITE_MISMATCH`]; a [`SuitePolicy::Cnsa2Exclusive`] caller
+//! refuses an X25519-suite bundle, initial message or blob with
+//! [`crate::SUITE_REFUSED`]. The suites' keys, labels and AEADs also differ,
+//! so even a rewritten suite byte opens nothing.
 
 use crate::braid::Msg;
 use crate::dr::{EcHeader, EcRatchet, HeaderKeyRole};
 use crate::identity::{Identity, IdentityPublic};
-use crate::kdf::{kdf_hybrid, open_once, seal_once, HEADER_INFO, MESSAGE_INFO, SALT_LEN};
+use crate::kdf::{kdf_hybrid, open_once, seal_once, SALT_LEN};
 use crate::pqxdh::{self, associated_data, Handshake, PrekeyHeader};
 use crate::prekey::{DeviceId, PrekeyBundle, PrekeyStore};
 use crate::spqr::Spqr;
+use crate::suite::{same_suite, Suite, SuitePolicy, SuiteReport};
 use crate::wire::{key32, Key32, Reader, SecretBytes, Writer};
 use alloc::vec::Vec;
 use core::ops::Deref;
@@ -45,11 +57,12 @@ const HEADER_VERSION: u8 = 1;
 pub const PADDING_BLOCK: usize = 64;
 
 const BLOB_MAGIC: &[u8; 4] = b"ICR1";
-const BLOB_VERSION: u16 = 1;
+/// Version 2 added the suite byte.
+const BLOB_VERSION: u16 = 2;
 const BLOB_SESSION: u8 = 1;
 const BLOB_PREKEYS: u8 = 2;
-const STATE_INFO_SESSION: &[u8] = b"IronCrypto-ic-ratchet-v1 state session";
-const STATE_INFO_PREKEYS: &[u8] = b"IronCrypto-ic-ratchet-v1 state prekeys";
+/// `magic || version || kind || suite`, the blob AEAD's associated data.
+const BLOB_HEAD_LEN: usize = 8;
 
 /// The key ic-ratchet seals its state blobs under. The app derives it from its
 /// own database key (or draws it and keeps it in the platform keystore); the
@@ -108,6 +121,8 @@ pub enum EnvelopeKind {
     /// first reply). Route it to the session whose `base` matches, or, if
     /// there is none, to [`Session::accept`].
     Initial {
+        /// The session's suite.
+        suite: Suite,
         /// The initiator's identity (binding verified).
         sender: IdentityPublic,
         /// The initiator's device.
@@ -119,28 +134,47 @@ pub enum EnvelopeKind {
     },
     /// A message in an established session; route it by the sender the
     /// transport (or sealed sender) names.
-    Ratchet,
+    Ratchet {
+        /// The session's suite.
+        suite: Suite,
+    },
 }
 
-/// Read an envelope's kind and, for an initial message, who sent it.
-pub fn classify(envelope: &[u8]) -> Result<EnvelopeKind> {
-    let mut r = Reader::new(envelope);
+impl EnvelopeKind {
+    /// The suite the envelope names.
+    pub fn suite(&self) -> Suite {
+        match self {
+            Self::Initial { suite, .. } | Self::Ratchet { suite } => *suite,
+        }
+    }
+}
+
+/// `ENVELOPE_MAGIC || u8 suite code`: an envelope's first two bytes.
+fn read_envelope_head(r: &mut Reader<'_>) -> Result<Suite> {
     ensure!(
         r.u8()? == ENVELOPE_MAGIC,
         MalformedEncoding,
         "ic-ratchet: not an envelope"
     );
+    Suite::from_code(r.u8()?)
+}
+
+/// Read an envelope's kind and, for an initial message, who sent it.
+pub fn classify(envelope: &[u8]) -> Result<EnvelopeKind> {
+    let mut r = Reader::new(envelope);
+    let suite = read_envelope_head(&mut r)?;
     match r.u8()? {
         KIND_INITIAL => {
-            let h = PrekeyHeader::decode(&mut r)?;
+            let h = PrekeyHeader::decode(&mut r, suite)?;
             Ok(EnvelopeKind::Initial {
+                suite,
                 base: h.base(),
                 sender: h.sender,
                 sender_device: h.sender_device,
                 recipient_device: h.recipient_device,
             })
         }
-        KIND_RATCHET => Ok(EnvelopeKind::Ratchet),
+        KIND_RATCHET => Ok(EnvelopeKind::Ratchet { suite }),
         _ => Err(ic_core::err!(
             MalformedEncoding,
             "ic-ratchet: envelope kind"
@@ -151,6 +185,7 @@ pub fn classify(envelope: &[u8]) -> Result<EnvelopeKind> {
 /// A parsed envelope: its prefix (everything before the ratchet body, bound
 /// into both AEADs), the prekey header if any, and the body's parts.
 struct Parsed<'a> {
+    suite: Suite,
     prefix: &'a [u8],
     initial: Option<PrekeyHeader>,
     header_salt: [u8; SALT_LEN],
@@ -161,13 +196,9 @@ struct Parsed<'a> {
 
 fn parse(envelope: &[u8]) -> Result<Parsed<'_>> {
     let mut r = Reader::new(envelope);
-    ensure!(
-        r.u8()? == ENVELOPE_MAGIC,
-        MalformedEncoding,
-        "ic-ratchet: not an envelope"
-    );
+    let suite = read_envelope_head(&mut r)?;
     let initial = match r.u8()? {
-        KIND_INITIAL => Some(PrekeyHeader::decode(&mut r)?),
+        KIND_INITIAL => Some(PrekeyHeader::decode(&mut r, suite)?),
         KIND_RATCHET => None,
         _ => {
             return Err(ic_core::err!(
@@ -183,6 +214,7 @@ fn parse(envelope: &[u8]) -> Result<Parsed<'_>> {
     let auth_len = envelope.len() - r.remaining();
     let body = r.rest();
     Ok(Parsed {
+        suite,
         prefix: &envelope[..prefix_len],
         initial,
         header_salt,
@@ -214,7 +246,7 @@ impl Header {
         w.into_vec()
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self> {
+    fn decode(bytes: &[u8], suite: Suite) -> Result<Self> {
         let mut r = Reader::new(bytes);
         ensure!(
             r.u8()? == HEADER_VERSION,
@@ -224,7 +256,7 @@ impl Header {
         let h = Self {
             salt: r.array()?,
             ec: EcHeader {
-                dh: r.array()?,
+                dh: r.vec(suite.ec_public_len())?,
                 pn: r.u32()?,
                 n: r.u32()?,
             },
@@ -284,6 +316,7 @@ fn unpad(mut padded: SecretBytes) -> Result<SecretBytes> {
 /// key. Its only persistent form is the sealed blob [`Pending::commit`] hands
 /// the app.
 pub struct Session {
+    suite: Suite,
     initiator: bool,
     local: IdentityPublic,
     local_device: DeviceId,
@@ -301,6 +334,7 @@ pub struct Session {
 impl core::fmt::Debug for Session {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Session")
+            .field("suite", &self.suite)
             .field("remote", &self.remote)
             .field("remote_device", &self.remote_device)
             .field("generation", &self.generation)
@@ -311,6 +345,7 @@ impl core::fmt::Debug for Session {
 impl Session {
     fn fork(&self) -> Self {
         Self {
+            suite: self.suite,
             initiator: self.initiator,
             local: self.local.clone(),
             local_device: self.local_device,
@@ -342,32 +377,57 @@ impl Session {
         }
     }
 
-    /// Start a session with the device a prekey bundle describes.
+    /// Start a session with the device a prekey bundle describes, under the
+    /// default policy ([`SuitePolicy::CnsaFirst`]).
     ///
     /// Verifies the bundle's identity binding and every prekey signature
     /// before computing anything; refuses a KEM key failing FIPS 203's input
     /// check. The session is not stored yet: the first [`Session::encrypt`]'s
     /// commit stores it. Compare [`PrekeyBundle::identity`] with the identity
     /// you expect for the contact before you rely on the session.
+    ///
+    /// The bundle's suite must be the local identity's: a CNSA identity
+    /// cannot start an X25519-suite session, nor the reverse
+    /// ([`crate::SUITE_MISMATCH`]). To choose among a contact's bundles of
+    /// several suites, use [`crate::select_bundle`] first.
     pub fn initiate(
         local: &Identity<'_>,
         local_device: DeviceId,
         bundle: &PrekeyBundle,
         rng: &mut dyn RandomSource,
     ) -> Result<Session> {
+        Self::initiate_with_policy(SuitePolicy::default(), local, local_device, bundle, rng)
+    }
+
+    /// [`Session::initiate`] under `policy`. Under
+    /// [`SuitePolicy::Cnsa2Exclusive`] an X25519-suite bundle is refused with
+    /// [`crate::SUITE_REFUSED`] before anything else is checked.
+    pub fn initiate_with_policy(
+        policy: SuitePolicy,
+        local: &Identity<'_>,
+        local_device: DeviceId,
+        bundle: &PrekeyBundle,
+        rng: &mut dyn RandomSource,
+    ) -> Result<Session> {
+        policy.check(bundle.suite())?;
+        policy.check(local.suite())?;
+        let suite = local.suite();
+        same_suite(suite, bundle.suite())?;
         let (hs, header): (Handshake, PrekeyHeader) =
             pqxdh::initiate(local, local_device, bundle, rng)?;
         let ec = EcRatchet::init_alice(
+            suite,
             &hs.sk_ec,
             &bundle.signed_prekey.public,
             &hs.hk_a,
             &hs.nhk_b,
             rng,
         )?;
-        let pq = Spqr::init(&hs.sk_scka, true)?;
+        let pq = Spqr::init(suite, &hs.sk_scka, true)?;
         let mut w = Writer::new();
         header.encode(&mut w);
         Ok(Session {
+            suite,
             initiator: true,
             local: local.public().clone(),
             local_device,
@@ -381,18 +441,40 @@ impl Session {
         })
     }
 
-    /// Accept the first message of a session another device started.
+    /// Accept the first message of a session another device started, under
+    /// the default policy ([`SuitePolicy::CnsaFirst`]).
     ///
     /// Looks up the prekeys it names (an already-used one-time prekey is gone,
     /// so is refused), refuses a replayed initial message, runs PQXDH and
     /// decrypts. Nothing changes unless the returned value is committed; then
     /// the store loses the one-time prekeys used and remembers the message.
+    /// An envelope of a suite other than the identity's and the store's is
+    /// refused with [`crate::SUITE_MISMATCH`].
     pub fn accept<'s>(
         local: &Identity<'_>,
         store: &'s mut PrekeyStore,
         envelope: &[u8],
         rng: &mut dyn RandomSource,
     ) -> Result<PendingAccept<'s>> {
+        Self::accept_with_policy(SuitePolicy::default(), local, store, envelope, rng)
+    }
+
+    /// [`Session::accept`] under `policy`. Under
+    /// [`SuitePolicy::Cnsa2Exclusive`] an X25519-suite initial message is
+    /// refused with [`crate::SUITE_REFUSED`] before anything else is checked.
+    pub fn accept_with_policy<'s>(
+        policy: SuitePolicy,
+        local: &Identity<'_>,
+        store: &'s mut PrekeyStore,
+        envelope: &[u8],
+        rng: &mut dyn RandomSource,
+    ) -> Result<PendingAccept<'s>> {
+        let mut r = Reader::new(envelope);
+        let suite = read_envelope_head(&mut r)?;
+        policy.check(suite)?;
+        policy.check(local.suite())?;
+        same_suite(local.suite(), suite)?;
+        same_suite(store.suite(), suite)?;
         let parsed = parse(envelope)?;
         let header = parsed.initial.clone().ok_or(ic_core::err!(
             InvalidParameter,
@@ -400,6 +482,7 @@ impl Session {
         ))?;
         let (hs, spk_secret, spk_public) = pqxdh::respond(local, store, &header)?;
         let session = Session {
+            suite,
             initiator: false,
             local: local.public().clone(),
             local_device: store.device,
@@ -408,8 +491,15 @@ impl Session {
             generation: 0,
             base: header.base(),
             initial: None,
-            ec: EcRatchet::init_bob(&hs.sk_ec, &spk_secret, &spk_public, &hs.hk_a, &hs.nhk_b),
-            pq: Spqr::init(&hs.sk_scka, false)?,
+            ec: EcRatchet::init_bob(
+                suite,
+                &hs.sk_ec,
+                &spk_secret,
+                &spk_public,
+                &hs.hk_a,
+                &hs.nhk_b,
+            ),
+            pq: Spqr::init(suite, &hs.sk_scka, false)?,
         };
         let (mut next, plaintext) = session.open(&parsed, rng)?;
         next.generation = 1;
@@ -438,10 +528,12 @@ impl Session {
         rng: &mut dyn RandomSource,
     ) -> Result<Pending<'s, Vec<u8>>> {
         let mut next = self.fork();
+        let suite = self.suite;
+        let labels = suite.labels();
         // Double Ratchet section 6.5's TripleRatchetEncrypt.
         let (ec_header, hk, ec_mk) = next.ec.send_key()?;
         let (scka, pq_n, pq_mk) = next.pq.send_key(rng)?;
-        let mk = kdf_hybrid(&ec_mk, &pq_mk)?;
+        let mk = kdf_hybrid(suite, &ec_mk, &pq_mk)?;
         let mut msg_salt = [0u8; SALT_LEN];
         rng.fill(&mut msg_salt)?;
         let header = Header {
@@ -452,7 +544,7 @@ impl Session {
         };
 
         let mut w = Writer::new();
-        w.u8(ENVELOPE_MAGIC);
+        w.u8(ENVELOPE_MAGIC).u8(suite.code());
         match &next.initial {
             Some(h) => {
                 w.u8(KIND_INITIAL).raw(h);
@@ -466,9 +558,10 @@ impl Session {
         let mut header_salt = [0u8; SALT_LEN];
         rng.fill(&mut header_salt)?;
         let enc_header = seal_once(
+            suite,
             &hk,
             &header_salt,
-            HEADER_INFO,
+            labels.header,
             &envelope[..prefix_len],
             &header.encode(),
         )?;
@@ -481,7 +574,7 @@ impl Session {
         envelope.extend_from_slice(&(enc_header.len() as u16).to_be_bytes());
         envelope.extend_from_slice(&enc_header);
         let aad = body_aad(&next.ad(), &envelope);
-        let body = seal_once(&mk, &msg_salt, MESSAGE_INFO, &aad, &pad(plaintext))?;
+        let body = seal_once(suite, &mk, &msg_salt, labels.message, &aad, &pad(plaintext))?;
         envelope.extend_from_slice(&body);
 
         next.generation = next.generation.wrapping_add(1);
@@ -499,13 +592,16 @@ impl Session {
     ///
     /// Refuses, with the session unchanged: a message whose key was already
     /// used (a replay), one more than [`crate::MAX_SKIP`] ahead in its chain,
-    /// one whose skipped key has expired, any altered byte, and an initial
-    /// message for another session.
+    /// one whose skipped key has expired, any altered byte, an initial
+    /// message for another session, and an envelope of another suite
+    /// ([`crate::SUITE_MISMATCH`]).
     pub fn decrypt<'s>(
         &'s mut self,
         envelope: &[u8],
         rng: &mut dyn RandomSource,
     ) -> Result<Pending<'s, Plaintext>> {
+        let mut r = Reader::new(envelope);
+        same_suite(self.suite, read_envelope_head(&mut r)?)?;
         let parsed = parse(envelope)?;
         if let Some(h) = &parsed.initial {
             ensure!(
@@ -533,13 +629,17 @@ impl Session {
         parsed: &Parsed<'_>,
         rng: &mut dyn RandomSource,
     ) -> Result<(Session, Plaintext)> {
+        let suite = self.suite;
+        let labels = suite.labels();
+        same_suite(suite, parsed.suite)?;
         let mut next = self.fork();
         let mut opened = None;
         for (hk, role) in next.ec.header_keys() {
             if let Ok(h) = open_once(
+                suite,
                 &hk,
                 &parsed.header_salt,
-                HEADER_INFO,
+                labels.header,
                 parsed.prefix,
                 parsed.enc_header,
             ) {
@@ -552,18 +652,31 @@ impl Session {
                 AuthenticationFailed,
                 "ic-ratchet: no header key opens the header"
             ))?;
-        let header = Header::decode(&plain_header)?;
+        let header = Header::decode(&plain_header, suite)?;
         let ec_mk = next.ec.receive_key(&header.ec, &hk, role, rng)?;
         let pq_mk = next.pq.receive_key(&header.scka, header.pq_n)?;
-        let mk = kdf_hybrid(&ec_mk, &pq_mk)?;
+        let mk = kdf_hybrid(suite, &ec_mk, &pq_mk)?;
         let aad = body_aad(&next.ad(), parsed.authenticated);
-        let padded = open_once(&mk, &header.salt, MESSAGE_INFO, &aad, parsed.body)?;
+        let padded = open_once(suite, &mk, &header.salt, labels.message, &aad, parsed.body)?;
         let plaintext = unpad(padded)?;
         // The initiator stops prefixing the prekey header once a reply opens.
         if next.initiator {
             next.initial = None;
         }
         Ok((next, Plaintext(plaintext)))
+    }
+
+    /// The session's suite. Put [`Suite::id`] in the conversation's details
+    /// so a person can see which suite protects it.
+    pub fn suite(&self) -> Suite {
+        self.suite
+    }
+
+    /// The session's suite as a machine-readable report: a diagnostic, with
+    /// its reason and a recommendation, when the suite is the X25519
+    /// fallback. [`SuiteReport::to_json`] gives it as JSON.
+    pub fn suite_report(&self) -> SuiteReport {
+        SuiteReport::for_suite(self.suite)
     }
 
     /// The remote identity this session is bound to.
@@ -641,12 +754,16 @@ impl Session {
         w.into_secret()
     }
 
-    fn decode(bytes: &[u8]) -> Result<Self> {
+    /// The session's body; its suite travels in the blob's header, and both
+    /// identities must be of it.
+    fn decode(bytes: &[u8], suite: Suite) -> Result<Self> {
         let mut r = Reader::new(bytes);
         let initiator = r.bool()?;
-        let local = IdentityPublic::from_bytes(r.take(IdentityPublic::LEN)?)?;
+        let local = IdentityPublic::read(&mut r)?;
+        same_suite(suite, local.suite())?;
         let local_device = DeviceId::read(&mut r)?;
-        let remote = IdentityPublic::from_bytes(r.take(IdentityPublic::LEN)?)?;
+        let remote = IdentityPublic::read(&mut r)?;
+        same_suite(suite, remote.suite())?;
         let remote_device = DeviceId::read(&mut r)?;
         let generation = r.u64()?;
         let base = r.array()?;
@@ -655,10 +772,11 @@ impl Session {
         } else {
             None
         };
-        let ec = EcRatchet::decode(&mut r)?;
-        let pq = Spqr::decode(&mut r)?;
+        let ec = EcRatchet::decode(&mut r, suite)?;
+        let pq = Spqr::decode(&mut r, suite)?;
         r.finish()?;
         Ok(Self {
+            suite,
             initiator,
             local,
             local_device,
@@ -677,14 +795,29 @@ impl Session {
     pub fn to_blob(&self, key: &StateKey, rng: &mut dyn RandomSource) -> Result<Vec<u8>> {
         let mut salt = [0u8; SALT_LEN];
         rng.fill(&mut salt)?;
-        seal_blob(key, BLOB_SESSION, &salt, &self.encode())
+        seal_blob(key, BLOB_SESSION, self.suite, &salt, &self.encode())
     }
 
     /// A session from a blob made by `commit` or [`Session::to_blob`]. Refuses
-    /// a blob under another key, of another kind, from a newer version, or
+    /// a blob under another key, of another kind, from another version, or
     /// altered at all.
     pub fn from_blob(key: &StateKey, blob: &[u8]) -> Result<Session> {
-        Session::decode(&open_blob(key, BLOB_SESSION, blob)?)
+        Self::from_blob_with_policy(SuitePolicy::default(), key, blob)
+    }
+
+    /// [`Session::from_blob`] under `policy`: under
+    /// [`SuitePolicy::Cnsa2Exclusive`] an X25519-suite session is refused with
+    /// [`crate::SUITE_REFUSED`], so a stored fallback session cannot be
+    /// resumed by a caller that has since gone exclusive.
+    pub fn from_blob_with_policy(
+        policy: SuitePolicy,
+        key: &StateKey,
+        blob: &[u8],
+    ) -> Result<Session> {
+        let suite = blob_suite(blob)?;
+        policy.check(suite)?;
+        let (suite, body) = open_blob(key, BLOB_SESSION, blob)?;
+        Session::decode(&body, suite)
     }
 }
 
@@ -695,39 +828,57 @@ impl PrekeyStore {
         rng.fill(&mut salt)?;
         let mut w = Writer::new();
         self.encode(&mut w);
-        seal_blob(key, BLOB_PREKEYS, &salt, &w.into_secret())
+        seal_blob(key, BLOB_PREKEYS, self.suite, &salt, &w.into_secret())
     }
 
     /// A store from its blob.
     pub fn from_blob(key: &StateKey, blob: &[u8]) -> Result<Self> {
-        let body = open_blob(key, BLOB_PREKEYS, blob)?;
+        let (suite, body) = open_blob(key, BLOB_PREKEYS, blob)?;
         let mut r = Reader::new(&body);
-        let s = PrekeyStore::decode(&mut r)?;
+        let s = PrekeyStore::decode(&mut r, suite)?;
         r.finish()?;
         Ok(s)
     }
 }
 
-fn blob_info(kind: u8) -> &'static [u8] {
+fn blob_info(suite: Suite, kind: u8) -> &'static [u8] {
     if kind == BLOB_SESSION {
-        STATE_INFO_SESSION
+        suite.labels().state_session
     } else {
-        STATE_INFO_PREKEYS
+        suite.labels().state_prekeys
     }
 }
 
-fn seal_blob(key: &StateKey, kind: u8, salt: &[u8; SALT_LEN], body: &[u8]) -> Result<Vec<u8>> {
-    let mut head = Vec::with_capacity(7 + SALT_LEN);
+fn seal_blob(
+    key: &StateKey,
+    kind: u8,
+    suite: Suite,
+    salt: &[u8; SALT_LEN],
+    body: &[u8],
+) -> Result<Vec<u8>> {
+    let mut head = Vec::with_capacity(BLOB_HEAD_LEN + SALT_LEN);
     head.extend_from_slice(BLOB_MAGIC);
     head.extend_from_slice(&BLOB_VERSION.to_be_bytes());
     head.push(kind);
-    let sealed = seal_once(&key.0, salt, blob_info(kind), &head, body)?;
+    head.push(suite.code());
+    let sealed = seal_once(suite, &key.0, salt, blob_info(suite, kind), &head, body)?;
     head.extend_from_slice(salt);
     head.extend_from_slice(&sealed);
     Ok(head)
 }
 
-fn open_blob(key: &StateKey, kind: u8, blob: &[u8]) -> Result<SecretBytes> {
+/// The suite a blob names, read without the key; for the policy check before
+/// opening it.
+fn blob_suite(blob: &[u8]) -> Result<Suite> {
+    ensure!(
+        blob.len() >= BLOB_HEAD_LEN,
+        MalformedEncoding,
+        "ic-ratchet: not a state blob"
+    );
+    Suite::from_code(blob[BLOB_HEAD_LEN - 1])
+}
+
+fn open_blob(key: &StateKey, kind: u8, blob: &[u8]) -> Result<(Suite, SecretBytes)> {
     let mut r = Reader::new(blob);
     ensure!(
         &r.array::<4>()? == BLOB_MAGIC,
@@ -745,8 +896,17 @@ fn open_blob(key: &StateKey, kind: u8, blob: &[u8]) -> Result<SecretBytes> {
         InvalidParameter,
         "ic-ratchet: state blob of another kind"
     );
+    let suite = Suite::from_code(r.u8()?)?;
     let salt: [u8; SALT_LEN] = r.array()?;
-    open_once(&key.0, &salt, blob_info(kind), &blob[..7], r.rest())
+    let body = open_once(
+        suite,
+        &key.0,
+        &salt,
+        blob_info(suite, kind),
+        &blob[..BLOB_HEAD_LEN],
+        r.rest(),
+    )?;
+    Ok((suite, body))
 }
 
 /// A computed next state and the output that must not escape before that
@@ -774,8 +934,14 @@ impl<'s, T> Pending<'s, T> {
         key: &StateKey,
         persist: impl FnOnce(&[u8]) -> core::result::Result<(), E>,
     ) -> core::result::Result<T, CommitError<E>> {
-        let blob = seal_blob(key, BLOB_SESSION, &self.salt, &self.next.encode())
-            .map_err(CommitError::Seal)?;
+        let blob = seal_blob(
+            key,
+            BLOB_SESSION,
+            self.next.suite,
+            &self.salt,
+            &self.next.encode(),
+        )
+        .map_err(CommitError::Seal)?;
         persist(&blob).map_err(CommitError::Persist)?;
         *self.session = self.next;
         Ok(self.output)
@@ -810,6 +976,16 @@ impl<'s> PendingAccept<'s> {
         self.next_session.remote_device
     }
 
+    /// The new session's suite.
+    pub fn suite(&self) -> Suite {
+        self.next_session.suite
+    }
+
+    /// The new session's suite report; see [`Session::suite_report`].
+    pub fn suite_report(&self) -> SuiteReport {
+        SuiteReport::for_suite(self.next_session.suite)
+    }
+
     /// Seal the session and the store, hand both to `persist` (store them in
     /// one transaction), and only if that succeeds install the store and
     /// release the session and plaintext.
@@ -821,14 +997,21 @@ impl<'s> PendingAccept<'s> {
         let session_blob = seal_blob(
             key,
             BLOB_SESSION,
+            self.next_session.suite,
             &self.salts[0],
             &self.next_session.encode(),
         )
         .map_err(CommitError::Seal)?;
         let mut w = Writer::new();
         self.next_store.encode(&mut w);
-        let store_blob = seal_blob(key, BLOB_PREKEYS, &self.salts[1], &w.into_secret())
-            .map_err(CommitError::Seal)?;
+        let store_blob = seal_blob(
+            key,
+            BLOB_PREKEYS,
+            self.next_store.suite,
+            &self.salts[1],
+            &w.into_secret(),
+        )
+        .map_err(CommitError::Seal)?;
         persist(&session_blob, &store_blob).map_err(CommitError::Persist)?;
         *self.store = self.next_store;
         Ok((self.next_session, self.plaintext))

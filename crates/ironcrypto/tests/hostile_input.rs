@@ -1103,6 +1103,7 @@ fn hammered_here() -> Vec<&'static str> {
         "pkcs8-pbes2",
         "oprf-p256-sha256",
         "opaque-3dh-p256",
+        "ic-ratchet-cnsa2",
         "ic-ratchet-pqxdh-triple",
     ]);
     ids
@@ -1115,17 +1116,23 @@ fn hammered_here() -> Vec<&'static str> {
 /// panic, never a plaintext.
 #[test]
 fn ratchet_inputs_fail_closed() {
+    for suite in ironcrypto::ratchet::Suite::PREFERENCE {
+        ratchet_inputs_fail_closed_in(suite);
+    }
+}
+
+fn ratchet_inputs_fail_closed_in(suite: ironcrypto::ratchet::Suite) {
     use ironcrypto::ratchet::{
         self, provision, sealed, DeviceId, IdentityPublic, MailboxPublic, PrekeyBundle,
         PrekeyStore, Session, SoftwareIdentity, StateKey,
     };
     let mut rng = drbg::Rng::from_entropy(&[0x61u8; 32], b"hostile ratchet").unwrap();
     let key = StateKey::generate(&mut rng).unwrap();
-    let alice_keys = SoftwareIdentity::generate(&mut rng).unwrap();
-    let bob_keys = SoftwareIdentity::generate(&mut rng).unwrap();
+    let alice_keys = SoftwareIdentity::generate_suite(suite, &mut rng).unwrap();
+    let bob_keys = SoftwareIdentity::generate_suite(suite, &mut rng).unwrap();
     let alice = alice_keys.identity(&mut rng).unwrap();
     let bob = bob_keys.identity(&mut rng).unwrap();
-    let mut store = PrekeyStore::new(DeviceId::new(1).unwrap());
+    let mut store = PrekeyStore::with_suite(suite, DeviceId::new(1).unwrap());
     store.generate_signed_prekey(&bob, &mut rng).unwrap();
     store.generate_one_time_prekeys(&bob, 2, &mut rng).unwrap();
     store.generate_kem_prekeys(&bob, 2, &mut rng).unwrap();
@@ -1180,10 +1187,12 @@ fn ratchet_inputs_fail_closed() {
     for len in (0..4200).step_by(37) {
         let mut bytes = vec![0u8; len];
         rng.fill(&mut bytes).unwrap();
-        if len > 2 {
-            // Past the magic and kind bytes, so the deeper parsers are reached.
+        if len > 3 {
+            // Past the magic, suite and kind bytes, so the deeper parsers are
+            // reached; both suite codes and both kinds.
             bytes[0] = 0xc1;
-            bytes[1] = 1 + (len % 2) as u8;
+            bytes[1] = 1 + ((len / 37) % 2) as u8;
+            bytes[2] = 1 + (len % 2) as u8;
         }
         parse_all(&bytes, &mut a, &mut rng);
     }

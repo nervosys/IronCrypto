@@ -1,7 +1,8 @@
 # ic-ratchet: design
 
 Status: milestone 1 as built, 2026-12-03 (crate `ic-ratchet`, branch
-`ic-ratchet`). Written by the IronCrypto session for the IronChat messenger
+`ic-ratchet`), with the CNSA 2.0 suite added the same day (branch
+`ratchet-cnsa`; section 0a). Written by the IronCrypto session for the IronChat messenger
 session and the owner. Every protocol identifier in
 this document is IronCrypto's own; nothing here is Signal's protocol on the
 wire, and nothing here may be called "Signal".
@@ -20,42 +21,50 @@ caller input; every fallible call returns `ic_core::Result`. `rng` below is
 // same shape as ironkeys::KeyAgreement, so IronChat's adapter is one impl
 // forwarding four methods.
 pub mod agreement {
-    #[non_exhaustive] pub enum AgreementAlgorithm { X25519 }
+    #[non_exhaustive] pub enum AgreementAlgorithm { X25519, EcdhP384 }
     impl AgreementAlgorithm { pub const fn id(self) -> &'static str;
                               pub const fn shared_secret_len(self) -> usize; }
     pub trait KeyAgreement: Send + Sync {
         fn algorithm(&self) -> AgreementAlgorithm;
         fn public_key(&self) -> &[u8];               // DER SubjectPublicKeyInfo
         fn custody(&self) -> ic_core::sig::Custody;
-        /// Raw shared secret into the front of `out`; refuses a low-order or
-        /// wrong-length peer key (InvalidParameter) and a short `out`
-        /// (InvalidLength). ic-ratchet re-checks for an all-zero output.
+        /// Raw shared secret into the front of `out`; refuses a low-order,
+        /// off-curve or wrong-length peer key (InvalidParameter) and a short
+        /// `out` (InvalidLength). ic-ratchet re-checks X25519 for an all-zero
+        /// output, and validates a P-384 peer key itself before the provider
+        /// sees it.
         fn agree(&self, peer_public: &[u8], out: &mut [u8]) -> Result<usize>;
     }
 }
 pub use agreement::{AgreementAlgorithm, KeyAgreement};
 
 // ---- identity ------------------------------------------------------------
-pub struct IdentityPublic { /* Ed25519 pub, X25519 pub, binding signature */ }
+pub struct IdentityPublic { /* suite, signing pub, agreement pub, binding signature */ }
 impl IdentityPublic {
-    pub const LEN: usize = 128;
-    pub fn from_bytes(b: &[u8]) -> Result<Self>;   // verifies the binding
-    pub fn to_bytes(&self) -> [u8; 128];
-    pub fn ed25519(&self) -> &[u8; 32];
-    pub fn x25519(&self) -> &[u8; 32];
+    pub const fn encoded_len(suite: Suite) -> usize;   // 291 CNSA 2.0, 129 X25519
+    pub fn from_bytes(b: &[u8]) -> Result<Self>;   // suite code first; verifies the binding
+    pub fn to_bytes(&self) -> Vec<u8>;
+    pub fn suite(&self) -> Suite;
+    pub fn signing_key(&self) -> &[u8];            // SEC1 P-384 (97) or Ed25519 (32)
+    pub fn agreement_key(&self) -> &[u8];          // SEC1 P-384 (97) or X25519 (32)
     pub fn same_keys(&self, other: &IdentityPublic) -> bool;
 }
 pub struct Identity<'k> { /* &dyn Signer, &dyn KeyAgreement, IdentityPublic */ }
 impl<'k> Identity<'k> {
+    // The agreer's algorithm picks the suite; the signer must match it
+    // (ECDSA P-384 with ECDH P-384, Ed25519 with X25519).
     pub fn new(signer: &'k dyn Signer, agreer: &'k dyn KeyAgreement, rng) -> Result<Self>;
     pub fn public(&self) -> &IdentityPublic;
+    pub fn suite(&self) -> Suite;
 }
-pub struct SoftwareIdentity { /* Ed25519 seed, X25519 secret */ }  // Signer + KeyAgreement
+pub struct SoftwareIdentity { /* two key pairs of one suite */ }  // Signer + KeyAgreement
 impl SoftwareIdentity {
-    pub const SECRET_LEN: usize = 64;
-    pub fn generate(rng) -> Result<Self>;
-    pub fn from_secret(bytes: &[u8; 64]) -> Result<Self>;
-    pub fn export_secret(&self) -> Zeroizing<[u8; 64]>;   // provisioning only
+    pub const fn secret_len(suite: Suite) -> usize;     // 97 CNSA 2.0, 65 X25519
+    pub fn generate(rng) -> Result<Self>;               // CNSA 2.0
+    pub fn generate_suite(suite: Suite, rng) -> Result<Self>;
+    pub fn from_secret(bytes: &[u8]) -> Result<Self>;   // suite code first
+    pub fn export_secret(&self) -> SecretBytes;         // provisioning only
+    pub fn suite(&self) -> Suite;
     pub fn identity(&self, rng) -> Result<Identity<'_>>;
 }
 pub struct DeviceId(u32);                          // nonzero; new(u32) -> Result, get()
@@ -64,7 +73,9 @@ pub const MAX_DEVICES_PER_IDENTITY: usize = 6;
 // ---- prekeys (the recipient device) -------------------------------------
 pub struct PrekeyStore { /* private */ }
 impl PrekeyStore {
-    pub fn new(device: DeviceId) -> Self;
+    pub fn new(device: DeviceId) -> Self;               // CNSA 2.0
+    pub fn with_suite(suite: Suite, device: DeviceId) -> Self;
+    pub fn suite(&self) -> Suite;
     pub fn device(&self) -> DeviceId;
     // Generation changes the store in place: store it (to_blob) before uploading.
     pub fn generate_signed_prekey(&mut self, id: &Identity, rng) -> Result<u32>;
@@ -88,6 +99,7 @@ impl PrekeyBundle {
     pub fn from_bytes(b: &[u8]) -> Result<Self>;   // fixed layout, section 7.1
     pub fn to_bytes(&self) -> Vec<u8>;
     pub fn identity(&self) -> &IdentityPublic;
+    pub fn suite(&self) -> Suite;                  // its identity's
     pub fn device(&self) -> DeviceId;
 }
 
@@ -99,6 +111,13 @@ impl Session {
         -> Result<Session>;                        // verifies everything first
     pub fn accept<'s>(local: &Identity, store: &'s mut PrekeyStore, envelope: &[u8], rng)
         -> Result<PendingAccept<'s>>;
+    // The two above use SuitePolicy::CnsaFirst; these take the policy.
+    pub fn initiate_with_policy(policy: SuitePolicy, local, local_device, bundle, rng)
+        -> Result<Session>;
+    pub fn accept_with_policy<'s>(policy: SuitePolicy, local, store, envelope, rng)
+        -> Result<PendingAccept<'s>>;
+    pub fn suite(&self) -> Suite;
+    pub fn suite_report(&self) -> SuiteReport;
     pub fn encrypt<'s>(&'s mut self, plaintext: &[u8], rng) -> Result<Pending<'s, Vec<u8>>>;
     pub fn decrypt<'s>(&'s mut self, envelope: &[u8], rng) -> Result<Pending<'s, Plaintext>>;
     pub fn remote_identity(&self) -> &IdentityPublic;   pub fn remote_device(&self) -> DeviceId;
@@ -110,6 +129,7 @@ impl Session {
     pub fn skipped_keys(&self) -> (usize, usize);
     pub fn to_blob(&self, key: &StateKey, rng) -> Result<Vec<u8>>;
     pub fn from_blob(key: &StateKey, blob: &[u8]) -> Result<Session>;
+    pub fn from_blob_with_policy(policy: SuitePolicy, key, blob) -> Result<Session>;
 }
 /// The next state and the output that must not escape before it is stored.
 /// Holds `&mut Session`, so no second next state can be made meanwhile.
@@ -121,6 +141,7 @@ impl<T> Pending<'_, T> {
 pub struct PendingAccept<'s>;              // holds &mut PrekeyStore
 impl PendingAccept<'_> {
     pub fn remote_identity(&self) -> &IdentityPublic;  pub fn remote_device(&self) -> DeviceId;
+    pub fn suite(&self) -> Suite;                      pub fn suite_report(&self) -> SuiteReport;
     pub fn commit<E>(self, key: &StateKey,
                      persist: impl FnOnce(&[u8] /*session*/, &[u8] /*store*/) -> Result<(), E>)
         -> Result<(Session, Plaintext), CommitError<E>>;
@@ -128,12 +149,13 @@ impl PendingAccept<'_> {
 pub enum CommitError<E> { Seal(ic_core::Error), Persist(E) }
 pub struct Plaintext(..);                  // Deref<Target = [u8]>, erased on drop
 pub fn classify(envelope: &[u8]) -> Result<EnvelopeKind>;
-pub enum EnvelopeKind { Initial { sender: IdentityPublic, sender_device: DeviceId,
+pub enum EnvelopeKind { Initial { suite: Suite, sender: IdentityPublic, sender_device: DeviceId,
                                   recipient_device: DeviceId, base: [u8; 32] },
-                        Ratchet }
+                        Ratchet { suite: Suite } }      // EnvelopeKind::suite()
 
 // ---- sealed sender -------------------------------------------------------
-pub struct MailboxPublic { pub device, pub id: u32, pub public: Vec<u8>, pub signature: [u8; 64] }
+pub struct MailboxPublic { pub suite, pub device, pub id: u32, pub public: Vec<u8>,
+                          pub signature: Vec<u8> }
 pub mod sealed {
     /// Seals for the session's remote device; checks the mailbox key's device
     /// and its signature by the session's remote identity first.
@@ -149,9 +171,9 @@ pub mod sealed {
 
 // ---- device provisioning -------------------------------------------------
 pub mod provision {
-    pub const QR_LEN: usize = 49;
+    pub const QR_LEN: usize = 65;                 // version 2: SHA-384 key hash
     pub fn offer(rng) -> Result<(ProvisioningSecret, ProvisioningOffer)>;   // new device
-    impl ProvisioningOffer { pub fn qr(&self) -> [u8; 49]; pub fn key_bytes(&self) -> &[u8];
+    impl ProvisioningOffer { pub fn qr(&self) -> [u8; 65]; pub fn key_bytes(&self) -> &[u8];
                              pub fn channel(&self) -> &[u8; 16]; }
     pub fn provision(qr: &[u8], offered_key: &[u8], payload: &ProvisioningPayload, rng)
         -> Result<(Vec<u8>, ConfirmationCode)>;                              // existing device
@@ -174,6 +196,95 @@ impl SafetyNumber {
     pub fn matches_scanned(&self, scanned: &[u8]) -> bool;
 }
 ```
+
+## 0a. Suites: CNSA 2.0 first, the X25519 suite as the post-quantum fallback
+
+The owner's direction is that IronChat follow the NSA/CISA guidance (CNSA 2.0,
+CSA PP-26-4956). ic-ratchet therefore has two suites, both post-quantum
+hybrids; nothing classical-only exists in either.
+
+| | `Suite::Cnsa2` (default) | `Suite::X25519` (fallback) |
+|---|---|---|
+| id | `cnsa2-p384-mlkem1024` | `pq-x25519-mlkem1024` |
+| code byte | `0x02` | `0x01` |
+| PQXDH and DH ratchet curve | ECDH P-384 (SEC1 uncompressed, 97 bytes) | X25519 |
+| identity and prekey signatures | ECDSA P-384 with SHA-384, low-s, 96 bytes `r ‖ s` | Ed25519 |
+| PQXDH KEM, Braid KEM | ML-KEM-1024 | ML-KEM-1024 |
+| hash, HKDF, HMAC | SHA-512 | SHA-256 |
+| ENCRYPT, HENCRYPT, blobs | AES-256-GCM | ChaCha20-Poly1305 |
+| sealed sender | MLKEM1024-P384 | X-Wing |
+
+Provisioning (section 8.3) uses MLKEM1024-P384, SHA-384, HKDF-SHA-512 and
+AES-256-GCM for either suite: the channel carries an identity secret before
+any suite has been negotiated.
+
+```rust
+pub mod suite {
+    #[derive(Default)] pub enum Suite { #[default] Cnsa2, X25519 }
+    impl Suite {
+        pub const DEFAULT: Suite;                       // Cnsa2
+        pub const PREFERENCE: [Suite; 2];              // [Cnsa2, X25519]
+        pub const fn id(self) -> &'static str;          pub const fn code(self) -> u8;
+        pub fn from_code(c: u8) -> Result<Suite>;       pub fn from_id(id: &str) -> Option<Suite>;
+        pub const fn is_cnsa2(self) -> bool;            pub const fn is_hybrid(self) -> bool;  // always true
+        pub const fn description(self) -> &'static str;
+        pub const fn signature_algorithm(self) -> SignatureAlgorithm;
+        pub const fn agreement_algorithm(self) -> AgreementAlgorithm;
+    }
+    #[derive(Default)] pub enum SuitePolicy { #[default] CnsaFirst, Cnsa2Exclusive }
+    impl SuitePolicy { pub const fn id(self) -> &'static str;
+                       pub const fn permits(self, s: Suite) -> bool;
+                       pub fn admit(self, s: Suite) -> core::result::Result<(), SuiteError>; }
+    pub const SUITE_REFUSED: ic_core::Error;   // the policy refuses the peer's suite
+    pub const SUITE_MISMATCH: ic_core::Error;  // two parts of different suites
+    pub enum SuiteError { Refused { policy, suite }, Mismatch { expected, found } }
+    impl SuiteError { pub fn kind_of(e: &ic_core::Error) -> Option<SuiteErrorKind>; }
+    pub struct SuiteReport { pub suite, pub cnsa2: bool, pub fallback: bool,
+                             pub reason: Option<&'static str>,
+                             pub recommendation: Option<&'static str> }
+    impl SuiteReport { pub const fn for_suite(s: Suite) -> Self; pub fn to_json(&self) -> String; }
+    pub fn select_bundle<'b>(policy: SuitePolicy, local: &[Suite], offered: &'b [PrekeyBundle])
+        -> Result<(&'b PrekeyBundle, SuiteReport)>;
+    pub struct Cnsa2;                          // Algorithm + SelfTest (the suite's CAST)
+}
+```
+
+Selection and binding:
+
+- New identities and prekey stores are CNSA 2.0 (`generate`, `PrekeyStore::new`).
+  The X25519 suite is chosen explicitly (`generate_suite(Suite::X25519, ..)`,
+  `PrekeyStore::with_suite`), for a peer that has no P-384 identity yet.
+- A peer that publishes both identities is reached on CNSA 2.0:
+  `select_bundle` takes the most preferred suite both sides hold that the
+  policy admits.
+- The suite is bound everywhere: its code byte begins every identity, mailbox
+  key, envelope (after the `0xC1` magic), sealed envelope and state blob (in
+  the authenticated header); every protocol string differs between the suites
+  (section 3); the PQXDH transcript and the AD carry the suite's type bytes.
+  Parts of different suites (an identity, a store, a bundle, an envelope) are
+  refused with `SUITE_MISMATCH`, before any key is used.
+- `SuitePolicy::Cnsa2Exclusive` refuses the X25519 suite with
+  `SUITE_REFUSED` in `initiate_with_policy`, `accept_with_policy`,
+  `from_blob_with_policy` and `select_bundle`. Both errors are
+  `ic_core::Error` constants (compare with `==`), and
+  `SuiteError::kind_of` turns them into a typed value.
+- `Session::suite_report().to_json()` is the machine-readable answer, for
+  example
+  `{"suite":"cnsa2-p384-mlkem1024","description":"…","cnsa2":true,"fallback":false}`.
+  For the fallback it adds `"reason"` ("CNSA 2.0 was not reached because the
+  peer did not offer it: …") and `"recommendation"` ("the peer can enable the
+  CNSA 2.0 suite cnsa2-p384-mlkem1024 by publishing a P-384 identity, …"), the
+  D6 form: say that it fell back, why, and what would reach CNSA 2.0. The app
+  should show it.
+- Safety numbers bind the suite (section 9): a CNSA 2.0 identity and an
+  X25519 identity never share a safety number, even over equal key bytes.
+
+The deviations the CNSA 2.0 suite adds to Signal's specifications, and the
+argument that each of PQXDH's security assumptions still holds, are in the
+crate documentation (`crates/ic-ratchet/src/lib.rs`, items C1 to C11) and
+summarized in section 2 below. The published proofs (CryptoVerif, ProVerif)
+cover X25519 and XEdDSA; nobody has re-run them for P-384 and ECDSA, so the
+substitution rests on that argument and needs external review.
 
 ### Mapping onto IronChat's seam (`ironchat-crypto`)
 
@@ -333,15 +444,58 @@ presented as such. The deviations:
    the recipient's `PrekeyStore` remembers the bases of recent initial messages
    and refuses a repeat.
 
+The CNSA 2.0 suite deviates further. The argument for each is in the crate
+documentation (C1 to C11); in short:
+
+10. **Curve P-384** (C1, C10). PQXDH section 2.1 names curve25519 or curve448.
+    Its CryptoVerif model assumes gap-Diffie-Hellman in the curve's group
+    (section 4), which is the standard assumption for P-384 as well; P-384 has
+    cofactor 1, and every peer key gets SP 800-56A's full public-key
+    validation (`ic_ec::EcdhP384`) before use, by the software path ahead of
+    any provider. Keys are SEC1 uncompressed points.
+11. **F is 48 bytes of 0xFF** (C2). Section 2.2 sets F to 32 bytes for
+    curve25519 and 57 for curve448, "of the same length as" an encoded key's
+    group element. For P-384, 48 bytes: 2^384 − 1 exceeds both p and n, so F
+    is not a valid scalar or x-coordinate, and it is not a SEC1 prefix.
+12. **ECDSA P-384 with SHA-384 instead of XEdDSA** (C3). The model assumes the
+    signature is UF-CMA and that the signing key is not reused for DH; ECDSA
+    is UF-CMA under standard assumptions, and the separate agreement key meets
+    the second by construction. Signatures are deterministic (RFC 6979) and
+    must be low-s; signatures are not in the transcript, so malleability would
+    not reach the keys, but low-s is enforced anyway. CNSA 2.0 names ML-DSA-87
+    for signatures; owner decision D3 keeps ECDSA P-384 for now, so
+    authentication stays classical (as it is for the X25519 suite).
+13. **SHA-512** (C4, C5, C6, C7). Within PQXDH's "256 or 512-bit hash" and the
+    Double Ratchet's "SHA-256 or SHA-512". The salt is 64 zero bytes where the
+    hash length sets it, 32 where the specification fixes it (KDF_SCKA). Chain
+    outputs used as AES-256 or ChaCha keys are the first 32 bytes; SK's split
+    uses HKDF in full; the Braid's MAC is HMAC-SHA-512, MAC_SIZE 64.
+14. **AES-256-GCM** (C8), which PQXDH section 4.7 names ("an appropriate AEAD
+    mode of AES256 will suffice"), under per-use derived keys and nonces.
+15. **Sealed sender over MLKEM1024-P384** (C11), never ML-KEM-1024 alone. Its
+    combiner is SHA3-256, which CNSA 2.0's Table I does not list for general
+    use (it lists SHA3-384 and SHA3-512 only for internal hardware
+    functionality); the draft defines no SHA-384 variant, so owner decision D4
+    ("prefer SHA-384-based combiners where the protocol has one") cannot be
+    met here. Recorded as a gap. The Braid's `hek` likewise stays SHA3-256:
+    it is FIPS 203's own `H` for ML-KEM.
+
 ## 3. Parameters and protocol identifiers
+
+| Name | CNSA 2.0 suite (default) | X25519 suite |
+|---|---|---|
+| curve | P-384 (ECDH); ECDSA P-384 with SHA-384 for signatures | X25519 for agreement; Ed25519 for identity signatures |
+| hash | SHA-512 (HKDF-SHA-512, HMAC-SHA-512) | SHA-256 (HKDF-SHA256, HMAC-SHA256) |
+| F (PQXDH) | 48 × 0xFF | 32 × 0xFF |
+| pqkem (PQXDH) | ML-KEM-1024 (FIPS 203) | ML-KEM-1024 |
+| SCKA KEM (Braid) | ML-KEM-1024 | ML-KEM-1024 |
+| aead | AES-256-GCM (SP 800-38D) | ChaCha20-Poly1305 (RFC 8439) |
+| MAC_SIZE (Braid) | 64 | 32 |
+
+Common to both:
 
 | Name | Value |
 |---|---|
-| curve | X25519 for agreement; Ed25519 for identity signatures |
-| hash | SHA-256 (HKDF-SHA256, HMAC-SHA256) |
-| pqkem (PQXDH) | ML-KEM-1024 (FIPS 203) |
-| SCKA KEM (Braid) | ML-KEM-1024 |
-| aead | ChaCha20-Poly1305 (RFC 8439) |
 | MAX_SKIP | 1000 per chain |
 | MAX_STORED_SKIPPED | 2000 per ratchet (EC and SPQR each) |
 | SKIPPED_KEY_LIFETIME | 8 DH ratchet steps |
@@ -349,10 +503,21 @@ presented as such. The deviations:
 | padding | ISO/IEC 7816-4 to a multiple of 64 bytes |
 
 Encodings: `EncodeEC(k) = 0x21 || k` for X25519, `0x22 || k` for Ed25519,
-`EncodeKEM(k) = 0x23 || k` for ML-KEM-1024. The first bytes differ, so the
-ranges are pairwise disjoint (PQXDH section 2.1).
+`0x24 || k` for a P-384 agreement key and `0x25 || k` for an ECDSA P-384 key
+(SEC1 uncompressed), `EncodeKEM(k) = 0x23 || k` for ML-KEM-1024. The first
+bytes differ, so the ranges are pairwise disjoint (PQXDH section 2.1), across
+the suites too.
 
-Protocol strings (ASCII, no terminator):
+Protocol strings of the X25519 suite (ASCII, no terminator). The CNSA 2.0
+suite's are different throughout: PQXDH `info` is
+`IronCrypto-ic-ratchet-v1_P-384+ECDSA-P-384_SHA-512_ML-KEM-1024`; the three
+protocol infos are `IronCrypto-ic-ratchet-v1-cnsa2_SPQR_ML-KEM-1024_SHA-512`,
+`IronCrypto-ic-ratchet-v1-cnsa2_Braid_ML-KEM-1024_SHA-512` and
+`IronCrypto-ic-ratchet-v1-cnsa2_TripleRatchet_SHA-512`; every other string
+below has the prefix `IronCrypto-ic-ratchet-v1-cnsa2` in place of
+`IronCrypto-ic-ratchet-v1` (`kdf::CNSA2_LABELS`; a unit test checks that no
+label is shared). Provisioning and safety numbers have one string each, shared,
+with the suite bound by other means.
 
 | Use | String |
 |---|---|
@@ -555,32 +720,36 @@ The contract, stated once:
    message numbers as replays. `Session::generation` lets the app notice a
    rollback.
 
-Blobs: `"ICR1" ‖ u16be(version) ‖ kind ‖ salt(16) ‖ ChaCha20-Poly1305(body)`,
-with key and nonce from `HKDF-SHA256(ikm = StateKey, salt, info = "…state" ‖
-kind)`, and `"ICR1" ‖ version ‖ kind` as associated data. A blob from a newer
+Blobs (version 2): `"ICR1" ‖ u16be(2) ‖ kind ‖ suite ‖ salt(16) ‖
+AEAD(body)`, with key and nonce from the suite's HKDF (`ikm = StateKey, salt,
+info = "…state" ‖ kind`) and AEAD (AES-256-GCM or ChaCha20-Poly1305), and the
+first eight bytes (`"ICR1" ‖ version ‖ kind ‖ suite`) as associated data. A blob from a newer
 version, of the wrong kind, under another key, or altered by one bit is refused.
 The body is a length-checked binary encoding owned by this crate; the version
 field lets a later release read today's blobs.
 
 ### 7.1 Wire formats
 
-All integers big-endian.
+All integers big-endian. `K` is the suite's curve key (97 bytes P-384 SEC1,
+32 X25519), `S` its signature (96 bytes ECDSA P-384 `r ‖ s`, 64 Ed25519), `I`
+its identity (291 or 129 bytes).
 
 ```
-bundle   = 0x01 ‖ identity (128) ‖ u32 device
-           ‖ u32 spk_id ‖ SPK (32) ‖ sig (64)
-           ‖ (0x00 | 0x01 ‖ u32 opk_id ‖ OPK (32) ‖ sig (64))
-           ‖ u32 kem_id ‖ kind (1 one-time, 2 last-resort) ‖ PQPK (1568) ‖ sig (64)
-identity = IK_ed (32) ‖ IK_x (32) ‖ binding (64)
+bundle   = 0x01 ‖ identity (I) ‖ u32 device
+           ‖ u32 spk_id ‖ SPK (K) ‖ sig (S)
+           ‖ (0x00 | 0x01 ‖ u32 opk_id ‖ OPK (K) ‖ sig (S))
+           ‖ u32 kem_id ‖ kind (1 one-time, 2 last-resort) ‖ PQPK (1568) ‖ sig (S)
+identity = suite code ‖ IK_sign (97 | 32) ‖ IK_agree (K) ‖ binding (S)
 
-envelope = 0xC1 ‖ kind ‖ [prekey header if kind = 1] ‖ ratchet body
-prekey header = sender identity (128) ‖ u32 sender device ‖ u32 recipient device
-           ‖ EK_A (32) ‖ u32 spk_id ‖ (0x00 | 0x01 ‖ u32 opk_id)
+envelope = 0xC1 ‖ suite code ‖ kind ‖ [prekey header if kind = 1] ‖ ratchet body
+prekey header = sender identity (I) ‖ u32 sender device ‖ u32 recipient device
+           ‖ EK_A (K) ‖ u32 spk_id ‖ (0x00 | 0x01 ‖ u32 opk_id)
            ‖ u32 kem_id ‖ kind ‖ CT (1568)
 ratchet body = header salt (16) ‖ u16 len ‖ HENCRYPT(header) ‖ ENCRYPT(padded plaintext)
-header   = 0x01 ‖ message salt (16) ‖ DHs (32) ‖ u32 PN ‖ u32 N ‖ u32 pq_N
+header   = 0x01 ‖ message salt (16) ‖ DHs (K) ‖ u32 PN ‖ u32 N ‖ u32 pq_N
            ‖ Braid msg (u64 epoch ‖ type ‖ [u16 index ‖ 64-byte chunk])
 HENCRYPT: key ‖ nonce = HKDF(salt = header salt, ikm = HK, "…header", 44),
+          AEAD the suite's (AES-256-GCM's nonce is the same 12 bytes),
           associated data = envelope prefix (everything before the header salt)
 ENCRYPT:  key ‖ nonce = HKDF(salt = message salt, ikm = mk, "…message", 44),
           associated data = u32 len(AD) ‖ AD ‖ envelope up to the end of the
@@ -608,26 +777,36 @@ the recipient should find the session in one lookup rather than by trial
 decryption across every session.
 
 ```
-sealed  = 0x01 ‖ u32be(mailbox key id) ‖ X-Wing ct (1120) ‖ AEAD(content)
-content = sender identity (128) ‖ u32be(sender device) ‖ session id (32)
+sealed  = 0x02 ‖ suite code ‖ u32be(mailbox key id) ‖ KEM ct ‖ AEAD(content)
+content = sender identity (I) ‖ u32be(sender device) ‖ session id (32)
           ‖ u32be(len(certificate)) ‖ certificate ‖ envelope
-ss      = X-Wing.Encaps(mailbox pk)
-key ‖ nonce = HKDF-SHA256(salt = empty, ikm = ss, info = "…sealed sender"
-              ‖ SHA-256(mailbox pk) ‖ recipient identity (128) ‖ X-Wing ct, 44)
-AEAD    = ChaCha20-Poly1305, associated data = the first 1125 bytes
+ss      = KEM.Encaps(mailbox pk)
+key ‖ nonce = HKDF(salt = empty, ikm = ss, info = suite's "…sealed sender"
+              ‖ H(mailbox pk) ‖ recipient identity (I) ‖ KEM ct, 44)
+associated data = the version, suite code, key id and KEM ct
 ```
 
-The mailbox key is an X-Wing key (ML-KEM-768 + X25519) per device, signed by
-the identity and published with the prekeys. X-Wing rather than the registry's
-first choice MLKEM1024-P384 because it is per message and size dominates: 1120
-bytes of ciphertext rather than 1665 (`ic recommend agree-key --post-quantum`
-says to choose X-Wing "where size dominates, and say so").
+| suite | KEM (ct bytes) | H, HKDF | AEAD |
+|---|---|---|---|
+| CNSA 2.0 | MLKEM1024-P384 (1665) | SHA-512 | AES-256-GCM |
+| X25519 | X-Wing, ML-KEM-768 + X25519 (1120) | SHA-256 | ChaCha20-Poly1305 |
+
+The mailbox key is a KEM key per device, of the identity's suite, signed by
+the identity and published with the prekeys. The CNSA 2.0 suite uses
+MLKEM1024-P384, never ML-KEM-1024 alone, so the sender stays hidden while
+either half holds; its combiner is SHA3-256, which CNSA 2.0's Table I does not
+list for general use (section 2 item 15, owner decision D4). The X25519 suite
+uses X-Wing because size dominates per message: 1120 bytes of ciphertext
+rather than 1665 (`ic recommend agree-key --post-quantum` says to choose X-Wing
+"where size dominates, and say so"). A mailbox key of the other suite is
+refused with `SUITE_MISMATCH`.
 
 `seal(to, session, certificate, envelope)` takes the sender, device, recipient
 and session id from the session, and refuses a mailbox key for another device
 or not signed by the session's remote identity. The session id is
 `Session::base` (`SHA-256("…base" ‖ EK_A ‖ CT)`), equal on both ends, and equal
-to `EnvelopeKind::Initial`'s `base` for the messages that start the session.
+to `EnvelopeKind::Initial`'s `base` for the messages that start the session
+(for the CNSA 2.0 suite, the first 32 bytes of SHA-512 over the same input).
 
 Receiving: `open` → look the session up by `session_id` (one lookup; none
 exists for an initial message, which goes to `accept`) → `content.check(&session)`
@@ -637,10 +816,13 @@ because it decrypts only in the session bound to that sender's identity and
 device. For an initial message the app compares the claimed sender with the
 identity `PendingAccept::remote_identity` reports before committing.
 
-Cost per message: one X-Wing encapsulation to send (one ML-KEM-768
-encapsulation and two X25519 operations), one decapsulation to receive, a
-SHA-256 of the 1216-byte mailbox key, one HKDF and one ChaCha20-Poly1305 pass.
-1309 bytes plus the certificate over the inner envelope.
+Cost per message, X25519 suite: one X-Wing encapsulation to send (one
+ML-KEM-768 encapsulation and two X25519 operations), one decapsulation to
+receive, a SHA-256 of the 1216-byte mailbox key, one HKDF and one
+ChaCha20-Poly1305 pass; 1311 bytes plus the certificate over the inner
+envelope. CNSA 2.0 suite: one MLKEM1024-P384 encapsulation (ML-KEM-1024 and
+two P-384 scalar multiplications), SHA-512 of the 1665-byte key, HKDF-SHA-512
+and AES-256-GCM; 2018 bytes plus the certificate.
 
 Metadata: the relay sees the mailbox key id (names the recipient device, which
 the delivery address already does), the size (inner plaintext padded to 64
@@ -656,13 +838,15 @@ abuse control).
 
 1. New device N: `provision::offer` makes an MLKEM1024-P384 key pair (the
    registry's recommendation for post-quantum key agreement) and a random
-   16-byte channel id. The QR carries `version ‖ SHA3-256(ek) ‖ channel id` (49
-   bytes, a small QR). N uploads `ek` to the relay under the channel id.
+   16-byte channel id. The QR carries `version (2) ‖ SHA-384(ek) ‖ channel id`
+   (65 bytes, a small QR). Version 2 uses SHA-384, HKDF-SHA-512 and
+   AES-256-GCM, the CNSA 2.0 primitives, whatever the identity's suite. N uploads `ek` to the relay under the channel id.
 2. Existing device P scans the QR, fetches `ek` from the relay, refuses it
    unless its hash matches the QR, encapsulates, and seals the
    `ProvisioningPayload` (the identity secret as IronKeys exports it, the new
    device's id, app data) under a key and nonce from `HKDF(ss, info = "…
-   provisioning" ‖ SHA3-256(ek) ‖ channel id ‖ ct)`.
+   provisioning" ‖ SHA-384(ek) ‖ channel id ‖ ct)`. The identity secret
+   begins with its suite code, so the new device gets the identity's suite.
 3. Both derive an 8-digit confirmation code from `ss` and the transcript. P
    shows it; N shows it after opening; the user confirms they match before N
    uses the identity. Someone who photographed the QR cannot substitute `ek`
@@ -672,15 +856,21 @@ abuse control).
 
 ## 9. Safety numbers
 
-Replaces IronChat's placeholder. For a party with identity `(IK_ed, IK_x)` and
-account identifier `acct` (the app's stable account id; empty on both ends if
-there is none):
+Replaces IronChat's placeholder. For a party with identity `(IK_sign,
+IK_agree)` of suite `s` and account identifier `acct` (the app's stable
+account id; empty on both ends if there is none), version 2:
 
 ```
-F = SHA-512("IronCrypto-ic-ratchet-v1 safety number" ‖ u16be(1) ‖
-            0x22 ‖ IK_ed ‖ 0x21 ‖ IK_x ‖ u32be(len(acct)) ‖ acct)
+F = SHA-512("IronCrypto-ic-ratchet-v1 safety number" ‖ u16be(2) ‖
+            code(s) ‖ u8(len(id(s))) ‖ id(s) ‖
+            u16be(len(IK_sign)) ‖ IK_sign ‖ u16be(len(IK_agree)) ‖ IK_agree ‖
+            u32be(len(acct)) ‖ acct)
 digits(F) = for i in 0..6: (u40be(F[5i..5i+5]) mod 100000) as 5 decimal digits
 ```
+
+The suite's code and id are in the hash input, so a CNSA 2.0 identity and an
+X25519 identity never share a fingerprint, even if their key bytes were equal
+(a test checks exactly that, and removing the suite from the input fails it).
 
 The safety number is the two 30-digit strings in ascending order (bytewise on
 the ASCII digits): 60 digits, the same on both ends. Rendering: twelve groups
@@ -688,7 +878,7 @@ of five digits separated by one ASCII space, 71 characters
 (`"12345 67890 … 13579"`), the same layout as IronChat's placeholder. Typed
 input matches if its ASCII digits, every other character ignored, are exactly
 the 60 digits (constant time in the digits). The scannable form is
-`0x01 ‖ F_first[0..32] ‖ F_second[0..32]` (65 bytes), the fingerprints in the
+`0x02 ‖ F_first[0..32] ‖ F_second[0..32]` (65 bytes, the version first), the fingerprints in the
 same order as the digits; `matches_scanned` compares in constant time. 30
 digits is about 99.7 bits per party.
 
@@ -699,7 +889,7 @@ Protected against:
   messages, and a server that substitutes prekeys (signatures) or withholds
   one-time prekeys (forward secrecy then rests on the signed prekey's lifetime);
 - harvest-now-decrypt-later by a future quantum adversary: session keys rest on
-  X25519 *and* ML-KEM-1024 (PQXDH), and every message key on both ratchets
+  the curve (P-384, or X25519 in the fallback) *and* ML-KEM-1024 (PQXDH), and every message key on both ratchets
   (Triple Ratchet), so breaking one does not expose messages;
 - compromise of a device's state at time T: earlier messages stay secret
   (forward secrecy: erased chain and message keys); later messages heal after a
@@ -711,8 +901,12 @@ Protected against:
   encryption).
 
 Not protected against:
-- an active quantum adversary impersonating a party: authentication is Ed25519
-  and X25519 (PQXDH section 4.1 says the same of itself);
+- an active quantum adversary impersonating a party: authentication is ECDSA
+  and ECDH P-384 (Ed25519 and X25519 in the fallback); PQXDH section 4.1 says
+  the same of itself;
+- a downgrade to the fallback that the app does not show: the suite is bound
+  into every encoding and label, but the default policy admits the fallback,
+  so the app must show `suite_report`, or pass `SuitePolicy::Cnsa2Exclusive`;
 - a compromised device while it is compromised, or malware with the app's
   keys;
 - a user who does not compare safety numbers (the app must surface key changes
@@ -738,10 +932,25 @@ sha2-512, x-wing and mlkem1024-p384. Constraints:
   `ratchet-one-time-prekey-once`, `ratchet-identities-bound`;
 - serious `ratchet-persist-before-release`, `ratchet-classical-authentication`.
 
+Since the CNSA 2.0 suite, that entry describes the X25519 suite, with a further
+serious constraint `ratchet-fallback-suite-reported`, and the provisioning
+channel's edges (sha2-384, hkdf-sha2-512, aes-256-gcm). A second entry,
+`ic-ratchet-cnsa2` (`rust_path` `ic_ratchet::suite::Cnsa2`, strength 192
+classical and 128 quantum, not FIPS-approved, the same three standards), is
+built on ecdh-p384, ecdsa-p384-sha384, ml-kem-1024, hkdf-sha2-512,
+hmac-sha2-512, sha2-512, sha2-384, aes-256-gcm, mlkem1024-p384 and sha3-256,
+with constraints critical `ratchet-cnsa2-suite-bound`, serious
+`ratchet-cnsa2-exclusive-when-required` and
+`ratchet-cnsa2-classical-authentication`, and advisory
+`ratchet-cnsa2-unproven-substitution`. Its example is compiled by
+`ironcrypto/tests/examples_compile.rs`, its CAST (`ic-ratchet-cnsa2`) is in
+ic-fips's table, and the five Signal requirements apply to both entries.
+
 New intent `e2ee-messaging`: `ic recommend e2ee-messaging` answers
-`ic-ratchet-pqxdh-triple` (also under `--post-quantum`), rejecting
-hpke-x25519-sha256 (no forward secrecy within a conversation) and x-wing (a
-KEM, not a protocol). Under `--fips` it answers `impossible`
+`ic-ratchet-cnsa2` (also under `--post-quantum`), with
+`ic-ratchet-pqxdh-triple` as the alternative, rejecting the X25519 suite
+(outside CNSA 2.0; the fallback), hpke-x25519-sha256 (no forward secrecy
+within a conversation) and x-wing (a KEM, not a protocol). Under `--fips` it answers `impossible`
 (`NothingSatisfiesPolicy`): no messaging protocol in the registry is approved,
 and `unavailable` would wrongly suggest a validated module offers one.
 AGENTS.md's list of intents does not yet include `e2ee-messaging`; that file
@@ -749,26 +958,30 @@ is the owner's to change.
 
 ### Approved mode
 
-The crate is empty under `ic_approved_only`, like `ic-hpke`: X25519, Ed25519
-over a separate identity (as used here), X-Wing and the Double Ratchet's KDF
-chains are not approved functions (X25519 and X-Wing are not approved; Ed25519
+The crate is empty under `ic_approved_only`, like `ic-hpke`, for both suites:
+X25519, Ed25519 over a separate identity (as used here), X-Wing,
+MLKEM1024-P384 and the Double Ratchet's KDF chains are not approved functions (X25519 and X-Wing are not approved; Ed25519
 is, under FIPS 186-5, but the protocol around it is not an approved scheme).
 Not every piece is approved, so the composite cannot be.
 
 ## 12. Tests, as built
 
-Vectors: none published (section 1 item 7), and none invented.
+Vectors: none published (section 1 item 7), and none invented. None exist for
+the CNSA 2.0 suite either: it is this library's substitution.
 
-- **Independent transcription** (`src/transcription.rs`): every key
-  derivation written out again from the formulas here on HMAC-SHA256 and RFC
-  5869's equations alone (KDF_CK, KDF_RK_HE, KDF_SCKA_INIT, KDF_SCKA_RK,
+- **Independent transcription** (`src/transcription.rs`), for both suites: a
+  table of literal parameters per suite (hash length, F's length, type bytes,
+  protocol strings), and every key derivation written out again from the
+  formulas here on the suite's HMAC and RFC 5869's equations alone (KDF_CK, KDF_RK_HE, KDF_SCKA_INIT, KDF_SCKA_RK,
   KDF_SCKA_CK, KDF_HYBRID, Braid KDF_AUTH, KDF_OK and MAC, ENCRYPT's key and
   nonce), the AD layout, and PQXDH end to end: the crate's initiator against
-  the responder's side recomputed from the responder's secrets with X25519 and
-  ML-KEM-1024 directly, with and without each one-time key.
+  the responder's side recomputed from the responder's secrets with the curve
+  (X25519, or P-384 through `ic_ec` directly) and ML-KEM-1024, with and
+  without each one-time key.
 - **Sub-primitives** are vector-tested upstream. Incremental ML-KEM is tested
   equal to `Encaps` byte for byte on random keys.
-- **Property tests** (`tests/session.rs`, 24): in and out of order; late
+- **Property tests** (`tests/session.rs`, 31; every behaviour test runs for
+  both suites): in and out of order; late
   messages from an earlier chain; MAX_SKIP exactly accepted and MAX_SKIP + 1
   refused; replays (in order and of skipped messages); every byte and bit of
   an envelope and every prefix refused with the session unchanged; altered
@@ -782,7 +995,16 @@ Vectors: none published (section 1 item 7), and none invented.
   substituted key and an altered message; sealed sender (names the session,
   hides the sender, refuses tampering, a mismatched session, a wrong-device or
   forged mailbox key); safety numbers (symmetric, cover each key and the
-  account ids, rendering and matching). Braid, erasure-code and wire unit
+  account ids, rendering and matching). Suite tests: new identities, stores
+  and sessions default to CNSA 2.0 and report it in JSON; a fallback session
+  reports itself with reason and recommendation; the suites do not mix
+  (identity, store, bundle, envelope, relabelled suite byte, sealed sender,
+  blob suite byte authenticated); the exclusive policy refuses the fallback
+  with `SUITE_REFUSED` in initiate, accept, from_blob and select_bundle;
+  `select_bundle` prefers CNSA 2.0; safety numbers differ between suites; a
+  high-s ECDSA prekey signature is refused although ECDSA itself accepts it.
+  Braid, erasure-code, KDF (both suites, including that no label is shared and
+  that one suite's sealed data does not open under the other) and wire unit
   tests in their modules. `ironcrypto/tests/hostile_input.rs` feeds every
   parser random and altered input; `error_state.rs` shows the crate refusing
   in the module error state.
@@ -796,4 +1018,7 @@ skipped; the transcript hash dropped; the SPQR chain direction swapped; the
 initial-message replay filter removed; MAX_SKIP one too large; commit
 installing state when persist fails; the sealed-sender check ignoring the
 session id; the SPQR receiver's printed off-by-one; and in ic-mlkem an
-untransposed matrix in the incremental encapsulation.
+untransposed matrix in the incremental encapsulation. For the CNSA 2.0 suite,
+see `docs/FIPS.md`'s ic-ratchet row for the further break checks (suite
+binding, exclusive policy, default selection, the low-s check and the suite in
+the safety number).

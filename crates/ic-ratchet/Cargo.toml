@@ -1,6 +1,6 @@
 [package]
 name = "ic-ratchet"
-description = "End-to-end messaging encryption for IronCrypto: PQXDH with ML-KEM-1024 and the Triple Ratchet (Double Ratchet plus the ML-KEM Braid), built from Signal's public-domain specifications with separate Ed25519 and X25519 identity keys; not wire-compatible with Signal"
+description = "End-to-end messaging encryption for IronCrypto: PQXDH with ML-KEM-1024 and the Triple Ratchet (Double Ratchet plus the ML-KEM Braid), built from Signal's public-domain specifications, CNSA 2.0 suite (P-384, SHA-512, AES-256-GCM) by default with an X25519 post-quantum fallback; not wire-compatible with Signal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ publish.workspace = true
 
 [features]
 default = ["std"]
-std = ["ic-core/std", "ic-hash/std", "ic-mac/std", "ic-kdf/std", "ic-cipher/std", "ic-ec/std", "ic-mlkem/std", "ic-hpke/std"]
+std = ["ic-core/std", "ic-hash/std", "ic-mac/std", "ic-kdf/std", "ic-cipher/std", "ic-ec/std", "ic-mlkem/std", "ic-hpke/std", "ic-pkix/std"]
 
 # `ic_approved_only` leaves out every algorithm FIPS approved mode does not
 # permit; see docs/FIPS.md.
@@ -30,6 +30,8 @@ ic-cipher = { workspace = true }
 ic-ec = { workspace = true }
 ic-mlkem = { workspace = true }
 ic-hpke = { workspace = true }
+# SubjectPublicKeyInfo and DER ECDSA signatures, for P-384 identity holders.
+ic-pkix = { workspace = true }
 
 # For the tests' and examples' random source only.
 [dev-dependencies]

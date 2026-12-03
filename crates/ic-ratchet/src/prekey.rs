@@ -1,18 +1,22 @@
 //! Prekeys, the bundles a server hands out, and the store a device keeps.
 //!
-//! Every prekey is signed by the identity's Ed25519 key over a label, the
-//! device id, the key id and the key (and, for KEM keys, whether it is
-//! one-time or last-resort). PQXDH signs only the signed curve prekey and the
-//! KEM prekeys; signing the one-time curve prekeys too keeps a server from
+//! Every prekey is signed by the identity's signing key (ECDSA P-384 for the
+//! CNSA suite, Ed25519 for the X25519 suite) over a label, the device id, the
+//! key id and the key (and, for KEM keys, whether it is one-time or
+//! last-resort). PQXDH signs only the signed curve prekey and the KEM
+//! prekeys; signing the one-time curve prekeys too keeps a server from
 //! substituting them (PQXDH section 4.5's "weak forward secrecy" attack).
+//!
+//! A store, its prekeys and its identity are all of one [`Suite`].
 
-use crate::identity::{verify_ed25519, Identity, IdentityPublic, TYPE_MLKEM1024, TYPE_X25519};
+use crate::identity::TYPE_MLKEM1024;
+use crate::identity::{generate_dh, require_suite, verify_signature, Identity, IdentityPublic};
+use crate::suite::{same_suite, Suite};
 use crate::wire::{key32, Key32, Reader, SecretBytes, Writer};
 use alloc::vec::Vec;
-use ic_core::traits::{KeyAgreement, RandomSource};
+use ic_core::traits::RandomSource;
 use ic_core::{ensure, Result, Zeroizing};
-use ic_ec::X25519;
-use ic_hpke::xwing;
+use ic_hpke::{mlkem1024_p384, xwing};
 use ic_mlkem::kem1024 as kem;
 use ic_mlkem::MlKem1024;
 
@@ -24,11 +28,6 @@ pub const MAX_DEVICES_PER_IDENTITY: usize = 6;
 /// How many recent initial-message bases a store remembers, to refuse a
 /// replayed initial message (PQXDH section 4.2).
 pub const SEEN_INITIAL_CAPACITY: usize = 4096;
-
-const LABEL_SIGNED: &[u8] = b"IronCrypto-ic-ratchet-v1 ec signed prekey";
-const LABEL_ONE_TIME: &[u8] = b"IronCrypto-ic-ratchet-v1 ec one-time prekey";
-const LABEL_KEM: &[u8] = b"IronCrypto-ic-ratchet-v1 kem prekey";
-const LABEL_MAILBOX: &[u8] = b"IronCrypto-ic-ratchet-v1 mailbox key";
 
 /// A device, numbered within its identity. Never zero.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -76,19 +75,25 @@ impl KemPrekeyKind {
     }
 }
 
-fn ec_message(label: &[u8], device: DeviceId, id: u32, public: &[u8; 32]) -> Vec<u8> {
+fn ec_message(suite: Suite, one_time: bool, device: DeviceId, id: u32, public: &[u8]) -> Vec<u8> {
+    let labels = suite.labels();
+    let label = if one_time {
+        labels.prekey_one_time
+    } else {
+        labels.prekey_signed
+    };
     let mut w = Writer::new();
     w.raw(label)
         .u32(device.0)
         .u32(id)
-        .u8(TYPE_X25519)
+        .u8(suite.type_agree())
         .raw(public);
     w.into_vec()
 }
 
-fn kem_message(device: DeviceId, id: u32, kind: KemPrekeyKind, ek: &[u8]) -> Vec<u8> {
+fn kem_message(suite: Suite, device: DeviceId, id: u32, kind: KemPrekeyKind, ek: &[u8]) -> Vec<u8> {
     let mut w = Writer::new();
-    w.raw(LABEL_KEM)
+    w.raw(suite.labels().prekey_kem)
         .u32(device.0)
         .u32(id)
         .u8(kind as u8)
@@ -97,35 +102,39 @@ fn kem_message(device: DeviceId, id: u32, kind: KemPrekeyKind, ek: &[u8]) -> Vec
     w.into_vec()
 }
 
-fn mailbox_message(device: DeviceId, id: u32, pk: &[u8]) -> Vec<u8> {
+fn mailbox_message(suite: Suite, device: DeviceId, id: u32, pk: &[u8]) -> Vec<u8> {
     let mut w = Writer::new();
-    w.raw(LABEL_MAILBOX).u32(device.0).u32(id).raw(pk);
+    w.raw(suite.labels().mailbox).u32(device.0).u32(id).raw(pk);
     w.into_vec()
 }
 
-/// A signed X25519 prekey's public half, as published.
+/// A signed curve prekey's public half, as published: a P-384 key (SEC1
+/// uncompressed) or an X25519 key, and the identity's signature.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct EcPrekeyPublic {
     /// The key's id on its device.
     pub id: u32,
-    /// The X25519 public key.
-    pub public: [u8; 32],
-    /// The identity's Ed25519 signature.
-    pub signature: [u8; 64],
+    /// The public key: 97 bytes (P-384) or 32 (X25519).
+    pub public: Vec<u8>,
+    /// The identity's signature: 96 bytes (ECDSA P-384 `r || s`) or 64
+    /// (Ed25519).
+    pub signature: Vec<u8>,
 }
 
 impl EcPrekeyPublic {
-    const LEN: usize = 4 + 32 + 64;
+    pub(crate) const fn encoded_len(suite: Suite) -> usize {
+        4 + suite.ec_public_len() + suite.signature_len()
+    }
 
     fn encode(&self, w: &mut Writer) {
         w.u32(self.id).raw(&self.public).raw(&self.signature);
     }
 
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+    fn decode(r: &mut Reader<'_>, suite: Suite) -> Result<Self> {
         Ok(Self {
             id: r.u32()?,
-            public: r.array()?,
-            signature: r.array()?,
+            public: r.vec(suite.ec_public_len())?,
+            signature: r.vec(suite.signature_len())?,
         })
     }
 
@@ -135,14 +144,16 @@ impl EcPrekeyPublic {
         device: DeviceId,
         one_time: bool,
     ) -> Result<()> {
-        let label = if one_time {
-            LABEL_ONE_TIME
-        } else {
-            LABEL_SIGNED
-        };
-        verify_ed25519(
-            identity.ed25519(),
-            &ec_message(label, device, self.id, &self.public),
+        let suite = identity.suite();
+        ensure!(
+            self.public.len() == suite.ec_public_len(),
+            AuthenticationFailed,
+            "ic-ratchet: prekey length"
+        );
+        verify_signature(
+            suite,
+            identity.signing_key(),
+            &ec_message(suite, one_time, device, self.id, &self.public),
             &self.signature,
         )
     }
@@ -157,8 +168,8 @@ pub struct KemPrekeyPublic {
     pub kind: KemPrekeyKind,
     /// The encapsulation key, FIPS 203 encoding.
     pub public: Vec<u8>,
-    /// The identity's Ed25519 signature.
-    pub signature: [u8; 64],
+    /// The identity's signature.
+    pub signature: Vec<u8>,
 }
 
 impl core::fmt::Debug for KemPrekeyPublic {
@@ -171,7 +182,9 @@ impl core::fmt::Debug for KemPrekeyPublic {
 }
 
 impl KemPrekeyPublic {
-    const LEN: usize = 4 + 1 + kem::ENCAPS_KEY_LEN + 64;
+    const fn encoded_len(suite: Suite) -> usize {
+        4 + 1 + kem::ENCAPS_KEY_LEN + suite.signature_len()
+    }
 
     fn encode(&self, w: &mut Writer) {
         w.u32(self.id)
@@ -180,40 +193,46 @@ impl KemPrekeyPublic {
             .raw(&self.signature);
     }
 
-    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+    fn decode(r: &mut Reader<'_>, suite: Suite) -> Result<Self> {
         Ok(Self {
             id: r.u32()?,
             kind: KemPrekeyKind::from_u8(r.u8()?)?,
-            public: r.take(kem::ENCAPS_KEY_LEN)?.to_vec(),
-            signature: r.array()?,
+            public: r.vec(kem::ENCAPS_KEY_LEN)?,
+            signature: r.vec(suite.signature_len())?,
         })
     }
 
     pub(crate) fn verify(&self, identity: &IdentityPublic, device: DeviceId) -> Result<()> {
-        verify_ed25519(
-            identity.ed25519(),
-            &kem_message(device, self.id, self.kind, &self.public),
+        let suite = identity.suite();
+        verify_signature(
+            suite,
+            identity.signing_key(),
+            &kem_message(suite, device, self.id, self.kind, &self.public),
             &self.signature,
         )
     }
 }
 
-/// A device's sealed-sender mailbox key (X-Wing), signed by its identity.
+/// A device's sealed-sender mailbox key, signed by its identity:
+/// MLKEM1024-P384 for the CNSA suite, X-Wing for the X25519 suite.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MailboxPublic {
+    /// The suite, which fixes the KEM.
+    pub suite: Suite,
     /// The device it belongs to.
     pub device: DeviceId,
     /// The key's id on its device.
     pub id: u32,
-    /// The X-Wing encapsulation key.
+    /// The encapsulation key.
     pub public: Vec<u8>,
-    /// The identity's Ed25519 signature.
-    pub signature: [u8; 64],
+    /// The identity's signature.
+    pub signature: Vec<u8>,
 }
 
 impl core::fmt::Debug for MailboxPublic {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("MailboxPublic")
+            .field("suite", &self.suite)
             .field("device", &self.device)
             .field("id", &self.id)
             .finish_non_exhaustive()
@@ -221,18 +240,23 @@ impl core::fmt::Debug for MailboxPublic {
 }
 
 impl MailboxPublic {
-    /// Encoded length.
-    pub const LEN: usize = 4 + 4 + xwing::ENCAPS_KEY_LEN + 64;
+    /// Encoded length for `suite`.
+    pub const fn encoded_len(suite: Suite) -> usize {
+        1 + 4 + 4 + suite.mailbox_ek_len() + suite.signature_len()
+    }
 
-    /// Parse. The signature is checked by [`MailboxPublic::verify`], which
+    /// Parse: `u8 suite code || u32 device || u32 id || key || signature`.
+    /// The signature is checked by [`MailboxPublic::verify`], which
     /// `sealed::seal` calls.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes);
+        let suite = Suite::from_code(r.u8()?)?;
         let m = Self {
+            suite,
             device: DeviceId::read(&mut r)?,
             id: r.u32()?,
-            public: r.take(xwing::ENCAPS_KEY_LEN)?.to_vec(),
-            signature: r.array()?,
+            public: r.vec(suite.mailbox_ek_len())?,
+            signature: r.vec(suite.signature_len())?,
         };
         r.finish()?;
         Ok(m)
@@ -241,18 +265,21 @@ impl MailboxPublic {
     /// The encoding.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.u32(self.device.0)
+        w.u8(self.suite.code())
+            .u32(self.device.0)
             .u32(self.id)
             .raw(&self.public)
             .raw(&self.signature);
         w.into_vec()
     }
 
-    /// Check the signature by `identity`.
+    /// Check the signature by `identity`, whose suite must be the key's.
     pub fn verify(&self, identity: &IdentityPublic) -> Result<()> {
-        verify_ed25519(
-            identity.ed25519(),
-            &mailbox_message(self.device, self.id, &self.public),
+        same_suite(identity.suite(), self.suite)?;
+        verify_signature(
+            self.suite,
+            identity.signing_key(),
+            &mailbox_message(self.suite, self.device, self.id, &self.public),
             &self.signature,
         )
     }
@@ -261,16 +288,18 @@ impl MailboxPublic {
 /// What a server hands a sender: one device's prekeys, at most one of each.
 ///
 /// The byte layout is fixed so that a server can assemble a bundle from the
-/// parts of a [`PrekeyPublication`] without this library:
+/// parts of a [`PrekeyPublication`] without this library. With `S` the
+/// suite's signature (96 bytes ECDSA P-384, 64 Ed25519) and `K` its curve key
+/// (97 bytes P-384, 32 X25519):
 ///
 /// ```text
 /// u8 version = 1
-/// identity        128 bytes (IdentityPublic)
+/// identity        IdentityPublic, starting with its u8 suite code
 /// device          u32
-/// signed prekey   u32 id, 32-byte key, 64-byte signature
-/// u8 0 | u8 1 then one-time prekey: u32 id, 32-byte key, 64-byte signature
+/// signed prekey   u32 id, K-byte key, S-byte signature
+/// u8 0 | u8 1 then one-time prekey: u32 id, K-byte key, S-byte signature
 /// KEM prekey      u32 id, u8 kind (1 one-time, 2 last-resort), 1568-byte key,
-///                 64-byte signature
+///                 S-byte signature
 /// ```
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PrekeyBundle {
@@ -305,15 +334,16 @@ impl PrekeyBundle {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes);
         ensure!(r.u8()? == 1, Unsupported, "ic-ratchet: bundle version");
-        let identity = IdentityPublic::from_bytes(r.take(IdentityPublic::LEN)?)?;
+        let identity = IdentityPublic::read(&mut r)?;
+        let suite = identity.suite();
         let device = DeviceId::read(&mut r)?;
-        let signed_prekey = EcPrekeyPublic::decode(&mut r)?;
+        let signed_prekey = EcPrekeyPublic::decode(&mut r, suite)?;
         let one_time_prekey = if r.bool()? {
-            Some(EcPrekeyPublic::decode(&mut r)?)
+            Some(EcPrekeyPublic::decode(&mut r, suite)?)
         } else {
             None
         };
-        let kem_prekey = KemPrekeyPublic::decode(&mut r)?;
+        let kem_prekey = KemPrekeyPublic::decode(&mut r, suite)?;
         r.finish()?;
         Ok(Self {
             identity,
@@ -348,6 +378,11 @@ impl PrekeyBundle {
         &self.identity
     }
 
+    /// The bundle's suite: its identity's.
+    pub fn suite(&self) -> Suite {
+        self.identity.suite()
+    }
+
     /// The device the bundle is for.
     pub fn device(&self) -> DeviceId {
         self.device
@@ -374,9 +409,9 @@ pub struct PrekeyPublication {
     pub identity: IdentityPublic,
     /// The device.
     pub device: DeviceId,
-    /// The current signed X25519 prekey.
+    /// The current signed curve prekey.
     pub signed_prekey: Option<EcPrekeyPublic>,
-    /// The one-time X25519 prekeys.
+    /// The one-time curve prekeys.
     pub one_time_prekeys: Vec<EcPrekeyPublic>,
     /// The one-time ML-KEM-1024 prekeys.
     pub kem_one_time_prekeys: Vec<KemPrekeyPublic>,
@@ -389,7 +424,7 @@ pub struct PrekeyPublication {
 #[derive(Clone)]
 pub(crate) struct EcPrekey {
     pub(crate) public: EcPrekeyPublic,
-    pub(crate) secret: Key32,
+    pub(crate) secret: SecretBytes,
 }
 
 #[derive(Clone)]
@@ -413,6 +448,7 @@ pub(crate) struct MailboxKey {
 /// store, with the one-time prekeys deleted, inside a `PendingAccept`.
 #[derive(Clone)]
 pub struct PrekeyStore {
+    pub(crate) suite: Suite,
     pub(crate) device: DeviceId,
     next_id: u32,
     pub(crate) signed: Vec<EcPrekey>,
@@ -426,6 +462,7 @@ pub struct PrekeyStore {
 impl core::fmt::Debug for PrekeyStore {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PrekeyStore")
+            .field("suite", &self.suite)
             .field("device", &self.device)
             .field("signed", &self.signed.len())
             .field("one_time", &self.one_time.len())
@@ -436,9 +473,16 @@ impl core::fmt::Debug for PrekeyStore {
 }
 
 impl PrekeyStore {
-    /// An empty store for `device`.
+    /// An empty store for `device`, of the default suite (CNSA 2.0).
     pub fn new(device: DeviceId) -> Self {
+        Self::with_suite(Suite::DEFAULT, device)
+    }
+
+    /// An empty store of `suite` for `device`. Only an identity of `suite`
+    /// can fill it.
+    pub fn with_suite(suite: Suite, device: DeviceId) -> Self {
         Self {
+            suite,
             device,
             next_id: 1,
             signed: Vec::new(),
@@ -453,6 +497,11 @@ impl PrekeyStore {
     /// The device this store belongs to.
     pub fn device(&self) -> DeviceId {
         self.device
+    }
+
+    /// The store's suite.
+    pub fn suite(&self) -> Suite {
+        self.suite
     }
 
     fn take_id(&mut self) -> Result<u32> {
@@ -472,17 +521,13 @@ impl PrekeyStore {
         one_time: bool,
         rng: &mut dyn RandomSource,
     ) -> Result<EcPrekey> {
+        require_suite(self.suite, identity.public())?;
         let id = self.take_id()?;
-        let mut secret = key32();
-        rng.fill(&mut secret[..])?;
-        let mut public = [0u8; 32];
-        X25519::public_key(&secret[..], &mut public)?;
-        let label = if one_time {
-            LABEL_ONE_TIME
-        } else {
-            LABEL_SIGNED
-        };
-        let signature = identity.sign(&ec_message(label, self.device, id, &public), rng)?;
+        let (secret, public) = generate_dh(self.suite, rng)?;
+        let signature = identity.sign(
+            &ec_message(self.suite, one_time, self.device, id, &public),
+            rng,
+        )?;
         Ok(EcPrekey {
             public: EcPrekeyPublic {
                 id,
@@ -499,11 +544,12 @@ impl PrekeyStore {
         kind: KemPrekeyKind,
         rng: &mut dyn RandomSource,
     ) -> Result<KemPrekey> {
+        require_suite(self.suite, identity.public())?;
         let id = self.take_id()?;
         let mut ek = [0u8; kem::ENCAPS_KEY_LEN];
         let mut dk = Zeroizing::new([0u8; kem::DECAPS_KEY_LEN]);
         MlKem1024::keygen(rng, &mut ek, &mut dk)?;
-        let signature = identity.sign(&kem_message(self.device, id, kind, &ek), rng)?;
+        let signature = identity.sign(&kem_message(self.suite, self.device, id, kind, &ek), rng)?;
         Ok(KemPrekey {
             public: KemPrekeyPublic {
                 id,
@@ -515,9 +561,10 @@ impl PrekeyStore {
         })
     }
 
-    /// Make a new signed X25519 prekey, the one bundles use from now on. The
+    /// Make a new signed curve prekey, the one bundles use from now on. The
     /// previous ones stay until [`Self::retire_signed_prekeys`], to accept
-    /// initial messages already in flight. Returns its id.
+    /// initial messages already in flight. Returns its id. An identity of
+    /// another suite is refused with [`crate::SUITE_MISMATCH`].
     pub fn generate_signed_prekey(
         &mut self,
         identity: &Identity<'_>,
@@ -529,7 +576,7 @@ impl PrekeyStore {
         Ok(id)
     }
 
-    /// Make `count` one-time X25519 prekeys.
+    /// Make `count` one-time curve prekeys.
     pub fn generate_one_time_prekeys(
         &mut self,
         identity: &Identity<'_>,
@@ -569,22 +616,35 @@ impl PrekeyStore {
         Ok(id)
     }
 
-    /// Make a new sealed-sender mailbox key (X-Wing), current from now on.
+    /// Make a new sealed-sender mailbox key, current from now on:
+    /// MLKEM1024-P384 for the CNSA suite, X-Wing for the X25519 suite.
     pub fn generate_mailbox_key(
         &mut self,
         identity: &Identity<'_>,
         rng: &mut dyn RandomSource,
     ) -> Result<u32> {
+        require_suite(self.suite, identity.public())?;
         let id = self.take_id()?;
         let mut seed = key32();
-        let mut pk = [0u8; xwing::ENCAPS_KEY_LEN];
-        xwing::generate_key_pair(rng, &mut seed, &mut pk)?;
-        let signature = identity.sign(&mailbox_message(self.device, id, &pk), rng)?;
+        let pk = match self.suite {
+            Suite::Cnsa2 => {
+                let mut pk = [0u8; mlkem1024_p384::ENCAPS_KEY_LEN];
+                mlkem1024_p384::generate_key_pair(rng, &mut seed, &mut pk)?;
+                pk.to_vec()
+            }
+            Suite::X25519 => {
+                let mut pk = [0u8; xwing::ENCAPS_KEY_LEN];
+                xwing::generate_key_pair(rng, &mut seed, &mut pk)?;
+                pk.to_vec()
+            }
+        };
+        let signature = identity.sign(&mailbox_message(self.suite, self.device, id, &pk), rng)?;
         self.mailbox.push(MailboxKey {
             public: MailboxPublic {
+                suite: self.suite,
                 device: self.device,
                 id,
-                public: pk.to_vec(),
+                public: pk,
                 signature,
             },
             seed,
@@ -592,7 +652,7 @@ impl PrekeyStore {
         Ok(id)
     }
 
-    /// Delete every signed X25519 prekey, last-resort KEM prekey and mailbox
+    /// Delete every signed curve prekey, last-resort KEM prekey and mailbox
     /// key except the newest `keep` of each, for forward secrecy once their
     /// grace period has passed. Remembered initial-message bases go too: a
     /// replay of one needs a signed prekey that no longer exists.
@@ -630,6 +690,7 @@ impl PrekeyStore {
     /// taking the first one-time keys; for tests and for peer-to-peer setup
     /// without a server. It does not delete what it hands out.
     pub fn bundle(&self, identity: &IdentityPublic, with_one_time: bool) -> Result<PrekeyBundle> {
+        require_suite(self.suite, identity)?;
         let spk = self.signed.last().ok_or(ic_core::err!(
             InvalidParameter,
             "ic-ratchet: no signed prekey"
@@ -654,7 +715,7 @@ impl PrekeyStore {
         })
     }
 
-    /// The number of one-time X25519 and KEM prekeys left, so the app knows
+    /// The number of one-time curve and KEM prekeys left, so the app knows
     /// when to make more.
     pub fn one_time_remaining(&self) -> (usize, usize) {
         (self.one_time.len(), self.kem_one_time.len())
@@ -705,13 +766,14 @@ impl PrekeyStore {
         self.seen.iter().any(|b| b == base)
     }
 
+    /// The store's body; its suite travels in the blob's header.
     pub(crate) fn encode(&self, w: &mut Writer) {
         w.u32(self.device.0).u32(self.next_id);
         for list in [&self.signed, &self.one_time] {
             w.u32(list.len() as u32);
             for k in list.iter() {
                 k.public.encode(w);
-                w.raw(&k.secret[..]);
+                w.raw(&k.secret);
             }
         }
         for list in [&self.kem_one_time, &self.kem_last_resort] {
@@ -734,16 +796,16 @@ impl PrekeyStore {
         }
     }
 
-    pub(crate) fn decode(r: &mut Reader<'_>) -> Result<Self> {
+    pub(crate) fn decode(r: &mut Reader<'_>, suite: Suite) -> Result<Self> {
         let device = DeviceId::read(r)?;
         let next_id = r.u32()?;
         let ec = |r: &mut Reader<'_>| -> Result<Vec<EcPrekey>> {
-            let n = r.count(EcPrekeyPublic::LEN + 32)?;
+            let n = r.count(EcPrekeyPublic::encoded_len(suite) + suite.ec_secret_len())?;
             let mut v = Vec::with_capacity(n);
             for _ in 0..n {
                 v.push(EcPrekey {
-                    public: EcPrekeyPublic::decode(r)?,
-                    secret: r.key()?,
+                    public: EcPrekeyPublic::decode(r, suite)?,
+                    secret: r.secret(suite.ec_secret_len())?,
                 });
             }
             Ok(v)
@@ -751,27 +813,28 @@ impl PrekeyStore {
         let signed = ec(r)?;
         let one_time = ec(r)?;
         let kemf = |r: &mut Reader<'_>| -> Result<Vec<KemPrekey>> {
-            let n = r.count(KemPrekeyPublic::LEN + kem::DECAPS_KEY_LEN)?;
+            let n = r.count(KemPrekeyPublic::encoded_len(suite) + kem::DECAPS_KEY_LEN)?;
             let mut v = Vec::with_capacity(n);
             for _ in 0..n {
                 v.push(KemPrekey {
-                    public: KemPrekeyPublic::decode(r)?,
-                    dk: SecretBytes::from_slice(r.take(kem::DECAPS_KEY_LEN)?),
+                    public: KemPrekeyPublic::decode(r, suite)?,
+                    dk: r.secret(kem::DECAPS_KEY_LEN)?,
                 });
             }
             Ok(v)
         };
         let kem_one_time = kemf(r)?;
         let kem_last_resort = kemf(r)?;
-        let n = r.count(4 + xwing::ENCAPS_KEY_LEN + 64 + 32)?;
+        let n = r.count(4 + suite.mailbox_ek_len() + suite.signature_len() + 32)?;
         let mut mailbox = Vec::with_capacity(n);
         for _ in 0..n {
             mailbox.push(MailboxKey {
                 public: MailboxPublic {
+                    suite,
                     device,
                     id: r.u32()?,
-                    public: r.take(xwing::ENCAPS_KEY_LEN)?.to_vec(),
-                    signature: r.array()?,
+                    public: r.vec(suite.mailbox_ek_len())?,
+                    signature: r.vec(suite.signature_len())?,
                 },
                 seed: r.key()?,
             });
@@ -787,6 +850,7 @@ impl PrekeyStore {
             seen.push(r.array()?);
         }
         Ok(Self {
+            suite,
             device,
             next_id,
             signed,

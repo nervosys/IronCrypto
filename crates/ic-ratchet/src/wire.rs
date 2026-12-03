@@ -125,6 +125,15 @@ impl Writer {
         }
     }
 
+    /// An optional variable-size value of a length both sides know: a
+    /// presence byte, then the bytes.
+    pub(crate) fn opt(&mut self, v: Option<&[u8]>) -> &mut Self {
+        match v {
+            Some(k) => self.u8(1).raw(k),
+            None => self.u8(0),
+        }
+    }
+
     /// The encoding, for a public message.
     pub(crate) fn into_vec(mut self) -> Vec<u8> {
         core::mem::take(&mut self.buf)
@@ -171,6 +180,25 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
+    /// `n` bytes, copied.
+    pub(crate) fn vec(&mut self, n: usize) -> Result<Vec<u8>> {
+        Ok(self.take(n)?.to_vec())
+    }
+
+    /// `n` secret bytes, copied into a buffer erased on drop.
+    pub(crate) fn secret(&mut self, n: usize) -> Result<SecretBytes> {
+        Ok(SecretBytes::from_slice(self.take(n)?))
+    }
+
+    /// What [`Writer::opt`] wrote, for a value of `n` bytes.
+    pub(crate) fn opt_vec(&mut self, n: usize) -> Result<Option<Vec<u8>>> {
+        Ok(if self.bool()? {
+            Some(self.vec(n)?)
+        } else {
+            None
+        })
+    }
+
     pub(crate) fn key(&mut self) -> Result<Key32> {
         let mut k = key32();
         k.copy_from_slice(self.take(32)?);
@@ -212,14 +240,6 @@ impl<'a> Reader<'a> {
     pub(crate) fn opt_key(&mut self) -> Result<Option<Key32>> {
         Ok(if self.bool()? {
             Some(self.key()?)
-        } else {
-            None
-        })
-    }
-
-    pub(crate) fn opt32(&mut self) -> Result<Option<[u8; 32]>> {
-        Ok(if self.bool()? {
-            Some(self.array()?)
         } else {
             None
         })
@@ -272,7 +292,9 @@ mod tests {
             .u64(4)
             .var(b"abc")
             .opt32(Some(&[9; 32]))
-            .opt32(None);
+            .opt32(None)
+            .opt(Some(&[7; 97]))
+            .opt(None);
         let v = w.into_vec();
         let mut r = Reader::new(&v);
         assert_eq!(r.u8().unwrap(), 1);
@@ -280,8 +302,10 @@ mod tests {
         assert_eq!(r.u32().unwrap(), 3);
         assert_eq!(r.u64().unwrap(), 4);
         assert_eq!(r.var().unwrap(), b"abc");
-        assert_eq!(r.opt32().unwrap(), Some([9; 32]));
-        assert_eq!(r.opt32().unwrap(), None);
+        assert_eq!(r.opt_vec(32).unwrap(), Some(alloc::vec![9; 32]));
+        assert_eq!(r.opt_vec(32).unwrap(), None);
+        assert_eq!(r.opt_vec(97).unwrap(), Some(alloc::vec![7; 97]));
+        assert_eq!(r.opt_vec(97).unwrap(), None);
         r.finish().unwrap();
 
         // Every truncation is refused, never a panic.
@@ -293,8 +317,10 @@ mod tests {
                 r.u32()?;
                 r.u64()?;
                 r.var()?;
-                r.opt32()?;
-                r.opt32()?;
+                r.opt_vec(32)?;
+                r.opt_vec(32)?;
+                r.opt_vec(97)?;
+                r.opt_vec(97)?;
                 Ok(())
             })();
             assert!(ok.is_err(), "cut at {cut}");

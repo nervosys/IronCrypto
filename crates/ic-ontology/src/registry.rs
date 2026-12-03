@@ -3333,9 +3333,9 @@ pub static REGISTRY: &[Entry] = &[
         id: "ic-ratchet-pqxdh-triple",
         name: "ic-ratchet: PQXDH (ML-KEM-1024) and the Triple Ratchet",
         aliases: &["ic-ratchet", "pqxdh", "triple-ratchet", "spqr", "double-ratchet", "e2ee"],
-        summary: "One-to-one end-to-end encryption: a post-quantum hybrid handshake, then a \
-                  ratchet that gives every message its own key, with forward secrecy and \
-                  recovery after compromise.",
+        summary: "One-to-one end-to-end encryption, X25519 suite (the post-quantum fallback): \
+                  a post-quantum hybrid handshake, then a ratchet that gives every message its \
+                  own key, with forward secrecy and recovery after compromise.",
         class: Class::SecureMessaging,
         family: "Double Ratchet",
         purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::KeyEstablishment],
@@ -3414,8 +3414,18 @@ pub static REGISTRY: &[Entry] = &[
                               impersonate a party.",
                 severity: Severity::Serious,
             },
+            Constraint {
+                id: "ratchet-fallback-suite-reported",
+                requirement: "Use this suite only as the fallback for a peer without a CNSA \
+                              2.0 identity (ic-ratchet-cnsa2 is the default), and show \
+                              Session::suite_report to the person when a session uses it.",
+                consequence: "A silent fallback hides that a conversation does not follow \
+                              the CNSA 2.0 recommendations.",
+                severity: Severity::Serious,
+            },
         ],
         edges: &[
+            Edge { relation: Relation::PairsWith, target: "ic-ratchet-cnsa2" },
             Edge { relation: Relation::BuiltOn, target: "x25519" },
             Edge { relation: Relation::BuiltOn, target: "ed25519" },
             Edge { relation: Relation::BuiltOn, target: "ml-kem-1024" },
@@ -3426,6 +3436,9 @@ pub static REGISTRY: &[Entry] = &[
             Edge { relation: Relation::BuiltOn, target: "sha2-512" },
             Edge { relation: Relation::BuiltOn, target: "x-wing" },
             Edge { relation: Relation::BuiltOn, target: "mlkem1024-p384" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-512" },
+            Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
         ],
         performance: Performance::Moderate,
         rust_path: if_built("ic_ratchet::Session"),
@@ -3440,10 +3453,104 @@ pub static REGISTRY: &[Entry] = &[
                 derivation. encrypt and decrypt return a Pending whose only exit is commit, \
                 which stores the next state before releasing anything. Sealed sender (X-Wing) \
                 names the session so the recipient does one lookup; QR provisioning uses \
-                MLKEM1024-P384 and a confirmation code; safety numbers cover both keys of \
-                both identities. No published vectors exist: every key derivation is checked \
-                against an independent transcription, the incremental ML-KEM the Braid needs \
-                against FIPS 203 Encaps, and the protocol by property tests.",
+                MLKEM1024-P384, SHA-384, HKDF-SHA-512, AES-256-GCM and a confirmation code; \
+                safety numbers cover both keys of both identities and the suite. No \
+                published vectors exist: every key derivation is checked against an \
+                independent transcription, the incremental ML-KEM the Braid needs against \
+                FIPS 203 Encaps, and the protocol by property tests. This entry is the \
+                X25519 suite, the post-quantum fallback; new identities default to \
+                ic-ratchet-cnsa2, and SuitePolicy::Cnsa2Exclusive refuses this suite.",
+    },
+    Entry {
+        id: "ic-ratchet-cnsa2",
+        name: "ic-ratchet CNSA 2.0 suite: PQXDH (ML-KEM-1024 + ECDH P-384) and the Triple Ratchet",
+        aliases: &["ic-ratchet-cnsa", "pqxdh-p384", "cnsa2-p384-mlkem1024"],
+        summary: "One-to-one end-to-end encryption on the CNSA 2.0 suite, the default: \
+                  ML-KEM-1024 with ECDH P-384, ECDSA P-384, SHA-512 and AES-256-GCM, with \
+                  forward secrecy and recovery after compromise.",
+        class: Class::SecureMessaging,
+        family: "Double Ratchet",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::KeyEstablishment],
+        // Confidentiality rests on P-384 and ML-KEM-1024 together, and the
+        // message keys on AES-256 and SHA-512 with 256-bit keys: 128 bits
+        // against a quantum adversary recording traffic today, as for the
+        // X25519 suite. Authentication is ECDSA and ECDH P-384, 192 bits
+        // classically (ratchet-cnsa2-classical-authentication).
+        strength: Strength { classical: 192, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["Signal PQXDH r3", "Signal Double Ratchet r4", "Signal ML-KEM Braid r1"],
+        params: &NO_PARAMS,
+        constraints: &[
+            Constraint {
+                id: "ratchet-cnsa2-suite-bound",
+                requirement: "Keep a session, its identities, its prekey store and its \
+                              envelopes in one suite; the suite byte of every encoding and the \
+                              suite's own protocol strings bind it, and a part of the other \
+                              suite is refused with SUITE_MISMATCH.",
+                consequence: "Mixing suites would let a CNSA 2.0 conversation be downgraded \
+                              to the fallback without either person seeing it.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "ratchet-cnsa2-exclusive-when-required",
+                requirement: "Where a profile requires CNSA 2.0 exclusively, pass \
+                              SuitePolicy::Cnsa2Exclusive to initiate, accept, from_blob and \
+                              select_bundle, and handle SUITE_REFUSED.",
+                consequence: "The default policy also admits the X25519 suite, which does not \
+                              follow CNSA 2.0.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "ratchet-cnsa2-classical-authentication",
+                requirement: "Treat authentication as classical: compare safety numbers out of \
+                              band and surface every identity key change.",
+                consequence: "Identities are ECDSA P-384 and ECDH P-384 (CNSA 2.0 names \
+                              ML-DSA-87 for signatures); an active quantum adversary could \
+                              impersonate a party.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "ratchet-cnsa2-unproven-substitution",
+                requirement: "Do not describe the suite as proven: PQXDH's published proofs \
+                              cover X25519 and XEdDSA; this suite substitutes P-384 and ECDSA \
+                              on the argument that each assumption still holds, which needs \
+                              external review.",
+                consequence: "Claiming the proofs for this suite overstates what is known.",
+                severity: Severity::Advisory,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::PairsWith, target: "ic-ratchet-pqxdh-triple" },
+            Edge { relation: Relation::BuiltOn, target: "ecdh-p384" },
+            Edge { relation: Relation::BuiltOn, target: "ecdsa-p384-sha384" },
+            Edge { relation: Relation::BuiltOn, target: "ml-kem-1024" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-512" },
+            Edge { relation: Relation::BuiltOn, target: "hmac-sha2-512" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-512" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
+            Edge { relation: Relation::BuiltOn, target: "mlkem1024-p384" },
+            Edge { relation: Relation::BuiltOn, target: "sha3-256" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: if_built("ic_ratchet::suite::Cnsa2"),
+        example: if_built("let mut session = ic_ratchet::Session::initiate_with_policy(ic_ratchet::SuitePolicy::Cnsa2Exclusive, &alice, device, &bundle, &mut rng)?;\nassert_eq!(session.suite(), ic_ratchet::Suite::Cnsa2);\nlet envelope = session.encrypt(b\"hello\", &mut rng)?.commit(&state_key, persist);"),
+        notes: "ic-ratchet's default suite, following the recommendations of CNSA 2.0 (CSA \
+                PP-26-4956): PQXDH with curve P-384 (SEC1 keys, full SP 800-56A validation), \
+                hash SHA-512 (within PQXDH's 256-or-512-bit parameter) and ML-KEM-1024; \
+                prekey and identity signatures ECDSA P-384 with SHA-384, low-s, with a \
+                separate ECDH P-384 agreement key; the Double Ratchet on P-384 with \
+                HKDF-SHA-512 and HMAC-SHA-512 (message keys cut to 32 bytes); the Braid's \
+                MAC HMAC-SHA-512; ENCRYPT and HENCRYPT AES-256-GCM under per-use derived \
+                keys; sealed sender MLKEM1024-P384, whose SHA3-256 combiner CNSA 2.0's \
+                Table I does not list for general use (recorded under D4). Every protocol \
+                string differs from the X25519 suite's, every encoding carries the suite \
+                code, and safety numbers bind the suite. Not compliant, validated or \
+                approved by anyone: it deviates from PQXDH, which names only curve25519 and \
+                curve448, and the crate documentation argues for each substitution. \
+                Checked by an independent transcription with the parameters substituted, \
+                property tests run for both suites, and its own CAST.",
     },
     Entry {
         id: "blake2s",

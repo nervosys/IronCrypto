@@ -18,6 +18,7 @@
 
 use crate::braid::{Braid, Msg};
 use crate::kdf::{kdf_scka_ck, kdf_scka_init, kdf_scka_rk};
+use crate::suite::Suite;
 use crate::wire::{Key32, Reader, Writer};
 use crate::{MAX_SKIP, MAX_STORED_SKIPPED};
 use alloc::vec::Vec;
@@ -47,6 +48,7 @@ struct Skipped {
 /// One party's Sparse Post-Quantum Ratchet.
 #[derive(Clone)]
 pub(crate) struct Spqr {
+    suite: Suite,
     rk: Key32,
     epoch: u64,
     /// `direction == A2B`: this party initiated the session.
@@ -59,19 +61,20 @@ pub(crate) struct Spqr {
 impl Spqr {
     /// Section 5.4's `RatchetInitAliceSCKA` (`initiator`) or
     /// `RatchetInitBobSCKA`.
-    pub(crate) fn init(sk: &Key32, initiator: bool) -> Result<Self> {
+    pub(crate) fn init(suite: Suite, sk: &Key32, initiator: bool) -> Result<Self> {
         let braid = if initiator {
-            Braid::init_alice(sk)?
+            Braid::init_alice(suite, sk)?
         } else {
-            Braid::init_bob(sk)?
+            Braid::init_bob(suite, sk)?
         };
-        let [rk, ck_a, ck_b] = kdf_scka_init(sk)?;
+        let [rk, ck_a, ck_b] = kdf_scka_init(suite, sk)?;
         let (cks, ckr) = if initiator {
             (ck_a, ck_b)
         } else {
             (ck_b, ck_a)
         };
         Ok(Self {
+            suite,
             rk,
             epoch: 0,
             a2b: initiator,
@@ -92,7 +95,7 @@ impl Spqr {
             Internal,
             "ic-ratchet: SCKA emitted an epoch out of order"
         );
-        let [rk, ck_a, ck_b] = kdf_scka_rk(&self.rk, key)?;
+        let [rk, ck_a, ck_b] = kdf_scka_rk(self.suite, &self.rk, key)?;
         let (cks, ckr) = if self.a2b { (ck_a, ck_b) } else { (ck_b, ck_a) };
         self.rk = rk;
         self.chains.push(Epoch {
@@ -124,6 +127,7 @@ impl Spqr {
     /// Section 5.5's `SCKARatchetSendKey`: returns the SCKA message, the
     /// message number, and the message key.
     pub(crate) fn send_key(&mut self, rng: &mut dyn RandomSource) -> Result<(Msg, u32, Key32)> {
+        let suite = self.suite;
         let (msg, sending_epoch, output_key) = self.braid.send(rng)?;
         if let Some((key_epoch, key)) = output_key {
             self.add_epoch(key_epoch, &key)?;
@@ -148,7 +152,7 @@ impl Spqr {
             "ic-ratchet: SPQR chain exhausted"
         );
         chain.n += 1;
-        let (next, mk) = kdf_scka_ck(&chain.ck, chain.n)?;
+        let (next, mk) = kdf_scka_ck(suite, &chain.ck, chain.n)?;
         // The old chain key is overwritten (and so erased) here.
         chain.ck = next;
         Ok((msg, chain.n, mk))
@@ -177,6 +181,7 @@ impl Spqr {
             MalformedEncoding,
             "ic-ratchet: SPQR message number zero"
         );
+        let suite = self.suite;
         let mut new_skipped = Vec::new();
         let mk = {
             let epoch = self.chain(receiving_epoch).ok_or(ic_core::err!(
@@ -199,7 +204,7 @@ impl Spqr {
             );
             while chain.n + 1 < n {
                 chain.n += 1;
-                let (next, mk) = kdf_scka_ck(&chain.ck, chain.n)?;
+                let (next, mk) = kdf_scka_ck(suite, &chain.ck, chain.n)?;
                 chain.ck = next;
                 new_skipped.push(Skipped {
                     epoch: receiving_epoch,
@@ -208,7 +213,7 @@ impl Spqr {
                 });
             }
             chain.n += 1;
-            let (next, mk) = kdf_scka_ck(&chain.ck, chain.n)?;
+            let (next, mk) = kdf_scka_ck(suite, &chain.ck, chain.n)?;
             chain.ck = next;
             mk
         };
@@ -253,7 +258,8 @@ impl Spqr {
         self.braid.encode(w);
     }
 
-    pub(crate) fn decode(r: &mut Reader<'_>) -> Result<Self> {
+    /// The ratchet's body; its suite comes from the session around it.
+    pub(crate) fn decode(r: &mut Reader<'_>, suite: Suite) -> Result<Self> {
         let rk = r.key()?;
         let epoch = r.u64()?;
         let a2b = r.bool()?;
@@ -292,8 +298,9 @@ impl Spqr {
                 mk: r.key()?,
             });
         }
-        let braid = Braid::decode(r)?;
+        let braid = Braid::decode(r, suite)?;
         Ok(Self {
+            suite,
             rk,
             epoch,
             a2b,

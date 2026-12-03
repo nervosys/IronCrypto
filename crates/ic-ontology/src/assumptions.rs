@@ -794,8 +794,10 @@ mod tests {
         assert_eq!(
             hit,
             [
-                // ic-ratchet keys every message from ML-KEM-1024 and X25519
-                // together; a lattice break leaves the curve half standing.
+                // ic-ratchet keys every message from ML-KEM-1024 and a curve
+                // (P-384 or X25519) together; a lattice break leaves the
+                // curve half standing.
+                "ic-ratchet-cnsa2",
                 "ic-ratchet-pqxdh-triple",
                 "ml-dsa-44",
                 "ml-dsa-65",
