@@ -1065,7 +1065,7 @@ where
     }
 
     /// [`FixedModulus::new`], with `R^2 mod n` found by long division
-    /// ([`r2_by_division`]) rather than by doublings and squarings: the same
+    /// (`r2_by_division`) rather than by doublings and squarings: the same
     /// value, for less work at the 128-word capacity, where those squarings
     /// are thirteen 8192-bit products.
     ///
