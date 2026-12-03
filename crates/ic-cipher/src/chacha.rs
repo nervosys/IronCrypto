@@ -235,19 +235,33 @@ fn xor_keystream(
 
     // Sixteen blocks at a time where the CPU has AVX-512F.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    if backend == Backend::Zmm && data.len() >= zmm::STRIDE {
-        let mut start = zmm::Start::new(k, n, counter);
-        let mut groups = data.chunks_exact_mut(zmm::STRIDE);
-        for group in &mut groups {
-            if let Ok(group) = <&mut [u8; zmm::STRIDE]>::try_from(group) {
-                // SAFETY: `Backend::Zmm` is chosen only where
-                // `zmm_available()` confirmed AVX-512F.
-                unsafe { zmm::group(&start, group) };
-            }
-            counter = counter.wrapping_add(zmm::LANES as u32);
-            start.set_counter(counter);
+    if backend == Backend::Zmm && data.len() > ZMM_TAIL_MIN {
+        let start = zmm::Start::new(k, n, counter);
+        let whole = data.len() / zmm::STRIDE * zmm::STRIDE;
+        let (head, rest) = data.split_at_mut(whole);
+        if whole > 0 {
+            // SAFETY: `Backend::Zmm` is chosen only where `zmm_available()`
+            // confirmed AVX-512F, and `head` is a nonzero whole number of
+            // groups.
+            unsafe { zmm::groups(&start, counter, head) };
+            counter = counter.wrapping_add((whole / 64) as u32);
         }
-        data = groups.into_remainder();
+        // A tail of more than two blocks as one more group, through a
+        // scratch buffer, rather than on AVX2: one sixteen-block group costs
+        // less than two of the AVX2 kernel's pairs, whose rounds are one
+        // dependent chain. The blocks past the message are computed and not
+        // used; their counters may wrap, which is harmless because the check
+        // above has bounded every block that is used.
+        if rest.len() > ZMM_TAIL_MIN {
+            let mut ks = Scratch::new([0u8; zmm::STRIDE]);
+            // SAFETY: as above; `ks` is one group.
+            unsafe { zmm::groups(&start, counter, &mut ks[..]) };
+            for (d, k) in rest.iter_mut().zip(ks.iter()) {
+                *d ^= k;
+            }
+            return Ok(());
+        }
+        data = rest;
     }
 
     // Eight at a time on AVX2: the whole message there, the tail here.
@@ -293,6 +307,11 @@ fn xor_keystream(
     block.zeroize();
     Ok(())
 }
+
+/// The longest tail [`xor_keystream`] leaves to the AVX2 kernels on the
+/// AVX-512 backend; a longer one is computed as a whole sixteen-block group.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+const ZMM_TAIL_MIN: usize = 128;
 
 /// The tail of [`xor_keystream`] on AVX2, under eight blocks: four blocks at
 /// a time, then two. Out of line, so that the bulk path around it compiles as
@@ -792,6 +811,91 @@ impl ChaCha20Poly1305 {
     }
 }
 
+impl ChaCha20Poly1305 {
+    /// Seal or open a message that is not a whole number of kilobytes on the
+    /// AVX-512 backend: the Poly1305 key (block 0) and the message's last
+    /// blocks -- what is left after its whole sixteen-block groups -- in one
+    /// group of the sixteen-block kernel, its lanes at those counters; the
+    /// whole groups as usual. Otherwise the key would be one block by the
+    /// one-block function and the last blocks a group or AVX2 kernel of their
+    /// own: about the cost of a group each. Past 960 bytes the last blocks
+    /// are sixteen and one lane is short; that one is the one-block
+    /// function's.
+    ///
+    /// Opening checks the tag over the ciphertext before the keystream
+    /// touches it, as the other paths do.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline(never)]
+    unsafe fn scattered(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &mut [u8; 16],
+        seal: bool,
+    ) -> Result<()> {
+        let len = in_out.len();
+        // As `xor_keystream` refuses: the message's blocks from counter 1
+        // must not run past the last counter.
+        ensure!(
+            (len as u64).div_ceil(64) < 1 << 32,
+            CounterExhausted,
+            "chacha20 block counter"
+        );
+        let whole = len / zmm::STRIDE * zmm::STRIDE;
+        let rest = len - whole;
+        // The counter of the first block after the whole groups.
+        let base = 1u32.wrapping_add((whole / 64) as u32);
+        let mut lanes = zmm::LaneOffsets([0; 16]);
+        for (i, lane) in lanes.0.iter_mut().enumerate().skip(1) {
+            *lane = base.wrapping_add(i as u32 - 1);
+        }
+        let start = zmm::Start::new(&self.key, nonce, 0);
+        let mut ks = Scratch::new([0u8; zmm::STRIDE]);
+        // SAFETY: AVX-512F, as the caller guarantees; `ks` is one group.
+        unsafe { zmm::scattered(&start, &lanes, &mut ks) };
+        let mut poly_key = Scratch::new([0u8; 32]);
+        poly_key.copy_from_slice(&ks[..32]);
+
+        let apply = |buf: &mut [u8]| {
+            let (body, tail) = buf.split_at_mut(whole);
+            if whole > 0 {
+                // SAFETY: AVX-512F, as the caller guarantees; `body` is a
+                // nonzero whole number of groups.
+                unsafe { zmm::groups(&start, 1, body) };
+            }
+            let (near, far) = tail.split_at_mut(rest.min(zmm::STRIDE - 64));
+            for (d, k) in near.iter_mut().zip(&ks[64..]) {
+                *d ^= k;
+            }
+            if !far.is_empty() {
+                let mut block = Scratch::new([0u8; 64]);
+                chacha20_block(&self.key, base.wrapping_add(15), nonce, &mut block);
+                for (d, k) in far.iter_mut().zip(block.iter()) {
+                    *d ^= k;
+                }
+            }
+        };
+        if seal {
+            apply(in_out);
+            *tag = tag_under(&poly_key, aad, in_out)?;
+            return Ok(());
+        }
+        let expected = tag_under(&poly_key, aad, in_out)?;
+        if !ic_core::ct::verify(&expected, tag) {
+            in_out.zeroize();
+            return Err(ic_core::err!(AuthenticationFailed, "chacha20-poly1305"));
+        }
+        apply(in_out);
+        // `ks`, `poly_key` and `start` are wiped as they drop.
+        Ok(())
+    }
+}
+
 /// The longest message [`ChaCha20Poly1305`] seals and opens by its short
 /// path: three blocks, so that with the Poly1305 key's block it is one call
 /// of the two-block kernel on two pairs.
@@ -864,6 +968,18 @@ impl Aead for ChaCha20Poly1305 {
             tag.copy_from_slice(&t);
             return Ok(());
         }
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if !in_out.len().is_multiple_of(zmm::STRIDE) && best_backend() == Backend::Zmm {
+            let n: &[u8; 12] = nonce
+                .try_into()
+                .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 nonce"))?;
+            let mut t = [0u8; 16];
+            // SAFETY: `Backend::Zmm` is chosen only where `zmm_available()`
+            // confirmed AVX-512F.
+            unsafe { self.scattered(n, aad, in_out, &mut t, true)? };
+            tag.copy_from_slice(&t);
+            return Ok(());
+        }
         // Block 0 is reserved for the Poly1305 key, so data starts at block 1.
         chacha20_xor(&self.key, nonce, 1, in_out)?;
         let t = self.tag(nonce, aad, in_out)?;
@@ -883,6 +999,17 @@ impl Aead for ChaCha20Poly1305 {
             t.copy_from_slice(tag);
             // SAFETY: `avx2()` confirmed AVX2.
             return unsafe { self.short(n, aad, in_out, &mut t, false) };
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if !in_out.len().is_multiple_of(zmm::STRIDE) && best_backend() == Backend::Zmm {
+            let n: &[u8; 12] = nonce
+                .try_into()
+                .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 nonce"))?;
+            let mut t = [0u8; 16];
+            t.copy_from_slice(tag);
+            // SAFETY: `Backend::Zmm` is chosen only where `zmm_available()`
+            // confirmed AVX-512F.
+            return unsafe { self.scattered(n, aad, in_out, &mut t, false) };
         }
         let expected = self.tag(nonce, aad, in_out)?;
         if !ic_core::ct::verify(&expected, tag) {
@@ -1353,6 +1480,33 @@ mod tests {
         tag[15] ^= 0x80;
         assert!(c.open_detached(&[2u8; 12], b"", &mut buf, &tag).is_err());
         assert_eq!(buf, vec![0u8; 6]);
+
+        // Each path: short, the AVX-512 backend's scattered group (with and
+        // without whole groups, and with its sixteenth block), and whole
+        // kilobytes. A flipped ciphertext byte or tag bit is refused and the
+        // buffer wiped; the untouched message opens.
+        for len in [6usize, 300, 1000, 1500, 2048] {
+            for flip in [None, Some(0usize), Some(len - 1), Some(len)] {
+                let msg: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+                let mut buf = msg.clone();
+                let mut tag = [0u8; 16];
+                c.seal_detached(&[2u8; 12], b"ad", &mut buf, &mut tag)
+                    .unwrap();
+                match flip {
+                    Some(i) if i < len => buf[i] ^= 1,
+                    Some(_) => tag[0] ^= 1,
+                    None => {}
+                }
+                let opened = c.open_detached(&[2u8; 12], b"ad", &mut buf, &tag);
+                if flip.is_none() {
+                    assert!(opened.is_ok(), "{len} bytes did not open");
+                    assert_eq!(buf, msg, "{len} bytes did not round-trip");
+                } else {
+                    assert!(opened.is_err(), "{len} bytes, flip {flip:?}, opened");
+                    assert!(buf.iter().all(|&b| b == 0), "{len} bytes not wiped");
+                }
+            }
+        }
     }
 
     /// The four-at-a-time Poly1305 must agree with the one-at-a-time path.
@@ -1547,8 +1701,20 @@ mod tests {
         let source: Vec<u8> = (0..70_000u32)
             .map(|i| (i.wrapping_mul(0x2545_f491) >> 7) as u8)
             .collect();
-        let mut lengths: Vec<usize> = (0..=600).collect();
-        lengths.extend([1024, 16_383, 16_384, 16_385, 32_768 + 1000, 69_000]);
+        // Every length to 1100 reaches each split of the AVX-512 backend's
+        // scattered group: last blocks from one to sixteen, the sixteenth
+        // (past 960 bytes) by the one-block function, and none at 1024.
+        let mut lengths: Vec<usize> = (0..=1100).collect();
+        lengths.extend([
+            2047,
+            2048 + 961,
+            4096 + 5,
+            16_383,
+            16_384,
+            16_385,
+            32_768 + 1000,
+            69_000,
+        ]);
         for aad in [&b""[..], &b"0123456789abcdefXYZ"[..]] {
             for &len in &lengths {
                 let pt = &source[1..1 + len];

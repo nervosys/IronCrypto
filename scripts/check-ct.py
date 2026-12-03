@@ -403,6 +403,10 @@ X86_EXCUSE_CEILINGS = {
     # Keccak-f[1600] on eight states: the `dec`/`jnz` back edge over the twelve
     # passes of two rounds, the counter written nowhere else in the loop.
     "ct_keccak_x8_permute": {"counter loop": 1},
+    # ChaCha20's sixteen-block AVX-512 kernel: the `dec`/`jnz` back edge over
+    # the message's groups (one, in the probe), the counter written nowhere
+    # else in the loop.
+    "ct_chacha20_zmm_group": {"counter loop": 1},
     # BLAKE3 on eight chunks: the `dec`/`jnz` back edge over the sixteen blocks
     # of a chunk, the counter written nowhere else in the loop.
     "ct_blake3_hash8": {"counter loop": 1},
