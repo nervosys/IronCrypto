@@ -66,6 +66,19 @@ that effort in the most confusing way available.
 | `slh-dsa-keygen.json`, `slh-dsa-siggen.json`, `slh-dsa-sigver.json` | `parameter_set`, then seeds and keys; `sk`, `message`, `context`, `additional_randomness`, `signature_sha256`; `pk`, `message`, `context`, `signature`, `valid` | ACVP `SLH-DSA-keyGen-FIPS205`, `SLH-DSA-sigGen-FIPS205`, `SLH-DSA-sigVer-FIPS205`, converted by `scripts/gen_slh_dsa_vectors.py`. **Bundled** as a subset the script describes; `--full` writes every case to a directory of your choosing, and `IC_SLH_DSA_FULL=<dir>` makes the test run them |
 | `ml-dsa-65-siggen.json` | `sk`, `message`, `context`, `rnd`, `signature` | ACVP `ML-DSA-sigGen-FIPS204`. Use the deterministic groups, or supply `rnd` for hedged ones. **Bundled**: both |
 
+## Published files kept as served
+
+`sources/` holds files exactly as their publisher served them, line ends
+included (`.gitattributes` marks the directory `-text`), so each can be
+checked against the hash `docs/FIPS.md` gives for its archive.
+`sources/SHA256SUMS` lists every file's own SHA-256, and
+`crates/ironcrypto/tests/cavp.rs` checks that list first. The NIST CAVP
+response files there -- AES ECB and CBC (KAT, MMT, MCT), GCM, CCM, CMAC and
+RSA signature verification -- are read directly by that test through
+`ic_vectors::parse_rsp`; the XTS files are converted by
+`scripts/gen_aead_modes_vectors.py` instead. These are bundled, so a missing
+one fails the run rather than skipping.
+
 ## Converting ACVP files
 
 ACVP's own JSON nests differently for each algorithm and carries a good deal
