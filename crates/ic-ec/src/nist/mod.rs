@@ -39,7 +39,13 @@
 //! assembly (`p256_x86`), and with BMI2 and ADX the point formulas are each one
 //! block of it (`p256_x86_point`), selected through hooks on [`point::Curve`]
 //! that other curves leave at their default. `safegcd` inverts P-256's two
-//! rings and P-384's field on 64-bit targets.
+//! rings, P-384's field and P-521's two rings on 64-bit targets.
+//!
+//! # P-521
+//!
+//! On 64-bit targets P-521's field reduces by the shape of its Mersenne
+//! prime (`p521_field`), in the generic field's Montgomery form, so that
+//! the generic group law and schemes run on it unchanged.
 //!
 //! # P-384 on x86-64
 //!
@@ -65,6 +71,12 @@ pub mod ecdh;
 pub mod ecdsa;
 pub mod gentable;
 pub mod p256_field;
+// P-521's field reduction, specialised to the Mersenne prime; 64-bit only.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+pub(crate) mod p521_field;
+// P-521's variable-base multiplications on a 58-bit unsaturated form.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+pub(crate) mod p521_58;
 // With the modules below, the only places in this crate allowed `unsafe`:
 // inline assembly for P-256 and P-384 on x86-64. See the modules, and
 // `lib.rs`, for why.

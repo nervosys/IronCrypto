@@ -7,7 +7,7 @@
 //! cargo run --release -- vg-ec     # X25519, X448, Ed25519, Ed448, P-256/384/521 ECDH and ECDSA
 //! cargo run --release -- vg-pq     # ML-KEM-768/1024, ML-DSA-44/65/87
 //! cargo run --release -- vg-rsa    # RSA PKCS#1 v1.5 and PSS at 2048, 3072 and 4096 bits
-//! cargo run --release -- vg-kdf    # HKDF, PBKDF2, Argon2id
+//! cargo run --release -- vg-kdf    # HKDF, PBKDF2, scrypt, Argon2id
 //! cargo run --release -- vg-modes  # AES-XTS, CBC, CTR, CCM, OCB3, GCM-SIV, SIV, CMAC
 //! ```
 //!
@@ -1417,6 +1417,20 @@ fn kdf() {
             &mut || pbkdf2(&mut a),
             &mut || v_pbkdf2(&mut b),
         );
+    }
+
+    // RFC 7914's interactive parameters, N = 2^14, r = 8, p = 1: 16 MiB.
+    let scrypt = |out: &mut [u8; 32]| {
+        let params = ic_kdf::scrypt::ScryptParams { log_n: 14, r: 8, p: 1 };
+        ic_kdf::scrypt::scrypt(password, &salt, &params, out).unwrap()
+    };
+    let v_scrypt = |out: &mut [u8; 32]| {
+        vg::kdf::scrypt::derive(password, &salt, 1 << 14, 8, 1, 1 << 30, out).unwrap()
+    };
+    scrypt(&mut a);
+    v_scrypt(&mut b);
+    if same("scrypt", &a, &b) {
+        pair("scrypt, N=2^14, r=8, p=1", Unit::PerOp, &mut || scrypt(&mut a), &mut || v_scrypt(&mut b));
     }
 
     // IronCrypto computes Argon2's lanes on threads; verified-garbage

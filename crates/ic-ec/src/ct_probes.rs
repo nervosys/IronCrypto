@@ -88,6 +88,10 @@ pub fn ed25519_reduce_wide(x: &[u8; 64]) -> [u8; 32] {
 #[cfg(not(ic_approved_only))]
 pub use crate::ed448::probes as ed448;
 
+/// X448's ladder, on Ed448's field.
+#[cfg(not(ic_approved_only))]
+pub use crate::x448::probes as x448;
+
 /// `(a * b + c) mod L`, which is `S = k * s + r` in Ed25519 signing.
 #[cfg(not(ic_approved_only))]
 #[inline(always)]
@@ -320,6 +324,67 @@ pub use crate::nist::p384_x86_point::{
 #[inline(always)]
 pub fn p384_fp_invert(a: &[u64; 6]) -> [u64; 6] {
     crate::nist::safegcd::invert_384::<crate::p384::FpModulus>(a)
+}
+
+/// P-521's field multiplication, words in and out: the product and the
+/// reduction specialised to its Mersenne prime, without the conversions
+/// around them.
+#[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+#[inline(always)]
+pub fn p521_fp_mul_words(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
+    crate::nist::p521_field::mul(*a, *b)
+}
+
+/// The same for squaring.
+#[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+#[inline(always)]
+pub fn p521_fp_square_words(a: &[u64; 9]) -> [u64; 9] {
+    crate::nist::p521_field::square(*a)
+}
+
+/// P-521's 58-bit field, which its constant-time variable-base
+/// multiplication runs on: the product and square on limbs, a doubling and
+/// a mixed addition with its identity and zero-digit selects, and the whole
+/// multiplication on `Fp`'s words. 64-bit targets.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+pub mod p521_58 {
+    /// The product of two limb vectors.
+    pub fn mul(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
+        crate::nist::p521_58::probes::mul(a, b)
+    }
+    /// The square.
+    pub fn square(a: &[u64; 9]) -> [u64; 9] {
+        crate::nist::p521_58::probes::square(a)
+    }
+    /// A Jacobian doubling.
+    pub fn double(p: &[[u64; 9]; 3]) -> [[u64; 9]; 3] {
+        crate::nist::p521_58::probes::double(p)
+    }
+    /// One digit's mixed addition, or `p` kept where `keep` is all ones.
+    pub fn add_affine(p: &[[u64; 9]; 3], q: &[[u64; 9]; 2], keep: u64) -> [[u64; 9]; 3] {
+        crate::nist::p521_58::probes::add_affine(p, q, keep)
+    }
+    /// `k * p` for the scalar's 66 bytes, big-endian (taken as they come,
+    /// not reduced), Jacobian `Fp` words in and out.
+    pub fn mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
+        crate::nist::p521_58::probes::mul_scalar(p, k)
+    }
+}
+
+/// P-521's two inversions by divsteps: the field's, on ECDH's and every
+/// public key's `Z`, and the scalar ring's, on ECDSA's secret nonce. Words
+/// in and out, as [`p384_fp_invert`].
+#[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+#[inline(always)]
+pub fn p521_fp_invert(a: &[u64; 9]) -> [u64; 9] {
+    crate::nist::safegcd::invert_521::<crate::p521::FpModulus>(a)
+}
+
+/// See [`p521_fp_invert`].
+#[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+#[inline(always)]
+pub fn p521_fn_invert(a: &[u64; 9]) -> [u64; 9] {
+    crate::nist::safegcd::invert_521::<crate::p521::FnModulus>(a)
 }
 
 /// A P-384 public key prepared for ECDH, for [`p384_comb_select`].

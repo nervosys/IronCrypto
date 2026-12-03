@@ -158,13 +158,12 @@ impl Default for Poly {
 
 impl Zeroize for Poly {
     fn zeroize(&mut self) {
-        // `ic_core::Zeroize` covers the unsigned array widths; coefficients are
-        // signed, so overwrite them directly through a volatile-ish loop that
-        // the compiler cannot elide, matching what the trait does elsewhere.
-        for c in self.c.iter_mut() {
-            *c = 0;
-        }
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        // Stores the compiler must keep, through `ic_core`'s signed-array wipe.
+        // Plain stores followed by `compiler_fence` are not enough: the fence
+        // orders memory accesses but does not keep a store that nothing reads,
+        // and LLVM removes the whole loop when the polynomial is a local whose
+        // address does not escape.
+        self.c.zeroize();
     }
 }
 

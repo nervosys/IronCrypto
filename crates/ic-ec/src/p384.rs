@@ -338,6 +338,21 @@ impl Curve for P384 {
         crate::nist::verify_x86::p384(g, q, g_naf, q_naf)
     }
 
+    /// The same chain on AVX-512 IFMA, with `p`'s multiples built in lanes:
+    /// public inputs only, never a secret path (`nist::ifma::joint_vartime`).
+    /// `None` without IFMA, or where the chain met an exceptional case.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline(always)]
+    fn mul_double_vartime_lanes(
+        g: &[crate::nist::point::AffinePoint<P384>],
+        p: &Point,
+        g_naf: &[i8],
+        q_naf: &[i8],
+    ) -> Option<Point> {
+        crate::nist::ifma::Ifma::get()
+            .and_then(|t| crate::nist::ifma::joint_vartime(t, g, p, g_naf, q_naf))
+    }
+
     fn scalar_reduce_slice(bytes: &[u8]) -> Fn {
         let mut b = [0u8; 48];
         let n = core::cmp::min(48, bytes.len());

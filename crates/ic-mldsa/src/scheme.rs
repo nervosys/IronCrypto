@@ -34,6 +34,15 @@ pub(crate) const MAX_ATTEMPTS: usize = 1000;
 /// sign 30927; ML-DSA-87 keygen 32543 and sign 37455 (the deepest). 65536 is
 /// the next power of two above that, shared by the three parameter sets. The
 /// basis is in docs/CONSTANT_TIME.md.
+///
+/// What signing and key generation hold across their work with `std` is on
+/// the heap and wiped on drop (see "What signing holds"), not on the stack:
+/// holding it on the stack had taken ML-DSA-87 keygen to 58711 bytes in the
+/// benchmark build and 67007 in a test build, past this depth. With this set
+/// to 0, the deepest byte written below the call is now, for ML-DSA-87,
+/// 19575 (sign) and 31735 (keygen, which signs) in `bench/src/stack.rs`'s
+/// build, and 18239 and 40063 in a release test build. The depth reached
+/// varies by build by several kilobytes, which is why the margin is wide.
 #[cfg(feature = "std")]
 pub(crate) const STACK_SCRUB: usize = 65536;
 
@@ -155,6 +164,26 @@ impl PreHash {
     }
 }
 
+/// Held for each whole ML-DSA key generation and signature: Intel's MCDT
+/// mitigation (`ic_core::mcdt`) and a vector-register clear when it drops
+/// (`ic_core::vregs`), on every way out.
+///
+/// The default x86-64 build compiles no instruction on Intel's MCDT list
+/// into ML-DSA. A build for `x86-64-v3` or later (`-C target-cpu=native` on
+/// a recent CPU) does: the compiler vectorises the NTT's and the pointwise
+/// product's 32-by-32-bit multiplications into `vpmuldq` and `vpmuludq`
+/// (`vpmullq` on AVX-512), on `s1`, `s2`, `t0` and `y` in signing and on
+/// `s1` in key generation (docs/CONSTANT_TIME.md, "MXCSR configuration
+/// dependent timing"). Once per operation, tens of cycles against a key
+/// generation's or a signature's tens of microseconds.
+///
+/// The tuple drops in order, so the mitigation ends before the clear.
+#[inline(always)]
+pub(crate) fn mcdt_and_wipe() -> (ic_core::mcdt::Guard, ic_core::vregs::Wipe) {
+    let wipe = ic_core::vregs::Wipe::new();
+    (ic_core::mcdt::Guard::enter(), wipe)
+}
+
 /// Instantiate ML-DSA for one parameter set, in the module that invokes it.
 macro_rules! ml_dsa {
     ($k:literal, $l:literal, $eta:literal, $eta_bits:ident, $tau:literal, $gamma1:expr, $gamma2:ident, $omega:literal, $c_tilde:literal) => {
@@ -167,6 +196,8 @@ macro_rules! ml_dsa {
         use $crate::encode::{hint_pack, hint_unpack};
         use $crate::poly::{Poly, N};
         use $crate::rounding::{decompose_poly, make_hint_poly, power2round_poly, use_hint_poly, D};
+        #[cfg(any(test, feature = "std"))]
+        use $crate::lanes::Task;
         use $crate::sample::{expand_mask_poly, rej_bounded_poly, rej_ntt_poly, sample_in_ball};
         use $crate::scheme::{h, message_prefix, Framed, DOMAIN_PREHASH, DOMAIN_PURE, MAX_ATTEMPTS};
         pub use $crate::scheme::PreHash;
@@ -219,21 +250,27 @@ macro_rules! ml_dsa {
         const SK_T0_AT: usize = SK_S2_AT + K * S_LEN;
         const _: () = { assert!(SK_T0_AT + K * T0_LEN == SECRET_KEY_LEN) };
 
-        // # Why `A` is never held
+        // # Where `A` is held
         //
         // `A` is `k * l` polynomials of a kilobyte each: 56 KiB for ML-DSA-87,
-        // and with the vectors around it signing peaked at 243 KiB of stack, more
-        // RAM than most Cortex-M parts have. Each entry of `A` is a pure function
-        // of `rho` and its two indices, so sampling it where it is used and then
-        // dropping it gives the same values as sampling the whole matrix first,
-        // and the ACVP vectors confirm the outputs are unchanged. `rho` is public,
-        // so regenerating an entry changes nothing the timing depends on.
+        // and with the vectors around it signing once peaked at 243 KiB of
+        // stack, more RAM than most Cortex-M parts have. Each entry of `A` is a
+        // pure function of `rho` and its two indices, so sampling it where it
+        // is used gives the same values as sampling the whole matrix first, and
+        // the ACVP vectors confirm the outputs are unchanged. `rho` is public,
+        // so where and how often an entry is sampled changes nothing the timing
+        // depends on.
         //
-        // The cost is time. Key generation and verification use each entry
-        // once whether it is stored or not, so they lose nothing. Signing uses
-        // all of `A` once per attempt, and so samples it once per attempt
-        // instead of once per signature. `bench/src/stack.rs` measures both
-        // stack use and time.
+        // With `std`, `A` is sampled whole, four or eight entries at a time
+        // where the CPU has a vector Keccak (`crate::lanes`), and held on the
+        // heap, which costs no stack: in [`HeldMatrix`] for key generation and
+        // verification, and in signing's [`SignHeap`]. Signing uses all of `A`
+        // on every attempt, and an attempt usually fails, so sampling per use
+        // would multiply the sampling by the attempt count. Without `std`,
+        // [`StreamedMatrix`] samples each entry where it is used and holds
+        // nothing, as before: key generation and verification use each entry
+        // once and lose nothing by it, and signing pays the sampling again on
+        // each attempt. `bench/src/stack.rs` measures both stack use and time.
 
         /// `A[r][s]`, generated on demand, in the index order FIPS 204 specifies.
         ///
@@ -242,26 +279,6 @@ macro_rules! ml_dsa {
         /// assumed.
         fn a_entry(rho: &[u8; 32], r: usize, s: usize) -> Poly {
             rej_ntt_poly(rho, s as u8, r as u8)
-        }
-
-        /// Row `r` of `A * v`, with `v` given in the transform domain.
-        ///
-        /// The sum is accumulated in the transform domain and inverted once, which is
-        /// both faster and the only arrangement where the Montgomery bookkeeping works
-        /// out: `pointwise` contributes `R^-1` and `inv_ntt` contributes `R`, so a
-        /// product needs no correction but a bare round trip does.
-        fn a_row_times(rho: &[u8; 32], r: usize, v_hat: &[Poly; L]) -> Poly {
-            let mut acc = Poly::ZERO;
-            for (s, v) in v_hat.iter().enumerate() {
-                acc.pointwise_acc(&a_entry(rho, r, s), v);
-            }
-            // Reduced first, as FIPS 204's reference code does. The inverse
-            // transform's first lane sums all 256 inputs unreduced; `l` products
-            // each just under q can reach 256 * l * q, past i32, which with
-            // overflow checks on is a panic. Reducing changes no value mod q.
-            acc.reduce();
-            acc.inv_ntt();
-            acc
         }
 
         /// `c * v`, with both `c` and `v` already in the transform domain.
@@ -290,7 +307,8 @@ macro_rules! ml_dsa {
             a
         }
 
-        /// `A * v` over a held matrix: the reference for [`a_row_times`].
+        /// `A * v` over a held matrix: the reference for
+        /// [`MatrixSource::row_times`].
         #[cfg(test)]
         fn matrix_apply(a: &[[Poly; L]; K], v_hat: &[Poly; L]) -> [Poly; K] {
             let mut out = [Poly::ZERO; K];
@@ -390,6 +408,34 @@ macro_rules! ml_dsa {
         mod streaming {
             use super::*;
 
+            /// ExpandS and ExpandMask give the single-stream samplers' bytes in
+            /// the order FIPS 204 numbers them, through whichever path this CPU
+            /// takes (`crate::lanes` tests the scheduler itself; this tests the
+            /// nonces and slots each caller hands it). On a CPU without a vector
+            /// Keccak both sides are the single-stream samplers.
+            #[test]
+            fn the_parallel_expansions_number_their_streams_as_fips_204_does() {
+                let mut checked = 0;
+                for seed_byte in 0..3u8 {
+                    let rho_prime: [u8; 64] = core::array::from_fn(|i| (i as u8).wrapping_mul(13) ^ seed_byte);
+                    let mut s = [Poly::ZERO; L + K];
+                    expand_s(&rho_prime, &mut s);
+                    for (i, p) in s.iter().enumerate() {
+                        assert_eq!(*p, rej_bounded_poly(&rho_prime, i as u16, ETA), "ExpandS {i}");
+                        checked += 1;
+                    }
+                    for kappa in [0u16, L as u16, 3 * L as u16, u16::MAX - L as u16] {
+                        let mut y = [Poly::ZERO; L];
+                        expand_mask(&rho_prime, kappa, &mut y);
+                        for (j, p) in y.iter().enumerate() {
+                            assert_eq!(*p, expand_mask_poly(&rho_prime, kappa + j as u16, GAMMA1), "ExpandMask {kappa} {j}");
+                            checked += 1;
+                        }
+                    }
+                }
+                assert_eq!(checked, 3 * (L + K + 4 * L), "the comparison did not run");
+            }
+
             /// Every row generated on demand equals that row of the held product.
             ///
             /// The ACVP vectors already pin the scheme's output; this says where a
@@ -407,7 +453,8 @@ macro_rules! ml_dsa {
                 let v_hat = ntt_vec(&v);
                 let held = matrix_apply(&expand_a(&rho), &v_hat);
                 for (r, expected) in held.iter().enumerate() {
-                    assert_eq!(&a_row_times(&rho, r, &v_hat), expected, "row {r}");
+                    assert_eq!(&StreamedMatrix(&rho).row_times(r, &v_hat), expected, "row {r}");
+                    assert_eq!(&HeldMatrix::new(&rho).row_times(r, &v_hat), expected, "row {r}");
                 }
             }
 
@@ -460,6 +507,84 @@ macro_rules! ml_dsa {
                     }
                 }
                 assert_eq!(checked, 48, "the comparison did not run");
+            }
+
+            /// What `SignHeap`'s drop runs wipes every secret it holds after a
+            /// signature, and leaves `A`, which is public, as it was.
+            #[test]
+            fn the_signing_heap_wipes_its_secrets() {
+                let mut pk = [0u8; PUBLIC_KEY_LEN];
+                let mut sk = [0u8; SECRET_KEY_LEN];
+                assert!(keygen(&[0x3d; 32], &mut pk, &mut sk));
+                let mut rho = [0u8; 32];
+                rho.copy_from_slice(&sk[..32]);
+                let mut heap = SignHeap::new(&rho, &sk);
+                let mut sig = [0u8; SIGNATURE_LEN];
+                {
+                    let (a, secrets, z, w) = heap.parts();
+                    // Signing wipes `z` and `w` itself; refill them so the
+                    // heap's own wipe is what is tested.
+                    assert!(sign_attempts(&a, &secrets, &mut HeldMask(z), w, &sk, &[1; MU_LEN], &[2; 64], &mut sig));
+                }
+                for p in heap.0.iter_mut().skip(HEAP_Z) {
+                    p.c[0] = 1;
+                }
+                assert!(heap.0[HEAP_S..].iter().all(|p| p.c.iter().any(|&c| c != 0)), "nothing to wipe");
+                heap.wipe();
+                assert!(heap.0[HEAP_S..].iter().all(|p| *p == Poly::ZERO), "a secret survived");
+                let mut a = std::vec![Poly::ZERO; K * L];
+                sample_a(&rho, &mut a);
+                assert_eq!(heap.0[..HEAP_S], a[..], "A changed");
+                assert_eq!(heap.0.len(), HEAP_LEN);
+            }
+
+            /// Signing over `A`, the secrets and `y` streamed, as a build without
+            /// `std` does, gives the same signatures as over them held, as a
+            /// build with `std` does, and so does streaming `y` alone, over
+            /// keys, messages and hedging values
+            /// enough to cover every attempt count that occurs. The ACVP
+            /// vectors run only the form the test build chose.
+            #[test]
+            fn streamed_and_held_sources_sign_alike() {
+                let mut checked = 0;
+                for key_seed in 0..3u8 {
+                    let mut pk = [0u8; PUBLIC_KEY_LEN];
+                    let mut sk = [0u8; SECRET_KEY_LEN];
+                    assert!(keygen(&[key_seed ^ 0x4e; 32], &mut pk, &mut sk));
+                    let mut rho = [0u8; 32];
+                    rho.copy_from_slice(&sk[..32]);
+                    let mut heap = SignHeap::new(&rho, &sk);
+                    let streamed = (StreamedMatrix(&rho), StreamedSecrets(&sk));
+                    for n in 0..8u8 {
+                        let mu = [n.wrapping_mul(53) ^ key_seed; MU_LEN];
+                        let rho_prime = [n ^ 0x90; 64];
+                        let (mut a, mut b, mut c) =
+                            ([0u8; SIGNATURE_LEN], [0u8; SIGNATURE_LEN], [0u8; SIGNATURE_LEN]);
+                        {
+                            let (ha, hs, z, w) = heap.parts();
+                            assert!(sign_attempts(&ha, &hs, &mut HeldMask(z), w, &sk, &mu, &rho_prime, &mut a));
+                            // Held A and secrets, streamed y: the y forms alone.
+                            let mut w2 = [Poly::ZERO; K];
+                            assert!(sign_attempts(&ha, &hs, &mut StreamedMask, &mut w2, &sk, &mu, &rho_prime, &mut c));
+                        }
+                        let mut w = [Poly::ZERO; K];
+                        assert!(sign_attempts(
+                            &streamed.0,
+                            &streamed.1,
+                            &mut StreamedMask,
+                            &mut w,
+                            &sk,
+                            &mu,
+                            &rho_prime,
+                            &mut b
+                        ));
+                        assert_eq!(a[..], b[..], "key {key_seed}, message {n}");
+                        assert_eq!(a[..], c[..], "key {key_seed}, message {n}, streamed y");
+                        assert!(verify_mu(&pk, &mu, &a));
+                        checked += 1;
+                    }
+                }
+                assert_eq!(checked, 24, "the comparison did not run");
             }
 
             /// `t1` from the public key must reconstruct `t` together with `t0`.
@@ -519,6 +644,10 @@ macro_rules! ml_dsa {
             if ic_core::module::in_error_state() {
                 return false;
             }
+            // The consistency probe's signature and verification below run
+            // outside `keygen_inner`'s guards, on values derived from the new
+            // secret key: the vector registers are cleared after them too.
+            let _wipe = ic_core::vregs::Wipe::new();
             keygen_inner(xi, pk, sk);
 
             // Sign a fixed message and verify it. For a signature scheme that is the
@@ -547,6 +676,9 @@ macro_rules! ml_dsa {
         /// consistency probe, rather than sitting under the signing frame.
         #[inline(never)]
         fn keygen_inner(xi: &[u8; SEED_LEN], pk: &mut [u8; PUBLIC_KEY_LEN], sk: &mut [u8; SECRET_KEY_LEN]) {
+            // Intel's MCDT mitigation and a vector-register clear, for the
+            // whole operation: see `crate::scheme::mcdt_and_wipe`.
+            let _guards = crate::scheme::mcdt_and_wipe();
             // The k and l bytes are part of the hash input: two parameter sets with the
             // same seed must not share an expansion.
             let mut expanded = [0u8; 128];
@@ -567,26 +699,40 @@ macro_rules! ml_dsa {
             sk[32..64].copy_from_slice(&key);
             key.zeroize();
 
-            // ExpandS, first half: s1, kept only in the transform domain, which is
-            // the form every row of A*s1 needs.
-            let mut s1_hat = [Poly::ZERO; L];
-            for (i, (p, chunk)) in s1_hat
-                .iter_mut()
-                .zip(sk[SK_S1_AT..SK_S2_AT].chunks_mut(S_LEN))
-                .enumerate()
-            {
+            // ExpandS: s1, then s2, with nonces 0..l+k. s1 is kept only in the
+            // transform domain, the form every row of A*s1 needs. With `std`
+            // both are drawn together, four or eight streams at a time, onto
+            // the heap, wiped when `held` drops. Without, s1 is held on the
+            // stack and each row of s2 drawn where it is used.
+            #[cfg(feature = "std")]
+            let mut held = WipedPolys(std::vec![Poly::ZERO; L + K]);
+            #[cfg(feature = "std")]
+            expand_s(&rho_prime, &mut held.0);
+            #[cfg(feature = "std")]
+            let (s1_hat, s2_drawn) = held.0.split_at_mut(L);
+            #[cfg(not(feature = "std"))]
+            let mut s1_store = [Poly::ZERO; L];
+            #[cfg(not(feature = "std"))]
+            for (i, p) in s1_store.iter_mut().enumerate() {
                 *p = rej_bounded_poly(&rho_prime, i as u16, ETA);
+            }
+            #[cfg(not(feature = "std"))]
+            let s1_hat = &mut s1_store[..];
+            for (p, chunk) in s1_hat.iter_mut().zip(sk[SK_S1_AT..SK_S2_AT].chunks_mut(S_LEN)) {
                 bit_pack(p, ETA, ETA_BITS, chunk);
                 p.ntt();
             }
 
             // t = A*s1 + s2, a row at a time, each row split and encoded at once.
-            // ExpandS's second half, s2, uses nonces l..l+k in this same order.
+            let a = matrix(&rho);
             for r in 0..K {
+                #[cfg(feature = "std")]
+                let mut s2 = s2_drawn[r];
+                #[cfg(not(feature = "std"))]
                 let mut s2 = rej_bounded_poly(&rho_prime, (L + r) as u16, ETA);
                 bit_pack(&s2, ETA, ETA_BITS, &mut sk[SK_S2_AT + r * S_LEN..][..S_LEN]);
 
-                let mut t = a_row_times(&rho, r, &s1_hat).add(&s2);
+                let mut t = a.row_times(r, s1_hat).add(&s2);
                 t.normalize();
                 let (t1, mut t0) = power2round_poly(&t);
                 simple_bit_pack(&t1, T1_BITS, &mut pk[32 + r * T1_LEN..][..T1_LEN]);
@@ -596,7 +742,8 @@ macro_rules! ml_dsa {
                 t.zeroize();
                 t0.zeroize();
             }
-            for p in s1_hat.iter_mut() {
+            #[cfg(not(feature = "std"))]
+            for p in s1_store.iter_mut() {
                 p.zeroize();
             }
             rho_prime.zeroize();
@@ -606,17 +753,365 @@ macro_rules! ml_dsa {
             sk[64..128].copy_from_slice(&tr);
         }
 
-        // # Why the secret vectors are not held either
+        // # What signing holds
         //
-        // Holding `s1`, `s2` and `t0` decoded and transformed for the whole of
-        // signing was 23 KiB for ML-DSA-87, more than half of what remained once
-        // `A` went. They stay encoded in `sk`, and each row is decoded and
-        // transformed where it is used, then wiped. `t0` is used only by an
-        // attempt that has passed both bound checks, almost always the last one,
-        // so it costs about `k` transforms per signature. `s1` and `s2` are used
-        // by every attempt, and decoding them again each time is the cost of this:
-        // about `l + k` decodes and transforms per attempt, against the `k * l`
-        // samplings of `A` each attempt already makes.
+        // With `std`, everything an attempt reuses is held in one heap
+        // allocation per signature ([`SignHeap`]): `A`, sampled once; `s1` and
+        // `s2`, decoded and transformed once; and the attempt's `y`, which
+        // becomes `z = y + c*s1` in place, so the `z` an attempt checks is the
+        // `z` it encodes, and `w`. The secret part is wiped when it is dropped,
+        // on every return. Holding these on the stack instead took ML-DSA-87
+        // signing from 22.8 to 51 KiB, past the depth `STACK_SCRUB` could be
+        // trusted to cover; on the heap the stack is back near where it was.
+        //
+        // Without `std` nothing is held: each row of `A` is sampled, and each
+        // row of `s1` and `s2` decoded and transformed, where it is used, then
+        // wiped ([`StreamedMatrix`], [`StreamedSecrets`]), and `y` is drawn
+        // from ExpandMask where it is needed, three times an attempt (for `w`,
+        // for the bound check, and to encode `z`; [`StreamedMask`]). Stack is
+        // what a small part lacks, and this keeps it to `w` and a few rows.
+        //
+        // `t0` is used only by an attempt that has passed both bound checks,
+        // almost always the last one, so it stays encoded in `sk` in every
+        // build, and each row is decoded and transformed where it is used.
+
+        /// Where signing reads `A` from: [`HeldMatrix`] with `std`,
+        /// [`StreamedMatrix`] without.
+        trait MatrixSource {
+            /// `acc += A[r][s] o v`.
+            fn mul_acc(&self, acc: &mut Poly, r: usize, s: usize, v: &Poly);
+
+            /// Row `r` of `A * v`, with `v` given in the transform domain.
+            ///
+            /// The sum is accumulated in the transform domain and inverted once,
+            /// which is both faster and the only arrangement where the Montgomery
+            /// bookkeeping works out: `pointwise` contributes `R^-1` and `inv_ntt`
+            /// contributes `R`, so a product needs no correction but a bare round
+            /// trip does.
+            fn row_times(&self, r: usize, v_hat: &[Poly]) -> Poly {
+                let mut acc = Poly::ZERO;
+                for (s, v) in v_hat.iter().enumerate().take(L) {
+                    self.mul_acc(&mut acc, r, s, v);
+                }
+                // Reduced first, as FIPS 204's reference code does. The inverse
+                // transform's first lane sums all 256 inputs unreduced; `l` products
+                // each just under q can reach 256 * l * q, past i32, which with
+                // overflow checks on is a panic. Reducing changes no value mod q.
+                acc.reduce();
+                acc.inv_ntt();
+                acc
+            }
+        }
+
+        /// Where signing reads `s1` and `s2` from: [`HeldSecrets`] with
+        /// `std`, [`StreamedSecrets`] without.
+        trait SecretSource {
+            /// `c * s1[i]`, with `c` in the transform domain.
+            fn c_s1(&self, c_hat: &Poly, i: usize) -> Poly;
+            /// `c * s2[i]`, with `c` in the transform domain.
+            fn c_s2(&self, c_hat: &Poly, i: usize) -> Poly;
+        }
+
+        /// `A`, sampled once and held on the heap, entry `[r][s]` at
+        /// `r * l + s`: four or eight streams at a time where the CPU runs
+        /// them as one.
+        #[cfg(feature = "std")]
+        struct HeldMatrix(std::vec::Vec<Poly>);
+
+        #[cfg(feature = "std")]
+        impl HeldMatrix {
+            fn new(rho: &[u8; 32]) -> Self {
+                let mut a = std::vec![Poly::ZERO; K * L];
+                sample_a(rho, &mut a);
+                HeldMatrix(a)
+            }
+        }
+
+        #[cfg(feature = "std")]
+        impl MatrixSource for HeldMatrix {
+            fn mul_acc(&self, acc: &mut Poly, r: usize, s: usize, v: &Poly) {
+                HeldRows(&self.0).mul_acc(acc, r, s, v)
+            }
+        }
+
+        /// All of `A` into `a`, entry `[r][s]` at `r * l + s`, four or eight
+        /// streams at a time where the CPU runs them as one. `a` holds
+        /// `k * l` polynomials.
+        #[cfg(feature = "std")]
+        fn sample_a(rho: &[u8; 32], a: &mut [Poly]) {
+            if $crate::lanes::parallel() {
+                let mut tasks = std::vec::Vec::with_capacity(K * L);
+                for r in 0..K {
+                    for s in 0..L {
+                        tasks.push(Task::Uniform {
+                            rho,
+                            index: [s as u8, r as u8],
+                            slot: r * L + s,
+                        });
+                    }
+                }
+                $crate::lanes::run(&tasks, a);
+            } else {
+                for (i, p) in a.iter_mut().enumerate().take(K * L) {
+                    *p = a_entry(rho, i / L, i % L);
+                }
+            }
+        }
+
+        /// `A` held somewhere else, entry `[r][s]` at `r * l + s`.
+        #[cfg(feature = "std")]
+        struct HeldRows<'a>(&'a [Poly]);
+
+        #[cfg(feature = "std")]
+        impl MatrixSource for HeldRows<'_> {
+            fn mul_acc(&self, acc: &mut Poly, r: usize, s: usize, v: &Poly) {
+                acc.pointwise_acc(&self.0[r * L + s], v);
+            }
+        }
+
+        /// `A`, each entry sampled from `rho` where it is used.
+        #[cfg(any(test, not(feature = "std")))]
+        struct StreamedMatrix<'a>(&'a [u8; 32]);
+
+        #[cfg(any(test, not(feature = "std")))]
+        impl MatrixSource for StreamedMatrix<'_> {
+            fn mul_acc(&self, acc: &mut Poly, r: usize, s: usize, v: &Poly) {
+                acc.pointwise_acc(&a_entry(self.0, r, s), v);
+            }
+        }
+
+        /// `A` as this build keeps it, for key generation and verification:
+        /// [`HeldMatrix`] with `std`, [`StreamedMatrix`] without.
+        #[cfg(feature = "std")]
+        fn matrix(rho: &[u8; 32]) -> HeldMatrix {
+            HeldMatrix::new(rho)
+        }
+
+        #[cfg(not(feature = "std"))]
+        fn matrix(rho: &[u8; 32]) -> StreamedMatrix<'_> {
+            StreamedMatrix(rho)
+        }
+
+        /// The `l` polynomials of `ExpandMask(rho', kappa)` into `y`, four or
+        /// eight streams at a time where the CPU runs them as one. `y` holds
+        /// `l` polynomials.
+        #[cfg(any(test, feature = "std"))]
+        fn expand_mask(rho_prime: &[u8; 64], kappa: u16, y: &mut [Poly]) {
+            if $crate::lanes::parallel() {
+                let tasks: [Task<'_>; L] = core::array::from_fn(|s| Task::Mask {
+                    seed: rho_prime,
+                    index: (kappa + s as u16).to_le_bytes(),
+                    gamma1: GAMMA1,
+                    slot: s,
+                });
+                $crate::lanes::run(&tasks, y);
+            } else {
+                for (s, p) in y.iter_mut().enumerate().take(L) {
+                    *p = expand_mask_poly(rho_prime, kappa + s as u16, GAMMA1);
+                }
+            }
+        }
+
+        /// `ExpandS`: `s1` into `s[..l]` and `s2` into `s[l..]`, with nonces
+        /// `0..l + k` in that order, four or eight streams at a time where the
+        /// CPU runs them as one. `s` holds `l + k` polynomials.
+        #[cfg(any(test, feature = "std"))]
+        fn expand_s(rho_prime: &[u8; 64], s: &mut [Poly]) {
+            if $crate::lanes::parallel() {
+                let tasks: [Task<'_>; L + K] = core::array::from_fn(|i| Task::Bounded {
+                    seed: rho_prime,
+                    nonce: (i as u16).to_le_bytes(),
+                    eta: ETA,
+                    slot: i,
+                });
+                $crate::lanes::run(&tasks, s);
+            } else {
+                for (i, p) in s.iter_mut().enumerate().take(L + K) {
+                    *p = rej_bounded_poly(rho_prime, i as u16, ETA);
+                }
+            }
+        }
+
+        /// Everything signing holds across its attempts with `std`, in one heap
+        /// allocation: `A` (public), then `NTT(s1)` and `NTT(s2)`, then the
+        /// attempt's `y`/`z` and `w`. Built from the key with nothing secret on
+        /// the stack but one row being decoded. Every polynomial after `A` is
+        /// wiped on drop, which runs on every return from signing, the
+        /// retry cap and a refused key included (a key whose secrets are out
+        /// of range is refused before this is built).
+        #[cfg(feature = "std")]
+        struct SignHeap(std::vec::Vec<Poly>);
+
+        /// Where each part of a [`SignHeap`] starts, and its length.
+        #[cfg(feature = "std")]
+        const HEAP_S: usize = K * L;
+        #[cfg(feature = "std")]
+        const HEAP_Z: usize = HEAP_S + L + K;
+        #[cfg(feature = "std")]
+        const HEAP_W: usize = HEAP_Z + L;
+        #[cfg(feature = "std")]
+        const HEAP_LEN: usize = HEAP_W + K;
+
+        #[cfg(feature = "std")]
+        impl SignHeap {
+            fn new(rho: &[u8; 32], sk: &[u8; SECRET_KEY_LEN]) -> Self {
+                let mut v = std::vec![Poly::ZERO; HEAP_LEN];
+                let (a, rest) = v.split_at_mut(HEAP_S);
+                sample_a(rho, a);
+                // s1 and s2 are adjacent in `sk` with the same width, so row
+                // `i` of both together is at `SK_S1_AT + i * S_LEN`.
+                for (p, chunk) in rest.iter_mut().zip(sk[SK_S1_AT..SK_T0_AT].chunks(S_LEN)) {
+                    bit_unpack(chunk, ETA, ETA_BITS, p);
+                    p.ntt();
+                }
+                SignHeap(v)
+            }
+
+            /// `A`, the secrets, `y`/`z` and `w`, borrowed apart.
+            fn parts(&mut self) -> (HeldRows<'_>, HeldSecrets<'_>, &mut [Poly], &mut [Poly]) {
+                let (a, rest) = self.0.split_at_mut(HEAP_S);
+                let (secrets, rest) = rest.split_at_mut(HEAP_Z - HEAP_S);
+                let (z, w) = rest.split_at_mut(HEAP_W - HEAP_Z);
+                (HeldRows(a), HeldSecrets(secrets), z, w)
+            }
+        }
+
+        #[cfg(feature = "std")]
+        impl SignHeap {
+            /// Wipes every polynomial after `A`: the secrets, `y`/`z` and `w`.
+            fn wipe(&mut self) {
+                for p in self.0.iter_mut().skip(HEAP_S) {
+                    p.zeroize();
+                }
+            }
+        }
+
+        #[cfg(feature = "std")]
+        impl Drop for SignHeap {
+            fn drop(&mut self) {
+                self.wipe();
+            }
+        }
+
+        /// Secret polynomials on the heap, wiped on drop.
+        #[cfg(feature = "std")]
+        struct WipedPolys(std::vec::Vec<Poly>);
+
+        #[cfg(feature = "std")]
+        impl Drop for WipedPolys {
+            fn drop(&mut self) {
+                for p in self.0.iter_mut() {
+                    p.zeroize();
+                }
+            }
+        }
+
+        /// `NTT(s1)` then `NTT(s2)`, held in a [`SignHeap`].
+        #[cfg(feature = "std")]
+        struct HeldSecrets<'a>(&'a [Poly]);
+
+        #[cfg(feature = "std")]
+        impl SecretSource for HeldSecrets<'_> {
+            fn c_s1(&self, c_hat: &Poly, i: usize) -> Poly {
+                scale(c_hat, &self.0[i])
+            }
+            fn c_s2(&self, c_hat: &Poly, i: usize) -> Poly {
+                scale(c_hat, &self.0[L + i])
+            }
+        }
+
+        /// Where an attempt keeps `y` and `z = y + c*s1`: held with `std`
+        /// ([`HeldMask`]), drawn again where needed without ([`StreamedMask`]).
+        /// Both give the same integers: `z` is `y + c*s1`, reduced, either way.
+        trait Mask {
+            /// Starts the attempt at `kappa`.
+            fn draw(&mut self, rho_prime: &[u8; 64], kappa: u16);
+            /// `NTT(y[s])`, which the caller wipes.
+            fn y_hat(&self, rho_prime: &[u8; 64], kappa: u16, s: usize) -> Poly;
+            /// Forms `z[i]` from `cs1 = c * s1[i]`; whether it exceeds the bound.
+            fn form_z(&mut self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: &Poly) -> bool;
+            /// `z[i]` as [`Mask::form_z`] formed it, for encoding, with
+            /// `cs1` giving `c * s1[i]` if it has to be formed again.
+            fn z(&self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: impl FnOnce() -> Poly) -> Poly;
+            /// Wipes what is held.
+            fn wipe(&mut self);
+        }
+
+        /// `y`, then `z` in its place, held in `l` polynomials.
+        #[cfg(any(test, feature = "std"))]
+        struct HeldMask<'a>(&'a mut [Poly]);
+
+        #[cfg(any(test, feature = "std"))]
+        impl Mask for HeldMask<'_> {
+            fn draw(&mut self, rho_prime: &[u8; 64], kappa: u16) {
+                expand_mask(rho_prime, kappa, self.0);
+            }
+            fn y_hat(&self, _: &[u8; 64], _: u16, s: usize) -> Poly {
+                let mut y = self.0[s];
+                y.ntt();
+                y
+            }
+            fn form_z(&mut self, _: &[u8; 64], _: u16, i: usize, cs1: &Poly) -> bool {
+                let z = &mut self.0[i];
+                z.add_assign(cs1);
+                z.reduce();
+                z.exceeds(GAMMA1 - BETA)
+            }
+            fn z(&self, _: &[u8; 64], _: u16, i: usize, _: impl FnOnce() -> Poly) -> Poly {
+                self.0[i]
+            }
+            fn wipe(&mut self) {
+                for p in self.0.iter_mut() {
+                    p.zeroize();
+                }
+            }
+        }
+
+        /// Nothing held: each `y[i]` drawn from ExpandMask where it is used.
+        #[cfg(any(test, not(feature = "std")))]
+        struct StreamedMask;
+
+        #[cfg(any(test, not(feature = "std")))]
+        impl Mask for StreamedMask {
+            fn draw(&mut self, _: &[u8; 64], _: u16) {}
+            fn y_hat(&self, rho_prime: &[u8; 64], kappa: u16, s: usize) -> Poly {
+                let mut y = expand_mask_poly(rho_prime, kappa + s as u16, GAMMA1);
+                y.ntt();
+                y
+            }
+            fn form_z(&mut self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: &Poly) -> bool {
+                let mut z = expand_mask_poly(rho_prime, kappa + i as u16, GAMMA1);
+                z.add_assign(cs1);
+                z.reduce();
+                let big = z.exceeds(GAMMA1 - BETA);
+                z.zeroize();
+                big
+            }
+            fn z(&self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: impl FnOnce() -> Poly) -> Poly {
+                let mut z = expand_mask_poly(rho_prime, kappa + i as u16, GAMMA1);
+                let mut c_s1 = cs1();
+                z.add_assign(&c_s1);
+                c_s1.zeroize();
+                z.reduce();
+                z
+            }
+            fn wipe(&mut self) {}
+        }
+
+        /// `s1` and `s2` left encoded in `sk`, each row decoded and
+        /// transformed at each use and wiped after it.
+        #[cfg(any(test, not(feature = "std")))]
+        struct StreamedSecrets<'a>(&'a [u8; SECRET_KEY_LEN]);
+
+        #[cfg(any(test, not(feature = "std")))]
+        impl SecretSource for StreamedSecrets<'_> {
+            fn c_s1(&self, c_hat: &Poly, i: usize) -> Poly {
+                scale_secret(c_hat, s1_hat(self.0, i))
+            }
+            fn c_s2(&self, c_hat: &Poly, i: usize) -> Poly {
+                scale_secret(c_hat, s2_hat(self.0, i))
+            }
+        }
 
         /// The byte-string parts of a decoded signing key.
         struct SigningKey {
@@ -679,6 +1174,7 @@ macro_rules! ml_dsa {
         }
 
         /// `NTT(s1[i])`, decoded from `sk` where it is used.
+        #[cfg(any(test, not(feature = "std")))]
         fn s1_hat(sk: &[u8; SECRET_KEY_LEN], i: usize) -> Poly {
             let mut p = Poly::ZERO;
             bit_unpack(&sk[SK_S1_AT + i * S_LEN..][..S_LEN], ETA, ETA_BITS, &mut p);
@@ -687,6 +1183,7 @@ macro_rules! ml_dsa {
         }
 
         /// `NTT(s2[i])`, decoded from `sk` where it is used.
+        #[cfg(any(test, not(feature = "std")))]
         fn s2_hat(sk: &[u8; SECRET_KEY_LEN], i: usize) -> Poly {
             let mut p = Poly::ZERO;
             bit_unpack(&sk[SK_S2_AT + i * S_LEN..][..S_LEN], ETA, ETA_BITS, &mut p);
@@ -899,33 +1396,74 @@ macro_rules! ml_dsa {
             rnd: &[u8; 32],
             sig: &mut [u8; SIGNATURE_LEN],
         ) -> bool {
+            // Intel's MCDT mitigation and a vector-register clear, for the
+            // whole operation: see `crate::scheme::mcdt_and_wipe`.
+            let _guards = crate::scheme::mcdt_and_wipe();
             if !secrets_in_range(sk) {
                 return false;
             }
             let mut rho_prime = [0u8; 64];
             h(&[&k.key, rnd, mu], &mut rho_prime);
+            // With `std`, once per signature rather than once per attempt:
+            // `A` sampled, and `s1` and `s2` decoded and transformed, on the
+            // heap and wiped when `heap` drops. See "Where `A` is held" and
+            // "What signing holds" above.
+            #[cfg(feature = "std")]
+            let signed = {
+                let mut heap = SignHeap::new(&k.rho, sk);
+                let (a, secrets, z, w) = heap.parts();
+                sign_attempts(&a, &secrets, &mut HeldMask(z), w, sk, mu, &rho_prime, sig)
+            };
+            #[cfg(not(feature = "std"))]
+            let signed = {
+                let mut w = [Poly::ZERO; K];
+                sign_attempts(
+                    &StreamedMatrix(&k.rho),
+                    &StreamedSecrets(sk),
+                    &mut StreamedMask,
+                    &mut w,
+                    sk,
+                    mu,
+                    &rho_prime,
+                    sig,
+                )
+            };
+            rho_prime.zeroize();
+            signed
+        }
 
+        /// The rejection loop of Algorithm 7, lines 10 to 32, over `A`, `s1`,
+        /// `s2` and `y` from wherever the build keeps them. `w` is `k`
+        /// polynomials of the caller's: `w`, and from the rejection check on,
+        /// `w - c*s2` in its place. It and `mask` are wiped on return.
+        #[allow(clippy::too_many_arguments)]
+        fn sign_attempts(
+            a: &impl MatrixSource,
+            secrets: &impl SecretSource,
+            mask: &mut impl Mask,
+            w: &mut [Poly],
+            sk: &[u8; SECRET_KEY_LEN],
+            mu: &[u8; MU_LEN],
+            rho_prime: &[u8; 64],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
             let mut w1_packed = [0u8; K * W1_LEN];
             let mut c_tilde = [0u8; C_TILDE_LEN];
-            // w, and from the rejection check on, w - c*s2 in its place.
-            let mut w = [Poly::ZERO; K];
             let mut hints: [HintRow; K] = [[0u8; N / 8]; K];
 
             let mut kappa = 0u16;
             let mut signed = false;
             for _ in 0..MAX_ATTEMPTS {
-                // w = A*y, a column at a time: each y[s] is drawn from ExpandMask,
-                // transformed, and multiplied into every row before the next is
-                // drawn, so neither y nor A is ever held whole. Every row's sum
-                // still runs over s in order, exactly as a row-major product does.
+                // w = A*y, a column at a time. Every row's sum still runs over
+                // s in order, exactly as a row-major product does.
                 for acc in w.iter_mut() {
                     *acc = Poly::ZERO;
                 }
+                mask.draw(rho_prime, kappa);
                 for s in 0..L {
-                    let mut y_hat = expand_mask_poly(&rho_prime, kappa + s as u16, GAMMA1);
-                    y_hat.ntt();
+                    let mut y_hat = mask.y_hat(rho_prime, kappa, s);
                     for (r, acc) in w.iter_mut().enumerate() {
-                        acc.pointwise_acc(&a_entry(&k.rho, r, s), &y_hat);
+                        a.mul_acc(acc, r, s, &y_hat);
                     }
                     y_hat.zeroize();
                 }
@@ -947,27 +1485,23 @@ macro_rules! ml_dsa {
                 let mut c = sample_in_ball(&c_tilde, TAU);
                 c.ntt();
 
-                // z = y + c*s1, checked here and discarded. A rejected z must
-                // never leave this function, and a z that is too large does not
-                // fit its encoding, so it is recomputed below once an attempt is
-                // known to succeed rather than held or written out now. Its y is
-                // regenerated from the same seed and index it was drawn from.
+                // z = y + c*s1. A rejected z never leaves this function: it is
+                // overwritten by the next attempt's y, and wiped at the end.
+                // Every polynomial is checked, and the answer consulted only
+                // once all are, so the timing says whether one failed and not
+                // which.
                 let mut too_big = false;
                 for i in 0..L {
-                    let mut z = expand_mask_poly(&rho_prime, kappa + i as u16, GAMMA1);
-                    let mut cs1 = scale_secret(&c, s1_hat(sk, i));
-                    z.add_assign(&cs1);
-                    z.reduce();
-                    if z.exceeds(GAMMA1 - BETA) {
+                    let mut cs1 = secrets.c_s1(&c, i);
+                    if mask.form_z(rho_prime, kappa, i, &cs1) {
                         too_big = true;
                     }
-                    z.zeroize();
                     cs1.zeroize();
                 }
 
                 // r0 = LowBits(w - c*s2)
                 for (r, wi) in w.iter_mut().enumerate() {
-                    let mut cs2 = scale_secret(&c, s2_hat(sk, r));
+                    let mut cs2 = secrets.c_s2(&c, r);
                     wi.sub_assign(&cs2);
                     cs2.zeroize();
                     let (_, r0) = decompose_poly(wi, GAMMA2);
@@ -1012,19 +1546,14 @@ macro_rules! ml_dsa {
                     continue;
                 }
 
-                // sigEncode, with z recomputed exactly as it was checked.
+                // sigEncode, from the z that was checked.
                 sig[..C_TILDE_LEN].copy_from_slice(&c_tilde);
                 let mut at = C_TILDE_LEN;
                 for i in 0..L {
-                    let mut z = expand_mask_poly(&rho_prime, kappa + i as u16, GAMMA1);
-                    let mut cs1 = scale_secret(&c, s1_hat(sk, i));
-                    z.add_assign(&cs1);
-                    z.reduce();
-                    z.reduce();
-                    bit_pack(&z, GAMMA1, z_bits(GAMMA1), &mut sig[at..at + Z_LEN]);
+                    let mut zi = mask.z(rho_prime, kappa, i, || secrets.c_s1(&c, i));
+                    bit_pack(&zi, GAMMA1, z_bits(GAMMA1), &mut sig[at..at + Z_LEN]);
+                    zi.zeroize();
                     at += Z_LEN;
-                    z.zeroize();
-                    cs1.zeroize();
                 }
                 kappa += L as u16;
                 if !hint_pack_bits(&hints, OMEGA, &mut sig[at..at + OMEGA + K]) {
@@ -1036,7 +1565,7 @@ macro_rules! ml_dsa {
             for p in w.iter_mut() {
                 p.zeroize();
             }
-            rho_prime.zeroize();
+            mask.wipe();
             signed
         }
 
@@ -1290,6 +1819,7 @@ macro_rules! ml_dsa {
 
             let mut c = sample_in_ball(&c_tilde, TAU);
             c.ntt();
+            let a = matrix(&rho);
 
             // w' = A*z - c*t1*2^d, then w1 = UseHint(h, w'), a row at a time:
             // row r needs only row r of A, t1[r] and h[r], so each is decoded,
@@ -1305,7 +1835,7 @@ macro_rules! ml_dsa {
                     *coeff <<= D;
                 }
                 t1.ntt();
-                let mut w_approx = a_row_times(&rho, r, &z);
+                let mut w_approx = a.row_times(r, &z);
                 w_approx.sub_assign(&scale(&c, &t1));
                 w_approx.normalize();
                 let w1 = use_hint_poly(&hint_bools(hint), &w_approx, GAMMA2);

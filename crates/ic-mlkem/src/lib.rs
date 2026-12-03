@@ -5,7 +5,7 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // `deny` rather than `forbid`: the AVX2 module is allowed unsafe, for the
-// intrinsics, and so is each runtime-detected call into it, one
+// intrinsics, the AVX-512 one for its assembly, and so is each runtime-detected call into it, one
 // `#[allow(unsafe_code)]` function at a time. Unsafe anywhere else is a
 // compile error.
 #![deny(unsafe_code)]
@@ -17,6 +17,12 @@
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
 #[allow(unsafe_code)]
 mod avx2;
+
+// SampleNTT's rejection step on AVX-512, in assembly, behind runtime
+// detection. See `avx512`.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code)]
+mod avx512;
 
 /// The AVX2 routines that see secrets, for `scripts/ct-audit` to read after
 /// LTO. Not API, not covered by semver. Never executed.

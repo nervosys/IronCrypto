@@ -172,15 +172,25 @@ struct Clmul {
 struct Wide {
     twisted: [[u8; BLOCK_LEN]; 16],
     kara: [[u8; BLOCK_LEN]; 16],
+    made: bool,
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 #[allow(unsafe_code)]
 impl Wide {
-    /// From the GHASH key `hg`, GCM's byte order: `compute_powers` in
-    /// `gcm_x86`, for sixteen powers.
+    fn zeroed() -> Self {
+        Wide {
+            twisted: [[0u8; BLOCK_LEN]; 16],
+            kara: [[0u8; BLOCK_LEN]; 16],
+            made: false,
+        }
+    }
+
+    /// The tables for the GHASH key `hg`, GCM's byte order, written in
+    /// place (no copy of them is left in a returned temporary):
+    /// `compute_powers` in `gcm_x86`, for sixteen powers.
     #[target_feature(enable = "pclmulqdq,ssse3")]
-    fn new(hg: &[u8; BLOCK_LEN]) -> Self {
+    fn make(&mut self, hg: &[u8; BLOCK_LEN]) {
         use core::arch::x86_64::*;
         let swap = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
         // SAFETY: `hg` is 16 bytes; the load is unaligned.
@@ -188,10 +198,6 @@ impl Wide {
             unsafe { _mm_loadu_si128(hg.as_ptr() as *const __m128i) },
             swap,
         );
-        let mut w = Wide {
-            twisted: [[0u8; BLOCK_LEN]; 16],
-            kara: [[0u8; BLOCK_LEN]; 16],
-        };
         let mut p = hs;
         for i in (0..16).rev() {
             if i < 15 {
@@ -202,17 +208,18 @@ impl Wide {
             let k = _mm_xor_si128(t, _mm_shuffle_epi32::<0x4e>(t));
             // SAFETY: each destination is 16 bytes; the stores are unaligned.
             unsafe {
-                _mm_storeu_si128(w.twisted[i].as_mut_ptr() as *mut __m128i, t);
-                _mm_storeu_si128(w.kara[i].as_mut_ptr() as *mut __m128i, k);
+                _mm_storeu_si128(self.twisted[i].as_mut_ptr() as *mut __m128i, t);
+                _mm_storeu_si128(self.kara[i].as_mut_ptr() as *mut __m128i, k);
             }
         }
-        w
+        self.made = true;
     }
 
     fn wipe(&mut self) {
         for p in self.twisted.iter_mut().chain(self.kara.iter_mut()) {
             p.zeroize();
         }
+        self.made = false;
     }
 }
 
@@ -221,6 +228,9 @@ impl Wide {
 impl Clmul {
     /// The state for GHASH key `hg`. Callers check `has_ghash_clmul` first.
     fn new(hg: [u8; BLOCK_LEN]) -> Self {
+        // The powers of the secret key H pass through vector registers;
+        // cleared on the way out (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
         let mut powers = [[0u8; BLOCK_LEN]; 8];
         powers[0] = hg;
         Self {
@@ -247,28 +257,32 @@ impl Clmul {
     }
 
     fn update_padded(&mut self, mut data: &[u8]) {
+        // The kernels leave powers of H and the accumulator in vector
+        // registers, and so does making them: the powers above eight
+        // blocks and the 512-bit kernel's tables are first computed here,
+        // inside this scope. Cleared once per call (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
         // Groups of sixteen blocks on the 512-bit kernel, one reduction each.
         if data.len() >= 256 && crate::aes::vaes::available() {
-            if self.wide.is_none() {
+            let w = self.wide.get_or_insert_with(Wide::zeroed);
+            if !w.made {
                 // SAFETY: as in `new`.
-                self.wide = Some(unsafe { Wide::new(&self.powers[0]) });
+                unsafe { w.make(&self.powers[0]) };
             }
-            if let Some(w) = &self.wide {
-                let g = data.len() / 256;
-                // SAFETY: `available()` confirmed AVX-512F, AVX-512BW and
-                // VPCLMULQDQ; `data` has `g` groups of 256 bytes; `acc` is 16
-                // bytes and the tables 256 each.
-                unsafe {
-                    crate::modes_x86_asm::polyval_groups(
-                        data.as_ptr(),
-                        g,
-                        self.acc.as_mut_ptr(),
-                        w.twisted.as_ptr() as *const u8,
-                        w.kara.as_ptr() as *const u8,
-                    )
-                };
-                data = &data[g * 256..];
-            }
+            let g = data.len() / 256;
+            // SAFETY: `available()` confirmed AVX-512F, AVX-512BW and
+            // VPCLMULQDQ; `data` has `g` groups of 256 bytes; `acc` is 16
+            // bytes and the tables 256 each.
+            unsafe {
+                crate::modes_x86_asm::polyval_groups(
+                    data.as_ptr(),
+                    g,
+                    self.acc.as_mut_ptr(),
+                    w.twisted.as_ptr() as *const u8,
+                    w.kara.as_ptr() as *const u8,
+                )
+            };
+            data = &data[g * 256..];
         }
         let whole = data.len() - data.len() % (BLOCK_LEN * 8);
         if whole != 0 {
@@ -382,6 +396,11 @@ impl Polyval {
 
     /// The accumulated value.
     pub fn finish(mut self) -> [u8; BLOCK_LEN] {
+        // Taking the state moves the powers of H by value, through vector
+        // registers in a build for an AVX-512 CPU (`-C target-cpu=x86-64-v4`,
+        // where the residue test found them); cleared on the way out
+        // (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
         match core::mem::replace(&mut self.backend, Backend::Finished) {
             // `Ghash` wipes itself as `finalize` drops it.
             Backend::Ghash(g) => byte_reverse(&g.finalize()),

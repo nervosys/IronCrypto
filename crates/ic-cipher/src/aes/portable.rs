@@ -25,9 +25,16 @@ fn rcon(i: usize) -> u8 {
 /// An expanded AES key schedule.
 ///
 /// This is the *only* key expansion in the library. The accelerated backends
-/// consume its output rather than reimplementing it: expansion happens once per
-/// key and is not on the hot path, so there is nothing to gain from a second
-/// implementation and a subtle divergence to lose.
+/// consume its output rather than reimplementing it, so there is one
+/// recurrence to get right and no second one to diverge from it.
+///
+/// One thing in it can come from a backend: the S-box that `SubWord` applies
+/// (`Schedule::expand_with`). The AES-NI backend evaluates it with
+/// `AESENCLAST`, the same function computed by the hardware. Expansion is off
+/// the hot path only while a key is used for many messages; where a key is
+/// set up per message, the byte-at-a-time algebraic S-box here, some 2
+/// microseconds over an AES-256 schedule, was nearly all of setting up an
+/// AES-GCM key.
 ///
 /// Dropping the schedule zeroizes it, so round keys never outlive the value.
 #[derive(Clone)]
@@ -45,48 +52,66 @@ impl Drop for Schedule {
 impl Schedule {
     /// Expand a 16, 24, or 32 byte key.
     pub fn expand(key: &[u8]) -> Result<Self> {
-        let nk = key.len() / 4;
-        let rounds = match key.len() {
-            16 => 10,
-            24 => 12,
-            32 => 14,
-            _ => {
-                return Err(ic_core::err!(
-                    InvalidLength,
-                    "aes key must be 16, 24, or 32 bytes"
-                ))
-            }
-        };
-        let total_words = (rounds + 1) * 4;
-        let mut rk = [0u8; MAX_ROUND_KEYS];
-        rk[..key.len()].copy_from_slice(key);
+        Self::expand_with(key, |w| u32::from_le_bytes(w.to_le_bytes().map(gf::sbox)))
+    }
 
-        for i in nk..total_words {
-            let mut t = [
-                rk[(i - 1) * 4],
-                rk[(i - 1) * 4 + 1],
-                rk[(i - 1) * 4 + 2],
-                rk[(i - 1) * 4 + 3],
-            ];
-            if i % nk == 0 {
-                t.rotate_left(1);
-                for b in t.iter_mut() {
-                    *b = gf::sbox(*b);
-                }
-                t[0] ^= rcon(i / nk);
-            } else if nk > 6 && i % nk == 4 {
-                for b in t.iter_mut() {
-                    *b = gf::sbox(*b);
-                }
-            }
-            for j in 0..4 {
-                rk[i * 4 + j] = rk[(i - nk) * 4 + j] ^ t[j];
-            }
+    /// [`Schedule::expand`], with `sub_word` as `SubWord`: the AES S-box
+    /// applied to each byte of a word, whose first byte is its least
+    /// significant.
+    ///
+    /// `sub_word` sees key material, so it must be constant time, and it must
+    /// be the S-box: `hardware_sub_word_expands_every_key_as_the_portable_one_does`
+    /// holds the AES-NI one to the portable one over many keys of each length.
+    ///
+    /// On whole words, as FIPS 197 §5.2 writes it. It ran on bytes before,
+    /// storing each word a byte at a time and reading it back as the next
+    /// word's input; once the S-box was cheap, moving to words took the
+    /// AES-NI expansion from about 240 to about 80 ns, most likely because a
+    /// load cannot be forwarded from four narrower stores still in flight.
+    #[inline]
+    pub(crate) fn expand_with(key: &[u8], sub_word: impl Fn(u32) -> u32) -> Result<Self> {
+        // One copy of the recurrence per key length, so that `NK` is a
+        // constant in each and `i % NK` is not a division on every word.
+        match key.len() {
+            16 => Ok(Self::expand_nk::<4>(key, sub_word)),
+            24 => Ok(Self::expand_nk::<6>(key, sub_word)),
+            32 => Ok(Self::expand_nk::<8>(key, sub_word)),
+            _ => Err(ic_core::err!(
+                InvalidLength,
+                "aes key must be 16, 24, or 32 bytes"
+            )),
         }
-        Ok(Self {
+    }
+
+    /// FIPS 197 §5.2 for a key of `NK` words; `key` is `4 * NK` bytes.
+    #[inline(always)]
+    fn expand_nk<const NK: usize>(key: &[u8], sub_word: impl Fn(u32) -> u32) -> Self {
+        let rounds = NK + 6;
+        let total_words = (rounds + 1) * 4;
+        let mut w = [0u32; MAX_ROUND_KEYS / 4];
+        for (word, bytes) in w.iter_mut().zip(key.chunks_exact(4)) {
+            *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        for i in NK..total_words {
+            let mut t = w[i - 1];
+            if i % NK == 0 {
+                // RotWord moves the first byte, the least significant here,
+                // to the end.
+                t = sub_word(t.rotate_right(8)) ^ u32::from(rcon(i / NK));
+            } else if NK > 6 && i % NK == 4 {
+                t = sub_word(t);
+            }
+            w[i] = w[i - NK] ^ t;
+        }
+        let mut rk = [0u8; MAX_ROUND_KEYS];
+        for (bytes, word) in rk.chunks_exact_mut(4).zip(w.iter()) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
+        w.zeroize();
+        Self {
             round_keys: rk,
             rounds,
-        })
+        }
     }
 
     /// An AES-256 schedule from its fifteen round keys, as expanded, for

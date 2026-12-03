@@ -15,7 +15,7 @@ use ic_core::{ensure, Result, Zeroizing};
 const LEN: usize = 56;
 
 /// RFC 7748's `a24 = (A - 2) / 4` for Curve448, `A = 156326`.
-const A24: Fe = Fe([39081, 0, 0, 0, 0, 0, 0, 0]);
+const A24: u32 = 39081;
 
 /// The RFC 7748 base point, `u = 5`.
 const BASEPOINT: [u8; LEN] = {
@@ -63,38 +63,77 @@ fn cswap(swap: u64, a: &Fe, b: &Fe) -> (Fe, Fe) {
     (a.select(b, c), b.select(a, c))
 }
 
+/// The ladder's state between steps: `(x2 : z2)` and `(x3 : z3)`, the
+/// pending swap, and the input `x1`.
+struct Ladder {
+    x1: Fe,
+    x2: Fe,
+    z2: Fe,
+    x3: Fe,
+    z3: Fe,
+    swap: u64,
+}
+
+impl Ladder {
+    /// One step of RFC 7748 section 5's loop, for scalar bit `bit`.
+    ///
+    /// Out of line so that the loop around it holds only its counter and
+    /// two pointers: inlined, the step's field arithmetic left no register
+    /// for the counter, and the compiled-code gate cannot follow a counter
+    /// kept on the stack ("Loops around calls" in docs/CONSTANT_TIME.md).
+    #[inline(never)]
+    fn step(&mut self, bit: u64) {
+        self.swap ^= bit;
+        (self.x2, self.x3) = cswap(self.swap, &self.x2, &self.x3);
+        (self.z2, self.z3) = cswap(self.swap, &self.z2, &self.z3);
+        self.swap = bit;
+
+        let a = self.x2.add(&self.z2);
+        let aa = a.square();
+        let b = self.x2.sub(&self.z2);
+        let bb = b.square();
+        let e = aa.sub(&bb);
+        let c = self.x3.add(&self.z3);
+        let d = self.x3.sub(&self.z3);
+        let da = d.mul(&a);
+        let cb = c.mul(&b);
+        self.x3 = da.add(&cb).square();
+        self.z3 = self.x1.mul(&da.sub(&cb).square());
+        self.x2 = aa.mul(&bb);
+        // a24 * e as one limb product per limb, not a full multiplication.
+        self.z2 = e.mul(&aa.add(&e.mul_small(A24)));
+    }
+}
+
 /// RFC 7748 section 5's Montgomery ladder: `scalar * u`. `scalar` must be
 /// clamped. The loop is a fixed 448 iterations.
 fn ladder(scalar: &[u8; LEN], u: &[u8; LEN]) -> [u8; LEN] {
     let x1 = decode_u(u);
-    let (mut x2, mut z2) = (Fe::ONE, Fe::ZERO);
-    let (mut x3, mut z3) = (x1, Fe::ONE);
-    let mut swap = 0u64;
-
+    let mut l = Ladder {
+        x1,
+        x2: Fe::ONE,
+        z2: Fe::ZERO,
+        x3: x1,
+        z3: Fe::ONE,
+        swap: 0,
+    };
     for pos in (0..448).rev() {
-        let bit = u64::from((scalar[pos / 8] >> (pos & 7)) & 1);
-        swap ^= bit;
-        (x2, x3) = cswap(swap, &x2, &x3);
-        (z2, z3) = cswap(swap, &z2, &z3);
-        swap = bit;
-
-        let a = x2.add(&z2);
-        let aa = a.square();
-        let b = x2.sub(&z2);
-        let bb = b.square();
-        let e = aa.sub(&bb);
-        let c = x3.add(&z3);
-        let d = x3.sub(&z3);
-        let da = d.mul(&a);
-        let cb = c.mul(&b);
-        x3 = da.add(&cb).square();
-        z3 = x1.mul(&da.sub(&cb).square());
-        x2 = aa.mul(&bb);
-        z2 = e.mul(&aa.add(&A24.mul(&e)));
+        l.step(u64::from((scalar[pos / 8] >> (pos & 7)) & 1));
     }
-    (x2, _) = cswap(swap, &x2, &x3);
-    (z2, _) = cswap(swap, &z2, &z3);
+    let (x2, _) = cswap(l.swap, &l.x2, &l.x3);
+    let (z2, _) = cswap(l.swap, &l.z2, &l.z3);
     x2.mul(&z2.invert()).to_bytes()
+}
+
+/// The ladder on a clamped scalar, for the compiled-code gate
+/// (`scripts/check-ct.py`), through [`crate::ct_probes`].
+#[cfg(feature = "ct-probes")]
+#[doc(hidden)]
+pub mod probes {
+    /// RFC 7748's ladder: `scalar * u` for a clamped `scalar`.
+    pub fn ladder(scalar: &[u8; super::LEN], u: &[u8; super::LEN]) -> [u8; super::LEN] {
+        super::ladder(scalar, u)
+    }
 }
 
 impl KeyAgreement for X448 {

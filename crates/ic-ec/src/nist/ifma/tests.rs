@@ -679,18 +679,93 @@ fn clears<C: TestCurve>() {
     let comb = Comb::new(&g);
     C::prepare_generator_table();
     cleared_probe::take();
+    let mcdt = ic_core::mcdt::taken();
     mul_scalar(t, &g, &k);
     assert_eq!(cleared_probe::take(), 1, "mul_scalar");
+    let mcdt = mcdt_taken(mcdt, "mul_scalar");
     comb_mul(t, comb.windows(), &k);
     assert_eq!(cleared_probe::take(), 1, "comb_mul");
+    let mcdt = mcdt_taken(mcdt, "comb_mul");
     Point::<C>::mul_generator(&k);
     assert_eq!(cleared_probe::take(), 1, "table_mul");
+    mcdt_taken(mcdt, "table_mul");
+}
+
+/// That one more MCDT guard (`ic_core::mcdt`) was taken since `before`, in a
+/// build that counts them (debug assertions); the count now.
+fn mcdt_taken(before: usize, what: &str) -> usize {
+    let now = ic_core::mcdt::taken();
+    if cfg!(debug_assertions) {
+        assert_eq!(now, before + 1, "{what}: MCDT guards taken");
+    }
+    now
 }
 
 #[test]
 fn each_multiplication_clears_the_vector_registers() {
     clears::<P256>();
     clears::<P384>();
+}
+
+/// The three IFMA multiplications leave nothing in the vector and mask
+/// registers but their output (`ic_core::vregs`), read by one asm block
+/// straight after each returns.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_multiplications_leave_no_vector_residue() {
+    residue::<P256>();
+    residue::<P384>();
+}
+
+#[cfg(target_arch = "x86_64")]
+fn residue<C: TestCurve>() {
+    struct Io<C: TestCurve> {
+        which: u8,
+        g: Point<C>,
+        k: C::Scalar,
+        out: Point<C>,
+    }
+    extern "sysv64" fn run<C: TestCurve>(ctx: *mut ()) {
+        // SAFETY: `ctx` is the `Io<C>` below, live and not otherwise
+        // borrowed while `residue_after` runs this.
+        let io = unsafe { &mut *ctx.cast::<Io<C>>() };
+        let t = Ifma::get().unwrap();
+        io.out = match io.which {
+            0 => mul_scalar(t, &io.g, &io.k),
+            1 => comb_mul(t, Comb::new(&io.g).windows(), &io.k),
+            _ => Point::<C>::mul_generator(&io.k),
+        };
+    }
+    if token().is_none() {
+        return;
+    }
+    C::prepare_generator_table();
+    let g = Point::<C>::generator();
+    let k = C::Scalar::ONE.add(&C::Scalar::ONE).add(&C::Scalar::ONE);
+    for (which, name) in [(0u8, "mul_scalar"), (1, "comb_mul"), (2, "table_mul")] {
+        let mut io = Io::<C> {
+            which,
+            g,
+            k,
+            out: g,
+        };
+        let Some(regs) = ic_core::vregs::residue_after(run::<C>, (&mut io as *mut Io<C>).cast())
+        else {
+            return;
+        };
+        // SAFETY: reads the bytes of a live `Point`, a plain value.
+        let out = unsafe {
+            core::slice::from_raw_parts(
+                (&io.out as *const Point<C>).cast::<u8>(),
+                core::mem::size_of::<Point<C>>(),
+            )
+        };
+        let stray = ic_core::vregs::stray_words(&regs, &[out]);
+        assert!(
+            stray.is_empty(),
+            "{name} left in vector registers: {stray:x?}"
+        );
+    }
 }
 
 #[test]
@@ -863,6 +938,33 @@ fn time<C: TestCurve>(name: &str) {
                 pf = pf.double();
             }
         },
+    );
+    black_box((acc.cur(), &pf));
+    // Verification's addition (`joint_vartime`): an affine entry in the
+    // `Fp` form, converted to limbs, then `MADD`, chained.
+    let entry = Point::<C>::generator().to_affine().unwrap();
+    let mut e = C::V::zero();
+    pair(
+        "verify's mixed addition, chained",
+        2_000,
+        &mut || {
+            operand::<C>(black_box(&entry.x), black_box(&entry.y), &mut e);
+            let (a, o) = acc.step();
+            // SAFETY: one lane vector of each set, the operand another.
+            unsafe { run::<C>(t, C::MADD, a, e.ptr(), &NONE, o, &mut s) };
+        },
+        &mut || {
+            pf = pf.add_affine_vartime(black_box(&entry.x), black_box(&entry.y));
+        },
+    );
+    pair(
+        "  of which the operand's limbs",
+        20_000,
+        &mut || {
+            operand::<C>(black_box(&entry.x), black_box(&entry.y), &mut e);
+            black_box(&e);
+        },
+        &mut || {},
     );
     black_box((acc.cur(), &pf));
     let mut o = C::V::zero();

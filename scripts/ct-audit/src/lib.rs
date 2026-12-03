@@ -241,6 +241,46 @@ pub fn ct_ed448_mul_add(k: &[u8; 57], s: &[u8; 57], r: &[u8; 57]) -> [u8; 57] {
     ic_ec::ct_probes::ed448::mul_add_of(k, s, r)
 }
 
+// P-521's 58-bit field and the constant-time variable-base multiplication
+// on it (ECDH): the product, the square, a doubling, one digit's mixed
+// addition with its selects, and the whole multiplication. 64-bit only.
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_mul(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
+    ic_ec::ct_probes::p521_58::mul(a, b)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_square(a: &[u64; 9]) -> [u64; 9] {
+    ic_ec::ct_probes::p521_58::square(a)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_double(p: &[[u64; 9]; 3]) -> [[u64; 9]; 3] {
+    ic_ec::ct_probes::p521_58::double(p)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_add_affine(p: &[[u64; 9]; 3], q: &[[u64; 9]; 2], keep: u64) -> [[u64; 9]; 3] {
+    ic_ec::ct_probes::p521_58::add_affine(p, q, keep)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
+    ic_ec::ct_probes::p521_58::mul_scalar(p, k)
+}
+
+// X448's ladder on Ed448's field: the 448 steps, their conditional swaps on
+// the secret scalar's bits, and the final inversion.
+#[no_mangle]
+pub fn ct_x448_ladder(k: &[u8; 56], u: &[u8; 56]) -> [u8; 56] {
+    ic_ec::ct_probes::x448::ladder(k, u)
+}
+
 // Ed25519's scalar arithmetic modulo L: the nonce and S are secret.
 #[no_mangle]
 pub fn ct_ed25519_reduce_wide(x: &[u8; 64]) -> [u8; 32] {
@@ -559,6 +599,30 @@ mod x86_p256 {
     #[no_mangle]
     pub fn ct_p256_fn_invert(a: &[u64; 4]) -> [u64; 4] {
         ic_ec::ct_probes::p256_fn_invert(a)
+    }
+
+    /// P-521's field multiplication and squaring, reduced by its Mersenne
+    /// prime.
+    #[no_mangle]
+    pub fn ct_p521_fp_mul_words(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fp_mul_words(a, b)
+    }
+
+    #[no_mangle]
+    pub fn ct_p521_fp_square_words(a: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fp_square_words(a)
+    }
+
+    /// P-521's inversions by divsteps: the field's, and the scalar ring's,
+    /// on ECDSA's secret nonce.
+    #[no_mangle]
+    pub fn ct_p521_fp_invert(a: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fp_invert(a)
+    }
+
+    #[no_mangle]
+    pub fn ct_p521_fn_invert(a: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fn_invert(a)
     }
 
     /// # Safety
@@ -1506,6 +1570,53 @@ mod x86_mlkem {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
         unsafe { k::reduce(c) }
+    }
+}
+
+// x86-64: ML-DSA's AVX2 routines, all of which see secrets in signing.
+// Compiled to be read, never run.
+#[cfg(target_arch = "x86_64")]
+mod x86_mldsa {
+    use ic_mldsa::ct_probes as d;
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_ntt(c: &mut [i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::ntt(c) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_inv_ntt(c: &mut [i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::inv_ntt(c) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_pointwise(out: &mut [i32; 256], a: &[i32; 256], b: &[i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::pointwise(out, a, b) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_pointwise_acc(
+        acc: &mut [i32; 256],
+        a: &[i32; 256],
+        b: &[i32; 256],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::pointwise_acc(acc, a, b) }
     }
 }
 

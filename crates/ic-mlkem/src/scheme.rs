@@ -95,6 +95,27 @@ pub(crate) const fn stack_scrub_bytes(k: usize, keygen: bool) -> usize {
     }
 }
 
+/// Held for each whole ML-KEM operation on secret data (key generation,
+/// encapsulation, decapsulation, expanding a decapsulation key): Intel's MCDT
+/// mitigation (`ic_core::mcdt`) and a vector-register clear when it drops
+/// (`ic_core::vregs`), on every way out.
+///
+/// On x86-64 the operations run instructions on Intel's MCDT list on secret
+/// polynomials in both builds of the arithmetic: the AVX2 NTT, reduction and
+/// base multiplication use `vpmullw` and `vpmulhw`, and the portable code,
+/// compiled for the baseline's SSE2, is vectorised by the compiler into
+/// `pmullw`, `pmulhuw`, `pmaddwd` and `pmuludq` (docs/CONSTANT_TIME.md, "MXCSR
+/// configuration dependent timing"). Once per operation: the mitigation's
+/// `LDMXCSR` pair and the clear cost a few tens of cycles, against
+/// microseconds for the operation.
+///
+/// The tuple drops in order, so the mitigation ends before the clear.
+#[inline(always)]
+pub(crate) fn mcdt_and_wipe() -> (ic_core::mcdt::Guard, ic_core::vregs::Wipe) {
+    let wipe = ic_core::vregs::Wipe::new();
+    (ic_core::mcdt::Guard::enter(), wipe)
+}
+
 /// Instantiate ML-KEM for one parameter set, in the module that invokes it.
 macro_rules! ml_kem {
     ($name:ident, $display:literal, $k:literal, $eta1:literal, $eta2:literal, $du:literal, $dv:literal) => {
@@ -1576,6 +1597,9 @@ macro_rules! ml_kem {
                 dk: &mut [u8; DECAPS_KEY_LEN],
                 with_hash: bool,
             ) {
+                // Intel's MCDT mitigation and a vector-register clear, for
+                // the whole operation: see `crate::scheme::mcdt_and_wipe`.
+                let _guards = $crate::scheme::mcdt_and_wipe();
                 #[cfg(feature = "std")]
                 if parallel() {
                     fast::pke_keygen(d, ek, &mut dk[..384 * K]);
@@ -1652,6 +1676,9 @@ macro_rules! ml_kem {
                 ct: &mut [u8; CIPHERTEXT_LEN],
                 shared: &mut [u8; SHARED_SECRET_LEN],
             ) {
+                // Intel's MCDT mitigation and a vector-register clear, for
+                // the whole operation: see `crate::scheme::mcdt_and_wipe`.
+                let _guards = $crate::scheme::mcdt_and_wipe();
                 #[cfg(feature = "std")]
                 if parallel() {
                     Self::encapsulate_lanes(m, ek, ct, shared);
@@ -1730,6 +1757,9 @@ macro_rules! ml_kem {
                 ct: &[u8; CIPHERTEXT_LEN],
                 shared: &mut [u8; SHARED_SECRET_LEN],
             ) -> Result<()> {
+                // Intel's MCDT mitigation and a vector-register clear, for
+                // the whole operation: see `crate::scheme::mcdt_and_wipe`.
+                let _guards = $crate::scheme::mcdt_and_wipe();
                 // Where the four-way Keccak runs in hardware, the hash check's
                 // hash is computed alongside `J(z || c)` and the matrix, and
                 // compared by the same function `validate_decapsulation_key` uses.
@@ -2011,6 +2041,9 @@ macro_rules! ml_kem {
                 ct: &mut [u8; CIPHERTEXT_LEN],
                 shared: &mut [u8; SHARED_SECRET_LEN],
             ) {
+                // Intel's MCDT mitigation and a vector-register clear, for
+                // the whole operation: see `crate::scheme::mcdt_and_wipe`.
+                let _guards = $crate::scheme::mcdt_and_wipe();
                 let (mut k, mut r) = $crate::scheme::g(&[m, &self.hash]);
                 let mut noise = [Poly::ZERO; 2 * K + 1];
                 encryption_noise(&r, &mut noise);
@@ -2076,6 +2109,9 @@ macro_rules! ml_kem {
             /// the module has failed.
             pub fn new(dk: &[u8; DECAPS_KEY_LEN]) -> Result<Self> {
                 ic_core::module::operational()?;
+                // Intel's MCDT mitigation and a vector-register clear, for
+                // the whole operation: see `crate::scheme::mcdt_and_wipe`.
+                let _guards = $crate::scheme::mcdt_and_wipe();
                 let ek: &[u8; ENCAPS_KEY_LEN] = dk[384 * K..384 * K + ENCAPS_KEY_LEN]
                     .try_into()
                     .map_err(|_| ic_core::err!(Internal, "decapsulation key layout"))?;
@@ -2112,6 +2148,9 @@ macro_rules! ml_kem {
                 shared: &mut [u8; SHARED_SECRET_LEN],
             ) -> Result<()> {
                 ic_core::module::operational()?;
+                // Intel's MCDT mitigation and a vector-register clear, for
+                // the whole operation: see `crate::scheme::mcdt_and_wipe`.
+                let _guards = $crate::scheme::mcdt_and_wipe();
                 let mut m = decrypt_with(|i, s| *s = self.s[i], ct);
                 let (mut k, mut r) = $crate::scheme::g(&[&m, &self.hash]);
                 let mut noise = [Poly::ZERO; 2 * K + 1];

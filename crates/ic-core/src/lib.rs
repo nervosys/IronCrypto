@@ -34,9 +34,21 @@ pub mod dit;
 // ask for it.
 #[allow(unsafe_code)]
 pub mod entropy;
+// Intel's MXCSR mitigation is a register load, which only inline assembly
+// can do.
+#[allow(unsafe_code)]
+pub mod mcdt;
 pub mod module;
 pub mod sig;
 pub mod traits;
+// Zeroing a vector register the compiler does not know about is inline
+// assembly, which is unsafe by construction.
+#[allow(unsafe_code)]
+pub mod vregs;
+// CPUID and XGETBV, for the two modules above.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
+#[allow(unsafe_code)]
+mod x86_state;
 
 mod error;
 // Zeroing must survive the optimiser, which means volatile writes, which are

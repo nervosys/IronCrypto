@@ -160,10 +160,16 @@ pub(crate) fn handles(limbs: usize) -> bool {
 /// The width is matched here, once, and each arm is a copy of the whole
 /// exponentiation compiled for that width: every loop bound, offset and
 /// kernel inside it is a constant.
+///
+/// Runs under Intel's MCDT mitigation (`ic_core::mcdt`): the products'
+/// `vpmadd52luq` and `vpmadd52huq` are on its list. Here, around the
+/// exponentiation, and not in its kernel, which IronProof has proved;
+/// `pow_fixed` clears the vector registers at its end.
 pub(crate) fn pow(m: &Modulus, base: &Uint, exp: &Uint, exp_bits: usize) -> Option<Uint> {
     if !handles(m.limbs) {
         return None;
     }
+    let _mcdt = ic_core::mcdt::Guard::enter();
     let mut out = Uint::ZERO;
     // SAFETY: `handles` asked the CPU for AVX-512F, IFMA and BMI2, and
     // matched the width each arm is compiled for.
@@ -179,10 +185,17 @@ pub(crate) fn pow(m: &Modulus, base: &Uint, exp: &Uint, exp_bits: usize) -> Opti
 
 /// `base^e mod m` for a non-zero public `e`, as [`Modulus::pow_public`]
 /// defines it; `None` where [`handles`] says no.
+///
+/// Under the MCDT mitigation too, and clearing the vector registers at the
+/// end, as `pow_fixed` does: the exponent is public, but the base may not be
+/// (RSA encryption raises the padded message).
 pub(crate) fn pow_public(m: &Modulus, base: &Uint, e: u64) -> Option<Uint> {
     if !handles(m.limbs) {
         return None;
     }
+    // Declared first, so dropped last.
+    let _wipe = ic_core::vregs::Wipe::new();
+    let _mcdt = ic_core::mcdt::Guard::enter();
     let mut out = Uint::ZERO;
     // SAFETY: as in `pow`.
     unsafe {

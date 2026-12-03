@@ -1684,6 +1684,61 @@ mod tests {
         one_ifma_product_at::<40>(&mut g);
     }
 
+    /// The IFMA exponentiations leave nothing in the vector registers but
+    /// their results (`ic_core::vregs`; `pow_fixed` clears its own, and
+    /// `pow_public` holds a guard), read by one asm block straight after each
+    /// returns; and both take Intel's MCDT mitigation (counted in debug
+    /// builds).
+    #[test]
+    #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
+    fn ifma_exponentiations_leave_no_vector_residue() {
+        use core::cell::Cell;
+        if !ifma::handles(32) || force_portable() {
+            return;
+        }
+        let mut g = Gen(31);
+        let n = moduli(&mut g, 32)[0];
+        let (base, exp) = (g.below(&n, 32), g.below(&n, 32));
+        std::thread_local! {
+            static IO: Cell<(Uint, Uint, Uint, Uint)> =
+                const { Cell::new((Uint::ZERO, Uint::ZERO, Uint::ZERO, Uint::ZERO)) };
+        }
+        IO.with(|io| io.set((n, base, exp, Uint::ZERO)));
+        extern "sysv64" fn private(_: *mut ()) {
+            let (n, base, exp, _) = IO.with(|io| io.get());
+            let out = Modulus::new(n).unwrap().pow(&base, &exp, 2048);
+            IO.with(|io| io.set((n, base, exp, out)));
+        }
+        extern "sysv64" fn public(_: *mut ()) {
+            let (n, base, exp, _) = IO.with(|io| io.get());
+            let out = Modulus::new(n).unwrap().pow_public(&base, 65537);
+            IO.with(|io| io.set((n, base, exp, out)));
+        }
+        let bytes =
+            |u: &Uint| -> std::vec::Vec<u8> { u.0.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        for (name, run) in [
+            ("pow", private as extern "sysv64" fn(*mut ())),
+            ("pow_public", public),
+        ] {
+            let before = ic_core::mcdt::taken();
+            let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+                return;
+            };
+            let taken = ic_core::mcdt::taken() - before;
+            // The modulus is public and the result the operation's output;
+            // the base and the exponent are not allowed.
+            let out = IO.with(|io| io.get()).3;
+            let stray = ic_core::vregs::stray_words(&regs, &[&bytes(&out), &bytes(&n)]);
+            assert!(
+                stray.is_empty(),
+                "{name} left in vector registers: {stray:x?}"
+            );
+            if cfg!(debug_assertions) {
+                assert!(taken > 0, "{name} took no MCDT guard");
+            }
+        }
+    }
+
     /// Products of operands near the top of their range, `2^(B+1) - 1 - d`
     /// for small `d`, against the portable product: every output is
     /// normalised and bounded, and the reduction comes out right.

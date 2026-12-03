@@ -149,7 +149,109 @@ impl Fe {
         Fe::ZERO.sub(self)
     }
 
+    /// `self * b`, by Karatsuba over the halves at `phi = 2^224`.
+    ///
+    /// With `a = a0 + a1 phi`, `b = b0 + b1 phi` and `phi^2 = phi + 1` (mod p),
+    /// `a b = (a0 b0 + a1 b1) + ((a0 + a1)(b0 + b1) - a0 b0) phi`: three
+    /// products of four limbs, 48 limb products where the schoolbook takes 64.
+    /// See [`Fe::karatsuba`] for the rest.
     pub(crate) fn mul(&self, b: &Fe) -> Fe {
+        let (a, b) = (&self.0, &b.0);
+        let a0 = [a[0], a[1], a[2], a[3]];
+        let a1 = [a[4], a[5], a[6], a[7]];
+        let b0 = [b[0], b[1], b[2], b[3]];
+        let b1 = [b[4], b[5], b[6], b[7]];
+        let sa = [a0[0] + a1[0], a0[1] + a1[1], a0[2] + a1[2], a0[3] + a1[3]];
+        let sb = [b0[0] + b1[0], b0[1] + b1[1], b0[2] + b1[2], b0[3] + b1[3]];
+        Fe::karatsuba(&mul4(&a0, &b0), &mul4(&a1, &b1), &mul4(&sa, &sb))
+    }
+
+    /// `self * self`: [`Fe::mul`]'s three products as squares, each cross
+    /// product computed once and doubled, 30 limb products.
+    pub(crate) fn square(&self) -> Fe {
+        let a = &self.0;
+        let a0 = [a[0], a[1], a[2], a[3]];
+        let a1 = [a[4], a[5], a[6], a[7]];
+        let sa = [a0[0] + a1[0], a0[1] + a1[1], a0[2] + a1[2], a0[3] + a1[3]];
+        Fe::karatsuba(&square4(&a0), &square4(&a1), &square4(&sa))
+    }
+
+    /// The product from its three halves' products: `p = a0 b0`, `q = a1 b1`,
+    /// `s = (a0 + a1)(b0 + b1)`, each seven columns at radix 2^56.
+    ///
+    /// Columns 4 to 6 of each are its high half, at `phi`. Since `phi^2 =
+    /// phi + 1`, the low four limbs of the product are `p_lo + q_lo + (s_hi -
+    /// p_hi)` and the high four `q_hi + s_hi + (s_lo - p_lo)`, column by column.
+    /// Every limb is below 2^57, so every term of `s`'s columns is at least
+    /// the matching term of `p`'s and neither difference goes below zero; a
+    /// column of `s` is below 4 * 2^58 * 2^58 = 2^118, so each sum is below
+    /// 2^120. The two halves are then carried as two chains side by side:
+    /// what leaves limb 3 enters limb 4, and what leaves limb 7, at 2^448 =
+    /// 2^224 + 1, enters limbs 4 and 0. Both carries are below 2^64, and
+    /// what they leave on limbs 1 and 5 is below 2^10, so every limb ends
+    /// below 2^57.
+    #[inline(always)]
+    fn karatsuba(p: &[u128; 7], q: &[u128; 7], s: &[u128; 7]) -> Fe {
+        let lo = [
+            p[0] + q[0] + (s[4] - p[4]),
+            p[1] + q[1] + (s[5] - p[5]),
+            p[2] + q[2] + (s[6] - p[6]),
+            p[3] + q[3],
+        ];
+        let hi = [
+            q[4] + s[4] + (s[0] - p[0]),
+            q[5] + s[5] + (s[1] - p[1]),
+            q[6] + s[6] + (s[2] - p[2]),
+            s[3] - p[3],
+        ];
+        let mask = u128::from(MASK);
+        let mut c = [0u64; 8];
+        let (mut c0, mut c1) = (0u128, 0u128);
+        for k in 0..4 {
+            c0 += lo[k];
+            c1 += hi[k];
+            c[k] = (c0 & mask) as u64;
+            c[k + 4] = (c1 & mask) as u64;
+            c0 >>= 56;
+            c1 >>= 56;
+        }
+        let (c0, c1) = (c0 as u64, c1 as u64);
+        let t4 = c[4] + c0 + c1;
+        c[4] = t4 & MASK;
+        c[5] += t4 >> 56;
+        let t0 = c[0] + c1;
+        c[0] = t0 & MASK;
+        c[1] += t0 >> 56;
+        Fe(c)
+    }
+
+    /// `self * k` for a constant `k` below 2^32, such as X448's `a24`: one
+    /// limb product each instead of a full multiplication. Each limb product
+    /// is below 2^89; the carry out of the top is folded at 2^0 and 2^224.
+    pub(crate) fn mul_small(&self, k: u32) -> Fe {
+        let mask = u128::from(MASK);
+        let mut c = [0u64; 8];
+        let mut acc = 0u128;
+        for (i, x) in self.0.iter().enumerate() {
+            acc += u128::from(*x) * u128::from(k);
+            c[i] = (acc & mask) as u64;
+            acc >>= 56;
+        }
+        // acc is below 2^34: 2^448 = 2^224 + 1.
+        let top = acc as u64;
+        let t4 = c[4] + top;
+        c[4] = t4 & MASK;
+        c[5] += t4 >> 56;
+        let t0 = c[0] + top;
+        c[0] = t0 & MASK;
+        c[1] += t0 >> 56;
+        Fe(c)
+    }
+
+    /// The schoolbook product the Karatsuba one replaced, kept as the tests'
+    /// reference.
+    #[cfg(test)]
+    pub(crate) fn mul_schoolbook(&self, b: &Fe) -> Fe {
         let (a, b) = (&self.0, &b.0);
         let mut c = [0u128; 15];
         for i in 0..8 {
@@ -160,24 +262,9 @@ impl Fe {
         Fe::reduce_wide(c)
     }
 
-    /// `self * self`, with each cross product computed once and doubled:
-    /// 36 limb products where `mul` takes 64. Each column holds what `mul`'s
-    /// would, so the bounds `reduce_wide` relies on are the same.
-    pub(crate) fn square(&self) -> Fe {
-        let a = &self.0;
-        let mut c = [0u128; 15];
-        for i in 0..8 {
-            c[2 * i] += u128::from(a[i]) * u128::from(a[i]);
-            // Below 2^58: the doubling happens before the product, in 64 bits.
-            let twice = a[i] << 1;
-            for j in i + 1..8 {
-                c[i + j] += u128::from(twice) * u128::from(a[j]);
-            }
-        }
-        Fe::reduce_wide(c)
-    }
-
-    /// The 15 columns of a product, each below 2^117, reduced to limbs.
+    /// The 15 columns of a schoolbook product, each below 2^117, reduced to
+    /// limbs. Test-only, with [`Fe::mul_schoolbook`].
+    #[cfg(test)]
     fn reduce_wide(mut c: [u128; 15]) -> Fe {
         // 2^448 = 2^224 + 1: limb k >= 8 goes to limbs k - 4 and k - 8. From
         // the top down, so that what lands on limbs 8 to 10 is folded again.
@@ -307,6 +394,38 @@ impl Fe {
         }
         Fe(l)
     }
+}
+
+/// The seven columns of a product of four limbs, each limb below 2^58.
+#[inline(always)]
+fn mul4(a: &[u64; 4], b: &[u64; 4]) -> [u128; 7] {
+    let w = |x: u64, y: u64| u128::from(x) * u128::from(y);
+    [
+        w(a[0], b[0]),
+        w(a[0], b[1]) + w(a[1], b[0]),
+        w(a[0], b[2]) + w(a[1], b[1]) + w(a[2], b[0]),
+        w(a[0], b[3]) + w(a[1], b[2]) + w(a[2], b[1]) + w(a[3], b[0]),
+        w(a[1], b[3]) + w(a[2], b[2]) + w(a[3], b[1]),
+        w(a[2], b[3]) + w(a[3], b[2]),
+        w(a[3], b[3]),
+    ]
+}
+
+/// [`mul4`] of `a` by itself, each cross product once, doubled before the
+/// product (a limb below 2^58 doubled is below 2^59, still in 64 bits).
+#[inline(always)]
+fn square4(a: &[u64; 4]) -> [u128; 7] {
+    let w = |x: u64, y: u64| u128::from(x) * u128::from(y);
+    let d = [a[0] << 1, a[1] << 1, a[2] << 1];
+    [
+        w(a[0], a[0]),
+        w(d[0], a[1]),
+        w(d[0], a[2]) + w(a[1], a[1]),
+        w(d[0], a[3]) + w(d[1], a[2]),
+        w(d[1], a[3]) + w(a[2], a[2]),
+        w(d[2], a[3]),
+        w(a[3], a[3]),
+    ]
 }
 
 /// A point in projective coordinates, x = X/Z and y = Y/Z.
@@ -446,7 +565,8 @@ impl Point {
     /// multiples.
     ///
     /// Out of line so that the loop over the windows keeps its counter in a
-    /// register, as `reduce_step` is for the same reason.
+    /// register, as the step of the bit-serial reduction was for the same
+    /// reason.
     #[inline(never)]
     fn window(acc: &mut Point, [xs, ys, zs]: [&[Fe; 16]; 3], nibble: u32) {
         for _ in 0..4 {
@@ -652,13 +772,151 @@ fn double_mul_vartime(p: &Point, k: &[u8; LEN], s: &[u8; LEN]) -> Point {
     acc
 }
 
-/// `x mod L`, for a little-endian `x` of any fixed length, in constant time.
+/// `x mod L`, for a little-endian `x` of at most 128 bytes, in constant
+/// time.
+///
+/// `L = 2^446 - c` with `c` below `2^224`, so `2^446 = c (mod L)`: the bits
+/// of `x` at and above 446, `h`, fold back in as `h * c`, which is at most
+/// 224 bits longer than `h` and so 222 bits shorter than what it replaces.
+/// From below `2^1024` three folds reach below `2^446 + 2^360`: the bound
+/// goes to `2^803`, `2^582`, and then `2^446 + 2^360`. That is below
+/// `2L = 2^447 - 2c`, so one conditional subtraction of L finishes; seven
+/// words hold it, since it is below `2^447`. Every fold runs over all
+/// sixteen words, whatever their values, and the subtraction is chosen by
+/// a mask behind a barrier.
+///
+/// It replaced a bit-at-a-time reduction (double, add the bit, subtract L
+/// if that reached it), three of which were about a third of a signature;
+/// the tests hold the two to each other and to a long division.
+fn reduce<const N: usize>(x: &[u8; N]) -> [u8; LEN] {
+    const { assert!(N <= 128) };
+    let mut w = [0u64; 16];
+    for (i, b) in x.iter().enumerate() {
+        w[i / 8] |= u64::from(*b) << (8 * (i % 8));
+    }
+    let mut h = [0u64; 10];
+    let mut p = [0u64; 14];
+    // Three folds, written out: 2^1024 to 2^803 to 2^582 to 2^446 + 2^360.
+    fold_446(&mut w, &mut h, &mut p);
+    fold_446(&mut w, &mut h, &mut p);
+    fold_446(&mut w, &mut h, &mut p);
+    debug_assert!(w[7..].iter().all(|&v| v == 0) && w[6] >> 63 == 0);
+    // Below 2^446 + 2^360 < 2L: less L, unless that borrowed.
+    let l = L_WORDS;
+    let mut t = [0u64; 7];
+    let mut borrow = 0u64;
+    for i in 0..7 {
+        let d = (w[i] as u128)
+            .wrapping_sub(l[i] as u128)
+            .wrapping_sub(borrow as u128);
+        t[i] = d as u64;
+        borrow = ((d >> 64) as u64) & 1;
+    }
+    // All ones if w < L: keep w, otherwise take w - L.
+    let keep = core::hint::black_box(borrow.wrapping_neg());
+    let mut out = [0u8; LEN];
+    for i in 0..7 {
+        let v = (w[i] & keep) | (t[i] & !keep);
+        out[8 * i..8 * i + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    w.zeroize();
+    h.zeroize();
+    p.zeroize();
+    t.zeroize();
+    out
+}
+
+/// One fold of [`reduce`]: `w = (w mod 2^446) + (w >> 446) * c`, for `w`
+/// below `2^1024`; `h` and `p` are scratch, zeroized by the caller. Every
+/// loop runs over a fixed range of words.
+#[inline(always)]
+fn fold_446(w: &mut [u64; 16], h: &mut [u64; 10], p: &mut [u64; 14]) {
+    // Bit 446 is bit 62 of word 6.
+    for i in 0..10 {
+        let hi = if i + 7 < 16 { w[i + 7] << 2 } else { 0 };
+        h[i] = (w[i + 6] >> 62) | hi;
+    }
+    w[6] &= (1 << 62) - 1;
+    for v in w.iter_mut().skip(7) {
+        *v = 0;
+    }
+    // p = h * c, below 2^864, a row per word of h, written out so that no
+    // loop is left over the ten rows.
+    *p = [0; 14];
+    add_row(p, h[0], 0);
+    add_row(p, h[1], 1);
+    add_row(p, h[2], 2);
+    add_row(p, h[3], 3);
+    add_row(p, h[4], 4);
+    add_row(p, h[5], 5);
+    add_row(p, h[6], 6);
+    add_row(p, h[7], 7);
+    add_row(p, h[8], 8);
+    add_row(p, h[9], 9);
+    // w += p in one pass over all sixteen words; the sum is below 2^865.
+    let mut carry = 0u64;
+    for k in 0..16 {
+        let pk = if k < 14 { p[k] } else { 0 };
+        let s = (w[k] as u128) + (pk as u128) + (carry as u128);
+        w[k] = s as u64;
+        carry = (s >> 64) as u64;
+    }
+}
+
+/// Row `i` of [`fold_446`]'s product: `p += hi * c * 2^(64 i)`. It reaches
+/// word `i + 3` and leaves its carry in word `i + 4`, which no earlier row has
+/// written, so the carry is stored rather than added.
+#[inline(always)]
+fn add_row(p: &mut [u64; 14], hi: u64, i: usize) {
+    let mut carry = 0u64;
+    for j in 0..4 {
+        let s = (p[i + j] as u128) + (hi as u128) * (C_WORDS[j] as u128) + (carry as u128);
+        p[i + j] = s as u64;
+        carry = (s >> 64) as u64;
+    }
+    p[i + 4] = carry;
+}
+
+/// `L_BYTES` as seven little-endian words; the top byte is zero.
+const L_WORDS: [u64; 7] = {
+    let mut w = [0u64; 7];
+    let mut i = 0;
+    while i < 56 {
+        w[i / 8] |= (L_BYTES[i] as u64) << (8 * (i % 8));
+        i += 1;
+    }
+    w
+};
+
+/// `c = 2^446 - L`, below `2^224`, in four words.
+const C_WORDS: [u64; 4] = {
+    // 2^446 is bit 62 of word 6; subtract L from it.
+    let mut two446 = [0u64; 7];
+    two446[6] = 1 << 62;
+    let mut c = [0u64; 7];
+    let mut borrow = 0u64;
+    let mut i = 0;
+    while i < 7 {
+        let d = (two446[i] as u128)
+            .wrapping_sub(L_WORDS[i] as u128)
+            .wrapping_sub(borrow as u128);
+        c[i] = d as u64;
+        borrow = ((d >> 64) as u64) & 1;
+        i += 1;
+    }
+    assert!(borrow == 0 && c[4] == 0 && c[5] == 0 && c[6] == 0 && c[3] >> 32 == 0);
+    [c[0], c[1], c[2], c[3]]
+};
+
+/// `x mod L` bit by bit, the reduction [`reduce`] replaced: the tests'
+/// reference for it, for a little-endian `x` of any fixed length.
 ///
 /// Bit by bit from the top: double, add the bit, subtract L if that reached
 /// it. The accumulator stays below L, so one subtraction is always enough.
 /// Slower than folding at 2^446, and much simpler to check; it runs three
 /// times a signature, each a few tens of microseconds at most.
-fn reduce<const N: usize>(x: &[u8; N]) -> [u8; LEN] {
+#[cfg(test)]
+fn reduce_bitwise<const N: usize>(x: &[u8; N]) -> [u8; LEN] {
     let l = l_words();
     let mut acc = [0u32; 15];
     let mut t = [0u32; 15];
@@ -678,12 +936,13 @@ fn reduce<const N: usize>(x: &[u8; N]) -> [u8; LEN] {
     out
 }
 
-/// One bit of [`reduce`]: `acc = 2 acc + bit`, less L if that reached it.
+/// One bit of [`reduce_bitwise`]: `acc = 2 acc + bit`, less L if that reached it.
 ///
 /// Out of line so that the loop over the bits, with the step's words held
 /// here, keeps its counter in a register: the compiled-code gate excuses a
 /// loop by its counter, and one the compiler spilled to the stack it cannot
 /// follow.
+#[cfg(test)]
 #[inline(never)]
 fn reduce_step(acc: &mut [u32; 15], t: &mut [u32; 15], l: &[u32; 15], bit: u32) {
     let mut carry = bit;
@@ -706,6 +965,7 @@ fn reduce_step(acc: &mut [u32; 15], t: &mut [u32; 15], l: &[u32; 15], bit: u32) 
 }
 
 /// L in fifteen 32-bit words.
+#[cfg(test)]
 fn l_words() -> [u32; 15] {
     let mut l = [0u32; 15];
     for (i, b) in L_BYTES.iter().enumerate() {
@@ -1313,6 +1573,65 @@ mod tests {
         }
     }
 
+    /// The Karatsuba product and square against the schoolbook product they
+    /// replaced, in every pairing of edge operands and random ones at the
+    /// limb bound, and `mul_small` against a full product by its constant.
+    #[test]
+    fn karatsuba_agrees_with_the_schoolbook_product() {
+        let top = (1u64 << 57) - 1;
+        let mut cases = vec![
+            Fe::ZERO,
+            Fe::ONE,
+            Fe(P),
+            Fe([MASK - 1, MASK, MASK, MASK, MASK - 1, MASK, MASK, MASK]),
+            Fe([top; 8]),
+            Fe([MASK; 8]),
+            Fe([1 << 56; 8]),
+            // 2^224 and 2^224 - 1, the halves' boundary.
+            Fe([0, 0, 0, 0, 1, 0, 0, 0]),
+            Fe([MASK, MASK, MASK, MASK, 0, 0, 0, 0]),
+            // Each half at the bound alone.
+            Fe([top, top, top, top, 0, 0, 0, 0]),
+            Fe([0, 0, 0, 0, top, top, top, top]),
+        ];
+        for i in 0..8 {
+            let mut l = [0u64; 8];
+            l[i] = top;
+            cases.push(Fe(l));
+        }
+        let mut state = 0x6a09_e667_f3bc_c908u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..300 {
+            let mut l = [0u64; 8];
+            for x in l.iter_mut() {
+                *x = next() & top;
+            }
+            cases.push(Fe(l));
+        }
+        let within = |x: &Fe| x.0.iter().all(|l| *l <= top);
+        for a in &cases {
+            for b in &cases {
+                let got = a.mul(b);
+                assert_eq!(got.to_bytes(), a.mul_schoolbook(b).to_bytes());
+                assert!(within(&got));
+            }
+            let sq = a.square();
+            assert_eq!(sq.to_bytes(), a.mul_schoolbook(a).to_bytes());
+            assert!(within(&sq));
+            for k in [0u32, 1, 2, 39081, u32::MAX] {
+                let got = a.mul_small(k);
+                let want = a.mul_schoolbook(&Fe([u64::from(k), 0, 0, 0, 0, 0, 0, 0]));
+                assert_eq!(got.to_bytes(), want.to_bytes());
+                assert!(within(&got));
+            }
+        }
+    }
+
     // Minimal big-endian bignum helpers for the reference check above.
     fn be(x: &Fe) -> Vec<u8> {
         le_to_be(&x.to_bytes())
@@ -1430,6 +1749,90 @@ mod tests {
             .eq(&base.mul_scalar(&sum)));
     }
 
+    /// The folding reduction against the bit-serial one it replaced, on
+    /// SHAKE output at each length the signatures use and at 128 bytes, the
+    /// most it takes, and on the values the folds' bounds are about: all
+    /// ones, L and its neighbours, multiples of L, and 2^446 and around it.
+    #[test]
+    fn the_folding_reduction_matches_the_bitwise_one() {
+        fn agree<const N: usize>(x: &[u8; N]) {
+            assert_eq!(reduce(x), reduce_bitwise(x), "{N} bytes: {x:x?}");
+        }
+        let mut stream = [0u8; 128];
+        for i in 0u32..500 {
+            let mut xof = Shake256::default();
+            xof.update(b"ed448 reduce");
+            xof.update(&i.to_le_bytes());
+            xof.finalize_xof(&mut stream);
+            let mut b114 = [0u8; 114];
+            b114.copy_from_slice(&stream[..114]);
+            agree(&b114);
+            let mut b120 = [0u8; 120];
+            b120.copy_from_slice(&stream[..120]);
+            agree(&b120);
+            agree(&stream);
+            let mut b57 = [0u8; LEN];
+            b57.copy_from_slice(&stream[..LEN]);
+            agree(&b57);
+        }
+        agree(&[0xffu8; 128]);
+        agree(&[0xffu8; 120]);
+        agree(&[0xffu8; 114]);
+        agree(&[0xffu8; LEN]);
+        agree(&[0u8; 128]);
+        agree(&L_BYTES);
+        agree(&l_minus(1));
+        let mut l_plus = L_BYTES;
+        l_plus[0] += 1;
+        agree(&l_plus);
+        // 2^446 - 1, 2^446 and 2^446 + 1: bit 446 is bit 6 of byte 55.
+        let mut t = [0u8; LEN];
+        t[55] = 0x40;
+        agree(&t);
+        t[0] = 1;
+        agree(&t);
+        let mut t = [0xffu8; LEN];
+        t[55] = 0x3f;
+        t[56] = 0;
+        agree(&t);
+        // An input whose third fold leaves 2^446 + c - 1, above 2^446: the
+        // one the bound is about, where the subtraction starts from a value
+        // with bit 446 set. Built backwards from 2^447 - 1 by dividing by c
+        // twice (x = h 2^446 + lo with h = v div c, lo = v mod c, so that a
+        // fold of x is v); checked here to do what it is for.
+        let top = hex(concat!(
+            "c13ac9ea6c679b9a1f4accdf8344791ef239631f94f1f3302754417300000000",
+            "000000000000000000000000000000000000000000000080a1203615037eae17",
+            "39c95d10b50010e5f828680e09804c6dc304d8b6d10e753a9aded13403854d41",
+            "aadf57dd58f714402e71c1d85d07741e0000000000000000",
+        ));
+        let mut x = [0u8; 120];
+        x.copy_from_slice(&top);
+        let mut w = [0u64; 16];
+        for (i, b) in x.iter().enumerate() {
+            w[i / 8] |= u64::from(*b) << (8 * (i % 8));
+        }
+        let (mut h, mut p) = ([0u64; 10], [0u64; 14]);
+        for _ in 0..3 {
+            fold_446(&mut w, &mut h, &mut p);
+        }
+        assert_eq!(w[6] >> 62, 1, "the third fold leaves bit 446 set");
+        assert!(w[7..].iter().all(|&v| v == 0));
+        agree(&x);
+        // k * L for small k, as 120 bytes: k * L mod L is zero.
+        for k in 1u16..=300 {
+            let mut m = [0u8; 120];
+            let mut carry = 0u32;
+            for (i, byte) in m.iter_mut().enumerate().take(LEN + 2) {
+                let v = u32::from(*L_BYTES.get(i).unwrap_or(&0)) * u32::from(k) + carry;
+                *byte = v as u8;
+                carry = v >> 8;
+            }
+            assert_eq!(reduce(&m), [0u8; LEN], "{k} L");
+            agree(&m);
+        }
+    }
+
     #[test]
     fn reduce_agrees_with_reference() {
         fn check<const N: usize>() {
@@ -1453,6 +1856,7 @@ mod tests {
         check::<58>();
         check::<114>();
         check::<120>();
+        check::<128>();
         assert_eq!(reduce(&L_BYTES), [0u8; LEN]);
         assert_eq!(reduce(&l_minus(1)), l_minus(1));
     }

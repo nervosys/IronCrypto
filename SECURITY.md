@@ -211,6 +211,30 @@ multiplication, exponentiation and CRT private operation.
 Loop counters with fixed trip counts, and overflow checks that never fire on
 valid values, were set aside as not secret-dependent.
 
+**Intel's MXCSR configuration dependent timing (MCDT) is mitigated around
+the operations that run the affected instructions on secrets, and the vector
+registers are cleared after the SIMD kernels; neither is proved.** On some
+Intel processors a few vector integer multiplies (`PMULUDQ`, `PMULLW`,
+`VPMADD52LUQ` and others) can take a cycle longer for particular data values
+unless MXCSR holds `0x1FBF` (Intel, "MXCSR Configuration Dependent Timing").
+A survey of the compiled code found them on secrets in the AVX-512 IFMA
+kernels (X25519, Ed25519, P-256, P-384, RSA), Poly1305 and Argon2 on AVX2,
+ML-KEM in both its AVX2 and its compiler-vectorised portable form, the
+compiler's digit split of Ed25519's secret scalar, and ML-DSA when built for
+`x86-64-v3` or later; and not in AES, GHASH, ChaCha20, SHA-2, SHA-3 or
+BLAKE3. Those operations run under `ic_core::mcdt::Guard`, which applies
+Intel's save, load, restore sequence in the Rust wrappers, not in the kernels
+IronProof has proved. It has not run on an affected Intel processor, and no
+timing difference was measured. The same operations, the AVX2 ChaCha20 and
+AES-NI bulk kernels clear `xmm0`..`xmm15`, and on AVX-512 CPUs
+`zmm16`..`zmm31` and `k1`..`k7` too, when done (`ic_core::vregs`), and tests
+read the registers after each to check, in default and `x86-64-v4` builds; compiled code still moves keys
+through vector registers outside the kernels, and per-block AES, SHA-2,
+HMAC and KMAC are not cleared.
+[CONSTANT_TIME.md](docs/CONSTANT_TIME.md), "MXCSR configuration dependent
+timing" and "Vector registers after the remaining kernels", has the survey,
+the placement, the checks and the limits.
+
 **The cryptographic crates have no third-party dependencies.** The rustls
 adapter depends on rustls and six crates beneath it, as detailed below.
 CI checks the compiled dependency graph with `cargo tree` and rejects additions

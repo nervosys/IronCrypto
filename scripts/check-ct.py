@@ -56,8 +56,16 @@ ED448 = tuple(
         "signed_digits", "add_affine", "double", "mul_scalar", "reduce",
         "mul_add",
     )
-)
+) + ("ct_x448_ladder",)
 SYMBOLS += ED448
+# P-521's 58-bit unsaturated field and ECDH's constant-time multiplication on
+# it: 128-bit column products, so, like Ed448's, required on the 64-bit
+# targets only.
+P521_58 = tuple(
+    f"ct_p521_58_{op}"
+    for op in ("mul", "square", "double", "add_affine", "mul_scalar")
+)
+SYMBOLS += P521_58
 # The x86-64 Curve25519 backends: the MULX/ADX field, X25519's ladder step and
 # signing's group operations on it, and the AVX-512 IFMA four-lane forms.
 # They compile for x86-64 only, so they are required there and nowhere else.
@@ -91,6 +99,12 @@ X86_ONLY = (
     "ct_p384_fp_mul_adx", "ct_p384_fp_sqr_adx", "ct_p384_fn_mul_adx",
     "ct_p384_point_double_adx", "ct_p384_point_add_adx",
     "ct_p384_point_add_affine_adx", "ct_p384_fp_invert",
+    # P-521's field multiplication and squaring, reduced by its Mersenne
+    # prime, on words, and both rings' inversions by divsteps. All four are
+    # 64-bit only, and like the P-256 and P-384 divsteps they are held here
+    # on x86-64.
+    "ct_p521_fp_mul_words", "ct_p521_fp_square_words", "ct_p521_fp_invert",
+    "ct_p521_fn_invert",
     # The doublings in place that the multiplications without IFMA run five
     # to a digit, and one digit's addition in each: the entry's read, the
     # formula, and the masks that select its identity cases. P-384's reads
@@ -192,6 +206,11 @@ X86_ONLY = (
     "ct_mlkem_avx2_to_mont",
     "ct_mlkem_avx2_add_assign",
     "ct_mlkem_avx2_reduce",
+    # ML-DSA's AVX2 routines, all of which see secrets in signing.
+    "ct_mldsa_avx2_ntt",
+    "ct_mldsa_avx2_inv_ntt",
+    "ct_mldsa_avx2_pointwise",
+    "ct_mldsa_avx2_pointwise_acc",
     # Argon2's compression function on AVX2, writing and XORing.
     "ct_argon2_avx2_compress", "ct_argon2_avx2_compress_xor",
     # AES-NI at AES-256 outside the bulk loops, and AES-GCM's short path.
@@ -250,7 +269,8 @@ def symbols_for(target):
     if target.startswith("aarch64"):
         return tuple(s for s in SYMBOLS if s not in X86_ONLY)
     return tuple(s for s in SYMBOLS
-                 if s not in X86_ONLY and s not in AARCH64_ONLY and s not in ED448)
+                 if s not in X86_ONLY and s not in AARCH64_ONLY and s not in ED448
+                 and s not in P521_58)
 
 # Runtime-library routines a probe may call on a target, because their bodies
 # are disassembled from that target's compiler_builtins and held to the same
@@ -284,24 +304,44 @@ EXCUSE_CEILINGS = {
 # ceiling fails. Counted per probe, following calls. Read on 2026-10-13,
 # rustc 1.99.0.
 X86_EXCUSE_CEILINGS = {
-    # Ed448 (docs/CONSTANT_TIME.md, "Ed448"). Every loop here runs a count
-    # fixed in the source: the 8 x 8 limb products of a field multiplication
-    # (one loop, the rows; the columns are unrolled), the squarings between
-    # an inversion's multiplications (`square_n`, called with constants, its
-    # loop around a call to `square`), the eight entries of a table read, the
-    # 113 carries of the recoding, the 15 x 15 words of `mul_add`, the bits
-    # of `reduce` (912 or 960, its step out of line), and the 114 windows of
-    # `mul_scalar` (its window out of line) and the 15 additions building its
-    # table. The jumps enter or leave those loops.
-    "ct_ed448_fe_mul": {"counter loop": 1},
-    "ct_ed448_fe_invert": {"counter loop": 16},
+    # Ed448 and X448 (docs/CONSTANT_TIME.md, "Ed448", and "The Karatsuba
+    # field, 2026-12-03"). Every loop here runs a count fixed in the source.
+    # The field's product and square are straight-line, so a probe that
+    # only multiplies (the group operations) is not named and may not loop.
+    # What loops: the three long squaring chains of an inversion (48, 96 and
+    # 223, `square_n` called with constants, its loop around a call to
+    # `square`), the eight entries of a table read, the 113 carries of the
+    # recoding, the 15 x 15 words of `mul_add`, `mul_scalar`'s 114 windows
+    # (its window out of line) and the 15 additions building its table, and
+    # X448's 448 ladder steps (`addq $-1, %r12; jb` around a call to the
+    # out-of-line step) with its inversion's three chains. `reduce` folds at
+    # 2^446 in straight-line code and loops only over the bytes it loads
+    # (114, or 120 in `mul_add`, which also loads k, s and r, 56 bytes each,
+    # each loop closed by a `jmp` back). The jumps enter or leave those
+    # loops. Re-read on 2026-12-03, rustc 1.100.0.
+    "ct_ed448_fe_invert": {"counter loop": 3},
     "ct_ed448_select": {"counter loop": 1},
     "ct_ed448_signed_digits": {"counter loop": 1, "unconditional jump": 1},
-    "ct_ed448_add_affine": {"counter loop": 10},
-    "ct_ed448_double": {"counter loop": 3},
-    "ct_ed448_mul_scalar": {"counter loop": 14},
-    "ct_ed448_reduce": {"counter loop": 2, "unconditional jump": 1},
-    "ct_ed448_mul_add": {"counter loop": 6, "unconditional jump": 4},
+    "ct_ed448_mul_scalar": {"counter loop": 2},
+    "ct_ed448_reduce": {"counter loop": 1},
+    "ct_ed448_mul_add": {"counter loop": 5, "unconditional jump": 3},
+    "ct_x448_ladder": {"counter loop": 4},
+    # P-521's ECDH multiplication on the 58-bit field. Its own body: the
+    # scalar's 66 bytes into words (`cmpq $66`), the recoding's 105 windows
+    # (`cmpq $525` on the bit offset), and the digits (`decq %rbx; jne`
+    # around the out-of-line step); the window's seven pairs of multiples
+    # (`addq $72, %r13; cmpq $504`) and a nine-word loop in its conversion
+    # for the inversion (`incq %rax; cmpq $9`), the prefix products and the
+    # way back down unrolled; the sixteen entries of the table read; and
+    # `Fp`'s product in the complete addition at the end, as
+    # ct_p521_fp_mul_words. The field, the doubling and the mixed addition
+    # are straight-line. Read on 2026-12-03, rustc 1.100.0.
+    "ct_p521_58_mul_scalar": {"counter loop": 7},
+    # P-521's field product on words: the nine rows of the 9 x 9 schoolbook
+    # product, `incq %rdi; cmpq $9, %rdi; jne`, rdi zeroed before the loop
+    # and written nowhere else; the columns and the Mersenne fold are
+    # straight-line. Read on 2026-12-03, rustc 1.100.0.
+    "ct_p521_fp_mul_words": {"counter loop": 1},
     # MULX/ADX at 2048 bits: the three 1024-bit products or squares of
     # Karatsuba, the absolute differences and the recombination are
     # straight-line; what loops is the reduction, each of its four blocks
@@ -373,6 +413,18 @@ X86_EXCUSE_CEILINGS = {
     "ct_mlkem_avx2_compress_11": {"counter loop": 1},
     "ct_mlkem_avx2_decode12": {"counter loop": 1},
     "ct_mlkem_avx2_to_mont": {"counter loop": 1},
+    # ML-DSA's AVX2 routines, over the polynomial's thirty-two registers: the
+    # NTT's two are its four blocks of 64 coefficients (a table offset run up
+    # to `cmpq $1888`) and its first three layers' four register groups (a
+    # pointer run up by 32 to zero); the inverse's three are the same two and the
+    # scaling over a group's eight registers (`cmpq $256`). The products' one
+    # is the thirty-two registers. The butterflies are written out and the
+    # zetas a block needs are its own table entry, so no index is computed in
+    # a loop. Read on 2026-12-03.
+    "ct_mldsa_avx2_ntt": {"counter loop": 2},
+    "ct_mldsa_avx2_inv_ntt": {"counter loop": 3},
+    "ct_mldsa_avx2_pointwise": {"counter loop": 1},
+    "ct_mldsa_avx2_pointwise_acc": {"counter loop": 1},
     "ct_argon2_avx2_compress": {"counter loop": 2},
     "ct_argon2_avx2_compress_xor": {"counter loop": 2},
     "ct_rsa_ifma_pow_1024": {"counter loop": 9, "constant memset": 1},
@@ -458,16 +510,18 @@ X86_EXCUSE_CEILINGS = {
 # ceiling fails. Counted per probe, following calls.
 # Read on 2026-10-14, rustc 1.99.0.
 AARCH64_EXCUSE_CEILINGS = {
-    # Ed448: the loops of X86_EXCUSE_CEILINGS', as they compile here.
-    "ct_ed448_fe_mul": {"counter loop": 1},
-    "ct_ed448_fe_invert": {"counter loop": 16},
+    # Ed448 and X448: the loops of X86_EXCUSE_CEILINGS', as they compile
+    # here. Re-read on 2026-12-03, rustc 1.100.0.
+    "ct_ed448_fe_invert": {"counter loop": 3},
     "ct_ed448_select": {"counter loop": 1},
     "ct_ed448_signed_digits": {"counter loop": 1},
-    "ct_ed448_add_affine": {"counter loop": 10},
-    "ct_ed448_double": {"counter loop": 3},
-    "ct_ed448_mul_scalar": {"counter loop": 14},
-    "ct_ed448_reduce": {"counter loop": 2},
-    "ct_ed448_mul_add": {"counter loop": 6},
+    "ct_ed448_mul_scalar": {"counter loop": 2},
+    "ct_ed448_reduce": {"counter loop": 1},
+    "ct_ed448_mul_add": {"counter loop": 5},
+    "ct_x448_ladder": {"counter loop": 4},
+    # P-521's ECDH multiplication on the 58-bit field: X86_EXCUSE_CEILINGS'
+    # seven loops, as they compile here.
+    "ct_p521_58_mul_scalar": {"counter loop": 7},
     # The loop over the three groups of eight blocks: `subs x11, x11, #128;
     # b.ne` on the remaining length, x11 set to 384 before it.
     "ct_ghash_pmull_absorb8": {"counter loop": 1},

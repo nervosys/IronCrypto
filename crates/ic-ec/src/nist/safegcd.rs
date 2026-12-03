@@ -1,5 +1,5 @@
 //! Constant-time modular inversion by Bernstein and Yang's divsteps, for
-//! P-256's two rings and P-384's coordinate field.
+//! P-256's two rings, P-384's coordinate field and P-521's two rings.
 //!
 //! "Fast constant-time gcd computation and modular inversion", Bernstein and
 //! Yang, TCHES 2019, in the form libsecp256k1 implements as `modinv64`
@@ -25,6 +25,9 @@
 //! qualifies and the bound is 1111; eighteen batches are 1116. The half-delta
 //! steps would need fewer, but their bound at this width is not one this
 //! module can cite, so it uses the steps it can.
+//!
+//! Below `2^521` (P-521's prime and order): the same steps and theorem, at
+//! `d = 521`: 1506 divsteps, twenty-five batches of 62.
 //!
 //! Both batches leave a matrix, scaled by `2^62`, with `|u| + |v|` and
 //! `|q| + |r|` at most `2^62`: a step either doubles a row or replaces it by
@@ -62,7 +65,8 @@
 //! `i128` products to library calls, so they keep Fermat. The steps are
 //! written out and the batches are calls, so the compiled inversions have no
 //! loop and no branch at all for `scripts/check-ct.py` to find
-//! (`ct_p256_fp_invert`, `ct_p256_fn_invert`, `ct_p384_fp_invert`).
+//! (`ct_p256_fp_invert`, `ct_p256_fn_invert`, `ct_p384_fp_invert`,
+//! `ct_p521_fp_invert`, `ct_p521_fn_invert`).
 //!
 //! # Why
 //!
@@ -633,6 +637,60 @@ pub(crate) fn invert_384<M: Modulus<7>>(x: &[u64; 6]) -> [u64; 6] {
     s.finish(&M::INFO)
 }
 
+/// Batches of 62 in a 521-bit inversion: enough for Theorem 11.2's
+/// `floor((49d + 80) / 17)` divsteps at `d = 521`, which is 1506.
+const BATCHES_521: usize = 25;
+const _: () = assert!(62 * BATCHES_521 >= (49 * 521 + 80) / 17);
+
+/// One batch of [`invert_521`]: 62 divsteps, then the matrix applied.
+/// Out of line, so that the twenty-five batches are calls and not a loop.
+#[inline(never)]
+fn batch_521<M: Modulus<10>>(s: &mut State<10>) {
+    let (delta, t) = divsteps_62(s.delta, s.f[0] as u64, s.g[0] as u64);
+    s.apply(delta, &t, &M::INFO);
+}
+
+/// `x^-1 mod m` for `x` in `[0, m)` and `m` an odd modulus below `2^521`,
+/// with `0` for `0`, in constant time: 1550 of the paper's divsteps, at
+/// least the 1506 its Theorem 11.2 requires at this width (`f = m` and
+/// `g < m` give `f^2 + 4 g^2 < 5 * 2^1042`). Ten limbs where nine would
+/// hold 521 bits, because [`ModInfo::new`] sizes the limbs to the nine
+/// words the modulus is stored in. Plain integers in and out, as
+/// [`invert`]. P-521's two rings use it.
+pub(crate) fn invert_521<M: Modulus<10>>(x: &[u64; 9]) -> [u64; 9] {
+    let mut s = State::new(1, to_signed62::<9, 10>(*x), &M::INFO);
+    // Twenty-five batches of 62, written out: `BATCHES_521` of them.
+    const _: () = assert!(BATCHES_521 == 25);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    batch_521::<M>(&mut s);
+    #[cfg(test)]
+    debug_assert!(s.g == [0; 10], "g did not reach zero");
+    s.finish(&M::INFO)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -991,6 +1049,93 @@ mod tests {
                 assert_eq!(mulmod(*x, inv, m), [1, 0, 0, 0, 0, 0], "{x:x?}");
             } else {
                 assert_eq!(invert_384(&inv), *x, "{x:x?}");
+            }
+        }
+    }
+
+    /// The 521-bit inversion over both of P-521's moduli: inverse times
+    /// input is one, by the slow product, on the edges and random inputs;
+    /// zero maps to zero; and `g` reaches zero inside the bound, which the
+    /// `debug_assert` in [`invert_521`] checks on every call here.
+    #[test]
+    fn inverses_are_inverses_at_521_bits() {
+        type Inv = fn(&[u64; 9]) -> [u64; 9];
+        let cases: [([u64; 9], Inv); 2] = [
+            (
+                crate::p521::Fp::MODULUS,
+                invert_521::<crate::p521::FpModulus>,
+            ),
+            (
+                crate::p521::Fn::MODULUS,
+                invert_521::<crate::p521::FnModulus>,
+            ),
+        ];
+        let mut state = 0x0521_u64;
+        let mut next = || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        for (m, invert_521) in cases {
+            assert_eq!(invert_521(&[0; 9]), [0; 9]);
+            let below = |x: [u64; 9]| {
+                (0..9)
+                    .rev()
+                    .find(|&k| x[k] != m[k])
+                    .is_some_and(|k| x[k] < m[k])
+            };
+            let mut one = [0u64; 9];
+            one[0] = 1;
+            let mut inputs = std::vec![one];
+            for d in 1..4u64 {
+                let mut x = m;
+                x[0] -= d;
+                inputs.push(x);
+                let mut x = [0u64; 9];
+                x[0] = d + 1;
+                inputs.push(x);
+            }
+            // (m - 1) / 2 and (m + 1) / 2.
+            let mut h = [0u64; 9];
+            for k in 0..9 {
+                h[k] = m[k] >> 1 | if k + 1 < 9 { m[k + 1] << 63 } else { 0 };
+            }
+            inputs.push(h);
+            // Plus one, carried: for p it is 2^520.
+            for limb in h.iter_mut() {
+                *limb = limb.wrapping_add(1);
+                if *limb != 0 {
+                    break;
+                }
+            }
+            inputs.push(h);
+            for k in 0..521 {
+                let mut x = [0u64; 9];
+                x[k / 64] = 1 << (k % 64);
+                if below(x) {
+                    inputs.push(x);
+                }
+            }
+            while inputs.len() < 6_000 {
+                let mut x = [0u64; 9];
+                for limb in x.iter_mut() {
+                    *limb = next();
+                }
+                x[8] &= 0x1ff;
+                if below(x) {
+                    inputs.push(x);
+                }
+            }
+            for (i, x) in inputs.iter().enumerate() {
+                let inv = invert_521(x);
+                assert!(below(inv), "{x:x?}");
+                if i < 1_500 {
+                    assert_eq!(mulmod(*x, inv, m), one, "{x:x?}");
+                } else {
+                    assert_eq!(invert_521(&inv), *x, "{x:x?}");
+                }
             }
         }
     }
