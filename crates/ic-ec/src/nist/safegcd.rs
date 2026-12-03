@@ -65,7 +65,8 @@
 //! `i128` products to library calls, so they keep Fermat. The steps are
 //! written out and the batches are calls, so the compiled inversions have no
 //! loop and no branch at all for `scripts/check-ct.py` to find
-//! (`ct_p256_fp_invert`, `ct_p256_fn_invert`, `ct_p384_fp_invert`).
+//! (`ct_p256_fp_invert`, `ct_p256_fn_invert`, `ct_p384_fp_invert`,
+//! `ct_p521_fp_invert`, `ct_p521_fn_invert`).
 //!
 //! # Why
 //!

@@ -561,6 +561,30 @@ mod x86_p256 {
         ic_ec::ct_probes::p256_fn_invert(a)
     }
 
+    /// P-521's field multiplication and squaring, reduced by its Mersenne
+    /// prime.
+    #[no_mangle]
+    pub fn ct_p521_fp_mul_words(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fp_mul_words(a, b)
+    }
+
+    #[no_mangle]
+    pub fn ct_p521_fp_square_words(a: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fp_square_words(a)
+    }
+
+    /// P-521's inversions by divsteps: the field's, and the scalar ring's,
+    /// on ECDSA's secret nonce.
+    #[no_mangle]
+    pub fn ct_p521_fp_invert(a: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fp_invert(a)
+    }
+
+    #[no_mangle]
+    pub fn ct_p521_fn_invert(a: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fn_invert(a)
+    }
+
     /// # Safety
     /// Requires BMI2 and ADX.
     #[no_mangle]

@@ -196,7 +196,12 @@ pub struct P521;
 
 // Its own generator table, with its own storage; see the macro, which
 // emits the table under `std` and the windowed multiplication without it.
-crate::nist::gentable::generator_table_for!(P521, 8);
+// Thirty-two entries a window, as P-256's: six-bit signed digits, 89 windows
+// and so 89 mixed additions for a fixed-base multiplication where eight
+// entries took 133. The table is 89 * 32 affine points of 144 bytes, about
+// 410 KB, each window filled on first use; every entry of a window is read
+// for every digit, as for the other curves.
+crate::nist::gentable::generator_table_for!(P521, 32);
 
 impl Curve for P521 {
     type Field = Fp;

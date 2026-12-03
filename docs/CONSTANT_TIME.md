@@ -81,11 +81,15 @@ release profile; this is not the workspace binary's overflow-checked profile.
   and squaring specialised to its prime, the scalar ring's multiplication,
   and the same three point formulas (`ct_p384_fp_mul_adx`,
   `ct_p384_fp_sqr_adx`, `ct_p384_fn_mul_adx`, `ct_p384_point_double_adx`,
-  `ct_p384_point_add_adx`, `ct_p384_point_add_affine_adx`).
+  `ct_p384_point_add_adx`, `ct_p384_point_add_affine_adx`). And P-521's
+  field multiplication and squaring, reduced by its Mersenne prime, on
+  words (`ct_p521_fp_mul_words`, `ct_p521_fp_square_words`); they are
+  64-bit only, so they are read here with the rest.
 - On x86-64 only, the divsteps inversions, on the integer as the field or
-  ring gives it to them: P-384's field (`ct_p384_fp_invert`) and P-256's
+  ring gives it to them: P-384's field (`ct_p384_fp_invert`), P-256's
   field and scalar ring (`ct_p256_fp_invert`, `ct_p256_fn_invert`, the
-  last the ECDSA nonce's). They exist on 64-bit targets only, and x86-64 is
+  last the ECDSA nonce's) and P-521's (`ct_p521_fp_invert`,
+  `ct_p521_fn_invert`). They exist on 64-bit targets only, and x86-64 is
   the 64-bit target the gate reads. See "P-384 specialised to its prime"
   below.
 - On x86-64 only, ChaCha20's sixteen-block AVX-512 keystream group

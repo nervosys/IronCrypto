@@ -91,6 +91,12 @@ X86_ONLY = (
     "ct_p384_fp_mul_adx", "ct_p384_fp_sqr_adx", "ct_p384_fn_mul_adx",
     "ct_p384_point_double_adx", "ct_p384_point_add_adx",
     "ct_p384_point_add_affine_adx", "ct_p384_fp_invert",
+    # P-521's field multiplication and squaring, reduced by its Mersenne
+    # prime, on words, and both rings' inversions by divsteps. All four are
+    # 64-bit only, and like the P-256 and P-384 divsteps they are held here
+    # on x86-64.
+    "ct_p521_fp_mul_words", "ct_p521_fp_square_words", "ct_p521_fp_invert",
+    "ct_p521_fn_invert",
     # The doublings in place that the multiplications without IFMA run five
     # to a digit, and one digit's addition in each: the entry's read, the
     # formula, and the masks that select its identity cases. P-384's reads
