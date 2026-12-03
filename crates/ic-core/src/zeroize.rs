@@ -15,7 +15,7 @@ pub trait Zeroize {
 
 impl Zeroize for [u8] {
     /// Sixteen bytes per volatile store, then eight, then the tail a byte at
-    /// a time: [`wipe_raw`].
+    /// a time: `wipe_raw`.
     ///
     /// A volatile store of a `[u8; 16]` is exactly as non-elidable as sixteen
     /// volatile byte stores, and is one 128-bit store rather than sixteen.

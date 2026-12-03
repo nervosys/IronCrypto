@@ -10,7 +10,7 @@
 //! is the fiddliest part of a typical AES-NI implementation. But expansion is
 //! not free when a key is used once: the portable, algebraic S-box was nearly
 //! all of setting up an AES-GCM key. So the recurrence stays there and only
-//! `SubWord` comes from here, through `AESENCLAST` ([`sub_word`]).
+//! `SubWord` comes from here, through `AESENCLAST` (`sub_word`).
 //!
 //! Decryption uses the equivalent inverse cipher: the encryption round keys are
 //! passed through `AESIMC` and reversed at construction, which is what lets

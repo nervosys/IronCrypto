@@ -29,7 +29,7 @@ fn rcon(i: usize) -> u8 {
 /// recurrence to get right and no second one to diverge from it.
 ///
 /// One thing in it can come from a backend: the S-box that `SubWord` applies
-/// ([`Schedule::expand_with`]). The AES-NI backend evaluates it with
+/// (`Schedule::expand_with`). The AES-NI backend evaluates it with
 /// `AESENCLAST`, the same function computed by the hardware. Expansion is off
 /// the hot path only while a key is used for many messages; where a key is
 /// set up per message, the byte-at-a-time algebraic S-box here, some 2
