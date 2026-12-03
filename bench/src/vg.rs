@@ -8,6 +8,7 @@
 //! cargo run --release -- vg-pq     # ML-KEM-768/1024, ML-DSA-44/65/87
 //! cargo run --release -- vg-rsa    # RSA PKCS#1 v1.5 and PSS at 2048, 3072 and 4096 bits
 //! cargo run --release -- vg-kdf    # HKDF, PBKDF2, Argon2id
+//! cargo run --release -- vg-chacha # ChaCha20-Poly1305 and its two halves, by size
 //! ```
 //!
 //! verified-garbage (pyca, Apache-2.0 OR BSD-3-Clause) is pinned to one
@@ -66,7 +67,7 @@ const MSG: &[u8] = b"benchmark message";
 static MISMATCHES: AtomicUsize = AtomicUsize::new(0);
 
 /// Runs the rows `which` names: `vg`, `vg-aead`, `vg-hash`, `vg-ec`,
-/// `vg-pq`, `vg-rsa` or `vg-kdf`.
+/// `vg-pq`, `vg-rsa`, `vg-kdf` or `vg-chacha`.
 pub fn run(which: &str) {
     // ML-DSA-87's and RSA-4096's working buffers sit on the stack, on both
     // sides; a Windows main thread has 1 MiB.
@@ -88,6 +89,7 @@ fn rows(which: &str) {
         "vg-pq" => pq(),
         "vg-rsa" => rsa(&[2048, 3072, 4096]),
         "vg-kdf" => kdf(),
+        "vg-chacha" => chacha_split(),
         _ => {
             aead();
             hash();
@@ -362,6 +364,110 @@ fn aead_rows(
                 for m in d2.chunks_mut(size) {
                     m.copy_from_slice(&ct);
                     assert!(vg_open(m, &tag));
+                }
+            },
+        );
+    }
+}
+
+/// ChaCha20-Poly1305 sealing beside its two halves on both sides, by size:
+/// the keystream alone (a key and nonce set up per message, as the AEAD does)
+/// and Poly1305 alone. Which half is slower says where the AEAD's time goes.
+fn chacha_split() {
+    println!();
+    println!("ChaCha20-Poly1305 split: the AEAD, the keystream alone, Poly1305 alone");
+    let key = [0x2au8; 32];
+    let nonce = [0x24u8; 12];
+    let mut n16 = [0u8; 16];
+    n16[0] = 1;
+    n16[4..].copy_from_slice(&nonce);
+    let ic = ironcrypto::cipher::ChaCha20Poly1305::new(&key).unwrap();
+    let theirs = vg::aead::chacha20poly1305::ChaCha20Poly1305::new(&key);
+    let mut good = true;
+    for len in [
+        0,
+        1,
+        15,
+        16,
+        17,
+        63,
+        64,
+        65,
+        255,
+        256,
+        511,
+        512,
+        1000,
+        1024,
+        1025,
+        4096 + 13,
+        16384 + 3,
+    ] {
+        let msg = pattern(len);
+        let mut a = msg.clone();
+        ic_cipher::chacha20_xor(&key, &nonce, 1, &mut a).unwrap();
+        let mut b = msg.clone();
+        vg::cipher::chacha20::ChaCha20::new(&key, &n16).apply_keystream(&mut b);
+        good &= same(&format!("chacha20 keystream, {len} B"), &a, &b);
+        let ta = <ic_cipher::Poly1305 as Mac>::mac(&key, &msg).unwrap();
+        let tb = vg::poly1305::Poly1305::mac(&key, &msg);
+        good &= same(&format!("poly1305, {len} B"), &ta, &tb);
+    }
+    if !good {
+        return;
+    }
+    for (label, size) in [
+        ("64 B", 64),
+        ("256 B", 256),
+        ("1 KiB", 1024),
+        ("4 KiB", 4096),
+        ("16 KiB", 16384),
+        ("64 KiB", 65536),
+        ("4 MiB", SIZE),
+    ] {
+        let mut d1 = pattern(SIZE);
+        let mut d2 = d1.clone();
+        pair(
+            &format!("chacha20-poly1305 seal, {label}"),
+            Unit::Bulk(SIZE),
+            &mut || {
+                for m in d1.chunks_mut(size) {
+                    let mut t = [0u8; 16];
+                    ic.seal_detached(&nonce, b"", m, &mut t).unwrap();
+                    black_box(t);
+                }
+            },
+            &mut || {
+                for m in d2.chunks_mut(size) {
+                    black_box(theirs.encrypt_in_place(&nonce, b"", m).unwrap());
+                }
+            },
+        );
+        pair(
+            &format!("  chacha20 alone, {label}"),
+            Unit::Bulk(SIZE),
+            &mut || {
+                for m in d1.chunks_mut(size) {
+                    ic_cipher::chacha20_xor(&key, &nonce, 1, m).unwrap();
+                }
+            },
+            &mut || {
+                for m in d2.chunks_mut(size) {
+                    vg::cipher::chacha20::ChaCha20::new(&key, &n16).apply_keystream(m);
+                }
+            },
+        );
+        pair(
+            &format!("  poly1305 alone, {label}"),
+            Unit::Bulk(SIZE),
+            &mut || {
+                for m in d1.chunks(size) {
+                    black_box(<ic_cipher::Poly1305 as Mac>::mac(&key, m).unwrap());
+                }
+            },
+            &mut || {
+                for m in d2.chunks(size) {
+                    black_box(vg::poly1305::Poly1305::mac(&key, m));
                 }
             },
         );
