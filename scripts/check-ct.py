@@ -235,6 +235,10 @@ X86_ONLY = (
     "ct_aes256_vaes512_ctr", "ct_aes256_vaes512_ctr_le32",
     "ct_aes256_vaes512_xts_encrypt", "ct_aes256_vaes512_xts_decrypt",
     "ct_aes256_vaes512_cbc_decrypt", "ct_polyval_vpclmul512",
+    # The same over one group, the count the constant 1, for IronProof.
+    "ct_aes256_vaes512_ctr_g1", "ct_aes256_vaes512_ctr_le32_g1",
+    "ct_aes256_vaes512_xts_encrypt_g1", "ct_aes256_vaes512_xts_decrypt_g1",
+    "ct_aes256_vaes512_cbc_decrypt_g1", "ct_polyval_vpclmul512_g1",
     # P-256's and P-384's point formulas on AVX-512 IFMA (nist::ifma_kernels,
     # generated), each kernel one block of straight-line assembly; the secret
     # digit's read of a window of lane vectors, every entry under a mask; and
@@ -495,6 +499,13 @@ X86_EXCUSE_CEILINGS = {
     "ct_aes256_vaes512_xts_decrypt": {"counter loop": 1},
     "ct_aes256_vaes512_cbc_decrypt": {"counter loop": 1},
     "ct_polyval_vpclmul512": {"counter loop": 1},
+    # Their one-group forms: the same loop, entered with the count 1.
+    "ct_aes256_vaes512_ctr_g1": {"counter loop": 1},
+    "ct_aes256_vaes512_ctr_le32_g1": {"counter loop": 1},
+    "ct_aes256_vaes512_xts_encrypt_g1": {"counter loop": 1},
+    "ct_aes256_vaes512_xts_decrypt_g1": {"counter loop": 1},
+    "ct_aes256_vaes512_cbc_decrypt_g1": {"counter loop": 1},
+    "ct_polyval_vpclmul512_g1": {"counter loop": 1},
     # The IFMA multiplication's window read (`nist::ifma::scan_avx2`): the
     # loop over the sixteen entries, `incq %rax`/`cmpq $16, %rax`/`jne`, rax
     # indexing the masks and rdi stepping one entry (160 or 256 bytes). The
@@ -1621,6 +1632,9 @@ X86_WIPED = (
     "ct_aes256_vaes512_ctr", "ct_aes256_vaes512_ctr_le32",
     "ct_aes256_vaes512_xts_encrypt", "ct_aes256_vaes512_xts_decrypt",
     "ct_aes256_vaes512_cbc_decrypt", "ct_polyval_vpclmul512",
+    "ct_aes256_vaes512_ctr_g1", "ct_aes256_vaes512_ctr_le32_g1",
+    "ct_aes256_vaes512_xts_encrypt_g1", "ct_aes256_vaes512_xts_decrypt_g1",
+    "ct_aes256_vaes512_cbc_decrypt_g1", "ct_polyval_vpclmul512_g1",
 )
 
 _VECTOR_REGISTER = re.compile(r"%[xyz]mm(\d+)\b")

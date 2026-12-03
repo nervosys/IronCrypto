@@ -1987,6 +1987,91 @@ mod x86_vaes_modes {
         // requires AVX-512F, AVX-512BW and VPCLMULQDQ.
         unsafe { p::polyval_vpclmul512(data, acc, pw, pk) }
     }
+
+    // One group each, the count the constant 1: a fixed trip count for a
+    // proof that has no loop invariant yet. The same asm block as the
+    // two-group siblings above.
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW and VAES.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_ctr_g1(
+        data: &mut [u8; 512],
+        rk: &[__m128i; 15],
+        ctr: &[u8; 16],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW and VAES.
+        unsafe { p::aes256_vaes512_ctr_g1(data, rk, ctr) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW and VAES.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_ctr_le32_g1(
+        data: &mut [u8; 512],
+        rk: &[__m128i; 15],
+        ctr: &[u8; 16],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW and VAES.
+        unsafe { p::aes256_vaes512_ctr_le32_g1(data, rk, ctr) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW, VAES and VPCLMULQDQ.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_xts_encrypt_g1(
+        data: &mut [u8; 512],
+        rk: &[__m128i; 15],
+        tweak: &mut [u8; 16],
+        scratch: &mut p::XtsScratch,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW, VAES and VPCLMULQDQ.
+        unsafe { p::aes256_vaes512_xts_encrypt_g1(data, rk, tweak, scratch) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW, VAES and VPCLMULQDQ.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_xts_decrypt_g1(
+        data: &mut [u8; 512],
+        rk: &[__m128i; 15],
+        tweak: &mut [u8; 16],
+        scratch: &mut p::XtsScratch,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW, VAES and VPCLMULQDQ.
+        unsafe { p::aes256_vaes512_xts_decrypt_g1(data, rk, tweak, scratch) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW and VAES.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_cbc_decrypt_g1(
+        data: &mut [u8; 512],
+        rk: &[__m128i; 15],
+        chain: &mut [u8; 16],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW and VAES.
+        unsafe { p::aes256_vaes512_cbc_decrypt_g1(data, rk, chain) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW and VPCLMULQDQ.
+    #[no_mangle]
+    pub unsafe fn ct_polyval_vpclmul512_g1(
+        data: &[u8; 256],
+        acc: &mut [u8; 16],
+        pw: &p::PolyvalPowers,
+        pk: &p::PolyvalPowers,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW and VPCLMULQDQ.
+        unsafe { p::polyval_vpclmul512_g1(data, acc, pw, pk) }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]

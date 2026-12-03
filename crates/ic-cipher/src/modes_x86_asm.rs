@@ -9,8 +9,13 @@
 //!
 //! # Shape
 //!
-//! Each kernel is one `asm!` block in a function that is never inlined, in the
-//! form of `gcm_x86_asm::zmm_groups`: it names `zmm0`..`zmm15` itself and
+//! Each kernel is one `asm!` block, in a `*_body` function that is always
+//! inlined into a wrapper that never is: `*_groups`, which the library calls
+//! and the all-`groups` probes call, and, with the `ct-probes` feature,
+//! `*_groups_g1`, the same block with the group count the constant 1, so the
+//! compiled loop has a fixed trip count for a proof that has no loop
+//! invariant yet. The block is in the form of `gcm_x86_asm::zmm_groups`: it
+//! names `zmm0`..`zmm15` itself and
 //! declares all sixteen clobbered (naming a `zmm` register as an operand needs
 //! the `avx512f` target feature, which Rust 1.87 does not have), touches no
 //! stack, and ends with `vzeroall`, which clears the round keys, keystream,
@@ -280,8 +285,8 @@ macro_rules! m_ctr_kernel {
 ///   not carry within the `32 * groups` blocks.
 /// - `rk` must point to the `R + 1` encryption round keys of an AES-NI
 ///   schedule, `R` being 10, 12 or 14.
-#[inline(never)]
-pub(crate) unsafe fn ctr_groups<const R: usize, const LE32: bool>(
+#[inline(always)]
+unsafe fn ctr_groups_body<const R: usize, const LE32: bool>(
     p: *mut u8,
     groups: usize,
     ctr: *const u8,
@@ -313,6 +318,40 @@ pub(crate) unsafe fn ctr_groups<const R: usize, const LE32: bool>(
             );
         }
     }
+}
+
+/// The kernel above, never inlined: the one the library calls, and the
+/// probes' all-`groups` form. The contract is `ctr_groups_body`'s.
+///
+/// # Safety
+///
+/// As for `ctr_groups_body`.
+#[inline(never)]
+pub(crate) unsafe fn ctr_groups<const R: usize, const LE32: bool>(
+    p: *mut u8,
+    groups: usize,
+    ctr: *const u8,
+    rk: *const u8,
+) {
+    // SAFETY: the caller upholds the same contract.
+    unsafe { ctr_groups_body::<R, LE32>(p, groups, ctr, rk) }
+}
+
+/// The same kernel with `groups` the constant 1, for the compiled-code
+/// probes: a fixed trip count, for a proof that has no loop invariant yet.
+///
+/// # Safety
+///
+/// As for `ctr_groups_body`, with one group.
+#[cfg(feature = "ct-probes")]
+#[inline(never)]
+pub(crate) unsafe fn ctr_groups_g1<const R: usize, const LE32: bool>(
+    p: *mut u8,
+    ctr: *const u8,
+    rk: *const u8,
+) {
+    // SAFETY: the caller upholds the same contract for one group.
+    unsafe { ctr_groups_body::<R, LE32>(p, 1, ctr, rk) }
 }
 
 // ---------------------------------------------------------------------------
@@ -474,8 +513,8 @@ macro_rules! m_xts_kernel {
 /// - `rk` must point to the `R + 1` round keys of an AES-NI schedule, the
 ///   encryption keys or (with `DEC`) the equivalent inverse cipher's; `R` is
 ///   10, 12 or 14.
-#[inline(never)]
-pub(crate) unsafe fn xts_groups<const R: usize, const DEC: bool>(
+#[inline(always)]
+unsafe fn xts_groups_body<const R: usize, const DEC: bool>(
     p: *mut u8,
     groups: usize,
     tweak: *mut u8,
@@ -493,6 +532,42 @@ pub(crate) unsafe fn xts_groups<const R: usize, const DEC: bool>(
             m_xts_kernel!("vaesenc", "vaesenclast", p, groups, tweak, scratch, rk);
         }
     }
+}
+
+/// The kernel above, never inlined: the one the library calls, and the
+/// probes' all-`groups` form. The contract is `xts_groups_body`'s.
+///
+/// # Safety
+///
+/// As for `xts_groups_body`.
+#[inline(never)]
+pub(crate) unsafe fn xts_groups<const R: usize, const DEC: bool>(
+    p: *mut u8,
+    groups: usize,
+    tweak: *mut u8,
+    scratch: *mut u8,
+    rk: *const u8,
+) {
+    // SAFETY: the caller upholds the same contract.
+    unsafe { xts_groups_body::<R, DEC>(p, groups, tweak, scratch, rk) }
+}
+
+/// The same kernel with `groups` the constant 1, for the compiled-code
+/// probes: a fixed trip count, for a proof that has no loop invariant yet.
+///
+/// # Safety
+///
+/// As for `xts_groups_body`, with one group.
+#[cfg(feature = "ct-probes")]
+#[inline(never)]
+pub(crate) unsafe fn xts_groups_g1<const R: usize, const DEC: bool>(
+    p: *mut u8,
+    tweak: *mut u8,
+    scratch: *mut u8,
+    rk: *const u8,
+) {
+    // SAFETY: the caller upholds the same contract for one group.
+    unsafe { xts_groups_body::<R, DEC>(p, 1, tweak, scratch, rk) }
 }
 
 // ---------------------------------------------------------------------------
@@ -544,8 +619,8 @@ macro_rules! m_cbc_out {
 ///   bytes.
 /// - `rk` must point to the `R + 1` round keys of an AES-NI schedule's
 ///   equivalent inverse cipher; `R` is 10, 12 or 14.
-#[inline(never)]
-pub(crate) unsafe fn cbc_decrypt_groups<const R: usize>(
+#[inline(always)]
+unsafe fn cbc_decrypt_groups_body<const R: usize>(
     p: *mut u8,
     groups: usize,
     chain: *mut u8,
@@ -603,6 +678,40 @@ pub(crate) unsafe fn cbc_decrypt_groups<const R: usize>(
     }
 }
 
+/// The kernel above, never inlined: the one the library calls, and the
+/// probes' all-`groups` form. The contract is `cbc_decrypt_groups_body`'s.
+///
+/// # Safety
+///
+/// As for `cbc_decrypt_groups_body`.
+#[inline(never)]
+pub(crate) unsafe fn cbc_decrypt_groups<const R: usize>(
+    p: *mut u8,
+    groups: usize,
+    chain: *mut u8,
+    rk: *const u8,
+) {
+    // SAFETY: the caller upholds the same contract.
+    unsafe { cbc_decrypt_groups_body::<R>(p, groups, chain, rk) }
+}
+
+/// The same kernel with `groups` the constant 1, for the compiled-code
+/// probes: a fixed trip count, for a proof that has no loop invariant yet.
+///
+/// # Safety
+///
+/// As for `cbc_decrypt_groups_body`, with one group.
+#[cfg(feature = "ct-probes")]
+#[inline(never)]
+pub(crate) unsafe fn cbc_decrypt_groups_g1<const R: usize>(
+    p: *mut u8,
+    chain: *mut u8,
+    rk: *const u8,
+) {
+    // SAFETY: the caller upholds the same contract for one group.
+    unsafe { cbc_decrypt_groups_body::<R>(p, 1, chain, rk) }
+}
+
 // ---------------------------------------------------------------------------
 // POLYVAL.
 //
@@ -654,8 +763,8 @@ macro_rules! m_pv_mul_acc {
 ///   `H^16 .. H^1` of the GHASH key, byte-reversed, and their Karatsuba
 ///   halves, as `polyval` makes them.
 #[cfg(not(ic_approved_only))]
-#[inline(never)]
-pub(crate) unsafe fn polyval_groups(
+#[inline(always)]
+unsafe fn polyval_groups_body(
     p: *const u8,
     groups: usize,
     acc: *mut u8,
@@ -733,4 +842,37 @@ pub(crate) unsafe fn polyval_groups(
             options(nostack),
         );
     }
+}
+
+/// The kernel above, never inlined: the one the library calls, and the
+/// probes' all-`groups` form. The contract is `polyval_groups_body`'s.
+///
+/// # Safety
+///
+/// As for `polyval_groups_body`.
+#[cfg(not(ic_approved_only))]
+#[inline(never)]
+pub(crate) unsafe fn polyval_groups(
+    p: *const u8,
+    groups: usize,
+    acc: *mut u8,
+    pw: *const u8,
+    pk: *const u8,
+) {
+    // SAFETY: the caller upholds the same contract.
+    unsafe { polyval_groups_body(p, groups, acc, pw, pk) }
+}
+
+/// The same kernel with `groups` the constant 1, for the compiled-code
+/// probes: a fixed trip count, for a proof that has no loop invariant yet.
+///
+/// # Safety
+///
+/// As for `polyval_groups_body`, with one group.
+#[cfg(not(ic_approved_only))]
+#[cfg(feature = "ct-probes")]
+#[inline(never)]
+pub(crate) unsafe fn polyval_groups_g1(p: *const u8, acc: *mut u8, pw: *const u8, pk: *const u8) {
+    // SAFETY: the caller upholds the same contract for one group.
+    unsafe { polyval_groups_body(p, 1, acc, pw, pk) }
 }

@@ -559,6 +559,101 @@ mod aesni_probe_tests {
         // SAFETY: as above.
         unsafe { x86::cbc_decrypt(&keys, &mut cb, &mut b).unwrap() };
         assert_eq!((a, ca), (b, cb), "cbc decrypt");
+
+        // Each one-group probe is its two-group sibling run once per group.
+        let halves = |x: &[u8; 1024]| -> ([u8; 512], [u8; 512]) {
+            (x[..512].try_into().unwrap(), x[512..].try_into().unwrap())
+        };
+        let (mut a, mut b) = (plain, plain);
+        // SAFETY: as above (here to the end).
+        unsafe { aes256_vaes512_ctr(&mut a, enc, &iv) };
+        let (mut h0, mut h1) = halves(&b);
+        let mut c1 = iv;
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_ctr_g1(&mut h0, enc, &c1) };
+        for _ in 0..32 {
+            be(&mut c1);
+        }
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_ctr_g1(&mut h1, enc, &c1) };
+        b[..512].copy_from_slice(&h0);
+        b[512..].copy_from_slice(&h1);
+        assert_eq!(a, b, "ctr g1");
+
+        let (mut a, mut b) = (plain, plain);
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_ctr_le32(&mut a, enc, &iv) };
+        let (mut h0, mut h1) = halves(&b);
+        let mut c1 = iv;
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_ctr_le32_g1(&mut h0, enc, &c1) };
+        for _ in 0..32 {
+            le(&mut c1);
+        }
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_ctr_le32_g1(&mut h1, enc, &c1) };
+        b[..512].copy_from_slice(&h0);
+        b[512..].copy_from_slice(&h1);
+        assert_eq!(a, b, "le32 ctr g1");
+
+        for dec_side in [false, true] {
+            let rk = if dec_side { dec } else { enc };
+            let (mut a, b) = (plain, plain);
+            let (mut ta, mut tb) = (iv, iv);
+            // SAFETY: as above.
+            unsafe {
+                if dec_side {
+                    aes256_vaes512_xts_decrypt(&mut a, rk, &mut ta, &mut s)
+                } else {
+                    aes256_vaes512_xts_encrypt(&mut a, rk, &mut ta, &mut s)
+                }
+            };
+            let (mut h0, mut h1) = halves(&b);
+            for h in [&mut h0, &mut h1] {
+                // SAFETY: as above.
+                unsafe {
+                    if dec_side {
+                        aes256_vaes512_xts_decrypt_g1(h, rk, &mut tb, &mut s)
+                    } else {
+                        aes256_vaes512_xts_encrypt_g1(h, rk, &mut tb, &mut s)
+                    }
+                };
+            }
+            assert_eq!((&a[..512], &a[512..], ta), (&h0[..], &h1[..], tb), "xts g1");
+        }
+
+        let (mut a, b) = (plain, plain);
+        let (mut ca, mut cb) = (iv, iv);
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_cbc_decrypt(&mut a, dec, &mut ca) };
+        let (mut h0, mut h1) = halves(&b);
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_cbc_decrypt_g1(&mut h0, dec, &mut cb) };
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_cbc_decrypt_g1(&mut h1, dec, &mut cb) };
+        assert_eq!(
+            (&a[..512], &a[512..], ca),
+            (&h0[..], &h1[..], cb),
+            "cbc decrypt g1"
+        );
+
+        // POLYVAL: the loop folds one group at a time into the accumulator,
+        // whatever the tables hold.
+        let pw = PolyvalPowers(core::array::from_fn(|i| {
+            core::array::from_fn(|j| (i * 16 + j) as u8 ^ 0x5d)
+        }));
+        let pk = PolyvalPowers(core::array::from_fn(|i| {
+            core::array::from_fn(|j| (i * 16 + j) as u8 ^ 0xa2)
+        }));
+        let data: [u8; 512] = plain[..512].try_into().unwrap();
+        let (mut x, mut y) = ([7u8; 16], [7u8; 16]);
+        // SAFETY: as above.
+        unsafe { polyval_vpclmul512(&data, &mut x, &pw, &pk) };
+        for g in data.chunks_exact(256) {
+            // SAFETY: as above.
+            unsafe { polyval_vpclmul512_g1(g.try_into().unwrap(), &mut y, &pw, &pk) };
+        }
+        assert_eq!(x, y, "polyval g1");
     }
 
     #[test]
@@ -756,6 +851,119 @@ mod vaes_modes {
             k::polyval_groups(
                 data.as_ptr(),
                 2,
+                acc.as_mut_ptr(),
+                pw.0.as_ptr().cast(),
+                pk.0.as_ptr().cast(),
+            )
+        }
+    }
+
+    /// [`aes256_vaes512_ctr`] over one group, the count the constant 1 (for
+    /// a proof with a fixed trip count; likewise each `_g1` below).
+    ///
+    /// # Safety
+    ///
+    /// As [`aes256_vaes512_ctr`].
+    pub unsafe fn aes256_vaes512_ctr_g1(data: &mut [u8; 512], rk: &[__m128i; 15], ctr: &[u8; 16]) {
+        // SAFETY: as there, with `data` one group.
+        unsafe {
+            k::ctr_groups_g1::<14, false>(data.as_mut_ptr(), ctr.as_ptr(), rk.as_ptr().cast())
+        }
+    }
+
+    /// [`aes256_vaes512_ctr_le32`] over one group.
+    ///
+    /// # Safety
+    ///
+    /// As [`aes256_vaes512_ctr`].
+    pub unsafe fn aes256_vaes512_ctr_le32_g1(
+        data: &mut [u8; 512],
+        rk: &[__m128i; 15],
+        ctr: &[u8; 16],
+    ) {
+        // SAFETY: as above.
+        unsafe { k::ctr_groups_g1::<14, true>(data.as_mut_ptr(), ctr.as_ptr(), rk.as_ptr().cast()) }
+    }
+
+    /// [`aes256_vaes512_xts_encrypt`] over one group.
+    ///
+    /// # Safety
+    ///
+    /// As [`aes256_vaes512_xts_encrypt`].
+    pub unsafe fn aes256_vaes512_xts_encrypt_g1(
+        data: &mut [u8; 512],
+        rk: &[__m128i; 15],
+        tweak: &mut [u8; 16],
+        scratch: &mut XtsScratch,
+    ) {
+        // SAFETY: as there, with `data` one group.
+        unsafe {
+            k::xts_groups_g1::<14, false>(
+                data.as_mut_ptr(),
+                tweak.as_mut_ptr(),
+                scratch.0.as_mut_ptr(),
+                rk.as_ptr().cast(),
+            )
+        }
+    }
+
+    /// [`aes256_vaes512_xts_decrypt`] over one group.
+    ///
+    /// # Safety
+    ///
+    /// As [`aes256_vaes512_xts_encrypt`].
+    pub unsafe fn aes256_vaes512_xts_decrypt_g1(
+        data: &mut [u8; 512],
+        rk: &[__m128i; 15],
+        tweak: &mut [u8; 16],
+        scratch: &mut XtsScratch,
+    ) {
+        // SAFETY: as above.
+        unsafe {
+            k::xts_groups_g1::<14, true>(
+                data.as_mut_ptr(),
+                tweak.as_mut_ptr(),
+                scratch.0.as_mut_ptr(),
+                rk.as_ptr().cast(),
+            )
+        }
+    }
+
+    /// [`aes256_vaes512_cbc_decrypt`] over one group.
+    ///
+    /// # Safety
+    ///
+    /// As [`aes256_vaes512_ctr`].
+    pub unsafe fn aes256_vaes512_cbc_decrypt_g1(
+        data: &mut [u8; 512],
+        rk: &[__m128i; 15],
+        chain: &mut [u8; 16],
+    ) {
+        // SAFETY: as there, with `data` one group.
+        unsafe {
+            k::cbc_decrypt_groups_g1::<14>(
+                data.as_mut_ptr(),
+                chain.as_mut_ptr(),
+                rk.as_ptr().cast(),
+            )
+        }
+    }
+
+    /// [`polyval_vpclmul512`] over one group of sixteen blocks.
+    ///
+    /// # Safety
+    ///
+    /// As [`polyval_vpclmul512`].
+    pub unsafe fn polyval_vpclmul512_g1(
+        data: &[u8; 256],
+        acc: &mut [u8; 16],
+        pw: &PolyvalPowers,
+        pk: &PolyvalPowers,
+    ) {
+        // SAFETY: as there, with `data` one group.
+        unsafe {
+            k::polyval_groups_g1(
+                data.as_ptr(),
                 acc.as_mut_ptr(),
                 pw.0.as_ptr().cast(),
                 pk.0.as_ptr().cast(),

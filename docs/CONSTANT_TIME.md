@@ -153,6 +153,18 @@ release profile; this is not the workspace binary's overflow-checked profile.
   `ct_gcm_vaes256_seal`, `ct_gcm_vaes256_open`), a one-group message
   (`ct_gcm_clmul8_group`, `ct_gcm_vaes256_group`), and the twist of a power
   of `H` at key setup (`ct_gcm_twist`). See "AES-GCM on x86-64" below.
+- On x86-64 only, the 512-bit VAES and `VPCLMULQDQ` mode kernels
+  (`ic-cipher/src/modes_x86_asm.rs`) at AES-256, two 512-byte groups each:
+  counter mode on SP 800-38A's counter and on AES-GCM-SIV's
+  (`ct_aes256_vaes512_ctr`, `_ctr_le32`), XTS each way (`_xts_encrypt`,
+  `_xts_decrypt`), CBC decryption (`_cbc_decrypt`), and POLYVAL over two
+  256-byte groups (`ct_polyval_vpclmul512`). Each loop's only branch is the
+  `dec`/`jnz` back edge over the public group count, excused once
+  (`X86_EXCUSE_CEILINGS`), and each ends in `vzeroall` (`X86_WIPED`). A
+  `_g1` form of each (`ct_aes256_vaes512_ctr_g1` .. `ct_polyval_vpclmul512_g1`)
+  runs the same asm block over one group, the count the constant 1, so the
+  loop has a fixed trip count for IronProof before it has a loop invariant
+  for the all-count form; registered under the same rules.
 
 - On x86-64 only, P-256's and P-384's point formulas on AVX-512 IFMA, each
   one generated block of assembly -- doubling, addition, mixed addition,
@@ -2682,12 +2694,39 @@ of the scope it guards.
 | Poly1305 `finalize`, as an `x86-64-v4` build compiles it | accumulator limbs | `finalize` | once per message |
 | AES-NI `encrypt_blocks`, `ctr32_xor` | round keys, blocks | the dispatcher in `aes.rs` | once per call |
 | AES-NI mode kernels: `decrypt_blocks`, `cbc_encrypt`, `cbc_decrypt`, `cbc_mac` (CMAC, CCM, SIV), `ctr_xor_with`, `xts_blocks`, `ocb_blocks` | round keys, blocks, tweaks, offsets, the checksum | each one's dispatcher in `aes.rs` | once per call |
+| 512-bit VAES mode kernels (`modes_x86_asm`, merged 2026-12-03): CTR on both counters, XTS, CBC decryption | round keys, blocks, tweaks; each kernel also ends in `vzeroall` | the AES-NI dispatcher's `Wipe` in `aes.rs` (`cbc_decrypt_blocks`, `xts_blocks`), or one in the VAES arm of `ctr_be_xor` and `ctr_le32_xor`, each covering the AES-NI kernel on the rest too | once per call |
+| POLYVAL on `VPCLMULQDQ`, 512-bit (`polyval_groups`) | powers of H, the accumulator; the powers and tables are first computed, lazily, inside the same scope | `polyval::Clmul::update_padded` | once per call |
 | POLYVAL on `PCLMULQDQ` (AES-GCM-SIV) | powers of the secret key H, the accumulator | `polyval::Clmul::new` and `update_padded`; `Polyval::finish`, which moves the powers by value (found in the `x86-64-v4` build) | once per key, per call, per message |
 | AES key setup on AES-NI (`AESENCLAST` as the S-box, merged 2026-12-03) | the schedule's words | `aes::expand`, see below | once per key |
 | AES-GCM's H-power table, built as a tree with `PCLMULQDQ` | powers of the secret H | `gcm::fast_for`, around `HashKey::new`, see below | once per key |
 | Argon2 on AVX2 | block words | `fill_segment` (each thread) and `run` (the final block and hash) | once per segment and per hash |
 | ML-KEM, AVX2 and portable | polynomial coefficients | `scheme::mcdt_and_wipe` | once per operation |
 | ML-DSA key generation and signing | polynomial coefficients | `keygen`, `keygen_inner`, `sign_mu_core` | once per operation |
+
+`the_vaes_mode_paths_leave_no_vector_residue` (`aes.rs`) runs each of the
+512-bit paths above on two groups and nine blocks, so the wide kernel, the
+AES-NI kernel after it and the glue run under one clear, in the default
+and `x86-64-v4` builds. Its keys and inputs are set up before each probe
+and its outputs stay in place: copying a kilobyte afterwards goes through
+the C runtime's `memcpy`, whose AVX path ends in `VZEROUPPER`, which would
+hide anything left in the upper halves. Whole blocks only: a partial last
+block is the AES-NI and Rust code's. Breaks, each a test failure in both
+builds: CBC decryption without its kernel's `vzeroall` and its `Wipe`;
+POLYVAL without its kernel's `vzeroall`, `update_padded`'s `Wipe` and
+`finish`'s. Removing either of CTR's two clears, or both, is not caught on
+Windows, where nothing secret is left either way: a register dump with
+both removed showed only output and a pointer in the low halves of
+`xmm0`..`xmm5`, which the AES-NI kernel on the tail had overwritten, and
+every upper half zero (the Windows convention reloads `xmm6`..`xmm15`;
+what zeroed the upper halves of the rest was not traced). A
+single clear removed from CBC or POLYVAL is not caught either; the other
+covers it.
+
+With a partial last block (counter mode's tail, XTS's ciphertext stealing)
+the same test showed, in about half of the runs and with VAES disabled
+too, one word in `xmm1`: the output's last seven bytes and one more byte
+that is in neither the output nor the keystream. It comes from the AES-NI
+and Rust code, not the 512-bit kernels, and was not traced further.
 
 Public data takes neither. ML-KEM's AVX-512 rejection sampler
 (`avx512::rej_uniform`, merged 2026-12-03 with perf-mlkem) reads SHAKE128

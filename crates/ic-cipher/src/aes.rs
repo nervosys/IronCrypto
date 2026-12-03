@@ -1198,6 +1198,145 @@ mod tests {
         );
     }
 
+    /// The 512-bit VAES and VPCLMULQDQ mode kernels (`modes_x86_asm`) --
+    /// counter mode with both counters, XTS each way, CBC decryption, POLYVAL
+    /// -- leave nothing in the vector registers but their outputs
+    /// (`ic_core::vregs`), and take no MCDT guard: VAES and VPCLMULQDQ are
+    /// not on Intel's list. Each input is two 512-byte groups and nine
+    /// blocks, so the wide kernel, the AES-NI kernel after it and the glue
+    /// between them all run under the dispatcher's one clear; POLYVAL's
+    /// input also makes its lazily computed powers and tables.
+    ///
+    /// The keys are set up and the inputs written before each probe, and
+    /// the outputs stay where the operation wrote them: a copy of a
+    /// kilobyte after it would go through the C runtime's `memcpy`, whose
+    /// AVX path ends in `VZEROUPPER` and would hide anything the kernels
+    /// left in the upper halves. Whole blocks only: a partial last block
+    /// (CTR's tail, XTS's ciphertext stealing) is the AES-NI and Rust
+    /// code's, not these kernels'. Every path is read before the test
+    /// fails.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_vaes_mode_paths_leave_no_vector_residue() {
+        #[cfg(not(ic_approved_only))]
+        use ic_core::traits::Aead;
+        if !aesni_available() || !vaes::available() {
+            println!("no VAES with AVX-512; the 512-bit mode paths were not exercised");
+            return;
+        }
+        // Two groups, eight blocks and a block: the 512-bit kernel, then
+        // POLYVAL's eight-block kernel, then single blocks.
+        const LEN: usize = 2 * vaes::GROUP + 9 * BLOCK_LEN;
+        struct Io {
+            aes: Aes256,
+            xts: crate::Aes256Xts,
+            #[cfg(not(ic_approved_only))]
+            siv: crate::Aes256GcmSiv,
+            data: [u8; LEN],
+            tag: [u8; 16],
+        }
+        fn io(ctx: *mut ()) -> &'static mut Io {
+            // SAFETY: every probe below is passed a pointer to the live `Io`
+            // of the loop that calls it, and nothing else holds it then.
+            unsafe { &mut *ctx.cast::<Io>() }
+        }
+        extern "sysv64" fn cbc_dec(ctx: *mut ()) {
+            let io = io(ctx);
+            crate::modes::cbc_decrypt(&io.aes, &[3u8; 16], &mut io.data).unwrap();
+        }
+        extern "sysv64" fn ctr(ctx: *mut ()) {
+            let io = io(ctx);
+            crate::modes::ctr_xor(&io.aes, &[3u8; 16], &mut io.data).unwrap();
+        }
+        extern "sysv64" fn xts_enc(ctx: *mut ()) {
+            let io = io(ctx);
+            io.xts.encrypt(&[1u8; 16], &mut io.data).unwrap();
+        }
+        extern "sysv64" fn xts_dec(ctx: *mut ()) {
+            let io = io(ctx);
+            io.xts.decrypt(&[1u8; 16], &mut io.data).unwrap();
+        }
+        // POLYVAL alone, as in the AES-NI test, and AES-GCM-SIV each way
+        // (counter mode on its little-endian counter); compiled out of FIPS
+        // approved mode (`--cfg ic_approved_only`).
+        #[cfg(not(ic_approved_only))]
+        extern "sysv64" fn polyval(ctx: *mut ()) {
+            let io = io(ctx);
+            let mut p = crate::polyval::Polyval::new([0x6du8; 16]);
+            p.update_padded(&io.data);
+            io.tag = p.finish();
+        }
+        #[cfg(not(ic_approved_only))]
+        extern "sysv64" fn siv_seal(ctx: *mut ()) {
+            let io = io(ctx);
+            io.siv
+                .seal_detached(&[1u8; 12], b"aad", &mut io.data, &mut io.tag)
+                .unwrap();
+        }
+        #[cfg(not(ic_approved_only))]
+        extern "sysv64" fn siv_open(ctx: *mut ()) {
+            let io = io(ctx);
+            io.siv
+                .open_detached(&[1u8; 12], b"aad", &mut io.data, &io.tag)
+                .unwrap();
+        }
+        let mut key = [9u8; 64];
+        // Two different halves: XTS refuses a key whose halves match.
+        key[32..].fill(0x2b);
+        let mut io = Io {
+            aes: <Aes256 as BlockCipher>::new(&[7u8; 32]).unwrap(),
+            xts: crate::Aes256Xts::new(&key).unwrap(),
+            #[cfg(not(ic_approved_only))]
+            siv: crate::Aes256GcmSiv::new(&[7u8; 32]).unwrap(),
+            data: [0; LEN],
+            tag: [0; 16],
+        };
+        type Prepare = fn(&mut Io);
+        fn plain(io: &mut Io) {
+            io.data.fill(0x5a);
+            io.tag.fill(0);
+        }
+        #[allow(unused_mut)]
+        let mut operations: std::vec::Vec<(&str, extern "sysv64" fn(*mut ()), Prepare)> = std::vec![
+            ("vaes cbc_decrypt", cbc_dec, plain),
+            ("vaes ctr_xor", ctr, plain),
+            ("vaes xts encrypt", xts_enc, plain),
+            ("vaes xts decrypt", xts_dec, plain),
+        ];
+        #[cfg(not(ic_approved_only))]
+        {
+            fn sealed(io: &mut Io) {
+                plain(io);
+                io.siv
+                    .seal_detached(&[1u8; 12], b"aad", &mut io.data, &mut io.tag)
+                    .unwrap();
+            }
+            operations.extend([
+                (
+                    "vpclmulqdq polyval",
+                    polyval as extern "sysv64" fn(*mut ()),
+                    plain as Prepare,
+                ),
+                ("vaes gcm-siv seal", siv_seal, plain),
+                ("vaes gcm-siv open", siv_open, sealed),
+            ]);
+        }
+        let mut left = std::vec::Vec::new();
+        for (name, run, prepare) in operations {
+            prepare(&mut io);
+            let before = ic_core::mcdt::taken();
+            let Some(regs) = ic_core::vregs::residue_after(run, (&mut io as *mut Io).cast()) else {
+                return;
+            };
+            assert_eq!(ic_core::mcdt::taken(), before, "{name}: MCDT guards taken");
+            let stray = ic_core::vregs::stray_words(&regs, &[&io.data, &io.tag]);
+            if !stray.is_empty() {
+                left.push(std::format!("{name} left in vector registers: {stray:x?}"));
+            }
+        }
+        assert!(left.is_empty(), "{}", left.join("; "));
+    }
+
     /// AES-NI's batch and CTR kernels leave nothing in the vector registers
     /// but their output (`ic_core::vregs`), read by one asm block straight
     /// after each returns. Round keys would otherwise stay there.

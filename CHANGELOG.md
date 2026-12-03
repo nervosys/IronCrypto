@@ -38,6 +38,24 @@ all of them.
   sampler reads only public data and takes neither a guard nor a clear of
   its own.
 
+- **`ic-cipher`: AES modes on 512-bit VAES and `VPCLMULQDQ`.** Counter mode
+  (SP 800-38A's counter and AES-GCM-SIV's), XTS each way, CBC decryption
+  and POLYVAL run thirty-two blocks (POLYVAL sixteen) a loop iteration in
+  assembly (`modes_x86_asm.rs`) where the CPU has AVX-512F/BW, VAES and
+  `VPCLMULQDQ`, behind AES-GCM's 512-bit detection, so `--cfg ic_no_avx512`
+  and `--cfg ic_no_vaes` turn them off too. Inputs shorter than a group (512
+  bytes; 256 for POLYVAL) and the rest after the groups take the AES-NI
+  kernels as before. AES-GCM-SIV's POLYVAL computes the powers of H above
+  the first only for an input that uses them, so a short message no longer
+  pays for them. Against integrate-vg2's tip, binaries run alternately on a
+  loaded Ryzen 9 9900X (indicative, not controlled): at 1 MiB AES-128-CTR
+  about 4.7x, AES-128-XTS 3.7-4.5x, AES-128-CBC decryption 3.6x,
+  AES-128-GCM-SIV 3.5-4.2x, and CCM and AES-SIV, through their counter
+  mode, about 1.1x; at 64 B AES-GCM-SIV about 1.1x and the rest at parity.
+  Each kernel has a compiled-code probe (`ct_aes256_vaes512_*`,
+  `ct_polyval_vpclmul512`), runs under its dispatcher's `Wipe`, and is
+  exercised by a vector-residue test (`docs/CONSTANT_TIME.md`).
+
 - **Faster X25519 key generation, ECDSA verification, P-521 and Ed448
   signing**, measured against pyca/verified-garbage with `bench/`'s `vg-ec`
   rows on a loaded machine, so the figures are indicative, not controlled:
