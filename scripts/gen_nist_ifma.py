@@ -149,6 +149,21 @@ AVX2_CLASS = {
     "unpckl32": "perm", "unpckh32": "perm", "unpckl64": "perm", "unpckh64": "perm",
     "perm2i128": "perm", "ld": "load", "ldc": "load",
 }
+# ML-DSA's rounding and bound checks (`gen_mldsa_avx2.py`) add the 32-bit
+# shifts by an immediate (`vpsrad`, `vpsrld`, `vpslld`), the bitwise
+# operations (`vpand`, `vpandn`, `vpor`, `vpxor`) and the low 32 bits of a
+# 32-bit product (`vpmulld`). Kept apart from the transforms' set above so
+# that the kernels using only that set are emitted as before.
+AVX2_LAT_ROUND = {
+    "srad": 1, "srld": 1, "slld": 1, "pand": 1, "pandn": 1, "por": 1, "pxor": 1,
+    "mulld": 3,
+}
+AVX2_CLASS_ROUND = {
+    "srad": "shift", "srld": "shift", "slld": "shift", "pand": "alu", "pandn": "alu",
+    "por": "alu", "pxor": "alu", "mulld": "mul",
+}
+AVX2_LAT.update(AVX2_LAT_ROUND)
+AVX2_CLASS.update(AVX2_CLASS_ROUND)
 LAT.update(AVX2_LAT)
 CLASS.update(AVX2_CLASS)
 PORTS["load"] = 2
@@ -1524,8 +1539,11 @@ MEM_POS.update({
     "add32": 1, "sub32": 1, "muldq": 1, "srlq": 9, "blendd": 1,
     "unpckl32": 1, "unpckh32": 1, "unpckl64": 1, "unpckh64": 1, "perm2i128": 1,
     "ld": 9, "ldc": 0,
+    # AVX2 has no memory source for a shift by an immediate.
+    "srad": 9, "srld": 9, "slld": 9, "pand": 1, "pandn": 1, "por": 1, "pxor": 1, "mulld": 1,
 })
-COMMUTES.update({"add32": (0, 1), "muldq": (0, 1)})
+COMMUTES.update({"add32": (0, 1), "muldq": (0, 1), "pand": (0, 1), "por": (0, 1), "pxor": (0, 1),
+                 "mulld": (0, 1)})
 NO_BCAST += tuple(AVX2_LAT)
 
 
@@ -1788,6 +1806,8 @@ MNEMONIC = {
     "add32": "vpaddd", "sub32": "vpsubd", "muldq": "vpmuldq", "srlq": "vpsrlq",
     "blendd": "vpblendd", "unpckl32": "vpunpckldq", "unpckh32": "vpunpckhdq",
     "unpckl64": "vpunpcklqdq", "unpckh64": "vpunpckhqdq", "perm2i128": "vperm2i128",
+    "srad": "vpsrad", "srld": "vpsrld", "slld": "vpslld", "pand": "vpand", "pandn": "vpandn",
+    "por": "vpor", "pxor": "vpxor", "mulld": "vpmulld",
 }
 
 
@@ -1846,8 +1866,8 @@ def to_text(prog, consts):
             out.append(f"vpblendd ymm{dst}, {operand_text(srcs[0], consts)}, {operand_text(srcs[1], consts)}, {imm}")
         elif op == "blendv":
             out.append(f"vpblendvb ymm{dst}, {operand_text(srcs[0], consts)}, {operand_text(srcs[1], consts)}, {operand_text(srcs[2], consts)}")
-        elif op == "srlq":
-            out.append(f"vpsrlq ymm{dst}, {operand_text(srcs[0], consts)}, {imm}")
+        elif op in ("srlq", "srad", "srld", "slld"):
+            out.append(f"{MNEMONIC[op]} ymm{dst}, {operand_text(srcs[0], consts)}, {imm}")
         elif op in ("blendd", "perm2i128"):
             out.append(f"{MNEMONIC[op]} ymm{dst}, {operand_text(srcs[0], consts)}, {operand_text(srcs[1], consts)}, {imm}")
         elif op == "ld":
@@ -1945,6 +1965,26 @@ class Sim:
             return (s32(v[0]) * s32(v[1])) & M64
         if op == "srlq":
             return v[0] >> imm
+        if op in ("srad", "srld", "slld", "mulld"):
+            def half(x, y):
+                if op == "srad":
+                    return s32(x) >> imm
+                if op == "srld":
+                    return x >> imm
+                if op == "slld":
+                    return x << imm
+                return s32(x) * s32(y)
+            lo = half(v[0] & M32, v[-1] & M32) & M32
+            hi = half(v[0] >> 32, v[-1] >> 32) & M32
+            return lo | hi << 32
+        if op == "pand":
+            return v[0] & v[1]
+        if op == "pandn":
+            return ~v[0] & v[1] & M64
+        if op == "por":
+            return v[0] | v[1]
+        if op == "pxor":
+            return v[0] ^ v[1]
         raise AssertionError(op)
 
     def run_lanes(self, prog):

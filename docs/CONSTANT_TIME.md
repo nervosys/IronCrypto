@@ -141,7 +141,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
   ML-KEM's routines that see secrets (`ct_mlkem_avx2_*`, eleven). See "ML-KEM,
   P-256's table scan and SHA-512 on AVX2" below.
 - On x86-64 only, on AVX2, ML-DSA's NTT, inverse NTT and pointwise products
-  (`ct_mldsa_avx2_*`, four). See "ML-DSA on AVX2" below.
+  (`ct_mldsa_avx2_*`, four), and signing's rounding and bound checks
+  (`ct_mldsa_avx2_reduce`, `_w1_32`, `_w1_88`, `_z`, `_r0_32`, `_r0_88`,
+  `_hint_32`, `_hint_88`). See "ML-DSA on AVX2" below.
 - On x86-64 only, Argon2's compression function on AVX2, writing and XORing
   (`ct_argon2_avx2_compress`, `ct_argon2_avx2_compress_xor`). See "Argon2 on
   AVX2" below.
@@ -1510,6 +1512,50 @@ the meaning of every node, every `vpmuldq` with its operands, each lane's
 coefficient and the bounds the generator proved) for IronProof's
 functional targets. IronProof has no result for these kernels yet.
 
+### Signing's rounding and bound checks, 2026-12-03
+
+A signing attempt spent about as long in scalar rounding and checks as in
+everything else (about 12 microseconds of 22 for ML-DSA-65, plus 7.7 in
+the final `MakeHint`). Those steps are now generated too, from the same
+generator into a second file (`ic-mldsa/src/avx2_round.rs`), eight blocks,
+each one whole polynomial, straight-line, nothing spilled:
+
+- `reduce`: `reduce32` of a sum of up to seven products, before each
+  inverse transform.
+- `w1_32`, `w1_88`: `w = caddq(reduce32(w))` and `HighBits(w)`, for each
+  `gamma2`.
+- `z`: `z = reduce32(y + c s1)` and the check `|z| < gamma1 - beta`.
+- `r0_32`, `r0_88`: `w = w - c s2` and the check on `LowBits(w)`.
+- `hint_32`, `hint_88`: the check `|c t0| < gamma2` and
+  `MakeHint(-c t0, w - c s2 + c t0)`.
+
+`Decompose` is the constant-time multiply-and-shift form the portable
+code uses, so these add `vpmulld` to the integer-domain instructions
+(with `vpsrad`, `vpsrld`, `vpslld`, `vpand`, `vpandn`, `vpor`, `vpxor`).
+Every block runs inside the existing MCDT guard and register clear; the
+residue test's guard counts (key generation 2, signing 1) are unchanged,
+and it passes in the default build and at `x86-64-v4`.
+
+The checks no longer branch per polynomial. Each marks a flags vector, a
+lane below zero once any coefficient failed, and signing reads it once
+after every `z` and `r0` check of the attempt, then once after the hints,
+so the time says whether an attempt was rejected (which the retry makes
+public) and not which polynomial or which check. The portable path keeps
+the same flags in one lane.
+
+The generator proves each block's bounds by interval arithmetic, with an
+exact case split where an interval loses the correlation (a value and
+its conditional correction), refuses any overflow, simulates the emitted
+instructions against the portable code's integers and against an
+independent transcription of FIPS 204's `Decompose`, and checks the input
+bounds chain: an NTT's output into a product, seven products into
+`reduce`, `reduce`'s output into the inverse transform, its output into
+`w1`, `z`, `r0` and `hint`. A test compares each block with the portable
+code over every value of `[0, q)` for `w1` and `r0` and over random inputs
+at and inside every bound, with the flags compared too. A proof map per
+block is in `scripts/mldsa_avx2_proof_map/`; IronProof has no result for
+them.
+
 ## AES-GCM on x86-64, 2026-10-13
 
 The 128- and 256-bit fused AES-GCM kernels became assembly
@@ -2724,7 +2770,7 @@ surveyed.
 | Argon2 on AVX2 (`argon2::avx2::compress`) | `vpmuludq` (32), BlaMka's products | password-derived blocks | guard in `fill_segment`, on each thread that fills |
 | ML-KEM on AVX2 (`ic-mlkem/src/avx2.rs`) | `vpmullw`, `vpmulhw`, `vpmaddwd`, `vpmulld` | `s`, `e`, `r`, `m` | guard per operation (`scheme::mcdt_and_wipe`) |
 | ML-KEM portable, as compiled | `pmullw`, `pmulhuw`, `pmaddwd`, `pmuludq`, vectorised by the compiler in `pke_decrypt`, `decapsulate`, `keygen_body`, the NTT and reductions | as above | the same guard |
-| ML-DSA | the AVX2 NTT, inverse NTT and pointwise products (`ic-mldsa/src/avx2_kernels.rs`, generated assembly since 2026-12-03; intrinsics before): `vpmuldq` (`vpmulld` too, in the intrinsics); at `x86-64-v4` also the compiler's in `sign_mu_core`'s helpers (`c_s1`, `c_s2`, `mul_acc`), `vpmullq` among them | `s1`, `s2`, `t0`, `y` | guard in `keygen_inner` and `sign_mu_core`, which every key generation and signature reaches |
+| ML-DSA | the AVX2 NTT, inverse NTT and pointwise products (`ic-mldsa/src/avx2_kernels.rs`, generated assembly since 2026-12-03; intrinsics before): `vpmuldq` (`vpmulld` too, in the intrinsics); signing's rounding and bound checks (`ic-mldsa/src/avx2_round.rs`, generated, 2026-12-03): `vpmulld`; at `x86-64-v4` also the compiler's in `sign_mu_core`'s helpers (`c_s1`, `c_s2`, `mul_acc`), `vpmullq` among them | `s1`, `s2`, `t0`, `y` | guard in `keygen_inner` and `sign_mu_core`, which every key generation and signature reaches |
 | AES-NI, VAES, PCLMULQDQ/VPCLMULQDQ GHASH and AES-GCM, ChaCha20 (AVX2, AVX-512), SHA-NI, SHA-512 schedule on AVX2, Keccak (AVX2, AVX-512, AVX-512VL), BLAKE3, the P-256 and Ed25519 table scans, RSA's selects, the MULX/ADX field code | none, in all three builds | | nothing |
 | Ed25519 point decompression (`vpmuludq`, at v3), certificate time formatting in `ic-pkix` (`pmuludq`), ML-DSA verification (at v3) | listed | public data | nothing |
 

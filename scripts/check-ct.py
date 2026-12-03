@@ -214,6 +214,13 @@ X86_ONLY = (
     "ct_mldsa_avx2_inv_ntt",
     "ct_mldsa_avx2_pointwise",
     "ct_mldsa_avx2_pointwise_acc",
+    # ML-DSA's rounding and bound checks on AVX2, on `w`, `z`, `w - c s2`
+    # and `c t0` in signing.
+    "ct_mldsa_avx2_reduce",
+    "ct_mldsa_avx2_w1_32", "ct_mldsa_avx2_w1_88",
+    "ct_mldsa_avx2_z",
+    "ct_mldsa_avx2_r0_32", "ct_mldsa_avx2_r0_88",
+    "ct_mldsa_avx2_hint_32", "ct_mldsa_avx2_hint_88",
     # Argon2's compression function on AVX2, writing and XORing.
     "ct_argon2_avx2_compress", "ct_argon2_avx2_compress_xor",
     # AES-NI at AES-256 outside the bulk loops, and AES-GCM's short path.

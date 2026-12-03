@@ -188,14 +188,18 @@ pub(crate) fn mcdt_and_wipe() -> (ic_core::mcdt::Guard, ic_core::vregs::Wipe) {
 macro_rules! ml_dsa {
     ($k:literal, $l:literal, $eta:literal, $eta_bits:ident, $tau:literal, $gamma1:expr, $gamma2:ident, $omega:literal, $c_tilde:literal) => {
         use $crate::encode::{
-            bit_pack, bit_unpack, hint_bools, hint_pack_bits, hint_row, hint_unpack_bits,
+            bit_pack, bit_unpack, hint_bools, hint_pack_bits, hint_unpack_bits,
             packed_len, simple_bit_pack, simple_bit_unpack, w1_bits, z_bits, HintRow, T0_BITS,
             T1_BITS,
         };
         #[cfg(test)]
         use $crate::encode::{hint_pack, hint_unpack};
         use $crate::poly::{Poly, N};
-        use $crate::rounding::{decompose_poly, make_hint_poly, power2round_poly, use_hint_poly, D};
+        use $crate::rounding::{
+            form_z, hint_bits, low_check, normalize_high, power2round_poly, reduce_sum, use_hint_poly, Flags, D,
+        };
+        #[cfg(test)]
+        use $crate::rounding::{decompose_poly, make_hint_poly};
         #[cfg(any(test, feature = "std"))]
         use $crate::lanes::Task;
         use $crate::sample::{expand_mask_poly, rej_bounded_poly, rej_ntt_poly, sample_in_ball};
@@ -800,7 +804,7 @@ macro_rules! ml_dsa {
                 // transform's first lane sums all 256 inputs unreduced; `l` products
                 // each just under q can reach 256 * l * q, past i32, which with
                 // overflow checks on is a panic. Reducing changes no value mod q.
-                acc.reduce();
+                reduce_sum(&mut acc);
                 acc.inv_ntt();
                 acc
             }
@@ -1031,8 +1035,9 @@ macro_rules! ml_dsa {
             fn draw(&mut self, rho_prime: &[u8; 64], kappa: u16);
             /// `NTT(y[s])`, which the caller wipes.
             fn y_hat(&self, rho_prime: &[u8; 64], kappa: u16, s: usize) -> Poly;
-            /// Forms `z[i]` from `cs1 = c * s1[i]`; whether it exceeds the bound.
-            fn form_z(&mut self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: &Poly) -> bool;
+            /// Forms `z[i]` from `cs1 = c * s1[i]`, marking `f` if it exceeds
+            /// the bound.
+            fn form_z(&mut self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: &Poly, f: &mut Flags);
             /// `z[i]` as [`Mask::form_z`] formed it, for encoding, with
             /// `cs1` giving `c * s1[i]` if it has to be formed again.
             fn z(&self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: impl FnOnce() -> Poly) -> Poly;
@@ -1054,11 +1059,8 @@ macro_rules! ml_dsa {
                 y.ntt();
                 y
             }
-            fn form_z(&mut self, _: &[u8; 64], _: u16, i: usize, cs1: &Poly) -> bool {
-                let z = &mut self.0[i];
-                z.add_assign(cs1);
-                z.reduce();
-                z.exceeds(GAMMA1 - BETA)
+            fn form_z(&mut self, _: &[u8; 64], _: u16, i: usize, cs1: &Poly, f: &mut Flags) {
+                form_z(&mut self.0[i], cs1, GAMMA1 - BETA, f);
             }
             fn z(&self, _: &[u8; 64], _: u16, i: usize, _: impl FnOnce() -> Poly) -> Poly {
                 self.0[i]
@@ -1082,13 +1084,10 @@ macro_rules! ml_dsa {
                 y.ntt();
                 y
             }
-            fn form_z(&mut self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: &Poly) -> bool {
+            fn form_z(&mut self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: &Poly, f: &mut Flags) {
                 let mut z = expand_mask_poly(rho_prime, kappa + i as u16, GAMMA1);
-                z.add_assign(cs1);
-                z.reduce();
-                let big = z.exceeds(GAMMA1 - BETA);
+                form_z(&mut z, cs1, GAMMA1 - BETA, f);
                 z.zeroize();
-                big
             }
             fn z(&self, rho_prime: &[u8; 64], kappa: u16, i: usize, cs1: impl FnOnce() -> Poly) -> Poly {
                 let mut z = expand_mask_poly(rho_prime, kappa + i as u16, GAMMA1);
@@ -1472,17 +1471,18 @@ macro_rules! ml_dsa {
                 }
 
                 // w1 = HighBits(w), encoded as it is computed.
+                let mut w1 = Poly::ZERO;
                 for (acc, chunk) in w.iter_mut().zip(w1_packed.chunks_mut(W1_LEN)) {
                     // Reduced first, as FIPS 204's reference code does. The inverse
                     // transform's first lane sums all 256 inputs unreduced; `l` products
                     // each just under q can reach 256 * l * q, past i32, which with
                     // overflow checks on is a panic. Reducing changes no value mod q.
-                    acc.reduce();
+                    reduce_sum(acc);
                     acc.inv_ntt();
-                    acc.normalize();
-                    let (w1, _) = decompose_poly(acc, GAMMA2);
+                    normalize_high(acc, &mut w1, GAMMA2);
                     simple_bit_pack(&w1, w1_bits(GAMMA2), chunk);
                 }
+                w1.zeroize();
 
                 h(&[mu, &w1_packed], &mut c_tilde);
                 let mut c = sample_in_ball(&c_tilde, TAU);
@@ -1492,59 +1492,36 @@ macro_rules! ml_dsa {
                 // overwritten by the next attempt's y, and wiped at the end.
                 // Every polynomial is checked, and the answer consulted only
                 // once all are, so the timing says whether one failed and not
-                // which.
-                let mut too_big = false;
+                // which (`Flags`).
+                let mut flags = Flags::CLEAR;
                 for i in 0..L {
                     let mut cs1 = secrets.c_s1(&c, i);
-                    if mask.form_z(rho_prime, kappa, i, &cs1) {
-                        too_big = true;
-                    }
+                    mask.form_z(rho_prime, kappa, i, &cs1, &mut flags);
                     cs1.zeroize();
                 }
 
                 // r0 = LowBits(w - c*s2)
                 for (r, wi) in w.iter_mut().enumerate() {
                     let mut cs2 = secrets.c_s2(&c, r);
-                    wi.sub_assign(&cs2);
+                    low_check(wi, &cs2, GAMMA2, GAMMA2 - BETA, &mut flags);
                     cs2.zeroize();
-                    let (_, r0) = decompose_poly(wi, GAMMA2);
-                    if r0.exceeds(GAMMA2 - BETA) {
-                        too_big = true;
-                    }
                 }
-                if too_big {
+                if flags.failed() {
                     kappa += L as u16;
                     continue;
                 }
 
                 // h = MakeHint(-c*t0, w - c*s2 + c*t0)
                 let mut weight = 0usize;
-                let mut ct0_too_big = false;
+                let mut ct0_flags = Flags::CLEAR;
                 for (r, (row, base)) in hints.iter_mut().zip(w.iter()).enumerate() {
                     let mut shift = scale_secret(&c, t0_hat(sk, r));
-                    let mut probe = shift;
-                    probe.reduce();
-                    if probe.exceeds(GAMMA2) {
-                        ct0_too_big = true;
-                    }
-                    // The hint answers "does subtracting c*t0 move the bucket", so the
-                    // shift passed in is negated while the point it is measured at
-                    // already includes it.
-                    let mut negated = Poly::ZERO;
-                    for (o, c) in negated.c.iter_mut().zip(shift.c.iter()) {
-                        *o = -*c;
-                    }
-                    let mut target = *base;
-                    target.add_assign(&shift);
-                    let (bits, w) = make_hint_poly(&negated, &target, GAMMA2);
-                    *row = hint_row(&bits);
+                    let (bits, w) = hint_bits(&shift, base, GAMMA2, &mut ct0_flags);
+                    *row = bits;
                     weight += w;
                     shift.zeroize();
-                    probe.zeroize();
-                    negated.zeroize();
-                    target.zeroize();
                 }
-                if ct0_too_big || weight > OMEGA {
+                if ct0_flags.failed() || weight > OMEGA {
                     kappa += L as u16;
                     continue;
                 }

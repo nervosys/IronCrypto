@@ -1646,6 +1646,98 @@ mod x86_mldsa {
         // requires AVX2.
         unsafe { d::pointwise_acc(acc, a, b) }
     }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_reduce(c: &mut [i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::reduce(c) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_w1_32(w: &mut [i32; 256], w1: &mut [i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::w1(true, w, w1) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_w1_88(w: &mut [i32; 256], w1: &mut [i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::w1(false, w, w1) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_z(z: &mut [i32; 256], cs1: &[i32; 256], f: &mut [i32; 8], k: i32) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::z(z, cs1, f, k) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_r0_32(
+        w: &mut [i32; 256],
+        cs2: &[i32; 256],
+        f: &mut [i32; 8],
+        k: i32,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::r0(true, w, cs2, f, k) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_r0_88(
+        w: &mut [i32; 256],
+        cs2: &[i32; 256],
+        f: &mut [i32; 8],
+        k: i32,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::r0(false, w, cs2, f, k) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_hint_32(
+        h: &mut [i32; 256],
+        ct0: &[i32; 256],
+        w: &[i32; 256],
+        f: &mut [i32; 8],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::hint(true, h, ct0, w, f) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_hint_88(
+        h: &mut [i32; 256],
+        ct0: &[i32; 256],
+        w: &[i32; 256],
+        f: &mut [i32; 8],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::hint(false, h, ct0, w, f) }
+    }
 }
 
 // x86-64: P-256's generator table scan and SHA-512's compression, on AVX2.
