@@ -801,10 +801,11 @@ mod tests {
                 "ml-kem-512",
                 "ml-kem-768",
                 // The composites rest on ML-DSA and on a curve, and are
-                // listed under each: a lattice break leaves the EdDSA half
+                // listed under each: a lattice break leaves the curve half
                 // standing, but it does touch them.
                 "mldsa44-ed25519-sha512",
                 "mldsa65-ed25519-sha512",
+                "mldsa87-ecdsa-p384-sha512",
                 "mldsa87-ed448-shake256",
                 // MLKEM1024-P384 rests on ML-KEM-1024 and P-384, and X-Wing on
                 // ML-KEM-768 and X25519, in the same way: a lattice break

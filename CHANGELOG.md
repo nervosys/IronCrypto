@@ -236,6 +236,20 @@ change, so others are not ruled out.
 
 ### Added
 
+- **Composite ML-DSA-87 + ECDSA P-384 (`id-MLDSA87-ECDSA-P384-SHA512`).**
+  `ic_sig::composite::Composite::MlDsa87EcdsaP384Sha512`, from
+  draft-ietf-lamps-pq-composite-sigs-19: ML-DSA-87 and ecdsa-with-SHA384 on
+  P-384 over the draft's message representative, both required. It works
+  through SPKI, PKCS#8, certificates, `ic_sig::verify` and
+  `SoftwareSigner`. Checked against the draft's Appendix E case, and each
+  half separately by an independent transcription. Compiled out of
+  approved-only builds and marked NotApproved: the parts are approved, but
+  the construction is a draft. New `composite::generate` and
+  `composite::private_key_from_parts`. Because the ECDSA half is DER, its
+  signatures vary in length: **`composite::sign` now returns the length it
+  wrote** (`Result<usize>`, was `Result<()>`) and takes a buffer of at least
+  `signature_len()`, the longest. One more self-test (`TEST_COUNT` 130; 85
+  in an approved-only build, unchanged).
 - **HMAC-SHA-224 and HMAC-SHA-512/224, and PBKDF2 over four more PRFs.**
   `ic_mac::HmacSha224` (`hmac-sha2-224`) and `ic_mac::HmacSha512_224`
   (`hmac-sha2-512-224`) beside the SHA-256, -384, -512, -512/256 and SHA-3

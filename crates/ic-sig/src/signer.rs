@@ -79,9 +79,9 @@ use ic_pkix::der::{Reader, Writer, SEQUENCE};
 use ic_pkix::{KeyAlgorithm, MlDsaParameterSet, MlDsaPrivateKey, PrivateKeyInfo, PublicKeyInfo};
 use ic_slhdsa::ParameterSet;
 
-/// The longest `SubjectPublicKeyInfo` held: composite ML-DSA-87 with Ed448's
-/// 2649-byte key and its header.
-const MAX_SPKI: usize = 2670;
+/// The longest `SubjectPublicKeyInfo` held: composite ML-DSA-87 with ECDSA
+/// P-384's 2689-byte key and its header.
+const MAX_SPKI: usize = 2710;
 
 /// The algorithms an RSA key signs with, PSS first: a protocol that takes the
 /// first one its peer allows gets the padding with a security proof.
@@ -109,9 +109,10 @@ enum Key {
     MlDsa44(Zeroizing<[u8; ic_mldsa::sign44::SECRET_KEY_LEN]>),
     MlDsa65(Zeroizing<[u8; ic_mldsa::sign::SECRET_KEY_LEN]>),
     MlDsa87(Zeroizing<[u8; ic_mldsa::sign87::SECRET_KEY_LEN]>),
-    // The composite's private key at the front of the buffer: 64 or 89 bytes.
+    // The composite's private key at the front of the buffer: 64, 89 or 96
+    // bytes.
     #[cfg(not(ic_approved_only))]
-    Composite(crate::composite::Composite, Zeroizing<[u8; 89]>),
+    Composite(crate::composite::Composite, Zeroizing<[u8; 96]>),
     // `4n` bytes at the front of the buffer.
     SlhDsa(ParameterSet, Zeroizing<[u8; 128]>),
 }
@@ -421,9 +422,9 @@ impl SoftwareSigner {
             MalformedEncoding,
             "composite private key length"
         );
-        let mut held = Zeroizing::new([0u8; 89]);
+        let mut held = Zeroizing::new([0u8; 96]);
         held.get_mut()[..secret.len()].copy_from_slice(secret);
-        let mut public = [0u8; 2649];
+        let mut public = [0u8; 2689];
         let public = &mut public[..c.public_key_len()];
         crate::composite::public_key(c, secret, public)?;
         let algorithm = SignatureAlgorithm::from_id(c.id())
@@ -567,6 +568,7 @@ impl Signer for SoftwareSigner {
                     "signature buffer too short"
                 );
                 // The empty context, as a certificate's signature is made.
+                // The ECDSA composite's signature can be shorter than `len`.
                 crate::composite::sign(
                     *c,
                     &sk.get()[..c.private_key_len()],
@@ -574,8 +576,7 @@ impl Signer for SoftwareSigner {
                     b"",
                     rng,
                     &mut out[..len],
-                )?;
-                Ok(len)
+                )
             }
             Key::SlhDsa(set, sk) => {
                 let len = set.signature_len();

@@ -6,8 +6,9 @@ draft-ietf-lamps-pq-composite-sigs-19, Appendix E.
 
 The appendix is one JSON document, word-wrapped across pages. This drops the
 page headers and footers, removes the wrapping -- no value in it contains
-whitespace -- parses it, and keeps the three composites this library
-implements. Every base64 value is converted to hex; the message and the
+whitespace -- parses it, and keeps the four composites this library
+implements: the three whose traditional half is EdDSA, and ML-DSA-87 with
+ECDSA on P-384. Every base64 value is converted to hex; the message and the
 context are copied into each case. The draft's digest is checked, so a
 different text is refused rather than converted.
 
@@ -23,7 +24,12 @@ import re
 import sys
 
 DRAFT_SHA256 = "b4ee04416efc26e7d8de7c740dc3848ffe8b8cc9dcd035ad9d4e33e18844ec83"
-KEEP = ["id-MLDSA44-Ed25519-SHA512", "id-MLDSA65-Ed25519-SHA512", "id-MLDSA87-Ed448-SHAKE256"]
+KEEP = [
+    "id-MLDSA44-Ed25519-SHA512",
+    "id-MLDSA65-Ed25519-SHA512",
+    "id-MLDSA87-Ed448-SHAKE256",
+    "id-MLDSA87-ECDSA-P384-SHA512",
+]
 
 
 def tlv(der, at):
@@ -115,7 +121,7 @@ def main():
         cases.append(case)
     json.dump({
         "algorithm": "Composite ML-DSA: id-MLDSA44-Ed25519-SHA512, id-MLDSA65-Ed25519-SHA512, "
-                     "id-MLDSA87-Ed448-SHAKE256",
+                     "id-MLDSA87-Ed448-SHAKE256, id-MLDSA87-ECDSA-P384-SHA512",
         "source": "draft-ietf-lamps-pq-composite-sigs-19, Appendix E (text SHA-256 "
                   f"{DRAFT_SHA256}), converted by scripts/gen_composite_sig_vectors.py. "
                   "`s` is over `m` with the empty context, `sWithContext` over `m` with `ctx`. "

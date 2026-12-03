@@ -257,12 +257,13 @@ fn composite_verification_is_total_and_sound() {
     let mut rng = Rng::new(0x5151);
     let message = b"a message that was genuinely signed";
     for alg in Composite::ALL {
-        let sk = vec![3u8; alg.private_key_len()];
-        let mut pk = vec![0u8; alg.public_key_len()];
-        composite::public_key(alg, &sk, &mut pk).unwrap();
-        let mut sig = vec![0u8; alg.signature_len()];
         let mut seeded = drbg::Rng::from_entropy(&[0x51; 48], b"hostile composite").unwrap();
-        composite::sign(alg, &sk, message, b"", &mut seeded, &mut sig).unwrap();
+        let mut sk = vec![0u8; alg.private_key_len()];
+        let mut pk = vec![0u8; alg.public_key_len()];
+        composite::generate(alg, &mut seeded, &mut sk, &mut pk).unwrap();
+        let mut sig = vec![0u8; alg.signature_len()];
+        let n = composite::sign(alg, &sk, message, b"", &mut seeded, &mut sig).unwrap();
+        sig.truncate(n);
         let mut deep = 0;
         for bad in hostile_inputs(&mut rng, sig.len(), 20) {
             if bad.len() == sig.len() {
@@ -1077,6 +1078,7 @@ fn hammered_here() -> Vec<&'static str> {
         "mldsa44-ed25519-sha512",
         "mldsa65-ed25519-sha512",
         "mldsa87-ed448-shake256",
+        "mldsa87-ecdsa-p384-sha512",
         "rsa-pkcs1-sha256",
         "rsa-pss-sha256",
         "rsa-oaep-sha256",
