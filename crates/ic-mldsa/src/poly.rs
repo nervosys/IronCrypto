@@ -127,10 +127,12 @@ impl Default for Poly {
 
 impl Zeroize for Poly {
     fn zeroize(&mut self) {
-        for c in self.c.iter_mut() {
-            *c = 0;
-        }
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        // Stores the compiler must keep, through `ic_core`'s signed-array wipe.
+        // Plain stores followed by `compiler_fence` are not enough: the fence
+        // orders memory accesses but does not keep a store that nothing reads,
+        // and LLVM removes the whole loop when the polynomial is a local whose
+        // address does not escape.
+        self.c.zeroize();
     }
 }
 
