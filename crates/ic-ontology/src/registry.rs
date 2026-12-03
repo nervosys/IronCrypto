@@ -37,6 +37,22 @@ const fn if_built(text: &'static str) -> &'static str {
 // Shared constraints
 // ---------------------------------------------------------------------------
 
+/// A 64-bit block: Triple DES, and the legacy ciphers refused beside it.
+const SWEET32: Constraint = Constraint {
+    id: "sweet32",
+    requirement: "Do not use; migrate to AES.",
+    consequence: "The 64-bit block allows practical collision attacks on long sessions.",
+    severity: Severity::Critical,
+};
+
+/// P-192, for signatures or key agreement.
+const P192_TOO_SMALL: Constraint = Constraint {
+    id: "curve-below-112-bits",
+    requirement: "Do not use; use P-256 or a larger curve.",
+    consequence: "Its 80-bit security is below the 112 bits SP 800-131A requires.",
+    severity: Severity::Critical,
+};
+
 const UNIQUE_NONCE: Constraint = Constraint {
     id: "unique-nonce-per-key",
     requirement: "Never reuse a (key, nonce) pair.",
@@ -5681,17 +5697,209 @@ assert!(ic_mldsa::sign87::verify(&pk, msg, ctx, &sig));",
         status: ImplStatus::Excluded,
         standards: &["SP 800-67"],
         params: &NO_PARAMS,
-        constraints: &[Constraint {
-            id: "sweet32",
-            requirement: "Do not use; migrate to AES.",
-            consequence: "The 64-bit block allows practical collision attacks on long sessions.",
-            severity: Severity::Critical,
-        }],
+        constraints: &[SWEET32],
         edges: &[Edge { relation: Relation::SupersededBy, target: "aes-256" }],
         performance: Performance::Slow,
         rust_path: "",
         example: "",
         notes: "Disallowed by SP 800-131A since 2024. Not implemented, and not planned.",
+    },    // -- Legacy algorithms refused by policy ---------------------------------
+    //
+    // Offered by some other libraries, verified-garbage among them, and
+    // deliberately absent here. Listed so that `recommend` and
+    // `ontology show` answer a request for one with a refusal and a reason
+    // rather than "unknown", which a caller reads as not-written-yet.
+    Entry {
+        id: "rc4",
+        name: "RC4",
+        aliases: &["arc4", "arcfour"],
+        summary: "Broken stream cipher, listed so that a request for it resolves to a refusal.",
+        class: Class::CipherMode,
+        family: "RC4",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength { classical: 0, quantum: 0 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 7465"],
+        params: &NO_PARAMS,
+        constraints: &[Constraint {
+            id: "rc4-keystream-biases",
+            requirement: "Do not use; use an AEAD such as AES-GCM or ChaCha20-Poly1305.",
+            consequence: "Biases in its keystream recover plaintext that is encrypted many \
+                          times, as cookies and passwords are in TLS.",
+            severity: Severity::Critical,
+        }, AEAD_NOT_RAW],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "chacha20-poly1305" }],
+        performance: Performance::Fast,
+        rust_path: "",
+        example: "",
+        notes: "RFC 7465 prohibits it in TLS. It is unauthenticated as well as broken. Not \
+                implemented, and not planned.",
+    },
+    Entry {
+        id: "rc2",
+        name: "RC2",
+        aliases: &["arc2"],
+        summary: "Legacy 64-bit block cipher, listed so that a request for it resolves to a \
+                  refusal.",
+        class: Class::BlockCipher,
+        family: "RC2",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength { classical: 64, quantum: 32 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 2268"],
+        params: &NO_PARAMS,
+        constraints: &[SWEET32],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "aes-256" }],
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Never approved by NIST, and met today mostly in old PKCS#12 files, often \
+                with 40-bit keys. A 64-bit block, and its key can be cut to an effective \
+                length far below its size. Not implemented, and not planned.",
+    },
+    Entry {
+        id: "idea",
+        name: "IDEA",
+        aliases: &[],
+        summary: "Legacy 64-bit block cipher, listed so that a request for it resolves to a \
+                  refusal.",
+        class: Class::BlockCipher,
+        family: "IDEA",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength { classical: 64, quantum: 32 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 3058"],
+        params: &NO_PARAMS,
+        constraints: &[SWEET32],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "aes-256" }],
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Never approved by NIST. A 64-bit block, and classes of weak keys. Not \
+                implemented, and not planned.",
+    },
+    Entry {
+        id: "cast5",
+        name: "CAST5 (CAST-128)",
+        aliases: &["cast-128", "cast128"],
+        summary: "Legacy 64-bit block cipher, listed so that a request for it resolves to a \
+                  refusal.",
+        class: Class::BlockCipher,
+        family: "CAST",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength { classical: 64, quantum: 32 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 2144"],
+        params: &NO_PARAMS,
+        constraints: &[SWEET32],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "aes-256" }],
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Never approved by NIST; met today in old OpenPGP data. A 64-bit block. Not \
+                implemented, and not planned.",
+    },
+    Entry {
+        id: "seed",
+        name: "SEED",
+        aliases: &["seed-128"],
+        summary: "A regional 128-bit block cipher, listed so that a request for it resolves \
+                  to a refusal.",
+        class: Class::BlockCipher,
+        family: "SEED",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength::symmetric(128),
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 4269"],
+        params: &NO_PARAMS,
+        constraints: &[],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "aes-128" }],
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Not broken: excluded because AES does everything it does, with hardware \
+                support and NIST approval, and a second 128-bit cipher here would be code \
+                to keep constant-time for no gain. Its S-boxes are tables indexed by \
+                key-dependent values in its usual form. Not implemented, and not planned.",
+    },
+    Entry {
+        id: "dsa",
+        name: "DSA",
+        aliases: &["dss"],
+        summary: "Finite-field signatures removed from FIPS 186-5, listed so that a request \
+                  for them resolves to a refusal.",
+        class: Class::Signature,
+        family: "DSA",
+        purposes: &[Purpose::Authentication, Purpose::NonRepudiation],
+        strength: Strength { classical: 112, quantum: 0 },
+        fips: FipsStatus::Disallowed,
+        status: ImplStatus::Excluded,
+        standards: &["FIPS 186-5"],
+        params: &NO_PARAMS,
+        constraints: &[Constraint {
+            id: "dsa-removed",
+            requirement: "Do not use for new signatures; use ECDSA, EdDSA or ML-DSA.",
+            consequence: "FIPS 186-5 no longer approves DSA for generating signatures, and a \
+                          repeated or biased per-signature nonce gives away the private key.",
+            severity: Severity::Critical,
+        }],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "ecdsa-p256-sha256" }],
+        performance: Performance::Slow,
+        rust_path: "",
+        example: "",
+        notes: "FIPS 186-5 removed DSA; it permits verifying signatures made before. The \
+                strength given is that of the smallest parameters FIPS 186-4 still allowed \
+                for new signatures, L = 2048. Not implemented, and not planned: there is no \
+                parameter or key generation, signing or verification.",
+    },
+    Entry {
+        id: "ecdsa-p192",
+        name: "ECDSA over P-192",
+        aliases: &["p-192", "p192", "secp192r1", "prime192v1", "ecdsa-p192-sha256"],
+        summary: "ECDSA on an 80-bit-strength curve, listed so that a request for it \
+                  resolves to a refusal.",
+        class: Class::Signature,
+        family: "ECDSA",
+        purposes: &[Purpose::Authentication, Purpose::NonRepudiation],
+        strength: Strength { classical: 80, quantum: 0 },
+        fips: FipsStatus::Disallowed,
+        status: ImplStatus::Excluded,
+        standards: &["SEC 2 v2.0"],
+        params: &NO_PARAMS,
+        constraints: &[P192_TOO_SMALL],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "ecdsa-p256-sha256" }],
+        performance: Performance::Fast,
+        rust_path: "",
+        example: "",
+        notes: "A 192-bit group order gives 80 bits of security in SP 800-57's table, below \
+                the 112 that SP 800-131A requires. Not implemented, and not planned; P-256 \
+                is the smallest NIST curve here.",
+    },
+    Entry {
+        id: "ecdh-p192",
+        name: "ECDH over P-192",
+        aliases: &["ecdh-secp192r1"],
+        summary: "ECDH on an 80-bit-strength curve, listed so that a request for it resolves \
+                  to a refusal.",
+        class: Class::KeyAgreement,
+        family: "ECDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 80, quantum: 0 },
+        fips: FipsStatus::Disallowed,
+        status: ImplStatus::Excluded,
+        standards: &["SEC 2 v2.0"],
+        params: &NO_PARAMS,
+        constraints: &[P192_TOO_SMALL],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "ecdh-p256" }],
+        performance: Performance::Fast,
+        rust_path: "",
+        example: "",
+        notes: "See ecdsa-p192. Not implemented, and not planned.",
     },
 ];
 
@@ -5840,6 +6048,34 @@ mod tests {
             assert_eq!(e.fips, FipsStatus::Disallowed, "{id}");
             assert_eq!(e.status, ImplStatus::Excluded, "{id}");
             assert_eq!(e.strength.classical, 0, "{id}");
+        }
+    }
+
+    /// The legacy algorithms other libraries offer and this one refuses each
+    /// resolve, by id and by a common alias, to an `Excluded` entry with no
+    /// code behind it and a reason. Without the entry, `recommend` and
+    /// `ontology show` answered "unknown", which reads as not written yet.
+    #[test]
+    fn legacy_algorithms_resolve_to_a_refusal() {
+        for (id, alias) in [
+            ("rc4", "arcfour"),
+            ("rc2", "arc2"),
+            ("idea", "idea"),
+            ("cast5", "cast-128"),
+            ("seed", "seed-128"),
+            ("blowfish", "blowfish"),
+            ("3des", "tdea"),
+            ("dsa", "dss"),
+            ("ecdsa-p192", "secp192r1"),
+            ("ecdh-p192", "ecdh-secp192r1"),
+            ("md5", "md5"),
+            ("sha-1", "sha1"),
+        ] {
+            let e = crate::query::get(alias).unwrap_or_else(|| panic!("{alias} is unknown"));
+            assert_eq!(e.id, id, "{alias}");
+            assert_eq!(e.status, ImplStatus::Excluded, "{id}");
+            assert!(e.rust_path.is_empty() && !e.notes.is_empty(), "{id}");
+            assert!(!e.fips.permitted_in_approved_mode(), "{id}");
         }
     }
 

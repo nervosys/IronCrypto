@@ -57,9 +57,20 @@ pub enum Assumption {
     Blowfish,
     /// DES as a pseudorandom permutation, for 3DES.
     Des,
-    /// Discrete logarithms and the Diffie-Hellman problems in the safe-prime
-    /// groups of RFC 7919.
+    /// Discrete logarithms and the Diffie-Hellman problems in prime fields:
+    /// the safe-prime groups of RFC 7919, and DSA's prime-order subgroups.
     FfDiscreteLog,
+    /// RC4's keystream as a pseudorandom generator. Already broken: its biases are
+    /// practical. For the refused `rc4` entry.
+    Rc4,
+    /// RC2 as a pseudorandom permutation. For the refused `rc2` entry.
+    Rc2,
+    /// IDEA as a pseudorandom permutation. For the refused `idea` entry.
+    Idea,
+    /// CAST-128 as a pseudorandom permutation. For the refused `cast5` entry.
+    Cast5,
+    /// SEED as a pseudorandom permutation. For the refused `seed` entry.
+    Seed,
 }
 
 impl Assumption {
@@ -80,6 +91,11 @@ impl Assumption {
         Assumption::Blowfish,
         Assumption::Des,
         Assumption::FfDiscreteLog,
+        Assumption::Rc4,
+        Assumption::Rc2,
+        Assumption::Idea,
+        Assumption::Cast5,
+        Assumption::Seed,
     ];
 
     /// Stable kebab-case identifier.
@@ -99,6 +115,11 @@ impl Assumption {
             Assumption::Md5 => "md5",
             Assumption::Blowfish => "blowfish",
             Assumption::Des => "des",
+            Assumption::Rc4 => "rc4",
+            Assumption::Rc2 => "rc2",
+            Assumption::Idea => "idea",
+            Assumption::Cast5 => "cast5",
+            Assumption::Seed => "seed",
             Assumption::FfDiscreteLog => "ff-discrete-log",
         }
     }
@@ -122,8 +143,13 @@ impl Assumption {
             Assumption::Md5 => "MD5 resists preimages; its collision resistance is already broken.",
             Assumption::Blowfish => "Blowfish is indistinguishable from a random permutation.",
             Assumption::Des => "DES is indistinguishable from a random permutation, so 3DES is too.",
+            Assumption::Rc4 => "RC4 keeps its key from its output; its keystream is already distinguishable from random.",
+            Assumption::Rc2 => "RC2 is indistinguishable from a random permutation.",
+            Assumption::Idea => "IDEA is indistinguishable from a random permutation.",
+            Assumption::Cast5 => "CAST-128 is indistinguishable from a random permutation.",
+            Assumption::Seed => "SEED is indistinguishable from a random permutation.",
             Assumption::FfDiscreteLog => {
-                "Discrete logarithms and the Diffie-Hellman problems in the RFC 7919 safe-prime groups are infeasible."
+                "Discrete logarithms and the Diffie-Hellman problems in prime-field groups, the RFC 7919 safe-prime groups and DSA's subgroups, are infeasible."
             }
         }
     }
@@ -270,6 +296,12 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("aes-ctr", &[Assumption::Aes]),
     ("blowfish", &[Assumption::Blowfish]),
     ("3des", &[Assumption::Des]),
+    // the legacy ciphers the registry lists only to refuse
+    ("rc4", &[Assumption::Rc4]),
+    ("rc2", &[Assumption::Rc2]),
+    ("idea", &[Assumption::Idea]),
+    ("cast5", &[Assumption::Cast5]),
+    ("seed", &[Assumption::Seed]),
     // ChaCha: the registry has no entry for the bare cipher
     ("chacha20-poly1305", &[Assumption::ChaCha]),
     ("hchacha20", &[Assumption::ChaCha]),
@@ -284,6 +316,8 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("ecdsa-p256-sha256", &[Assumption::EcDiscreteLog]),
     ("ecdsa-p384-sha384", &[Assumption::EcDiscreteLog]),
     ("ecdsa-p521-sha512", &[Assumption::EcDiscreteLog]),
+    ("ecdsa-p192", &[Assumption::EcDiscreteLog]),
+    ("ecdh-p192", &[Assumption::EcDiscreteLog]),
     ("ecdh-secp256k1", &[Assumption::EcDiscreteLog]),
     ("ecdsa-secp256k1-sha256", &[Assumption::EcDiscreteLog]),
     ("ecdh-brainpoolp256r1", &[Assumption::EcDiscreteLog]),
@@ -317,6 +351,7 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("ffdhe4096", &[Assumption::FfDiscreteLog]),
     ("ffdhe6144", &[Assumption::FfDiscreteLog]),
     ("ffdhe8192", &[Assumption::FfDiscreteLog]),
+    ("dsa", &[Assumption::FfDiscreteLog]),
     // OPAQUE only pairs with its key stretching function in the registry, but
     // a real one is required (opaque-real-ksf): Argon2id rests on BLAKE2, and
     // scrypt on Salsa20 and SHA-2, which the HKDF edge already brings

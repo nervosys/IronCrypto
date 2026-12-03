@@ -413,6 +413,13 @@ The ontology registers algorithms this library does **not** provide, marked
   signatures as legacy use. NIST has announced that it will withdraw SHA-1
   entirely by the end of 2030. A library begun now does not need it for the
   years that remain.
+- **RC4, RC2, IDEA, CAST5, SEED, DSA and P-192** — `excluded`, and not
+  planned. Other libraries offer them; this one answers a request for one with
+  the reason it refuses. RC4's keystream is biased (RFC 7465 bans it from
+  TLS); RC2, IDEA and CAST5 have 64-bit blocks, as Triple DES does; SEED is
+  sound but adds nothing AES does not, with no hardware support and no NIST
+  approval; FIPS 186-5 removed DSA; and P-192 gives 80-bit security, below
+  SP 800-131A's 112.
 - **Blowfish, the Salsa20/8 core and HChaCha20** — `excluded` as primitives
   of their own. Each is implemented only inside something else: Blowfish in
   bcrypt verification, Salsa20/8 in scrypt and yescrypt, HChaCha20 in
