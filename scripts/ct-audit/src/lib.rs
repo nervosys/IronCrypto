@@ -323,6 +323,60 @@ mod x86_x448 {
     }
 }
 
+// x86-64: P-521's Jacobian doubling and mixed addition on MULX/ADX, each one
+// straight-line block over a workspace of saturated words, the field's
+// product and square on their own, and the whole constant-time ECDH
+// multiplication that runs the blocks. Never run: BMI2 and ADX.
+#[cfg(target_arch = "x86_64")]
+mod x86_p521 {
+    use ic_ec::ct_probes::p521_58::adx as p;
+
+    /// # Safety
+    /// Requires BMI2 and ADX.
+    #[no_mangle]
+    pub unsafe fn ct_p521_adx_double(ws: &mut [u64; p::WS]) {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::double(ws) }
+    }
+
+    /// # Safety
+    /// Requires BMI2 and ADX.
+    #[no_mangle]
+    pub unsafe fn ct_p521_adx_add_affine(
+        ws: &mut [u64; p::WS],
+        x: &[u64; 9],
+        y: &[u64; 9],
+        keep: u64,
+    ) {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::add_affine(ws, x, y, keep) }
+    }
+
+    /// # Safety
+    /// Requires BMI2 and ADX.
+    #[no_mangle]
+    pub unsafe fn ct_p521_adx_mul(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::mul(a, b) }
+    }
+
+    /// # Safety
+    /// Requires BMI2 and ADX.
+    #[no_mangle]
+    pub unsafe fn ct_p521_adx_sqr(a: &[u64; 9]) -> [u64; 9] {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::sqr(a) }
+    }
+
+    /// # Safety
+    /// Requires BMI2 and ADX.
+    #[no_mangle]
+    pub unsafe fn ct_p521_adx_mul_scalar(pt: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::mul_scalar(pt, k) }
+    }
+}
+
 // x86-64: Ed448 verification's doubling and addition on the same field, each
 // one straight-line block over the workspace. Verification is variable time;
 // these are read for the blocks themselves. Never run: BMI2 and ADX.

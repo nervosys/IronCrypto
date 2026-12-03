@@ -61,9 +61,9 @@ RUSTED = os.path.join(ROOT, "crates", "ic-ec", "src", "ed448", "adx", "kernels.r
 RUST521 = os.path.join(ROOT, "crates", "ic-ec", "src", "nist", "p521_58", "adx", "kernels.rs")
 # P-521's doubling and mixed addition as blocks: a doubling 20 percent faster
 # than the portable one in one process, the mixed addition at parity, and
-# ECDH, signing and verification at parity end to end. Not written into the
-# crate unless this is set.
-P521_WRITTEN = False
+# ECDH, signing and verification at parity end to end. Written into the
+# crate while this is set.
+P521_WRITTEN = True
 MAPS = os.path.join(ROOT, "scripts", "adx_521_448_proof_map")
 
 M64 = (1 << 64) - 1
@@ -1817,8 +1817,7 @@ def main():
     for kern in (kp, kq):
         print(f"{kern.name}: {sum(1 for mn, _, _ in kern.ins if mn != 'comment')} instructions, "
               f"{len(kern.products)} mulx; simulated and checked")
-    # P-521's blocks are simulated and checked, and not written: see
-    # P521_WRITTEN.
+    # P-521's blocks are written while P521_WRITTEN is set.
     if P521_WRITTEN:
         for kern in (kp, kq):
             files[os.path.join(MAPS, f"{kern.name}.json")] = map_text(p521_block_map(kern.name, kern))

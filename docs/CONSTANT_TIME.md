@@ -3247,3 +3247,27 @@ What is left on the stack: the blocks write none. The out-of-line step
 saves the callee-saved registers the block clobbers, and the ladder can
 hold the previous scalar bit in one of them across the call, as the
 portable ladder's out-of-line step does.
+
+### P-521, 2026-12-03
+
+The same generator writes P-521's Jacobian doubling and mixed addition
+(`ic-ec/src/nist/p521_58/adx/kernels.rs`), nine saturated words below
+2^521 + 2^18 between operations, and `nist::p521_58::adx` runs ECDH's
+multiplication (`mul_scalar_bytes`) and verification's joint chain
+(`mul_double_vartime`, variable time by design) on them. The digits, the
+window, the table read (`select`) and the identity and zero-digit selects
+are `p521_58`'s, the selects done on the workspace's words behind one
+barrier as `Jac::add_affine_or_keep` does; the workspace is cleared before
+return. The portable multiplication is `mul_scalar_bytes_portable`, which
+`ct_p521_58_mul_scalar` now calls, its body unchanged.
+
+Five new x86-64 probes: `ct_p521_adx_double`, `ct_p521_adx_add_affine`,
+`ct_p521_adx_mul`, `ct_p521_adx_sqr` (straight-line; the last two push and
+pop `rbx` and `rbp`, and only tests and probes run them) and
+`ct_p521_adx_mul_scalar`, with `ct_p521_58_mul_scalar`'s 7 counter loops,
+the clearing of the workspace, and one constant memset. The first build
+had the workspace's memset in the basic block of the call to `window`,
+which the rule does not excuse; the workspace is now zeroed before the
+window is built. The out-of-line step can hold the digit in a callee-saved
+register across the doublings, which the doubling saves, as the portable
+step does. Read with rustc 1.100.0.

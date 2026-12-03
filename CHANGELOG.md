@@ -7,6 +7,18 @@ all of them.
 
 ### Changed
 
+- **`ic-ec`: P-521's doubling and mixed addition on MULX/ADX.** The same
+  generator writes them as one block each, and ECDH's multiplication and
+  verification's chain run on them where the CPU has BMI2 and ADX. A
+  doubling takes about 20 percent less time than the portable one, timed
+  alternately in one process, and the mixed addition is at parity; ECDH,
+  signing and verification are at parity end to end (six alternating
+  `vg-ec` rounds against integrate-vg2 at 100 percent load: ECDH 251 us
+  [197..280] against 233 [225..350], verify 282 [260..328] against 261
+  [252..344]). Results are unchanged: tests hold the kernels to the
+  portable field over every pairing of 300 operands, the blocks to the
+  portable formulas, the multiplication and the chain to the portable
+  ones; the `vg-ec` cross-check passes. Five new `ct_p521_adx_*` probes.
 - **`ic-ec`: X448 and Ed448 verification run on MULX/ADX where the CPU
   has BMI2 and ADX.** `scripts/gen_adx_521_448.py` writes X448's ladder
   step and Ed448's doubling and addition each as one straight-line `asm!`

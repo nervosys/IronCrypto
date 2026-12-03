@@ -259,6 +259,11 @@ X86_ONLY = (
     # Ed448 verification's doubling and addition on the same field, each one
     # straight-line block over the workspace.
     "ct_ed448_adx_double", "ct_ed448_adx_add",
+    # P-521's doubling and mixed addition on MULX/ADX, each one straight-line
+    # block over a workspace; the field's product and square, which push rbx
+    # and rbp; and the ECDH multiplication that runs the blocks.
+    "ct_p521_adx_double", "ct_p521_adx_add_affine", "ct_p521_adx_mul",
+    "ct_p521_adx_sqr", "ct_p521_adx_mul_scalar",
 )
 SYMBOLS += X86_ONLY
 # The ARMv8 backends behind ic-cipher's and ic-hash's `aarch64-crypto`
@@ -351,6 +356,15 @@ X86_EXCUSE_CEILINGS = {
     # workspace before the first step: 968 bytes at a constant offset from
     # rsp. Read on 2026-12-03, rustc 1.100.0.
     "ct_x448_adx_ladder": {"counter loop": 5, "constant memset": 1},
+    # P-521's ECDH multiplication on MULX/ADX: ct_p521_58_mul_scalar's seven
+    # loops (the scalar's 66 bytes, the 525 digit bits, the window's two, the
+    # sixteen entries of the table read, the digits around the out-of-line
+    # step, and `Fp`'s product in the complete addition at the end), and the
+    # clearing of the workspace afterwards (`cmpq $1240, %rax; jne`). The
+    # doubling and the mixed addition are straight-line blocks. The memset
+    # zeroes the workspace before the first digit, at a constant offset from
+    # rsp. Read on 2026-12-03, rustc 1.100.0.
+    "ct_p521_adx_mul_scalar": {"counter loop": 8, "constant memset": 1},
     # P-521's ECDH multiplication on the 58-bit field. Its own body: the
     # scalar's 66 bytes into words (`cmpq $66`), the recoding's 105 windows
     # (`cmpq $525` on the bit offset), and the digits (`decq %rbx; jne`
