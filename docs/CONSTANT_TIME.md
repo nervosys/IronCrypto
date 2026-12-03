@@ -84,7 +84,10 @@ release profile; this is not the workspace binary's overflow-checked profile.
   `ct_p384_point_add_adx`, `ct_p384_point_add_affine_adx`). And P-521's
   field multiplication and squaring, reduced by its Mersenne prime, on
   words (`ct_p521_fp_mul_words`, `ct_p521_fp_square_words`); they are
-  64-bit only, so they are read here with the rest.
+  64-bit only, so they are read here with the rest. P-521's 58-bit field
+  and ECDH's multiplication on it (`ct_p521_58_mul`, `ct_p521_58_square`,
+  `ct_p521_58_double`, `ct_p521_58_add_affine`, `ct_p521_58_mul_scalar`)
+  are read on both 64-bit targets; see "P-521 on a 58-bit field" below.
 - On x86-64 only, the divsteps inversions, on the integer as the field or
   ring gives it to them: P-384's field (`ct_p384_fp_invert`), P-256's
   field and scalar ring (`ct_p256_fp_invert`, `ct_p256_fn_invert`, the
@@ -2421,3 +2424,60 @@ apart, there is no loop, the counter is zero and the flags carry `PARENT`.
 Its inputs are the key and chaining values derived from the keyed input. No
 branch at all; in `X86_WIPED`. The same `cmp`/`je` on a key word, in this
 block, fails it as `ct_blake3_parents8: je`.
+
+## P-521 on a 58-bit field, 2026-12-03
+
+ECDH's multiplication (`Point::mul_scalar` for P-521, through
+`Curve::mul_scalar_fast`) runs on a second form of the field,
+`nist::p521_58`: nine limbs of 58 bits, the top one 57, unsaturated. A
+product is 81 independent 128-bit limb products summed by column, the
+columns past the top folded back doubled (`2^522 = 2` mod p), and one
+carry pass; a difference adds `4p` limb by limb and carries once. The
+conversion from and to `Fp`'s Montgomery residues is a rotation of the 521
+bits by 55 (`2^576 = 2^55` mod p), a permutation of bits. Nothing here
+branches on a limb.
+
+The loop is the generic one's: the same digits (`digits5`, which a test
+holds equal to `gentable::signed_digits_w` at five bits), the same sixteen
+multiples by the same doublings and incomplete additions, five doublings
+and one incomplete addition a digit, and the same complete addition at the
+end, on `Point`. The multiples are brought to `Z = 1` with one inversion
+for all sixteen (the constant-time divsteps, on a public point), so each
+digit's addition is mixed, and its two identity cases -- the accumulator at
+infinity, and a zero digit, which keeps the accumulator -- are selects
+behind one barrier, as in `Point::add_affine_unequal_or_keep`. A base at
+infinity has no affine multiples; the entries come out as `(0, 0)`, the
+loop computes with them, and a select returns the identity at the end.
+
+Five probes, on both 64-bit targets: `ct_p521_58_mul` and
+`ct_p521_58_square` (the field), `ct_p521_58_double` and
+`ct_p521_58_add_affine` (a doubling, and one digit's mixed addition with
+its selects), and `ct_p521_58_mul_scalar` (the whole multiplication, from
+the scalar's 66 bytes). The first four are straight-line.
+
+The first build did not pass. The product and square were written as two
+nested loops with an index test (`if i <= k`), which the compiler kept as
+loops with branches on the indices; they are now written out column by
+column. The multiplication's body copied whole points, 216 bytes each,
+through `memcpy`, and its loops kept their counters on the stack (the
+128-bit products need rax and rdx): now the doubling, the addition and a
+digit's step are out of line and work in place, a coordinate at a time;
+the window's two loops over the prefix products call out-of-line bodies;
+the digits are recoded without a test for a window straddling two words;
+and the loop over the digits walks the slice, since on AArch64 the indexed
+loop moved its counter between two registers around the call. The scalar
+ring's conversion to bytes (`Fn::to_bytes`, the generic Montgomery
+reduction with its own loops) is the caller's, outside the probe.
+
+`ct_p521_58_mul_scalar` has 7 counter loops on both architectures, named
+in both ceilings: the scalar's 66 bytes into words (`cmpq $66`), the
+recoding's 105 windows (`cmpq $525` on the bit offset), the digits
+(`decq %rbx; jne` around the out-of-line step), the window's seven pairs
+of multiples (`addq $72, %r13; cmpq $504`) and a nine-word loop in its
+conversion for the inversion, the sixteen entries of the table read, and
+`Fp`'s product in the complete addition, as `ct_p521_fp_mul_words`. Read
+with rustc 1.100.0.
+
+Verification's joint chain (`Curve::mul_double_vartime_fast`) runs on the
+same field and is variable time by design, on public values only; it has
+no probe.

@@ -58,6 +58,14 @@ ED448 = tuple(
     )
 ) + ("ct_x448_ladder",)
 SYMBOLS += ED448
+# P-521's 58-bit unsaturated field and ECDH's constant-time multiplication on
+# it: 128-bit column products, so, like Ed448's, required on the 64-bit
+# targets only.
+P521_58 = tuple(
+    f"ct_p521_58_{op}"
+    for op in ("mul", "square", "double", "add_affine", "mul_scalar")
+)
+SYMBOLS += P521_58
 # The x86-64 Curve25519 backends: the MULX/ADX field, X25519's ladder step and
 # signing's group operations on it, and the AVX-512 IFMA four-lane forms.
 # They compile for x86-64 only, so they are required there and nowhere else.
@@ -241,7 +249,8 @@ def symbols_for(target):
     if target.startswith("aarch64"):
         return tuple(s for s in SYMBOLS if s not in X86_ONLY)
     return tuple(s for s in SYMBOLS
-                 if s not in X86_ONLY and s not in AARCH64_ONLY and s not in ED448)
+                 if s not in X86_ONLY and s not in AARCH64_ONLY and s not in ED448
+                 and s not in P521_58)
 
 # Runtime-library routines a probe may call on a target, because their bodies
 # are disassembled from that target's compiler_builtins and held to the same
@@ -297,6 +306,17 @@ X86_EXCUSE_CEILINGS = {
     "ct_ed448_reduce": {"counter loop": 1},
     "ct_ed448_mul_add": {"counter loop": 5, "unconditional jump": 3},
     "ct_x448_ladder": {"counter loop": 4},
+    # P-521's ECDH multiplication on the 58-bit field. Its own body: the
+    # scalar's 66 bytes into words (`cmpq $66`), the recoding's 105 windows
+    # (`cmpq $525` on the bit offset), and the digits (`decq %rbx; jne`
+    # around the out-of-line step); the window's seven pairs of multiples
+    # (`addq $72, %r13; cmpq $504`) and a nine-word loop in its conversion
+    # for the inversion (`incq %rax; cmpq $9`), the prefix products and the
+    # way back down unrolled; the sixteen entries of the table read; and
+    # `Fp`'s product in the complete addition at the end, as
+    # ct_p521_fp_mul_words. The field, the doubling and the mixed addition
+    # are straight-line. Read on 2026-12-03, rustc 1.100.0.
+    "ct_p521_58_mul_scalar": {"counter loop": 7},
     # P-521's field product on words: the nine rows of the 9 x 9 schoolbook
     # product, `incq %rdi; cmpq $9, %rdi; jne`, rdi zeroed before the loop
     # and written nowhere else; the columns and the Mersenne fold are
@@ -459,6 +479,9 @@ AARCH64_EXCUSE_CEILINGS = {
     "ct_ed448_reduce": {"counter loop": 1},
     "ct_ed448_mul_add": {"counter loop": 5},
     "ct_x448_ladder": {"counter loop": 4},
+    # P-521's ECDH multiplication on the 58-bit field: X86_EXCUSE_CEILINGS'
+    # seven loops, as they compile here.
+    "ct_p521_58_mul_scalar": {"counter loop": 7},
     # The loop over the three groups of eight blocks: `subs x11, x11, #128;
     # b.ne` on the remaining length, x11 set to 384 before it.
     "ct_ghash_pmull_absorb8": {"counter loop": 1},
