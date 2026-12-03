@@ -432,6 +432,11 @@ class Field:
                         last = e
                         continue
                     if self.within(out, used):
+                        # for the proof maps: the limbs going in, the
+                        # multiple of p the bias adds, the top carry folded
+                        # back, and the limbs coming out
+                        g.note("pass_fold", used=used, v_in=list(v), k=k, bias=list(bias),
+                               t=self.last_t, out=list(out))
                         return out
         raise AssertionError(f"{self.name}: no bias brings {[x.bounds for x in v]} into the contract ({last})")
 
@@ -658,7 +663,13 @@ class P384(Field):
         for j in range(3):
             self.fold_into(g, cols2, sums[n + j], j, signed=True)
         assert all(not x for x in cols2[n:])
-        return self.pass_(g, [collect(g, cols2[k]) for k in range(n)], used)
+        red = [collect(g, cols2[k]) for k in range(n)]
+        # for the proof maps: the columns, the high columns folded first
+        # (unsigned), the sums, the three folded second (signed), and the
+        # limbs that go into the pass
+        g.note("mul_fold", a=list(a), b=list(b), cols=list(c), h1=list(c[n:]), sums=list(sums),
+               h2=list(sums[n:n + 3]), red=list(red), used=used)
+        return self.pass_(g, red, used)
 
     def carry(self, g, v, bias):
         """The carry pass; the carry out of the top limb, `t`, weighs 2^384
@@ -666,6 +677,7 @@ class P384(Field):
         into limb 2. Then the bias."""
         n = self.n
         t = g.sra(v[n - 1], 48)
+        self.last_t = t
         tl = g.sll(t, 32)
         out = []
         for k in range(n):
@@ -2131,7 +2143,7 @@ def estimate(prog, ports=True):
 # the instructions a map was made from with those that went into the Rust file.
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-MAP_KERNELS = (("p256", "add"), ("p256", "double"), ("p256", "madd"), ("p256", "madd4"))
+MAP_KERNELS = (("p256", "add"), ("p256", "double"), ("p256", "madd"), ("p256", "madd4"), ("p256", "to_fp4"), ("p384", "to_fp4"), ("p384", "double"), ("p384", "add"), ("p384", "madd"), ("p384", "madd4"))
 MAP_DIR = os.path.join(_HERE, "nist_ifma_proof_map")
 RUST_PATH = os.path.join(_HERE, "..", "crates", "ic-ec", "src", "nist", "ifma_kernels.rs")
 MAP_ABOUT = ("Proof map of the kernel `%s`: the scheduled graph, what each node means, the "
@@ -2166,6 +2178,13 @@ def note_json(kind, d):
         f = d["fold"]
         out["fold"] = None if f is None else {"t": f[0].id, "limbs": _ids(f[1])}
         return out
+    if kind == "mul_fold":
+        return {"kind": "mul_fold", "a": _ids(d["a"]), "b": _ids(d["b"]), "cols": _ids(d["cols"]),
+                "h1": _ids(d["h1"]), "sums": _ids(d["sums"]), "h2": _ids(d["h2"]), "red": _ids(d["red"]),
+                "used": list(d["used"])}
+    if kind == "pass_fold":
+        return {"kind": "pass_fold", "used": list(d["used"]), "v_in": _ids(d["v_in"]), "k": d["k"],
+                "bias": list(d["bias"]), "t": d["t"].id, "out": _ids(d["out"])}
     if kind == "mul":
         return {"kind": "mul", "a": _ids(d["a"]), "b": _ids(d["b"]), "cols": _ids(d["cols"]),
                 "steps": [[x.id, c.id, l.id] for (x, c, l) in d["steps"]], "out": _ids(d["out"]),
@@ -2220,9 +2239,14 @@ class MapBackend(GraphBackend):
         return v
 
     def mul_done(self, av, bv, v):
-        note = [(k, d) for (k, d) in self.g.notes if k == "mul"][-1]
-        self.events.append(dict(ev="mul", a=self.vid(av), b=self.vid(bv), mul=note_json(*note),
-                                used=list(v.used), **self.vec_json(v)))
+        i = max(i for i, (k, _) in enumerate(self.g.notes) if k in ("mul", "mul_fold"))
+        ev = dict(ev="mul", a=self.vid(av), b=self.vid(bv), mul=note_json(*self.g.notes[i]),
+                  used=list(v.used), **self.vec_json(v))
+        if self.g.notes[i][0] == "mul_fold":
+            # P-384 normalises inside the multiplication: its pass follows
+            ev["pass"] = note_json(*self.g.notes[i + 1])
+            assert ev["pass"]["kind"] == "pass_fold"
+        self.events.append(ev)
 
     def select(self, m, if_set, if_clear):
         v = super().select(m, if_set, if_clear)
@@ -2270,6 +2294,33 @@ def name_nodes(g):
             for k, o in enumerate(d["out"]):
                 tag(o, f"M{m}.o{k}")
             m += 1
+        elif kind == "mul_fold":
+            # P-384: `.x`, `.y`, `.c` as above; `.s<k>` the columns after the
+            # first fold, `.o<k>` the limbs after the second, into the pass
+            for i, x in enumerate(d["a"]):
+                tag(x, f"M{m}.x{i}")
+            for j, y in enumerate(d["b"]):
+                tag(y, f"M{m}.y{j}")
+            for k, c in enumerate(d["cols"]):
+                tag(c, f"M{m}.c{k}")
+            for k, x in enumerate(d["sums"]):
+                tag(x, f"M{m}.s{k}")
+            # what each fold reads: `.h<j>` the high column j (the first,
+            # unsigned), `.g<j>` the sum above the field (the second, signed)
+            for j, x in enumerate(d["h1"]):
+                tag(x, f"M{m}.h{j}")
+            for j, x in enumerate(d["h2"]):
+                tag(x, f"M{m}.g{j}")
+            for k, o in enumerate(d["red"]):
+                tag(o, f"M{m}.o{k}")
+            m += 1
+        elif kind == "pass_fold":
+            for k, x in enumerate(d["v_in"]):
+                tag(x, f"N{p}.z{k}")
+            tag(d["t"], f"N{p}.t")
+            for k, x in enumerate(d["out"]):
+                tag(x, f"N{p}.r{k}")
+            p += 1
         elif kind == "pass":
             for k, x in enumerate(d["v_in"]):
                 tag(x, f"N{p}.z{k}")
@@ -2303,6 +2354,12 @@ class MapAlloc(Alloc):
                     c = [x for x in self.g.nodes if x.op == "bcast" and x.imm == s[1]]
                     assert len(c) == 1
                     ops.append({"node": c[0].id, "const": s[1]})
+                elif s[0] == "const_v":
+                    # a constant vector read from the table as the memory
+                    # operand (to_fp4's c_out), as `const_b` for a broadcast
+                    c = [x for x in self.g.nodes if x.op == "cvec" and x.imm == s[1]]
+                    assert len(c) == 1
+                    ops.append({"node": c[0].id, "const": list(s[1])})
                 elif s[0] == "mem" and s[1] == "t":
                     nid = [k for k, v in self.spill.items() if v == s[2]]
                     ops.append({"node": nid[-1], "spill": s[2]})
