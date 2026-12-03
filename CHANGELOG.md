@@ -73,7 +73,44 @@ all of them.
   needed wiping are gone. Outputs are unchanged, against the BLAKE3 team's
   vectors in all three modes.
 
+### Fixed
+
+- **`ic_mldsa` signed under semi-expanded private keys whose `s1` or `s2`
+  was out of range.** An encoding above `2 * eta` decodes to a coefficient
+  outside [-eta, eta], which no key generation produces; `sign` and
+  `sign_mu` signed under such keys, and the signatures verified. Wycheproof's
+  six `InvalidPrivateKey` cases found it. Signing now checks every
+  coefficient first, without branching on any of them, and returns `false`.
+  Only direct callers of `ic_mldsa` could reach it: `ic_sig`'s signer refuses
+  an ML-DSA key without its seed.
+
 ### Added
+
+- **ML-DSA external mu.** `sign_mu`, `verify_mu`, `mu` and `MU_LEN` for
+  ML-DSA-44, -65 and -87: FIPS 204 section 6.2's split, where whoever holds
+  the message computes `mu` and the module holding the key signs it. The
+  framed signers and `sign_mu` share one core. Checked against NIST ACVP's
+  internal/external-mu cases (180 signatures, 90 verifications) and every
+  Wycheproof mu value. Like every other ML-DSA entry point, all three refuse
+  in the error state.
+
+- **AES-192 for CCM, SIV and OCB3**: `Aes192Ccm` (approved), `AesSiv384` and
+  `Aes192Ocb3` (not approved), each with a CAST from its source (CAVP VNT192,
+  Wycheproof SIV tcId 155, RFC 7253's iterated check). TEST_COUNT 123,
+  approved-only 79.
+
+- **Broader conformance tests, read from the files as published.** NIST
+  CAVP AES ECB/CBC (KAT, MMT and Monte Carlo), GCM, CCM, CMAC and RSA
+  SigVer (PKCS#1 v1.5 and PSS); Wycheproof ML-DSA verify and sign, seeded and
+  semi-expanded. Every file is byte-exact under `testvectors/sources/`, its
+  SHA-256 checked by the tests, its provenance in `docs/FIPS.md`.
+
+- **Refusals for legacy algorithms**: RC4, RC2, IDEA, CAST5, SEED, DSA and
+  P-192 (ECDSA and ECDH) are in the ontology as excluded, with reasons, so
+  `ic ontology show rc4` answers with a refusal rather than nothing.
+
+- **`bench/` compares against pyca/verified-garbage** (pinned commit), after
+  checking that both libraries produce identical output for each row.
 
 - **XMSS and XMSS^MT signature verification, in a new crate `ic-xmss`.**
   `ic_xmss::verify` and `ic_xmss::verify_mt` check RFC 8391 signatures under
