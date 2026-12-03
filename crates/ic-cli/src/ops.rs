@@ -365,7 +365,9 @@ pub fn recommend_json(
                 Json::str(if excluded.is_empty() {
                     "No algorithm in the ontology satisfies this combination of intent and policy."
                 } else {
-                    "No algorithm in the ontology satisfies this combination of intent and \n                         policy once everything resting on the excluded assumptions is left out. \n                         Nothing is substituted: the excluded assumptions rule out every candidate."
+                    "No algorithm in the ontology satisfies this combination of intent and \
+                         policy once everything resting on the excluded assumptions is left out. \
+                         Nothing is substituted: the excluded assumptions rule out every candidate."
                 }),
             ),
         ])),

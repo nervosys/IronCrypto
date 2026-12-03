@@ -177,8 +177,10 @@ pub mod errors {
         ),
         (
             ErrorKind::AssumptionDisabled,
-            "The algorithm rests on a hardness assumption the operator disabled at run time with \n             ic_fips::disable_assumption. Hybrids that rest on it are refused too.",
-            "Choose an algorithm that does not rest on it: ask `ic recommend` with --without. The \n             switch is one-way for the life of the process.",
+            "The algorithm rests on a hardness assumption the operator disabled at run time with \
+             ic_fips::disable_assumption. Hybrids that rest on it are refused too.",
+            "Choose an algorithm that does not rest on it: ask `ic recommend` with --without. The \
+             switch is one-way for the life of the process.",
         ),
         (
             ErrorKind::Internal,
@@ -218,6 +220,23 @@ pub mod errors {
         /// `#[non_exhaustive]` and no crate but `ic-core` can match on it
         /// exhaustively. The compiler enforces the list there; this asserts the
         /// catalog covers it.
+        /// A string continued across source lines without its trailing
+        /// backslash keeps the newline and the next line's indentation, and an
+        /// agent reads the run of spaces. It happened here once, to
+        /// `AssumptionDisabled`.
+        #[test]
+        fn error_texts_are_single_spaced_prose() {
+            for doc in catalog() {
+                for text in [doc.meaning, doc.recovery] {
+                    assert!(
+                        !text.contains('\n') && !text.contains("  "),
+                        "{}: a string lost its line continuation: {text:?}",
+                        doc.id
+                    );
+                }
+            }
+        }
+
         #[test]
         fn every_error_kind_is_documented() {
             for kind in ErrorKind::ALL {
