@@ -3,7 +3,28 @@
 All twenty-three crates share a version and are released together, so this covers
 all of them.
 
-## Unreleased
+## 0.5.0
+
+0.5.0, not 0.4.1: it breaks compilation for code outside the workspace that
+builds `ic_ontology::Policy` with a struct literal naming every field. Public
+enums and the ontology also grew, and compatibility with 0.4.0 was not
+machine-checked (cargo-semver-checks was not run, offline); the break below
+was found in a spot check of the public items whose entries mention an API
+change, so others are not ruled out.
+
+### Breaking
+
+- **`ic_ontology::Policy` gains a public field, `excluded`**, for algorithm
+  agility (see `ic_fips::disable_assumption` under Added). `Policy` is not
+  `#[non_exhaustive]`, so a struct literal that names the four old fields and
+  no `..` fails with E0063, and a pattern that destructures it without `..`
+  with E0027. Write `..Policy::DEFAULT` (or `excluded: Assumptions::EMPTY`) in the
+  literal. Inside the workspace, `ic-cli`'s `recommend_json` built such a
+  literal and now passes `excluded`. The public enums that gained variants,
+  `ic_core::ErrorKind` (`AssumptionDisabled`) and `ic_ontology::Assumption`
+  (`FfDiscreteLog`, and `Rc4`, `Rc2`, `Idea`, `Cast5` and `Seed` for the
+  refusals), were already `#[non_exhaustive]`, and the methods
+  `ic_core::traits::BlockCipher` gained each have a default.
 
 ### Changed
 
