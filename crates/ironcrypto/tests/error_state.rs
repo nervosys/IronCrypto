@@ -452,6 +452,16 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "unwrap",
         cipher::Aes192Kwp::unwrap(&key32[..24], &[0u8; 16], &mut [0u8; 16]),
     );
+    seen.refused(
+        "aes-192-kw",
+        "wrap",
+        cipher::Aes192Kw::wrap(&key32[..24], &[1u8; 16], &mut [0u8; 24]),
+    );
+    seen.refused(
+        "aes-128-kwp",
+        "wrap",
+        cipher::Aes128Kwp::wrap(&key32[..16], &[1u8; 5], &mut [0u8; 16]),
+    );
 
     // AEADs: no new key, and a key made before seals and opens nothing.
     macro_rules! aead {

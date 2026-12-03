@@ -1042,6 +1042,23 @@ fn key_wrap_examples_compile_and_match() -> Result<()> {
         "aes-192-kwp",
         "ic_cipher::Aes192Kwp::wrap(kek, secret, &mut out)?;",
     );
+
+    let key = [0xddu8; 32];
+    let mut wrapped = [0u8; 40];
+    cipher::Aes192Kw::wrap(kek192, &key, &mut wrapped)?;
+    check_example(
+        "aes-192-kw",
+        "ic_cipher::Aes192Kw::wrap(kek, &key, &mut wrapped)?;",
+    );
+
+    let mut out = [0u8; 32];
+    let n = cipher::Aes128Kwp::wrapped_len(secret.len());
+    cipher::Aes128Kwp::wrap(kek128, secret, &mut out[..n])?;
+    assert_eq!(n, 32);
+    check_example(
+        "aes-128-kwp",
+        "let n = ic_cipher::Aes128Kwp::wrapped_len(secret.len());\nic_cipher::Aes128Kwp::wrap(kek, secret, &mut out[..n])?;",
+    );
     Ok(())
 }
 

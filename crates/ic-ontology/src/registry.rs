@@ -4536,8 +4536,75 @@ pub static REGISTRY: &[Entry] = &[
         performance: Performance::Moderate,
         rust_path: "ic_cipher::Aes192Kwp",
         example: "ic_cipher::Aes192Kwp::wrap(kek, secret, &mut out)?;",
-        notes: "The parameter set RFC 5649's published vectors use, which is why this one carries \
-                the padded construction's known-answer test.",
+        notes: "The parameter set RFC 5649's published vectors use; its known-answer test is RFC \
+                5649's, and the other two padded forms' are NIST CAVP records.",
+    },
+    Entry {
+        id: "aes-192-kw",
+        name: "AES-192 Key Wrap",
+        aliases: &[],
+        summary: "Key wrapping under a 192-bit key-encryption key.",
+        class: Class::CipherMode,
+        family: "AES",
+        purposes: &[Purpose::Confidentiality, Purpose::Integrity],
+        strength: Strength { classical: 192, quantum: 96 },
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38F", "RFC 3394"],
+        params: &KEYWRAP_P,
+        constraints: &[
+            Constraint {
+                id: "not-a-general-purpose-aead",
+                requirement: "Use this for keys, and an AEAD for anything else.",
+                consequence: "There is no associated data and the integrity check is 64 bits \
+                              rather than 128. SP 800-38F scopes it to key wrapping and the \
+                              security argument is written for that use.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-192" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-kw" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: "ic_cipher::Aes192Kw",
+        example: "ic_cipher::Aes192Kw::wrap(kek, &key, &mut wrapped)?;",
+        notes: "See aes-256-kw. CMS names it id-aes192-wrap (RFC 3565); prefer the 256-bit form \
+                unless an existing interface fixes this one. Checked against RFC 3394 sections \
+                4.2 and 4.4 and every AES-192 record of NIST CAVP's SP 800-38F KW files.",
+    },
+    Entry {
+        id: "aes-128-kwp",
+        name: "AES-128 Key Wrap with Padding",
+        aliases: &[],
+        summary: "Padded key wrapping under a 128-bit key-encryption key.",
+        class: Class::CipherMode,
+        family: "AES",
+        purposes: &[Purpose::Confidentiality, Purpose::Integrity],
+        strength: Strength { classical: 128, quantum: 64 },
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38F", "RFC 5649"],
+        params: &KEYWRAP_P,
+        constraints: &[
+            Constraint {
+                id: "not-a-general-purpose-aead",
+                requirement: "Use this for keys, and an AEAD for anything else.",
+                consequence: "There is no associated data and the integrity check is 64 bits \
+                              rather than 128. SP 800-38F scopes it to key wrapping and the \
+                              security argument is written for that use.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-128" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-kwp" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: "ic_cipher::Aes128Kwp",
+        example: "let n = ic_cipher::Aes128Kwp::wrapped_len(secret.len());\nic_cipher::Aes128Kwp::wrap(kek, secret, &mut out[..n])?;",
+        notes: "See aes-256-kwp. Checked against every AES-128 record of NIST CAVP's SP 800-38F \
+                KWP files, among them one-byte inputs, which take the single-block path.",
     },
     Entry {
         id: "aes-256-gcm-siv",

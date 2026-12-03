@@ -51,6 +51,16 @@ all of them.
   `chacha20-poly1305-openssh` (standard draft-ietf-sshm-chacha20-poly1305-04
   added), TEST_COUNT 126 (81 in an approved-only build). For
   IronSecureShell.
+- **AES Key Wrap at every key size, checked against NIST CAVP.** All six
+  of `ic_cipher::Aes{128,192,256}Kw` and `Aes{128,192,256}Kwp` now have a
+  CAST and an ontology entry: `aes-192-kw` (RFC 3394 section 4.4) and
+  `aes-128-kwp` (CAVP `KWP_AE_128` COUNT 0) are new, and `aes-256-kwp`'s
+  CAST, which was a round trip, is now CAVP `KWP_AE_256` COUNT 0
+  (TEST_COUNT 128, 83 in an approved-only build). Every record of the
+  twelve forward-cipher KW and KWP files of NIST CAVP's SP 800-38F vectors
+  is run: 3,000 wrapped and unwrapped, KWP's one-semiblock inputs (8 and 64
+  bits) among them, and 3,000 unwrapped, of which the 600 marked `FAIL` are
+  refused. CMS (RFC 3565, RFC 5649) uses all six. For IronSecureMail.
 
 ### Changed
 

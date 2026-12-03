@@ -131,7 +131,9 @@ static CASTS: &[Cast] = &[
     #[cfg(not(ic_approved_only))]
     ("aes-256-gcm-siv", ic_cipher::Aes256GcmSiv::self_test),
     ("aes-128-kw", ic_cipher::Aes128Kw::self_test),
+    ("aes-192-kw", ic_cipher::Aes192Kw::self_test),
     ("aes-256-kw", ic_cipher::Aes256Kw::self_test),
+    ("aes-128-kwp", ic_cipher::Aes128Kwp::self_test),
     ("aes-192-kwp", ic_cipher::Aes192Kwp::self_test),
     ("aes-256-kwp", ic_cipher::Aes256Kwp::self_test),
     // KDFs
@@ -885,13 +887,13 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 126;
+pub const TEST_COUNT: usize = 128;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(ic_approved_only)]
-pub const TEST_COUNT: usize = 81;
+pub const TEST_COUNT: usize = 83;
 
 /// Run every known-answer test and summarize the results.
 ///
@@ -990,11 +992,11 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "9fed0c070c577e8a1ed672f0a3344e57d513e67a8798bdca54cc6c20999f1083";
+const INTEGRITY_TAG: &str = "45734fa0cd9012089aa2d1d215bfcf2eddd679c06dc423be63f9fe4e4218f76c";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]
-const INTEGRITY_TAG: &str = "e091a0f09613774626e9620e80ea3c94ba4a03de0c8edd6cf3185bbff456d9bf";
+const INTEGRITY_TAG: &str = "b16947312667efb0ceb0ad9990a0a2d408129fb576d643194f190c729ee80e0e";
 
 #[cfg(test)]
 mod tests {
