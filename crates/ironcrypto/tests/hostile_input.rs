@@ -1085,6 +1085,7 @@ fn hammered_here() -> Vec<&'static str> {
         "x-wing",
         "mlkem1024-p384",
         "hss-lms",
+        "xmss",
         "slh-dsa",
         "passphrase-seal",
         "pkcs8-pbes2",
@@ -1795,6 +1796,113 @@ fn hss_lms_is_total_on_keys_and_signatures() {
         assert!(lms::verify(&k, &message, &s).is_err(), "{levels} levels");
     }
     lms::verify(&key, &message, &signature).unwrap();
+}
+
+/// XMSS and XMSS^MT signatures are the signer's bytes and the key is the
+/// caller's. Random strings of every length around the real ones, as key and
+/// as signature, are refused without a panic; so is RFC 9802's genuine
+/// signature with its index set to hostile values, with bits flipped across
+/// it, and under every type code, XMSS and XMSS^MT, with lengths that match
+/// and lengths that do not.
+#[test]
+fn xmss_is_total_on_keys_and_signatures() {
+    use ironcrypto::xmss;
+    let mut rng = Rng::new(0x3a55);
+    let (key, message, signature) = xmss::example();
+
+    for len in [
+        0usize, 3, 4, 51, 52, 53, 67, 68, 69, 1491, 1492, 2499, 2500, 2501, 4963, 9000,
+    ] {
+        for input in hostile_inputs(&mut rng, len, 8) {
+            assert!(
+                xmss::verify(&key, &message, &input).is_err(),
+                "as signature"
+            );
+            assert!(
+                xmss::verify_mt(&key, &message, &input).is_err(),
+                "as MT signature"
+            );
+            assert!(
+                xmss::verify(&input, &message, &signature).is_err(),
+                "as key"
+            );
+            assert!(
+                xmss::verify_mt(&input, &message, &signature).is_err(),
+                "as MT key"
+            );
+            let _ = xmss::parameters(&input);
+            let _ = xmss::parameters_mt(&input);
+        }
+    }
+
+    // The index: every value that steers the tree and layer arithmetic.
+    for value in [
+        1u32,
+        2,
+        511,
+        512,
+        1023,
+        1024,
+        1 << 20,
+        0x8000_0000,
+        u32::MAX,
+    ] {
+        let mut bad = signature;
+        bad[..4].copy_from_slice(&value.to_be_bytes());
+        assert!(
+            xmss::verify(&key, &message, &bad).is_err(),
+            "index {value:#x}"
+        );
+    }
+
+    // A bit flipped at positions across the signature, and across the key.
+    for at in (0..signature.len()).step_by(97) {
+        let mut bad = signature;
+        bad[at] ^= 0x80;
+        assert!(
+            xmss::verify(&key, &message, &bad).is_err(),
+            "signature bit {at}"
+        );
+    }
+    for at in 0..key.len() {
+        let mut bad = key;
+        bad[at] ^= 0x01;
+        assert!(
+            xmss::verify(&bad, &message, &signature).is_err(),
+            "key bit {at}"
+        );
+    }
+
+    // Every type code, as XMSS and as XMSS^MT, on the real key and signature
+    // and on a key of the length that code dictates: whatever the code, it
+    // either names a set of another length, is refused as unsupported, or
+    // computes and fails. A signature of each set's own length, all zero,
+    // drives the full computation for every approved set without a panic.
+    for code in (0u32..=0x40).chain([0x100, 0x8000_0000, u32::MAX]) {
+        for multi in [false, true] {
+            let verify = if multi { xmss::verify_mt } else { xmss::verify };
+            let parameters = if multi {
+                xmss::parameters_mt
+            } else {
+                xmss::parameters
+            };
+            let mut k = key;
+            k[..4].copy_from_slice(&code.to_be_bytes());
+            assert!(verify(&k, &message, &signature).is_err() || (code == 1 && !multi));
+            for n in [24usize, 32, 64] {
+                let mut k = vec![0x5au8; 4 + 2 * n];
+                k[..4].copy_from_slice(&code.to_be_bytes());
+                if let Ok(p) = parameters(&k) {
+                    assert_eq!(p.hash.output_len(), n);
+                    let zero = vec![0u8; p.signature_len()];
+                    assert!(verify(&k, &message, &zero).is_err(), "{code:#x}");
+                } else {
+                    assert!(verify(&k, &message, &signature).is_err(), "{code:#x}");
+                }
+            }
+        }
+    }
+    xmss::verify(&key, &message, &signature).unwrap();
 }
 
 /// SLH-DSA verification is total on keys and signatures.

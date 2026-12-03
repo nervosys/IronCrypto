@@ -1,6 +1,6 @@
 # Changelog
 
-All twenty-two crates share a version and are released together, so this covers
+All twenty-three crates share a version and are released together, so this covers
 all of them.
 
 ## Unreleased
@@ -36,6 +36,28 @@ all of them.
   greeting and `AGENTS.md`.
 
 ### Added
+
+- **XMSS and XMSS^MT signature verification, in a new crate `ic-xmss`.**
+  `ic_xmss::verify` and `ic_xmss::verify_mt` check RFC 8391 signatures under
+  every parameter set NIST SP 800-208 approves: SHA-256, SHA-256/192,
+  SHAKE256/256 and SHAKE256/192, twelve XMSS and thirty-two XMSS^MT sets, with
+  SP 800-208's type codes and its four-byte prefix for the 192-bit hashes.
+  RFC 8391's SHA-512, SHAKE128 and SHAKE256/512 sets are refused as
+  unsupported, since SP 800-208 does not approve them. Verification only:
+  stateful signing needs state management that belongs in a hardware module.
+  No allocation, no panic on any input, variable time on public data. CNSA 2.0
+  names XMSS beside LMS for firmware signing, and NSA's 2026-12-02 advisory
+  asks that firmware signatures be prioritized. The ontology entry `xmss` is
+  now available (approved, 192-bit floor as for HSS/LMS), the CNSA 2.0
+  profile and the SI-7(15) control say so, and RFC 8391 is in the standards
+  knowledgebase. Vectors (`crates/ic-xmss/tests/data/xmss.rsp`, from
+  `scripts/gen_xmss_vectors.py`): RFC 9802's two certificate examples,
+  liboqs's known-answer files for all twelve XMSS sets and the eight XMSS^MT
+  SHA-256 sets, and xmss-reference's `test/vectors.c` outputs for XMSS^MT over
+  the other three hashes, rebuilt in full by an independent transcription
+  that must reproduce their published digests; NIST ACVP has no XMSS.
+  One CAST, RFC 9802 appendix B (TEST_COUNT 120, approved-only 78). Not done:
+  no `ic_sig` dispatch or X.509 reading of RFC 9802's identifiers.
 
 - **Hybrid-only TLS 1.3 with rustls.** Use
   `ic_rustls::post_quantum_provider::<ic_mlkem::MlKem1024>()` to require

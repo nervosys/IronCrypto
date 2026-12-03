@@ -23,6 +23,7 @@ members = [
     "crates/ic-sig",
     "crates/ic-lms",
     "crates/ic-slhdsa",
+    "crates/ic-xmss",
 ]
 
 # Not a workspace member, and deliberately so. `bench/` compares this library
@@ -82,6 +83,7 @@ ic-hpke = { path = "crates/ic-hpke", version = "0.4.0", default-features = false
 ic-sig = { path = "crates/ic-sig", version = "0.4.0", default-features = false }
 ic-lms = { path = "crates/ic-lms", version = "0.4.0", default-features = false }
 ic-slhdsa = { path = "crates/ic-slhdsa", version = "0.4.0", default-features = false }
+ic-xmss = { path = "crates/ic-xmss", version = "0.4.0", default-features = false }
 ic-json = { path = "crates/ic-json", version = "0.4.0" }
 ic-vectors = { path = "crates/ic-vectors", version = "0.4.0" }
 ic-fips = { path = "crates/ic-fips", version = "0.4.0", default-features = false }

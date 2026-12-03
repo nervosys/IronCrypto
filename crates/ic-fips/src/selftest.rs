@@ -238,6 +238,7 @@ static CASTS: &[Cast] = &[
         ic_hpke::mlkem1024_p384::MlKem1024P384::self_test,
     ),
     ("hss-lms", ic_lms::HssLms::self_test),
+    ("xmss", ic_xmss::Xmss::self_test),
     ("slh-dsa", ic_slhdsa::SlhDsa::self_test),
     #[cfg(not(ic_approved_only))]
     ("shamir-gf256", ic_cipher::shamir::Shamir::self_test),
@@ -872,13 +873,13 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 119;
+pub const TEST_COUNT: usize = 120;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(ic_approved_only)]
-pub const TEST_COUNT: usize = 77;
+pub const TEST_COUNT: usize = 78;
 
 /// Run every known-answer test and summarize the results.
 ///
@@ -977,11 +978,11 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "31be7e564c62ae8fedaa73ae839f8b6f5a1eb56ffce4714ef7de26673d585af0";
+const INTEGRITY_TAG: &str = "f8cb3371052a558a1734e283729a22b748f828676ad1c7d23f4769abfa405e32";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]
-const INTEGRITY_TAG: &str = "cb70b00915c51d7d29a07a5fc5695f20c02bb84036754360e2b4672b2be763b9";
+const INTEGRITY_TAG: &str = "1abdd145125f38eed60c5453b1c0841cc35ef12ecc8ae9a0790b4e1a8850aa3d";
 
 #[cfg(test)]
 mod tests {

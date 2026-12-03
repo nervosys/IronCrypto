@@ -160,6 +160,7 @@ ic-ec = "0.4.0"       # the NIST curves, X25519, Ed25519
 ic-hpke = "0.4.0"     # HPKE, RFC 9180
 ic-sig = "0.4.0"      # verify any signature over an X.509 public key
 ic-lms = "0.4.0"      # verify HSS/LMS hash-based signatures
+ic-xmss = "0.4.0"     # verify XMSS and XMSS^MT hash-based signatures
 ic-slhdsa = "0.4.0"   # SLH-DSA, FIPS 205
 ```
 

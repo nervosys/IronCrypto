@@ -113,6 +113,10 @@ const COMPONENTS: &[Component] = &[
             "SLH-DSA (FIPS 205), all twelve parameter sets, checked against NIST ACVP vectors.",
     },
     Component {
+        name: "ic-xmss",
+        description: "XMSS and XMSS^MT hash-based signature verification (RFC 8391, SP 800-208).",
+    },
+    Component {
         name: "ic-sig",
         description:
             "Signature verification by algorithm over X.509 public keys, dispatching to the schemes above.",

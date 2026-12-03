@@ -434,6 +434,26 @@ const HSS_LMS_P: [Param; 2] = [
     },
 ];
 
+const XMSS_P: [Param; 2] = [
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 52,
+        max: 68,
+        recommended: 68,
+        note: "u32(type) || root || SEED: 52 bytes with a 192-bit hash, 68 with a 256-bit one.",
+    },
+    Param {
+        name: "signature",
+        unit: Unit::Bytes,
+        min: 1492,
+        max: 27688,
+        recommended: 2500,
+        note: "From 1492 bytes for one tree of height 10 with a 192-bit hash, to XMSS^MT with \
+               twelve layers and a 256-bit one. The parameter set fixes it exactly.",
+    },
+];
+
 const HPKE_P384_P: [Param; 4] = [
     Param {
         name: "private-key",
@@ -5270,28 +5290,70 @@ assert!(ic_mldsa::sign87::verify(&pk, msg, ctx, &sig));",
     },
     Entry {
         id: "xmss",
-        name: "XMSS",
-        aliases: &["xmss-mt", "extended-merkle-signature-scheme"],
+        name: "XMSS and XMSS^MT",
+        aliases: &["xmss-mt", "xmssmt", "extended-merkle-signature-scheme"],
         summary: "The other stateful hash-based signature SP 800-208 approves and CNSA 2.0 \
-                  names. Standardised, not implemented here.",
+                  names for signing firmware and software. Verification only.",
         class: Class::Signature,
         family: "Stateful hash-based",
         purposes: &[Purpose::Authentication, Purpose::Integrity],
         // The floor of the approved parameter sets, as for HSS/LMS.
         strength: Strength { classical: 192, quantum: 96 },
         fips: FipsStatus::Approved,
-        status: ImplStatus::Planned,
-        standards: &["SP 800-208"],
-        params: &NO_PARAMS,
-        constraints: &[],
-        edges: &[Edge { relation: Relation::PairsWith, target: "hss-lms" }],
+        status: ImplStatus::Available,
+        standards: &["SP 800-208", "RFC 8391"],
+        params: &XMSS_P,
+        constraints: &[
+            Constraint {
+                id: "xmss-verify-only",
+                requirement: "Use this to verify. Sign with a hardware cryptographic module \
+                              that owns the key's state, as SP 800-208 requires.",
+                consequence: "An XMSS private key is a set of one-time WOTS+ keys. Signing \
+                              twice with one -- after a crash, a restored backup, a cloned \
+                              machine -- lets a forger sign anything.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "xmss-know-the-scheme",
+                requirement: "Call ic_xmss::verify for an XMSS key and ic_xmss::verify_mt for \
+                              an XMSS^MT key; take which from the context, such as RFC 9802's \
+                              two certificate algorithm identifiers.",
+                consequence: "The two schemes number their type codes independently, so one \
+                              key's bytes name a parameter set of each. The wrong call refuses \
+                              every signature rather than accepting a forged one, but a system \
+                              that guesses will reject what it should accept.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "xmss-check-parameters",
+                requirement: "If policy fixes the parameter sets, read them with \
+                              ic_xmss::parameters or parameters_mt and refuse a key outside \
+                              the policy.",
+                consequence: "Every approved set verifies here; a policy for 192-bit hashes or \
+                              a minimum tree height is the caller's to enforce.",
+                severity: Severity::Advisory,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+            Edge { relation: Relation::PairsWith, target: "hss-lms" },
+        ],
         performance: Performance::Fast,
-        rust_path: "",
-        example: "",
-        notes: "Listed so that asking for it resolves to an absence rather than to nothing. \
-                SP 800-208 approves XMSS and XMSS^MT beside LMS and HSS, and CNSA 2.0 names \
-                both families; this library verifies HSS/LMS and does not implement XMSS. A \
-                system that must verify XMSS signatures needs another implementation.",
+        rust_path: "ic_xmss::Xmss",
+        example: "ic_xmss::verify(&public_key, message, &signature)?;",
+        notes: "Verification only: this library holds no XMSS private key and never will, \
+                because stateful signing needs state management that belongs in a device. All \
+                twelve XMSS and thirty-two XMSS^MT parameter sets of SP 800-208 section 5 -- \
+                SHA-256, SHA-256/192, SHAKE256/256 and SHAKE256/192, w = 16, heights 10 to 20 \
+                for XMSS and 20 to 60 in two to twelve layers for XMSS^MT. RFC 8391's SHA-512, \
+                SHAKE128 and SHAKE256/512 sets are refused: SP 800-208 does not approve them. \
+                The strength recorded is the 192-bit hashes'; the 256-bit ones give 256 \
+                classical and 128 quantum. Verification touches only public values and runs in \
+                variable time. Checked against RFC 9802's two certificate examples, liboqs's \
+                known-answer files for every approved XMSS set and the SHA-256 XMSS^MT sets, \
+                and the reference implementation's own test outputs, reproduced in full, for \
+                XMSS^MT over the other three hashes.",
     },
     Entry {
         id: "rsa-pkcs1-sha256",

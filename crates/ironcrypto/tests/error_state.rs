@@ -32,7 +32,9 @@ use ironcrypto::core_types::traits::{
     Aead, BlockCipher, Digest, Drbg, Kdf, KeyAgreement, Mac, SignatureScheme,
 };
 use ironcrypto::core_types::ErrorKind;
-use ironcrypto::{cipher, drbg, ec, hash, hpke, kdf, lms, mac, mldsa, mlkem, rsa, sig, slhdsa};
+use ironcrypto::{
+    cipher, drbg, ec, hash, hpke, kdf, lms, mac, mldsa, mlkem, rsa, sig, slhdsa, xmss,
+};
 
 /// Records that `id` was shown refusing, and that it refused as it should.
 struct Seen(BTreeSet<&'static str>);
@@ -298,6 +300,10 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     // HSS/LMS: RFC 9858's case, which verifies.
     let (lms_key, lms_message, lms_signature) = lms::example();
     lms::verify(&lms_key, &lms_message, &lms_signature).unwrap();
+
+    // XMSS: RFC 9802's certificate, which verifies.
+    let (xmss_key, xmss_message, xmss_signature) = xmss::example();
+    xmss::verify(&xmss_key, &xmss_message, &xmss_signature).unwrap();
 
     // HPKE, both KEMs: a recipient, and a context open at each end.
     let hpke_recipient = hpke::KeyPair::generate(&mut rng).unwrap();
@@ -1381,6 +1387,11 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "verify",
         lms::verify(&lms_key, &lms_message, &lms_signature),
     );
+    seen.refused(
+        "xmss",
+        "verify",
+        xmss::verify(&xmss_key, &xmss_message, &xmss_signature),
+    );
     assert_eq!(
         sig::verify(
             SignatureAlgorithm::HssLms,
@@ -1513,6 +1524,11 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "hss-lms",
         "verify_lms",
         lms::verify_lms(&lms_key[4..], &lms_message, &lms_signature[4..]),
+    );
+    seen.refused(
+        "xmss",
+        "verify_mt",
+        xmss::verify_mt(&xmss_key, &xmss_message, &xmss_signature),
     );
     seen.refused(
         "hkdf-sha2-256",

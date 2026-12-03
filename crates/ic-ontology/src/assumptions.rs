@@ -316,8 +316,6 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("ffdhe4096", &[Assumption::FfDiscreteLog]),
     ("ffdhe6144", &[Assumption::FfDiscreteLog]),
     ("ffdhe8192", &[Assumption::FfDiscreteLog]),
-    // XMSS has no edges to its hashes; RFC 8391 and SP 800-208 offer both
-    ("xmss", &[Assumption::Sha2, Assumption::Keccak]),
     // OPAQUE only pairs with its key stretching function in the registry, but
     // a real one is required (opaque-real-ksf): Argon2id rests on BLAKE2, and
     // scrypt on Salsa20 and SHA-2, which the HKDF edge already brings
@@ -632,6 +630,7 @@ mod tests {
         // hash-based: nothing but its hashes
         assert_eq!(set("slh-dsa"), [Sha2, Keccak]);
         assert_eq!(set("hss-lms"), [Sha2, Keccak]);
+        assert_eq!(set("xmss"), [Sha2, Keccak]);
         assert_eq!(set("cshake128"), [Keccak]);
         assert_eq!(set("passphrase-seal"), [ChaCha, Blake2]);
         // the key stretching function OPAQUE requires, either one

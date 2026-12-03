@@ -160,7 +160,7 @@ pub const CNSA_2_0: Profile = Profile {
         Member {
             id: "xmss",
             role: "firmware and software signature verification",
-            note: "In the suite and not implemented by this library.",
+            note: "Verification only here, XMSS and XMSS^MT; signing belongs in hardware.",
         },
     ],
     exclusions: "Nothing classical is in it: no RSA, no ECDSA or ECDH on any curve, no Ed25519 \
