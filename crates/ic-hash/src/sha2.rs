@@ -595,10 +595,10 @@ struct Core512 {
     /// The message schedule, kept here rather than built on the stack.
     ///
     /// It lives in the struct so that wiping it costs once per hash instead of
-    /// once per block. `Zeroize` writes through `write_volatile`, which is
-    /// what makes the wipe non-elidable and also what makes it expensive:
-    /// volatile stores cannot be merged into a `memset`. When it wrote a word
-    /// per store, eighty of them measured in isolation were 159ns of a
+    /// once per block. `Zeroize` writes element by element through
+    /// `write_volatile`, which is what makes the wipe non-elidable and also
+    /// what makes it expensive: eighty volatile stores cannot be merged into a
+    /// `memset` or vectorised, and measured in isolation they were 159ns of a
     /// 258ns block -- 62% of SHA-512's compression spent clearing the schedule
     /// rather than computing it. `what_the_schedule_wipe_costs` is that
     /// measurement.

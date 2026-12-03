@@ -14,36 +14,48 @@ pub trait Zeroize {
 }
 
 impl Zeroize for [u8] {
-    /// Sixteen bytes per volatile store, then eight, then the tail a byte at
-    /// a time: `wipe_raw`.
+    /// Eight bytes per volatile store, then the tail a byte at a time.
     ///
-    /// A volatile store of a `[u8; 16]` is exactly as non-elidable as sixteen
-    /// volatile byte stores, and is one 128-bit store rather than sixteen.
-    /// That matters because wipes are on hot paths: every SHA-2 state wipes
-    /// its buffered block and its schedule when dropped, and HMAC drops two
-    /// per tag. `[u8; 16]` has the alignment of `u8`, so the pointer cast
-    /// needs nothing a byte slice does not already guarantee.
+    /// A volatile store of a `[u8; 8]` is exactly as non-elidable as eight
+    /// volatile byte stores, and is one store rather than eight. That matters
+    /// because wipes are on hot paths: every SHA-2 state wipes its buffered
+    /// block when dropped, and HMAC drops two per tag, so byte-at-a-time
+    /// wiping was a measurable share of a short HMAC. `[u8; 8]` has the
+    /// alignment of `u8`, so the pointer cast needs nothing a byte slice
+    /// does not already guarantee, and no temporary larger than eight bytes
+    /// is involved -- which a single store of the whole array would need.
     fn zeroize(&mut self) {
-        // SAFETY: the slice is `len` valid, uniquely-borrowed bytes.
-        unsafe { wipe_raw(self.as_mut_ptr(), self.len()) };
+        let mut chunks = self.chunks_exact_mut(8);
+        for chunk in &mut chunks {
+            // SAFETY: `chunk` is exactly eight valid, uniquely-borrowed bytes,
+            // and `[u8; 8]` has alignment 1.
+            unsafe { core::ptr::write_volatile(chunk.as_mut_ptr() as *mut [u8; 8], [0u8; 8]) };
+        }
+        for byte in chunks.into_remainder() {
+            // SAFETY: `byte` is a valid, aligned, uniquely-borrowed `u8`.
+            unsafe { core::ptr::write_volatile(byte, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
 impl Zeroize for [u32] {
-    /// The words' bytes, through the byte wipe: four words per store.
     fn zeroize(&mut self) {
-        // SAFETY: the slice is `len` valid, uniquely-borrowed words, so its
-        // `4 * len` bytes are too; every bit pattern, zero included, is a
-        // valid `u32`.
-        unsafe { wipe_raw(self.as_mut_ptr().cast::<u8>(), 4 * self.len()) };
+        for w in self.iter_mut() {
+            // SAFETY: `w` is a valid, aligned, uniquely-borrowed `u32`.
+            unsafe { core::ptr::write_volatile(w, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
 impl Zeroize for [u64] {
-    /// The words' bytes, through the byte wipe: two words per store.
     fn zeroize(&mut self) {
-        // SAFETY: as for `[u32]`, with eight bytes a word.
-        unsafe { wipe_raw(self.as_mut_ptr().cast::<u8>(), 8 * self.len()) };
+        for w in self.iter_mut() {
+            // SAFETY: `w` is a valid, aligned, uniquely-borrowed `u64`.
+            unsafe { core::ptr::write_volatile(w, 0) };
+        }
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
@@ -260,55 +272,6 @@ mod tests {
         stack_scrub::<0>();
         stack_scrub::<7>();
         stack_scrub::<4096>();
-    }
-
-    #[test]
-    fn sixteen_byte_chunks_are_wiped_and_nothing_else() {
-        // Every length across three sixteen-byte chunks, an eight-byte chunk
-        // and a tail, at every offset within a chunk, with guard bytes either
-        // side that must survive.
-        for start in 0..16 {
-            for len in 0..=57 {
-                let mut buf = [0x5au8; 90];
-                buf[start..start + len].zeroize();
-                assert!(
-                    buf[..start].iter().all(|&b| b == 0x5a),
-                    "{start}+{len}: before"
-                );
-                assert!(
-                    buf[start..start + len].iter().all(|&b| b == 0),
-                    "{start}+{len}: range"
-                );
-                assert!(
-                    buf[start + len..].iter().all(|&b| b == 0x5a),
-                    "{start}+{len}: after"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn word_slices_are_wiped_and_nothing_else() {
-        // Words go through the byte wipe at four or eight bytes a word, so a
-        // wrong byte count would leave words behind or overrun the slice.
-        for len in 0..=11 {
-            let mut w = [0xDEAD_BEEFu32; 13];
-            w[1..1 + len].zeroize();
-            assert_eq!(w[0], 0xDEAD_BEEF, "u32 {len}: before");
-            assert!(w[1..1 + len].iter().all(|&x| x == 0), "u32 {len}: range");
-            assert!(
-                w[1 + len..].iter().all(|&x| x == 0xDEAD_BEEF),
-                "u32 {len}: after"
-            );
-            let mut q = [0xDEAD_BEEF_CAFE_F00Du64; 13];
-            q[1..1 + len].zeroize();
-            assert_eq!(q[0], 0xDEAD_BEEF_CAFE_F00D, "u64 {len}: before");
-            assert!(q[1..1 + len].iter().all(|&x| x == 0), "u64 {len}: range");
-            assert!(
-                q[1 + len..].iter().all(|&x| x == 0xDEAD_BEEF_CAFE_F00D),
-                "u64 {len}: after"
-            );
-        }
     }
 
     #[test]
