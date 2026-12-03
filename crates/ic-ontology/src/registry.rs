@@ -5180,7 +5180,7 @@ assert!(ic_mldsa::sign::keygen(&seed, &mut pk, &mut sk));
 let mut sig = [0u8; ic_mldsa::sign::SIGNATURE_LEN];
 assert!(ic_mldsa::sign::sign(&sk, msg, ctx, &rnd, &mut sig));
 assert!(ic_mldsa::sign::verify(&pk, msg, ctx, &sig));",
-        notes: "Checked against NIST's published ACVP vectors: 25 key generation cases and 30 signature generation cases for ML-DSA-65, every case in the parameter set rather than a selection. The signing cases cover both paths — 15 deterministic and 15 hedged, the hedged ones using the randomness the vector specifies rather than zeros — so the two differ in the file as they do in the code. ML-DSA-44 and ML-DSA-87 share this code and are checked against their own vectors. Verification refuses non-canonical hint blocks, so one signature has one encoding.",
+        notes: "Checked against NIST's published ACVP vectors: 25 key generation cases and 30 signature generation cases for ML-DSA-65, every case in the parameter set rather than a selection. The signing cases cover both paths — 15 deterministic and 15 hedged, the hedged ones using the randomness the vector specifies rather than zeros — so the two differ in the file as they do in the code. ML-DSA-44 and ML-DSA-87 share this code and are checked against their own vectors. Verification refuses non-canonical hint blocks, so one signature has one encoding. External mu, FIPS 204 Algorithm 7 line 6 and Algorithm 8 line 7: `sign_mu` and `verify_mu` take the 64-byte mu in place of the message, and `mu` forms it from a public key, message and context. `sign_mu` signs whatever 64 bytes it is given, so whoever computes mu must bind it to this key's `tr`. Checked against ACVP's internal-interface `externalMu` groups and Wycheproof's mu-only cases.",
     },
     Entry {
         id: "ml-dsa-44",
@@ -5209,7 +5209,7 @@ assert!(ic_mldsa::sign44::keygen(&seed, &mut pk, &mut sk));
 let mut sig = [0u8; ic_mldsa::sign44::SIGNATURE_LEN];
 assert!(ic_mldsa::sign44::sign(&sk, msg, ctx, &rnd, &mut sig));
 assert!(ic_mldsa::sign44::verify(&pk, msg, ctx, &sig));",
-        notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-44 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The smallest keys and signatures, at category 2. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately.",
+        notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-44 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The smallest keys and signatures, at category 2. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately. External mu as for ML-DSA-65.",
     },
     Entry {
         id: "ml-dsa-87",
@@ -5238,7 +5238,7 @@ assert!(ic_mldsa::sign87::keygen(&seed, &mut pk, &mut sk));
 let mut sig = [0u8; ic_mldsa::sign87::SIGNATURE_LEN];
 assert!(ic_mldsa::sign87::sign(&sk, msg, ctx, &rnd, &mut sig));
 assert!(ic_mldsa::sign87::verify(&pk, msg, ctx, &sig));",
-        notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-87 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The largest, at category 5, for a policy that asks for it. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately.",
+        notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-87 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The largest, at category 5, for a policy that asks for it. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately. External mu as for ML-DSA-65.",
     },
     Entry {
         id: "hss-lms",

@@ -19,8 +19,11 @@
 //! - **sign_noseed**: the same, from the semi-expanded private key.
 //!
 //! A context over 255 bytes must be refused by both signing and verifying.
-//! A case that gives only `mu`, flagged `Internal` (NIST's M' values, with
-//! no message), needs a signer that takes a precomputed mu, and is counted.
+//! Every valid signing case that gives a message also gives `mu`, and
+//! `mu(pk, msg, ctx)` must equal it: that is FIPS 204's external mu, Algorithm
+//! 7 line 6, for a pure signature. A case that gives only `mu`, flagged
+//! `Internal`, is signed through `sign_mu`, reproduced byte for byte, and
+//! verified through `verify_mu`.
 
 use std::collections::BTreeMap;
 
@@ -66,6 +69,12 @@ fn flags(case: &ic_json::Json) -> Vec<String> {
 type SignFn = fn(&[u8], &[u8], &[u8], &[u8; 32], &mut [u8]) -> bool;
 /// `verify(pk, msg, ctx, sig)`, over slices.
 type VerifyFn = fn(&[u8], &[u8], &[u8], &[u8]) -> bool;
+/// `sign_mu(sk, mu, rnd, sig)`, over slices.
+type SignMuFn = fn(&[u8], &[u8], &[u8; 32], &mut [u8]) -> bool;
+/// `verify_mu(pk, mu, sig)`, over slices.
+type VerifyMuFn = fn(&[u8], &[u8], &[u8]) -> bool;
+/// `mu(pk, msg, ctx, out)`.
+type MuFn = fn(&[u8], &[u8], &[u8], &mut [u8; 64]) -> bool;
 
 /// One parameter set's functions, so each file is read by one loop.
 struct Set {
@@ -76,6 +85,9 @@ struct Set {
     keygen: fn(&[u8], &mut [u8], &mut [u8]) -> bool,
     sign: SignFn,
     verify: VerifyFn,
+    sign_mu: SignMuFn,
+    verify_mu: VerifyMuFn,
+    mu: MuFn,
 }
 
 macro_rules! set {
@@ -104,6 +116,22 @@ macro_rules! set {
             verify: |pk, msg, ctx, sig| {
                 $m::verify(pk.try_into().unwrap(), msg, ctx, sig.try_into().unwrap())
             },
+            sign_mu: |sk, mu, rnd, sig| {
+                $m::sign_mu(
+                    sk.try_into().unwrap(),
+                    mu.try_into().unwrap(),
+                    rnd,
+                    sig.try_into().unwrap(),
+                )
+            },
+            verify_mu: |pk, mu, sig| {
+                $m::verify_mu(
+                    pk.try_into().unwrap(),
+                    mu.try_into().unwrap(),
+                    sig.try_into().unwrap(),
+                )
+            },
+            mu: |pk, msg, ctx, out| $m::mu(pk.try_into().unwrap(), msg, ctx, out),
         }
     };
 }
@@ -229,9 +257,22 @@ fn sign_files(only_bad_keys: bool) -> Tally {
                         count(&mut tally, "key of the wrong length: refused by type");
                         continue;
                     };
+                    let mut rnd = [0u8; 32];
+                    if let Some(r) = str_field(case, "rnd") {
+                        rnd.copy_from_slice(&unhex(r));
+                    }
                     let Some(msg) = str_field(case, "msg") else {
                         assert!(flags.iter().any(|f| f == "Internal"), "{at}: no msg");
-                        count(&mut tally, "mu only: needs external mu");
+                        assert!(valid, "{at}: an invalid mu-only case");
+                        if only_bad_keys {
+                            continue;
+                        }
+                        let mu = unhex(str_field(case, "mu").unwrap());
+                        let mut sig = vec![0u8; set.sig_len];
+                        assert!((set.sign_mu)(sk, &mu, &rnd, &mut sig), "{at}: not signed");
+                        assert_eq!(hex(&sig), str_field(case, "sig").unwrap(), "{at}");
+                        assert!((set.verify_mu)(&pk, &mu, &sig), "{at}: does not verify");
+                        count(&mut tally, "mu only: signature reproduced through sign_mu");
                         continue;
                     };
                     let bad_key = flags.iter().any(|f| f == "InvalidPrivateKey");
@@ -246,10 +287,6 @@ fn sign_files(only_bad_keys: bool) -> Tally {
                     }
                     let msg = unhex(msg);
                     let ctx = unhex(str_field(case, "ctx").unwrap_or(""));
-                    let mut rnd = [0u8; 32];
-                    if let Some(r) = str_field(case, "rnd") {
-                        rnd.copy_from_slice(&unhex(r));
-                    }
                     let mut sig = vec![0u8; set.sig_len];
                     let signed = (set.sign)(sk, &msg, &ctx, &rnd, &mut sig);
                     if !valid {
@@ -260,6 +297,10 @@ fn sign_files(only_bad_keys: bool) -> Tally {
                     assert!(signed, "{at}: valid and not signed");
                     assert_eq!(hex(&sig), str_field(case, "sig").unwrap(), "{at}");
                     assert!((set.verify)(&pk, &msg, &ctx, &sig), "{at}: does not verify");
+                    let mut mu = [0u8; 64];
+                    assert!((set.mu)(&pk, &msg, &ctx, &mut mu), "{at}: no mu");
+                    assert_eq!(hex(&mu), str_field(case, "mu").unwrap(), "{at}: mu");
+                    assert!((set.verify_mu)(&pk, &mu, &sig), "{at}: verify_mu");
                     count(&mut tally, format!("{kind}: signature reproduced"));
                 }
             }

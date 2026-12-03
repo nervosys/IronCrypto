@@ -2004,7 +2004,8 @@ cases.
   which a compiler change could take; it stays at 16 KiB. Sizes between 14
   and 16 KiB were not tried.
 - ML-DSA, `scheme.rs` (`STACK_SCRUB = 65536`), `std` builds: `sign_framed`
-  (`sign` and `sign_prehash`), and `keygen` after its consistency check.
+  (`sign` and `sign_prehash`), `sign_mu`, and `keygen` after its consistency
+  check.
   65536 is the next power of two above ML-DSA-87's sign, 37.5 KiB, and
   covers all three parameter sets.
 - KMAC, `ic-mac/src/kmac.rs` (`STACK_SCRUB = 2048`), every build: `finalize`
