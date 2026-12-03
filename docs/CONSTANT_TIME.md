@@ -2723,7 +2723,7 @@ accepts any control bits, and never panics. It is applied on AMD too, which
 never enumerates `MCDT_NO`; Intel's page does not cover AMD and the guard does
 not decide on a vendor string. Every guard is in the Rust wrapper around a
 kernel or around a whole operation, none inside a kernel IronProof has proved
-(`f51x4_kernels`, on an IronProof branch not yet on its master;
+(`f51x4_kernels`, on IronProof local master 39684a6, not yet published;
 `nist::ifma_kernels`; RSA's `mul_block`). MXCSR is per
 thread, so Argon2 takes the guard in each segment, on the thread that fills
 it. Elsewhere (aarch64, 32-bit x86, x86-64 without SSE) it does nothing.
@@ -2813,7 +2813,7 @@ of the scope it guards.
 
 | Kernel | What it left | Cleared where | How often |
 |---|---|---|---|
-| X25519 on IFMA (`f51x4`, kernels ending in `vzeroupper`, proved on an IronProof branch not yet on its master) | low halves of `xmm0`..`xmm15`: radix-2^51 limbs of the ladder state | `Ifma::x25519_ladder` | once per ladder |
+| X25519 on IFMA (`f51x4`, kernels ending in `vzeroupper`, proved on IronProof local master 39684a6, not yet published) | low halves of `xmm0`..`xmm15`: radix-2^51 limbs of the ladder state | `Ifma::x25519_ladder` | once per ladder |
 | Ed25519 basepoint multiplication and compression | IFMA limbs; the compression's coordinates | `mul_basepoint_compressed` | once per multiplication |
 | X25519 public key through the Ed25519 basepoint table and the map to `u` | IFMA limbs; the inversion's values | `ed25519::x25519_public_key` (the MCDT guard is `mul_basepoint`'s) | once per key |
 | RSA IFMA `pow_public` | product limbs | `ifma::pow_public` (`pow_fixed` already cleared) | once |
