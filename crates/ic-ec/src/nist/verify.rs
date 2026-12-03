@@ -29,7 +29,11 @@
 //!
 //! Where the curve has one, [`Curve::mul_double_vartime_fast`] runs the
 //! chain; on x86-64 with BMI2 and ADX that is the formulas' assembly on one
-//! buffer ([`super::verify_x86`]), with the doublings in place.
+//! buffer ([`super::verify_x86`]), with the doublings in place. Before
+//! either, [`Curve::mul_double_vartime_lanes`] may take the whole of it
+//! from `Q` itself: on AVX-512 IFMA that is the lane kernels, with `Q`'s
+//! multiples left Jacobian, and it declines any input whose chain met an
+//! exceptional case, which then runs here (`super::ifma::joint_vartime`).
 
 use super::arith::Field;
 use super::gentable::HasGeneratorTable;
@@ -103,12 +107,15 @@ pub(crate) fn mul_double_vartime<C: HasGeneratorTable>(
         return Point::mul_generator_vartime(a);
     }
     let g = C::odd_generator_multiples();
-    let q: [AffinePoint<C>; Q_ODD] = odd_multiples_affine_vartime(p);
     let (a_bytes, b_bytes) = (a.to_bytes(), b.to_bytes());
     let (g_naf, g_len) = wnaf_vartime(a_bytes.as_ref(), G_WIDTH);
     let (q_naf, q_len) = wnaf_vartime(b_bytes.as_ref(), Q_WIDTH);
     let len = g_len.max(q_len);
     let (g_naf, q_naf) = (&g_naf[..len], &q_naf[..len]);
+    if let Some(r) = C::mul_double_vartime_lanes(g, p, g_naf, q_naf) {
+        return r;
+    }
+    let q: [AffinePoint<C>; Q_ODD] = odd_multiples_affine_vartime(p);
     if let Some(r) = C::mul_double_vartime_fast(g, &q, g_naf, q_naf) {
         return r;
     }
@@ -250,6 +257,110 @@ mod tests {
         agrees::<P256>(40);
         agrees::<P384>(16);
         agrees::<P521>(6);
+    }
+
+    /// The IFMA chain and the MULX/ADX chain, each on its own, against the
+    /// field-operation chain, on a CPU with them: the dispatch above takes
+    /// the IFMA chain wherever it answers, so without this the ADX chain
+    /// would go untested on such a CPU. The IFMA chain must answer, and
+    /// agree, on every ordinary input, and must decline (`None`) exactly
+    /// where its incomplete addition meets an exceptional case, which is
+    /// built here on purpose: `G + G` by `a = b = 1` against `Q = G`, and
+    /// `G + (-G)` against `Q = -G`, where the true result is the identity.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_fast_chains_agree_and_the_ifma_chain_declines_its_exceptions() {
+        /// A joint chain from the affine tables of `G` and `Q`.
+        type Chain<C> = fn(&[AffinePoint<C>], &[AffinePoint<C>], &[i8], &[i8]) -> Option<Point<C>>;
+        fn check<C: HasGeneratorTable + crate::nist::ifma::LaneCurve>(count: usize, adx: Chain<C>) {
+            let ks = scalars::<C>(count);
+            let g = Point::<C>::generator();
+            let gt = C::odd_generator_multiples();
+            let ifma = crate::nist::ifma::Ifma::get();
+            let chains = |a: &C::Scalar, q: &Point<C>, b: &C::Scalar| {
+                let qt: [AffinePoint<C>; Q_ODD] = odd_multiples_affine_vartime(q);
+                let (ab, bb) = (a.to_bytes(), b.to_bytes());
+                let (gn, gl) = wnaf_vartime(ab.as_ref(), G_WIDTH);
+                let (qn, ql) = wnaf_vartime(bb.as_ref(), Q_WIDTH);
+                let len = gl.max(ql);
+                let generic = joint_vartime(gt, &qt, &gn[..len], &qn[..len]);
+                let fast = ifma
+                    .map(|t| crate::nist::ifma::joint_vartime(t, gt, q, &gn[..len], &qn[..len]));
+                let adx = adx(gt, &qt, &gn[..len], &qn[..len]);
+                (generic, fast, adx)
+            };
+            let mut answered = 0;
+            let mut points = std::vec![g.double(), g.double().neg()];
+            for k in ks.iter().skip(ks.len() - 4) {
+                points.push(Point::mul_generator(k));
+            }
+            for q in &points {
+                for (j, a) in ks.iter().enumerate() {
+                    let b = ks[(j * 5 + 3) % ks.len()];
+                    let (generic, fast, adx) = chains(a, q, &b);
+                    let want = reference::<C>(a, q, &b);
+                    assert!(bool::from(generic.ct_eq(&want)), "{} generic", C::NAME);
+                    if let Some(p) = adx {
+                        assert!(
+                            bool::from(p.ct_eq(&want)),
+                            "{} adx a={a:?} b={b:?}",
+                            C::NAME
+                        );
+                    }
+                    match fast {
+                        Some(Some(p)) => {
+                            assert!(
+                                bool::from(p.ct_eq(&want)),
+                                "{} ifma a={a:?} b={b:?}",
+                                C::NAME
+                            );
+                            answered += 1;
+                        }
+                        // Declined: an edge scalar against `2G` or `-2G`
+                        // can meet an exceptional case. The dispatch must
+                        // still be right, by the exact chain.
+                        Some(None) => {
+                            let got = mul_double_vartime::<C>(a, q, &b);
+                            assert!(bool::from(got.ct_eq(&want)), "{} declined", C::NAME);
+                        }
+                        None => {}
+                    }
+                }
+            }
+            if ifma.is_some() {
+                assert!(
+                    answered >= points.len() * ks.len() / 2,
+                    "{} answered {answered}",
+                    C::NAME
+                );
+            }
+            // The exceptional cases, built: each must be declined by the IFMA
+            // chain and still come out right from the dispatch.
+            let one = C::Scalar::ONE;
+            for (q, want) in [(g, g.double()), (g.neg(), Point::<C>::identity())] {
+                let (generic, fast, _) = chains(&one, &q, &one);
+                assert!(
+                    bool::from(generic.ct_eq(&want)),
+                    "{} generic, built case",
+                    C::NAME
+                );
+                if let Some(fast) = fast {
+                    assert!(
+                        fast.is_none(),
+                        "{} the IFMA chain answered a built case",
+                        C::NAME
+                    );
+                }
+                let got = mul_double_vartime::<C>(&one, &q, &one);
+                assert!(
+                    bool::from(got.ct_eq(&want)),
+                    "{} dispatch, built case",
+                    C::NAME
+                );
+            }
+        }
+        check::<P256>(48, crate::nist::verify_x86::p256);
+        check::<P384>(24, crate::nist::verify_x86::p384);
     }
 
     /// The odd multiples are what they say: entry `k` is `(2k + 1) * G`.

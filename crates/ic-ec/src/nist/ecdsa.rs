@@ -627,6 +627,12 @@ mod tests {
                             .unwrap_or_else(Point::identity),
                     );
                 });
+                ns("  the chain from Q itself, where there is one", 300, || {
+                    black_box(
+                        C::mul_double_vartime_lanes(gt, &q, &gn[..len], &qn[..len])
+                            .unwrap_or_else(Point::identity),
+                    );
+                });
                 ns("  the chain, field operations", 300, || {
                     black_box(joint_vartime(gt, &qt, &gn[..len], &qn[..len]));
                 });
