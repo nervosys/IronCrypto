@@ -18,6 +18,14 @@
 //! squarings with no multiplications at all. `P521::sqrt` says so directly
 //! rather than running the generic square-and-multiply over an exponent that
 //! happens to be a power of two.
+//!
+//! The same shape makes Montgomery reduction free. Values stay in the generic
+//! field's form, `a * 2^576 mod p`, but since `2^521 = 1` the reduction of a
+//! product is a rearrangement of its bits (`nist::p521_field`), where the
+//! generic multiplication spends as many word products on it as on the
+//! product itself. Both rings invert by divsteps (`nist::safegcd`) rather
+//! than by Fermat's 520 squarings; in signing that was two inversions, each
+//! more than a fifth of the signature.
 
 use crate::mont_field;
 use crate::nist::arith::Field;
@@ -26,41 +34,161 @@ use crate::nist::{ecdh, ecdsa};
 use ic_core::traits::{Algorithm, KeyAgreement, SelfTest, SignatureScheme};
 use ic_core::{ensure, Result};
 
+/// The prime `p = 2^521 - 1`, little-endian.
+const P: [u64; 9] = [
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0x0000_0000_0000_01ff,
+];
+
+/// The group order `n`, little-endian.
+const N: [u64; 9] = [
+    0xbb6f_b71e_9138_6409,
+    0x3bb5_c9b8_899c_47ae,
+    0x7fcc_0148_f709_a5d0,
+    0x5186_8783_bf2f_966b,
+    0xffff_ffff_ffff_fffa,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0x0000_0000_0000_01ff,
+];
+
+// On 64-bit targets the field multiplies and squares by the reduction
+// specialised to the Mersenne prime (`nist::p521_field`), and both rings
+// invert by divsteps (`nist::safegcd`). Elsewhere -- 32-bit targets, and
+// anywhere under `ic_limb32` -- the field multiplies by the generic word
+// loop, whose 32-bit form is the one without branches on secret carries,
+// and inverts by an addition chain; the scalar ring is generic throughout
+// there.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
 mont_field!(
     Fp,
     9,
     66,
-    [
-        0xffff_ffff_ffff_ffff,
-        0xffff_ffff_ffff_ffff,
-        0xffff_ffff_ffff_ffff,
-        0xffff_ffff_ffff_ffff,
-        0xffff_ffff_ffff_ffff,
-        0xffff_ffff_ffff_ffff,
-        0xffff_ffff_ffff_ffff,
-        0xffff_ffff_ffff_ffff,
-        0x0000_0000_0000_01ff,
-    ],
-    "The P-521 coordinate field, GF(p) with p = 2^521 - 1."
+    P,
+    "The P-521 coordinate field, GF(p) with p = 2^521 - 1.",
+    mul = crate::nist::p521_field::mul,
+    square = crate::nist::p521_field::square,
+    invert = fp_invert,
+    add = Self::add_raw,
+    sub = Self::sub_raw
 );
 
+#[cfg(not(all(target_pointer_width = "64", not(ic_limb32))))]
+mont_field!(
+    Fp,
+    9,
+    66,
+    P,
+    "The P-521 coordinate field, GF(p) with p = 2^521 - 1.",
+    mul = Self::mont_mul_raw,
+    square = Self::mont_square_raw,
+    invert = fp_invert,
+    add = Self::add_raw,
+    sub = Self::sub_raw
+);
+
+/// `a^-1` in the coordinate field, Montgomery form in and out, by divsteps.
+///
+/// The divsteps invert the integer they are given, so a Montgomery `a * R`
+/// comes back as `a^-1 * R^-1`; one Montgomery multiplication by `R^3`
+/// makes that `a^-1 * R`.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+fn fp_invert(a: [u64; 9]) -> [u64; 9] {
+    const R3: [u64; 9] = Fp::mont_mul_const(Fp::R2, Fp::R2);
+    Fp(crate::nist::safegcd::invert_521::<FpModulus>(&a))
+        .mul(&Fp(R3))
+        .0
+}
+
+/// The prime, for the divsteps.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+pub(crate) struct FpModulus;
+
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+impl crate::nist::safegcd::Modulus<10> for FpModulus {
+    const INFO: crate::nist::safegcd::ModInfo<10> = crate::nist::safegcd::ModInfo::new(P);
+}
+
+#[cfg(not(all(target_pointer_width = "64", not(ic_limb32))))]
+fn fp_invert(a: [u64; 9]) -> [u64; 9] {
+    fp_invert_chain(a)
+}
+
+/// `a^(p-2)`, the inverse by Fermat, by an addition chain: 520 squarings
+/// and 13 multiplications, where [`Fp::pow`]'s four-bit window takes 520
+/// squarings, 144 multiplications and 144 table scans. What 32-bit targets
+/// use; on 64-bit targets the tests' reference for the divsteps.
+///
+/// `p - 2 = 2^521 - 3` is, from the top, 519 ones, a zero and a one. `x_k`
+/// below is `a^(2^k - 1)`, a run of `k` ones. Nothing depends on `a` but
+/// the values: the chain is a constant sequence of squarings and
+/// multiplications. The tests hold it to `Fp::pow`.
+#[cfg(any(test, not(all(target_pointer_width = "64", not(ic_limb32)))))]
+fn fp_invert_chain(a: [u64; 9]) -> [u64; 9] {
+    let x1 = Fp(a);
+    let x2 = x1.square().mul(&x1);
+    let x3 = x2.square().mul(&x1);
+    let x4 = x2.square_n(2).mul(&x2);
+    let x7 = x4.square_n(3).mul(&x3);
+    let x8 = x4.square_n(4).mul(&x4);
+    let x16 = x8.square_n(8).mul(&x8);
+    let x32 = x16.square_n(16).mul(&x16);
+    let x64 = x32.square_n(32).mul(&x32);
+    let x128 = x64.square_n(64).mul(&x64);
+    let x256 = x128.square_n(128).mul(&x128);
+    let x512 = x256.square_n(256).mul(&x256);
+    let x519 = x512.square_n(7).mul(&x7);
+    // A zero and a one.
+    x519.square_n(2).mul(&x1).0
+}
+
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
 mont_field!(
     Fn,
     9,
     66,
-    [
-        0xbb6f_b71e_9138_6409,
-        0x3bb5_c9b8_899c_47ae,
-        0x7fcc_0148_f709_a5d0,
-        0x5186_8783_bf2f_966b,
-        0xffff_ffff_ffff_fffa,
-        0xffff_ffff_ffff_ffff,
-        0xffff_ffff_ffff_ffff,
-        0xffff_ffff_ffff_ffff,
-        0x0000_0000_0000_01ff,
-    ],
+    N,
+    "The P-521 scalar ring, Z/nZ where n is the order of the base point.",
+    mul = Self::mont_mul_raw,
+    square = Self::mont_square_raw,
+    invert = fn_invert,
+    add = Self::add_raw,
+    sub = Self::sub_raw
+);
+
+#[cfg(not(all(target_pointer_width = "64", not(ic_limb32))))]
+mont_field!(
+    Fn,
+    9,
+    66,
+    N,
     "The P-521 scalar ring, Z/nZ where n is the order of the base point."
 );
+
+/// `a^-1` in the scalar ring, Montgomery form in and out, by divsteps: the
+/// signing nonce's inverse, and verification's `s^-1`. As [`fp_invert`].
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+fn fn_invert(a: [u64; 9]) -> [u64; 9] {
+    const R3: [u64; 9] = Fn::mont_mul_const(Fn::R2, Fn::R2);
+    Fn::mont_mul_raw(crate::nist::safegcd::invert_521::<FnModulus>(&a), R3)
+}
+
+/// The order, for the divsteps.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+pub(crate) struct FnModulus;
+
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+impl crate::nist::safegcd::Modulus<10> for FnModulus {
+    const INFO: crate::nist::safegcd::ModInfo<10> = crate::nist::safegcd::ModInfo::new(N);
+}
 
 /// The P-521 curve.
 #[derive(Debug, Clone, Copy)]
@@ -68,7 +196,12 @@ pub struct P521;
 
 // Its own generator table, with its own storage; see the macro, which
 // emits the table under `std` and the windowed multiplication without it.
-crate::nist::gentable::generator_table_for!(P521, 8);
+// Thirty-two entries a window, as P-256's: six-bit signed digits, 89 windows
+// and so 89 mixed additions for a fixed-base multiplication where eight
+// entries took 133. The table is 89 * 32 affine points of 144 bytes, about
+// 410 KB, each window filled on first use; every entry of a window is read
+// for every digit, as for the other curves.
+crate::nist::gentable::generator_table_for!(P521, 32);
 
 impl Curve for P521 {
     type Field = Fp;
@@ -429,6 +562,43 @@ mod tests {
         assert_eq!(fp(9).square(), fp(81));
         assert_eq!(fp(5).triple(), fp(15));
         assert_eq!(Fp::ONE.from_mont(), [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    /// Both inversions, each against the generic exponentiation by `m - 2`
+    /// that they replace, and the field's addition chain against it too:
+    /// zero, one, `m - 1`, and values spread over the width.
+    #[test]
+    fn inversions_match_fermat() {
+        let mut inputs = std::vec::Vec::new();
+        for seed in 0u64..60 {
+            let mut b = [0u8; 66];
+            for (i, x) in b.iter_mut().enumerate() {
+                *x = (seed.wrapping_mul(0x9e37_79b9).wrapping_add(i as u64 * 131) >> 3) as u8;
+            }
+            b[0] &= 0x01;
+            inputs.push(b);
+        }
+        let mut pm1 = [0xffu8; 66];
+        pm1[0] = 0x01;
+        pm1[65] = 0xfe;
+        inputs.push(pm1);
+        inputs.push([0u8; 66]);
+        let mut one = [0u8; 66];
+        one[65] = 1;
+        inputs.push(one);
+
+        let mut two = [0u64; 9];
+        two[0] = 2;
+        let (fp_exp, _) = crate::nist::arith::sbb(Fp::MODULUS, two);
+        let (fn_exp, _) = crate::nist::arith::sbb(Fn::MODULUS, two);
+        for b in &inputs {
+            let x = Fp::from_bytes_reduced(b);
+            let want = x.pow(&fp_exp);
+            assert_eq!(x.invert(), want, "Fp {b:x?}");
+            assert_eq!(Fp(fp_invert_chain(x.0)), want, "chain {b:x?}");
+            let s = Fn::from_bytes_reduced(b);
+            assert_eq!(s.invert(), s.pow(&fn_exp), "Fn {b:x?}");
+        }
     }
 
     #[test]

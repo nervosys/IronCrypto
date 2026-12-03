@@ -81,11 +81,15 @@ release profile; this is not the workspace binary's overflow-checked profile.
   and squaring specialised to its prime, the scalar ring's multiplication,
   and the same three point formulas (`ct_p384_fp_mul_adx`,
   `ct_p384_fp_sqr_adx`, `ct_p384_fn_mul_adx`, `ct_p384_point_double_adx`,
-  `ct_p384_point_add_adx`, `ct_p384_point_add_affine_adx`).
+  `ct_p384_point_add_adx`, `ct_p384_point_add_affine_adx`). And P-521's
+  field multiplication and squaring, reduced by its Mersenne prime, on
+  words (`ct_p521_fp_mul_words`, `ct_p521_fp_square_words`); they are
+  64-bit only, so they are read here with the rest.
 - On x86-64 only, the divsteps inversions, on the integer as the field or
-  ring gives it to them: P-384's field (`ct_p384_fp_invert`) and P-256's
+  ring gives it to them: P-384's field (`ct_p384_fp_invert`), P-256's
   field and scalar ring (`ct_p256_fp_invert`, `ct_p256_fn_invert`, the
-  last the ECDSA nonce's). They exist on 64-bit targets only, and x86-64 is
+  last the ECDSA nonce's) and P-521's (`ct_p521_fp_invert`,
+  `ct_p521_fn_invert`). They exist on 64-bit targets only, and x86-64 is
   the 64-bit target the gate reads. See "P-384 specialised to its prime"
   below.
 - On x86-64 only, ChaCha20's sixteen-block AVX-512 keystream group
@@ -2166,7 +2170,10 @@ x86-64 and 94 on aarch64, then, once each probe was allowed its loops, 60 and
   30 words or a table live, the compiler had no register left. The rule
   follows registers. `reduce` is now one loop over bits around
   `reduce_step`, and `mul_scalar` one loop around `window`, both
-  `#[inline(never)]`; each loop holds a counter and pointers.
+  `#[inline(never)]`; each loop holds a counter and pointers. (`reduce`
+  has since become three folds at 2^446 and one masked subtraction of L,
+  written out with no loop over bits or rows; the bit-serial form survives
+  only as the tests' reference. See "The folding reduction" below.)
 - **Loops around calls.** The three long squaring chains of the inversion
   (48, 96 and 223) and `mul_scalar`'s loop call `square`, `double_assign`
   and `add_assign`. The rule voided any loop with a call in it; it now
@@ -2193,15 +2200,47 @@ x86-64 and 94 on aarch64, then, once each probe was allowed its loops, 60 and
 | `ct_ed448_reduce` | 2 | 1 | 2 |
 | `ct_ed448_mul_add` | 6 | 4 | 6 |
 
+(`ct_ed448_reduce` and `ct_ed448_mul_add` were re-read on 2026-12-03 after
+the folding reduction replaced the bit-serial one: 1, 0, 1 and 5, 3, 5. See
+"The folding reduction" below.)
+
 Every loop counts something fixed in the source. The field multiplication
 keeps its eight rows as a loop (`cmpq $64` on a stepped offset), and every
 probe that multiplies counts that loop once per inlined copy: the inversion's
 16 are 13 multiplications and the three squaring chains, whose counters are
 constants loaded before them (`movl $48, %ebx`). The others are the eight
 entries of a table read, the 113 carries of the recoding, the 15 rows of
-`mul_add`'s product, `reduce`'s 912 or 960 bits, `mul_scalar`'s 114 windows
+`mul_add`'s product, `reduce`'s 912 or 960 bits (now its 114 or 120 input
+bytes), `mul_scalar`'s 114 windows
 and 15 additions, and the sixteen entries each window reads. The jumps enter
 or leave those loops.
+
+### The folding reduction, 2026-12-03
+
+`reduce` became three folds at 2^446 (L = 2^446 - c, c below 2^224, so the
+bits from 446 up fold back in times c) and one subtraction of L kept or
+dropped by a mask. First written as loops, it failed this gate on both
+64-bit targets: each row of the product h * c carried to the top of the
+sixteen words, a loop whose start moved with the row, and the compiler
+spilled the fold count, so neither branch read as a counter loop; on
+x86-64 the ten-row loop, `cmpq $10`, also matched the round-count dispatch
+rule first. None of those branches reads a value, only positions, but the
+rules are what the gate checks. Now each fold forms h * c into its own 14
+words, a row at a time through `add_row`, called ten times with constant
+offsets (row i stores its carry in word i + 4, which no earlier row has
+written), then adds those words into the sixteen in one pass, and the three
+folds are three calls. What is left is the loop that loads the input
+bytes: `cmpq $114` in `ct_ed448_reduce`, and in `ct_ed448_mul_add` the
+loads of k, s and r (`cmpq $56`, each closed by a `jmp` back) and of the
+120-byte sum, with the 15 rows of its product. Ceilings: `ct_ed448_reduce`
+1 counter loop on both architectures, no jump; `ct_ed448_mul_add` 5 counter
+loops on both and 3 jumps on x86-64. Read with rustc 1.100.0.
+
+`ct_p521_fp_mul_words`, added with P-521's word field, has one loop the
+same gate first reported then: the nine rows of the 9 x 9 product,
+`incq %rdi; cmpq $9, %rdi; jne`, rdi zeroed before it and written nowhere
+else. It is named in `X86_EXCUSE_CEILINGS` with a ceiling of 1;
+`ct_p521_fp_square_words` and both divsteps inversions have none.
 
 ### Why not the 32-bit targets
 
