@@ -7,6 +7,13 @@ all of them.
 
 ### Changed
 
+- **Arm data-independent timing is held around the ARMv8 kernels.**
+  `ic_core::dit::Guard` sets `PSTATE.DIT` on a core that implements FEAT_DIT
+  around each AES, PMULL GHASH and SHA-2 kernel call, and on drop clears it
+  only if it set it. On a core without FEAT_DIT nothing touches the register.
+  Run under qemu-aarch64, not on ARM hardware; `docs/CONSTANT_TIME.md` records
+  what the mode does not establish. It makes nothing constant time by itself.
+
 - **Post-quantum answers are at category 5**, after the quantum module-lattice
   result of 2026-11-30 ("Galactic Quasi-Polynomial Quantum Algorithms for
   Integral and Module Lattices") and the CIRG statement on it, which
