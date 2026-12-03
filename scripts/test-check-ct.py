@@ -139,6 +139,22 @@ class Ed448SymbolTests(unittest.TestCase):
         self.assertEqual(audit.inspect(asm, "riscv32imac-unknown-none-elf"), [])
 
 
+class P521FieldSymbolTests(unittest.TestCase):
+    """P-521's 58-bit field probes, like Ed448's, are required on the
+    64-bit targets and not on the 32-bit ones."""
+
+    def test_required_on_64_bit_targets_only(self):
+        for target in audit.TARGETS:
+            with self.subTest(target):
+                wide = target.startswith(("x86_64", "aarch64"))
+                self.assertEqual(set(audit.P521_58) <= set(audit.symbols_for(target)), wide)
+                self.assertFalse(not wide and set(audit.P521_58) & set(audit.symbols_for(target)))
+        asm = assembly().replace(f"{audit.P521_58[0]}:", "unrelated:")
+        with self.assertRaisesRegex(ValueError, "missing probe"):
+            audit.inspect(asm, "x86_64-unknown-linux-gnu")
+        self.assertEqual(audit.inspect(asm, "thumbv7em-none-eabihf"), [])
+
+
 class Aarch64SymbolTests(unittest.TestCase):
     """The aarch64-only probes are required there and nowhere else, and
     aarch64 runs every probe that is not x86-64-only."""
@@ -152,7 +168,8 @@ class Aarch64SymbolTests(unittest.TestCase):
         self.assertEqual(audit.inspect(asm, "riscv32imac-unknown-none-elf"), [])
         common = set(audit.symbols_for("thumbv7em-none-eabihf"))
         self.assertEqual(set(audit.symbols_for(a64)),
-                         common | set(audit.AARCH64_ONLY) | set(audit.ED448))
+                         common | set(audit.AARCH64_ONLY) | set(audit.ED448)
+                         | set(audit.P521_58))
         self.assertFalse(set(audit.AARCH64_ONLY) & set(audit.symbols_for("x86_64-unknown-linux-gnu")))
         self.assertIn(a64, audit.TARGETS)
 
@@ -459,7 +476,8 @@ class X86LoopTests(unittest.TestCase):
                 self.assertTrue(failures)
                 self.assertFalse(excused)
         self.assertNotIn("ct_reduce_q", audit.X86_EXCUSE_CEILINGS)
-        self.assertTrue(set(audit.X86_EXCUSE_CEILINGS) <= set(audit.X86_ONLY) | set(audit.ED448))
+        self.assertTrue(set(audit.X86_EXCUSE_CEILINGS)
+                        <= set(audit.X86_ONLY) | set(audit.ED448) | set(audit.P521_58))
         self.assertEqual(len(audit.over_ceiling(
             self.X86, collections.Counter({("ct_reduce_q", "counter loop"): 1}))), 1)
 
@@ -725,17 +743,17 @@ class Aarch64LoopTests(unittest.TestCase):
                     self.assertFalse(excused)
             self.assertNotIn(probe, audit.AARCH64_EXCUSE_CEILINGS)
         self.assertTrue(set(audit.AARCH64_EXCUSE_CEILINGS)
-                        <= set(audit.AARCH64_ONLY) | set(audit.ED448))
+                        <= set(audit.AARCH64_ONLY) | set(audit.ED448) | set(audit.P521_58))
 
     def test_x86_ceilings_do_not_apply_on_aarch64(self):
         # A probe with an x86-64 ceiling and no aarch64 one excuses nothing
         # here, and the reverse.
         failures, excused = self.run_on(self.SUBS, "ct_reduce_q")
         self.assertTrue(failures)
-        # Only Ed448's portable probes compile on both, and each target's
-        # ceilings were read from its own assembly.
+        # Only Ed448's and P-521's 58-bit field's portable probes compile on
+        # both, and each target's ceilings were read from its own assembly.
         self.assertTrue(set(audit.AARCH64_EXCUSE_CEILINGS) & set(audit.X86_EXCUSE_CEILINGS)
-                        <= set(audit.ED448))
+                        <= set(audit.ED448) | set(audit.P521_58))
 
     def test_a_counter_branch_inside_the_loop_is_not(self):
         failures, excused = self.run_on([

@@ -88,6 +88,10 @@ pub fn ed25519_reduce_wide(x: &[u8; 64]) -> [u8; 32] {
 #[cfg(not(ic_approved_only))]
 pub use crate::ed448::probes as ed448;
 
+/// X448's ladder, on Ed448's field.
+#[cfg(not(ic_approved_only))]
+pub use crate::x448::probes as x448;
+
 /// `(a * b + c) mod L`, which is `S = k * s + r` in Ed25519 signing.
 #[cfg(not(ic_approved_only))]
 #[inline(always)]
@@ -336,6 +340,35 @@ pub fn p521_fp_mul_words(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
 #[inline(always)]
 pub fn p521_fp_square_words(a: &[u64; 9]) -> [u64; 9] {
     crate::nist::p521_field::square(*a)
+}
+
+/// P-521's 58-bit field, which its constant-time variable-base
+/// multiplication runs on: the product and square on limbs, a doubling and
+/// a mixed addition with its identity and zero-digit selects, and the whole
+/// multiplication on `Fp`'s words. 64-bit targets.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+pub mod p521_58 {
+    /// The product of two limb vectors.
+    pub fn mul(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
+        crate::nist::p521_58::probes::mul(a, b)
+    }
+    /// The square.
+    pub fn square(a: &[u64; 9]) -> [u64; 9] {
+        crate::nist::p521_58::probes::square(a)
+    }
+    /// A Jacobian doubling.
+    pub fn double(p: &[[u64; 9]; 3]) -> [[u64; 9]; 3] {
+        crate::nist::p521_58::probes::double(p)
+    }
+    /// One digit's mixed addition, or `p` kept where `keep` is all ones.
+    pub fn add_affine(p: &[[u64; 9]; 3], q: &[[u64; 9]; 2], keep: u64) -> [[u64; 9]; 3] {
+        crate::nist::p521_58::probes::add_affine(p, q, keep)
+    }
+    /// `k * p` for the scalar's 66 bytes, big-endian (taken as they come,
+    /// not reduced), Jacobian `Fp` words in and out.
+    pub fn mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
+        crate::nist::p521_58::probes::mul_scalar(p, k)
+    }
 }
 
 /// P-521's two inversions by divsteps: the field's, on ECDH's and every

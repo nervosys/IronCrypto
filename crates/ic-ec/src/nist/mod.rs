@@ -74,6 +74,9 @@ pub mod p256_field;
 // P-521's field reduction, specialised to the Mersenne prime; 64-bit only.
 #[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
 pub(crate) mod p521_field;
+// P-521's variable-base multiplications on a 58-bit unsaturated form.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+pub(crate) mod p521_58;
 // With the modules below, the only places in this crate allowed `unsafe`:
 // inline assembly for P-256 and P-384 on x86-64. See the modules, and
 // `lib.rs`, for why.

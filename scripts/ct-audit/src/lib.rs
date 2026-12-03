@@ -241,6 +241,46 @@ pub fn ct_ed448_mul_add(k: &[u8; 57], s: &[u8; 57], r: &[u8; 57]) -> [u8; 57] {
     ic_ec::ct_probes::ed448::mul_add_of(k, s, r)
 }
 
+// P-521's 58-bit field and the constant-time variable-base multiplication
+// on it (ECDH): the product, the square, a doubling, one digit's mixed
+// addition with its selects, and the whole multiplication. 64-bit only.
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_mul(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
+    ic_ec::ct_probes::p521_58::mul(a, b)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_square(a: &[u64; 9]) -> [u64; 9] {
+    ic_ec::ct_probes::p521_58::square(a)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_double(p: &[[u64; 9]; 3]) -> [[u64; 9]; 3] {
+    ic_ec::ct_probes::p521_58::double(p)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_add_affine(p: &[[u64; 9]; 3], q: &[[u64; 9]; 2], keep: u64) -> [[u64; 9]; 3] {
+    ic_ec::ct_probes::p521_58::add_affine(p, q, keep)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_58_mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
+    ic_ec::ct_probes::p521_58::mul_scalar(p, k)
+}
+
+// X448's ladder on Ed448's field: the 448 steps, their conditional swaps on
+// the secret scalar's bits, and the final inversion.
+#[no_mangle]
+pub fn ct_x448_ladder(k: &[u8; 56], u: &[u8; 56]) -> [u8; 56] {
+    ic_ec::ct_probes::x448::ladder(k, u)
+}
+
 // Ed25519's scalar arithmetic modulo L: the nonce and S are secret.
 #[no_mangle]
 pub fn ct_ed25519_reduce_wide(x: &[u8; 64]) -> [u8; 32] {

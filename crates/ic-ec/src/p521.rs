@@ -291,6 +291,30 @@ impl Curve for P521 {
         b[66 - n..].copy_from_slice(&bytes[..n]);
         Fn::from_bytes_reduced(&b)
     }
+
+    /// The generic loop on the 58-bit form of the field
+    /// (`nist::p521_58`): the same digits, window and additions.
+    #[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+    #[inline(always)]
+    fn mul_scalar_fast(
+        p: &crate::nist::point::Point<Self>,
+        scalar: &Fn,
+    ) -> Option<crate::nist::point::Point<Self>> {
+        Some(crate::nist::p521_58::mul_scalar(p, scalar))
+    }
+
+    /// Verification's joint chain on the 58-bit form. **Variable time**,
+    /// for public values only.
+    #[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+    #[inline(always)]
+    fn mul_double_vartime_fast(
+        g: &[crate::nist::point::AffinePoint<Self>],
+        q: &[crate::nist::point::AffinePoint<Self>],
+        g_naf: &[i8],
+        q_naf: &[i8],
+    ) -> Option<crate::nist::point::Point<Self>> {
+        crate::nist::p521_58::mul_double_vartime(g, q, g_naf, q_naf)
+    }
 }
 
 impl ecdsa::EcdsaCurve for P521 {
