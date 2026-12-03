@@ -3,6 +3,30 @@
 All twenty-three crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Added
+
+- **`Sealer::derive` and `Opener::derive`: a session key per opening, for
+  at-rest stores that can be restored or cloned.** A store that persists the
+  counter of a `Sealer` and is then restored from a backup, or cloned, resumes
+  from a counter the original has passed and reuses nonces under one key, which
+  under GCM leaks the authentication subkey. `Sealer::derive::<K>(master, rng,
+  label)` draws a 32-byte salt from the caller's `RandomSource`, derives the
+  session key with HKDF-SHA-384 (IKM the master key, salt the drawn salt, info
+  a crate label, the AEAD's identifier and the caller's label, each with a
+  two-byte length prefix), runs the counter nonces under it and returns the
+  salt to keep beside the data; `Opener::derive::<K>(master, salt, label)` is
+  the reading side. A restored copy derives with a new salt and so a new key,
+  unless salts collide (about opens^2 / 2^257); the master key never encrypts;
+  the derived key is `Zeroizing`. It works for every 12-byte-nonce AEAD whose
+  key is at most 32 bytes. The KDF is a type parameter, `ic_kdf::Hkdf<
+  ic_mac::HmacSha384>`, only because `ic-kdf` depends on `ic-cipher`; any
+  other is refused. The ontology's nonce constraint, `ic_ontology::RULES`,
+  `AGENTS.md` and the README now name it as the answer for such stores.
+  `ic-cipher` gains `ic-kdf` and `ic-mac` as dev-dependencies, for its tests
+  and documentation example; its own dependencies are unchanged.
+
 ## 0.5.0
 
 0.5.0, not 0.4.1: it breaks compilation for code outside the workspace that

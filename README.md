@@ -25,7 +25,10 @@ must observe:
       Reuse leaks the authentication subkey, allowing forgery of arbitrary
       messages, and XORs the two plaintexts together.
   [serious] Let ic_cipher::Sealer choose the nonce: a sender tag and a strictly
-      increasing counter, never reused within it. Otherwise derive the nonce
+      increasing counter, never reused within it. For an at-rest store that can be
+      restored from a backup or cloned, use ic_cipher::Sealer::derive, which
+      makes a new session key from a fresh salt each time the store opens;
+      never persist and resume a counter there. Otherwise derive the nonce
       from a counter yourself, or draw 96 random bits and bound the number of
       messages per key.
       Random 96-bit nonces collide with meaningful probability past 2^32 messages.
@@ -348,7 +351,9 @@ fn main() -> Result<()> {
 This example uses the default `std` feature for OS seeding. A sealer's counter
 is unique only within that sealer: a key that outlives it -- across a restart,
 or shared with a second sealer -- needs its counter persisted and restored with
-`Sealer::resume`, or AES-256-GCM-SIV. Never reuse a `(key, nonce)` pair.
+`Sealer::resume`, or AES-256-GCM-SIV. A store that can be restored from a backup
+or cloned should not persist a counter at all: `Sealer::derive` makes a new key
+from a fresh salt each time it opens. Never reuse a `(key, nonce)` pair.
 
 ## Connect an agent
 

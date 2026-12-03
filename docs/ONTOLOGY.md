@@ -51,7 +51,7 @@ parameters:
 constraints:
   [critical] Never reuse a (key, nonce) pair.
       Reuse leaks the authentication subkey, allowing forgery of arbitrary messages, and XORs the two plaintexts together.
-  [serious] Let ic_cipher::Sealer choose the nonce: a sender tag and a strictly increasing counter, never reused within it. Otherwise derive the nonce from a counter yourself, or draw 96 random bits and bound the number of messages per key.
+  [serious] Let ic_cipher::Sealer choose the nonce: a sender tag and a strictly increasing counter, never reused within it. For an at-rest store that can be restored from a backup or cloned, use ic_cipher::Sealer::derive, which makes a new session key from a fresh salt each time the store opens; never persist and resume a counter there. Otherwise derive the nonce from a counter yourself, or draw 96 random bits and bound the number of messages per key.
       Random 96-bit nonces collide with meaningful probability past 2^32 messages.
 
 relations:
