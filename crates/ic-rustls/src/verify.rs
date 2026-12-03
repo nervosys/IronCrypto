@@ -105,6 +105,14 @@ impl SignatureVerificationAlgorithm for Ecdsa {
         // signature whose integers are negative, over-long, or not minimally
         // encoded is refused here rather than coerced into something that might
         // verify.
+        let id: &[&str] = match self.curve {
+            Curve::P256 => &["ecdsa-p256-sha256"],
+            Curve::P384 => &["ecdsa-p384-sha384"],
+            Curve::P521 => &["ecdsa-p521-sha512"],
+        };
+        if !crate::agility::allowed(Some(id)) {
+            return Err(InvalidSignature);
+        }
         let mut buf = [0u8; 132];
         let fixed = &mut buf[..self.scalar_len * 2];
         ic_pkix::ecdsa_signature::from_der(signature, fixed).map_err(|_| InvalidSignature)?;
@@ -157,6 +165,9 @@ impl SignatureVerificationAlgorithm for Ed25519 {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
+        if !crate::agility::allowed(Some(&["ed25519"])) {
+            return Err(InvalidSignature);
+        }
         // `ic_ec` checks the lengths, rejects a non-canonical `s`, and refuses
         // a public key that does not decompress -- all on attacker input, all
         // returning rather than panicking.
@@ -250,6 +261,17 @@ impl SignatureVerificationAlgorithm for Rsa {
         // a certificate supplied by an unauthenticated peer, so it is parsed by
         // `ic_pkix` -- the same parser the rest of the workspace uses and the
         // hostile-input suite exercises -- rather than by anything written here.
+        let id: &[&str] = match self.scheme {
+            RsaScheme::Pkcs1Sha256 => &["rsa-pkcs1-sha256"],
+            RsaScheme::Pkcs1Sha384 => &["rsa-pkcs1-sha384"],
+            RsaScheme::Pkcs1Sha512 => &["rsa-pkcs1-sha512"],
+            RsaScheme::PssSha256 => &["rsa-pss-sha256"],
+            RsaScheme::PssSha384 => &["rsa-pss-sha384"],
+            RsaScheme::PssSha512 => &["rsa-pss-sha512"],
+        };
+        if !crate::agility::allowed(Some(id)) {
+            return Err(InvalidSignature);
+        }
         let (modulus, exponent) =
             ic_pkix::parse_rsa_public_key(public_key).map_err(|_| InvalidSignature)?;
 

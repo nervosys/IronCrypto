@@ -48,6 +48,52 @@ use rustls::pki_types::PrivateKeyDer;
 use rustls::sign::{Signer, SigningKey};
 use rustls::{Error, SignatureAlgorithm, SignatureScheme};
 
+/// The key provider of [`crate::cnsa2_provider`]: [`Keys`], refusing every
+/// key that cannot sign `ecdsa_secp384r1_sha384`, and offering that scheme
+/// alone for the keys it accepts.
+#[derive(Debug)]
+pub struct Cnsa2Keys;
+
+impl KeyProvider for Cnsa2Keys {
+    fn load_private_key(&self, key: PrivateKeyDer<'static>) -> Result<Arc<dyn SigningKey>, Error> {
+        let inner = Keys.load_private_key(key)?;
+        // An ECDSA key is bound to its curve's scheme, so this is a P-384 key
+        // and nothing else: RSA, P-256, P-521 and Ed25519 keys have none.
+        if inner
+            .choose_scheme(&[SignatureScheme::ECDSA_NISTP384_SHA384])
+            .is_none()
+        {
+            return Err(Error::General(
+                "the CNSA 2.0 provider signs with ECDSA P-384 keys only".into(),
+            ));
+        }
+        Ok(Arc::new(Cnsa2Key(inner)))
+    }
+
+    fn fips(&self) -> bool {
+        false
+    }
+}
+
+/// A P-384 key that offers `ecdsa_secp384r1_sha384` and nothing else.
+#[derive(Debug)]
+struct Cnsa2Key(Arc<dyn SigningKey>);
+
+impl SigningKey for Cnsa2Key {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        if offered.contains(&SignatureScheme::ECDSA_NISTP384_SHA384) {
+            self.0
+                .choose_scheme(&[SignatureScheme::ECDSA_NISTP384_SHA384])
+        } else {
+            None
+        }
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::ECDSA
+    }
+}
+
 /// Turns a DER private key into something that can sign.
 #[derive(Debug)]
 pub struct Keys;
@@ -242,6 +288,9 @@ impl Drop for EcdsaSigner {
 
 impl Signer for EcdsaSigner {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        if !crate::agility::allowed(crate::agility::scheme_id(self.scheme)) {
+            return Err(crate::agility::refused("this ECDSA scheme"));
+        }
         // The message arrives unhashed and `ic_ec`'s signers hash it
         // themselves, so it is passed straight through. Hashing here first
         // would sign the digest of the digest.
@@ -327,6 +376,9 @@ impl core::fmt::Debug for Ed25519Signer {
 #[cfg(not(ic_approved_only))]
 impl Signer for Ed25519Signer {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        if !crate::agility::allowed(crate::agility::scheme_id(SignatureScheme::ED25519)) {
+            return Err(crate::agility::refused("Ed25519"));
+        }
         // Ed25519 hashes the message itself, twice, as part of the scheme. As
         // everywhere else here, the message is passed through unhashed.
         let mut sig = [0u8; 64];
@@ -463,6 +515,9 @@ impl core::fmt::Debug for RsaSigner {
 
 impl Signer for RsaSigner {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        if !crate::agility::allowed(crate::agility::scheme_id(self.scheme)) {
+            return Err(crate::agility::refused("this RSA scheme"));
+        }
         // As on the ECDSA side, the message arrives unhashed and `ic_rsa`
         // hashes it, so it is passed through rather than pre-hashed.
         let mut sig = alloc::vec![0u8; self.key.public_key().size()];
@@ -821,6 +876,86 @@ mod tests {
                 .is_err(),
             "the encoder accepted a 31-byte seed"
         );
+    }
+
+    /// The CNSA 2.0 key provider loads ECDSA P-384 keys and nothing else, and
+    /// a key it loaded offers `ecdsa_secp384r1_sha384` and nothing else,
+    /// whatever the peer offers. RSA, P-256, P-521 and Ed25519 keys are
+    /// refused with a message that says why.
+    #[test]
+    fn the_cnsa2_key_provider_signs_with_p384_alone() {
+        use rustls::pki_types::SignatureVerificationAlgorithm;
+        let every_scheme = [
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            SignatureScheme::ECDSA_NISTP521_SHA512,
+            SignatureScheme::ED25519,
+            SignatureScheme::ED448,
+            SignatureScheme::RSA_PSS_SHA512,
+            SignatureScheme::RSA_PSS_SHA384,
+            SignatureScheme::RSA_PSS_SHA256,
+            SignatureScheme::RSA_PKCS1_SHA384,
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            SignatureScheme::ML_DSA_87,
+        ];
+
+        let scalar = [0x3cu8; 48];
+        let mut point = [0u8; 97];
+        ic_ec::p384::EcdsaP384Sha384::public_key(&scalar, &mut point).unwrap();
+        let mut der = [0u8; 256];
+        let n = ic_pkix::PrivateKeyInfo::Ec {
+            algorithm: ic_pkix::KeyAlgorithm::EcP384,
+            private_key: &scalar,
+            public_key: Some(&point),
+        }
+        .to_der(&mut der)
+        .unwrap();
+        let key = Cnsa2Keys
+            .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                der[..n].to_vec(),
+            )))
+            .unwrap();
+        let signer = key.choose_scheme(&every_scheme).unwrap();
+        assert_eq!(signer.scheme(), SignatureScheme::ECDSA_NISTP384_SHA384);
+        let sig = signer.sign(b"cnsa").unwrap();
+        crate::verify::ECDSA_P384_SHA384
+            .verify_signature(&point, b"cnsa", &sig)
+            .unwrap();
+        // Not offered P-384, it offers nothing.
+        let without: alloc::vec::Vec<_> = every_scheme
+            .iter()
+            .copied()
+            .filter(|s| *s != SignatureScheme::ECDSA_NISTP384_SHA384)
+            .collect();
+        assert!(key.choose_scheme(&without).is_none());
+
+        let refused = |k: PrivateKeyDer<'static>| {
+            let e = Cnsa2Keys.load_private_key(k).unwrap_err();
+            assert!(format!("{e}").contains("P-384"), "{e}");
+        };
+        refused(p256_pkcs8(&[0x11; 32]));
+        refused(rsa_pkcs8(rsa_key()));
+        let mut p521 = [0u8; 66];
+        p521[65] = 7;
+        let mut der = [0u8; 256];
+        let n = ic_pkix::PrivateKeyInfo::Ec {
+            algorithm: ic_pkix::KeyAlgorithm::EcP521,
+            private_key: &p521,
+            public_key: None,
+        }
+        .to_der(&mut der)
+        .unwrap();
+        refused(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            der[..n].to_vec(),
+        )));
+        #[cfg(not(ic_approved_only))]
+        {
+            let n = ic_pkix::PrivateKeyInfo::Ed25519(&[9u8; 32])
+                .to_der(&mut der)
+                .unwrap();
+            refused(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                der[..n].to_vec(),
+            )));
+        }
     }
 
     /// One 2048-bit key, generated once and shared by the RSA tests.

@@ -269,6 +269,13 @@ change, so others are not ruled out.
   now honours `disable_assumption`. Providers leave out what rests on a
   disabled assumption, and key exchanges, signers and verifiers refuse it at
   use time. Disabling is still one-way.
+- **`ic_rustls::cnsa2_provider`**: TLS 1.3, TLS13_AES_256_GCM_SHA384,
+  SecP384r1MLKEM1024 and ECDSA P-384/SHA-384, and nothing else. It loads
+  only P-384 keys. It implements the recommendations of NSA's advisory
+  PP-26-4956 for TLS, and is not a validated or NSA-approved product. A test
+  fails if it offers or accepts anything outside that list. It is also run
+  against OpenSSL 3.5.9.
+
 - **HMAC-SHA-224 and HMAC-SHA-512/224, and PBKDF2 over four more PRFs.**
   `ic_mac::HmacSha224` (`hmac-sha2-224`) and `ic_mac::HmacSha512_224`
   (`hmac-sha2-512-224`) beside the SHA-256, -384, -512, -512/256 and SHA-3
