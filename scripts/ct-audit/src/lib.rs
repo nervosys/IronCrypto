@@ -942,6 +942,20 @@ mod x86_chacha {
     }
 
     /// # Safety
+    /// Requires AVX-512F and AVX-512 IFMA.
+    #[no_mangle]
+    pub unsafe fn ct_poly1305_ifma(
+        acc: &[u32; 5],
+        r: &[u32; 5],
+        powers: &[[u32; 5]; 3],
+        data: &[u8; 512],
+    ) -> [u64; 5] {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F and AVX-512 IFMA.
+        unsafe { p::poly1305_ifma(acc, r, powers, data) }
+    }
+
+    /// # Safety
     /// Requires AVX2.
     #[no_mangle]
     pub unsafe fn ct_poly1305_avx2_step(

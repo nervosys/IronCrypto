@@ -89,9 +89,11 @@ release profile; this is not the workspace binary's overflow-checked profile.
   the 64-bit target the gate reads. See "P-384 specialised to its prime"
   below.
 - On x86-64 only, ChaCha20's sixteen-block AVX-512 keystream group
-  (`ct_chacha20_zmm_group`), and Poly1305's four-lane AVX2 step and the
+  (`ct_chacha20_zmm_group`), Poly1305's four-lane AVX2 step and the
   lanes' final multiplication and folding (`ct_poly1305_avx2_step`,
-  `ct_poly1305_avx2_finish`). See "ChaCha20 and Poly1305 on x86-64" below.
+  `ct_poly1305_avx2_finish`), and its eight-lane AVX-512 IFMA run
+  (`ct_poly1305_ifma`). See "ChaCha20 and Poly1305 on x86-64" and
+  "Poly1305 on AVX-512 IFMA" below.
 - On x86-64 only, RSA at 2048 bits: the windowed exponentiation's table
   read (`ct_rsa_select_2048`, and from 32 entries `ct_rsa_select32_2048`),
   and the three Montgomery products -- on MULX/ADCX/ADOX by one level of
@@ -2354,3 +2356,38 @@ apart, there is no loop, the counter is zero and the flags carry `PARENT`.
 Its inputs are the key and chaining values derived from the keyed input. No
 branch at all; in `X86_WIPED`. The same `cmp`/`je` on a key word, in this
 block, fails it as `ct_blake3_parents8: je`.
+
+## Poly1305 on AVX-512 IFMA, 2026-12-03
+
+`ct_poly1305_ifma` is Poly1305 over four 128-byte groups on eight lanes in
+radix `2^44` (`ic-cipher/src/chacha/poly_ifma.rs`), from the accumulator,
+`r` and its powers to the three lane sums carried back to radix `2^26`. It
+is one `asm!` block: `r^5`..`r^8` from one vector multiplication, the
+first group, a loop of multiplication by `r^8` and addition over the
+others, and the last multiplication by each lane's own power with the sum
+of the lanes. The instructions are `vpmadd52luq`/`vpmadd52huq`,
+`vpsllq`/`vpsrlq`, `vpandq` with a broadcast mask, `vporq`, `vpaddq`,
+`vpunpck{l,h}qdq`, `vpxorq`, `vpbroadcastq`, `vextracti64x4`/`vextracti128`
+(the lane fold), moves and `vzeroall`; the
+carries are shifts, masks and adds with no comparison. The only branch is
+the back edge over the groups after the first, `dec`/`jnz` on a counter
+written nowhere else: "counter loop". The loop runs `groups - 1` times
+and the library hands it at least two groups, so no branch skips it; a
+first form that skipped the loop with `jz` for a single group was failed by
+the gate on that `je`, and was rewritten rather than excused. The
+conversions into and out of radix `2^44` around it are straight-line
+integer code. The table of powers is wiped on drop and the block ends with
+`vzeroall`; the probe is in `X86_WIPED`.
+
+The keystream kernel behind `ct_chacha20_zmm_group` now runs its own loop
+over a message's groups, with the transposes in registers, so that probe
+also has one "counter loop" back edge. The AEAD's Poly1305 key and the
+last blocks of a message are computed in one group of that kernel with each
+lane at its own counter; the counters are public.
+
+Intel documents that `VPMADD52LUQ`/`VPMADD52HUQ` can take time that depends
+on the MXCSR configuration (MCDT) on some processors. This kernel, like the
+library's other IFMA code (X25519, P-256, P-384, RSA), does not set MXCSR
+around it; the gate reads instructions, not timing, and cannot see this.
+
+Probe count: one more on x86-64.

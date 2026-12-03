@@ -108,9 +108,11 @@ X86_ONLY = (
     # accumulators, at each prime width (1024, 1536, 2048 bits).
     "ct_rsa_select32_2048", "ct_rsa_select32_avx2_1024", "ct_rsa_select32_avx2_1536",
     "ct_rsa_select32_avx2_2048",
-    # ChaCha20's sixteen-block AVX-512 keystream group, and Poly1305's
-    # four-lane AVX2 step and final lane folding, under the key's r and s.
+    # ChaCha20's sixteen-block AVX-512 keystream group, Poly1305's four-lane
+    # AVX2 step and final lane folding, under the key's r and s, and its
+    # eight-lane AVX-512 IFMA run over four groups.
     "ct_chacha20_zmm_group", "ct_poly1305_avx2_step", "ct_poly1305_avx2_finish",
+    "ct_poly1305_ifma",
     # Keccak-f[1600] over eight states, one block of assembly on thirty-one
     # zmm registers; its loop over the twelve round pairs is a counter loop.
     "ct_keccak_x8_permute",
@@ -405,8 +407,11 @@ X86_EXCUSE_CEILINGS = {
     "ct_keccak_x8_permute": {"counter loop": 1},
     # ChaCha20's sixteen-block AVX-512 kernel: the `dec`/`jnz` back edge over
     # the message's groups (one, in the probe), the counter written nowhere
-    # else in the loop.
+    # else in the loop. Poly1305's eight-lane IFMA run: the same over its
+    # groups after the first (three of the probe's four); never fewer than
+    # one, so no branch skips the loop.
     "ct_chacha20_zmm_group": {"counter loop": 1},
+    "ct_poly1305_ifma": {"counter loop": 1},
     # BLAKE3 on eight chunks: the `dec`/`jnz` back edge over the sixteen blocks
     # of a chunk, the counter written nowhere else in the loop.
     "ct_blake3_hash8": {"counter loop": 1},
@@ -1544,7 +1549,7 @@ X86_WIPED = (
     "ct_rsa_select32_avx2_1536", "ct_rsa_select32_avx2_2048",
     "ct_rsa_ifma_pow_1024", "ct_rsa_ifma_pow_1536", "ct_rsa_ifma_pow_2048",
     "ct_chacha20_zmm_group", "ct_keccak_x8_permute", "ct_keccak_x4_permute_avx512vl",
-    "ct_blake3_hash8", "ct_blake3_parents8",
+    "ct_blake3_hash8", "ct_blake3_parents8", "ct_poly1305_ifma",
 )
 
 _VECTOR_REGISTER = re.compile(r"%[xyz]mm(\d+)\b")
