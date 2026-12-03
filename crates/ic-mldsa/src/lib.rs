@@ -134,15 +134,26 @@ pub mod ct_probes {
         unsafe { avx2::reduce(c) }
     }
 
-    /// `w` normalised and its high bits, on `w = A y`.
+    /// `w` normalised and its high bits, on `w = A y`, for `gamma2 = (q - 1) / 32`.
     ///
     /// # Safety
     ///
     /// The CPU must support AVX2.
     #[target_feature(enable = "avx2")]
-    pub unsafe fn w1(wide: bool, w: &mut [i32; 256], w1: &mut [i32; 256]) {
-        // SAFETY: as the caller guarantees.
-        unsafe { avx2::w1(wide, w, w1) }
+    pub unsafe fn w1_32(w: &mut [i32; 256], w1: &mut [i32; 256]) {
+        // SAFETY: AVX2, as the caller guarantees; two distinct whole arrays.
+        unsafe { crate::avx2_round::w1_32(w1.as_mut_ptr(), w.as_mut_ptr()) }
+    }
+
+    /// `w` normalised and its high bits, on `w = A y`, for `gamma2 = (q - 1) / 88`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn w1_88(w: &mut [i32; 256], w1: &mut [i32; 256]) {
+        // SAFETY: AVX2, as the caller guarantees; two distinct whole arrays.
+        unsafe { crate::avx2_round::w1_88(w1.as_mut_ptr(), w.as_mut_ptr()) }
     }
 
     /// `z = y + c s1` and its bound check.
@@ -158,35 +169,91 @@ pub mod ct_probes {
         *f = flags.0;
     }
 
-    /// `w - c s2` and the bound check on its low bits.
+    /// `w - c s2` and the bound check on its low bits, for `gamma2 = (q - 1) / 32`.
     ///
     /// # Safety
     ///
     /// The CPU must support AVX2.
     #[target_feature(enable = "avx2")]
-    pub unsafe fn r0(wide: bool, w: &mut [i32; 256], cs2: &[i32; 256], f: &mut [i32; 8], k: i32) {
+    pub unsafe fn r0_32(w: &mut [i32; 256], cs2: &[i32; 256], f: &mut [i32; 8], k: i32) {
         let mut flags = crate::rounding::Flags(*f);
-        // SAFETY: as the caller guarantees.
-        unsafe { avx2::r0(wide, w, cs2, &mut flags, &avx2::Bound([k; 8])) };
+        let k = avx2::Bound([k; 8]);
+        // SAFETY: AVX2, as the caller guarantees; whole arrays and vectors,
+        // `w` and the flags distinct from the rest.
+        unsafe {
+            crate::avx2_round::r0_32(
+                w.as_mut_ptr(),
+                cs2.as_ptr(),
+                flags.0.as_mut_ptr(),
+                k.0.as_ptr(),
+            )
+        };
         *f = flags.0;
     }
 
-    /// The hints and the check on `c t0`, against `w - c s2`.
+    /// `w - c s2` and the bound check on its low bits, for `gamma2 = (q - 1) / 88`.
     ///
     /// # Safety
     ///
     /// The CPU must support AVX2.
     #[target_feature(enable = "avx2")]
-    pub unsafe fn hint(
-        wide: bool,
-        h: &mut [i32; 256],
-        ct0: &[i32; 256],
-        w: &[i32; 256],
-        f: &mut [i32; 8],
-    ) {
+    pub unsafe fn r0_88(w: &mut [i32; 256], cs2: &[i32; 256], f: &mut [i32; 8], k: i32) {
         let mut flags = crate::rounding::Flags(*f);
-        // SAFETY: as the caller guarantees.
-        unsafe { avx2::hint(wide, h, ct0, w, &mut flags) };
+        let k = avx2::Bound([k; 8]);
+        // SAFETY: AVX2, as the caller guarantees; whole arrays and vectors,
+        // `w` and the flags distinct from the rest.
+        unsafe {
+            crate::avx2_round::r0_88(
+                w.as_mut_ptr(),
+                cs2.as_ptr(),
+                flags.0.as_mut_ptr(),
+                k.0.as_ptr(),
+            )
+        };
+        *f = flags.0;
+    }
+
+    /// The hints and the check on `c t0`, against `w - c s2`, for
+    /// `gamma2 = (q - 1) / 32`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn hint_32(h: &mut [i32; 256], ct0: &[i32; 256], w: &[i32; 256], f: &mut [i32; 8]) {
+        let mut flags = crate::rounding::Flags(*f);
+        // SAFETY: AVX2, as the caller guarantees; whole arrays and vectors,
+        // `h` and the flags distinct from the rest.
+        unsafe {
+            crate::avx2_round::hint_32(
+                h.as_mut_ptr(),
+                ct0.as_ptr(),
+                w.as_ptr(),
+                flags.0.as_mut_ptr(),
+            )
+        };
+        *f = flags.0;
+    }
+
+    /// The hints and the check on `c t0`, against `w - c s2`, for
+    /// `gamma2 = (q - 1) / 88`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn hint_88(h: &mut [i32; 256], ct0: &[i32; 256], w: &[i32; 256], f: &mut [i32; 8]) {
+        let mut flags = crate::rounding::Flags(*f);
+        // SAFETY: AVX2, as the caller guarantees; whole arrays and vectors,
+        // `h` and the flags distinct from the rest.
+        unsafe {
+            crate::avx2_round::hint_88(
+                h.as_mut_ptr(),
+                ct0.as_ptr(),
+                w.as_ptr(),
+                flags.0.as_mut_ptr(),
+            )
+        };
         *f = flags.0;
     }
 }

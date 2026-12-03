@@ -1559,6 +1559,13 @@ at and inside every bound, with the flags compared too. A proof map per
 block is in `scripts/mldsa_avx2_proof_map/`; IronProof has no result for
 them.
 
+The eight probes (`ct_mldsa_avx2_reduce`, `_w1_32`, `_w1_88`, `_z`,
+`_r0_32`, `_r0_88`, `_hint_32`, `_hint_88`) compile to one call into
+their block each, with no counter loop to excuse. The first run found a
+branch in three of them: one probe function took `gamma2` as a flag and
+chose the block, a public choice but a branch the gate rejects. Each
+`gamma2` now has its own probe function.
+
 ## AES-GCM on x86-64, 2026-10-13
 
 The 128- and 256-bit fused AES-GCM kernels became assembly

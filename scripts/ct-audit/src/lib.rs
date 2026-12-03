@@ -1662,7 +1662,7 @@ mod x86_mldsa {
     pub unsafe fn ct_mldsa_avx2_w1_32(w: &mut [i32; 256], w1: &mut [i32; 256]) {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
-        unsafe { d::w1(true, w, w1) }
+        unsafe { d::w1_32(w, w1) }
     }
 
     /// # Safety
@@ -1671,7 +1671,7 @@ mod x86_mldsa {
     pub unsafe fn ct_mldsa_avx2_w1_88(w: &mut [i32; 256], w1: &mut [i32; 256]) {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
-        unsafe { d::w1(false, w, w1) }
+        unsafe { d::w1_88(w, w1) }
     }
 
     /// # Safety
@@ -1694,7 +1694,7 @@ mod x86_mldsa {
     ) {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
-        unsafe { d::r0(true, w, cs2, f, k) }
+        unsafe { d::r0_32(w, cs2, f, k) }
     }
 
     /// # Safety
@@ -1708,7 +1708,7 @@ mod x86_mldsa {
     ) {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
-        unsafe { d::r0(false, w, cs2, f, k) }
+        unsafe { d::r0_88(w, cs2, f, k) }
     }
 
     /// # Safety
@@ -1722,7 +1722,7 @@ mod x86_mldsa {
     ) {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
-        unsafe { d::hint(true, h, ct0, w, f) }
+        unsafe { d::hint_32(h, ct0, w, f) }
     }
 
     /// # Safety
@@ -1736,7 +1736,7 @@ mod x86_mldsa {
     ) {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
-        unsafe { d::hint(false, h, ct0, w, f) }
+        unsafe { d::hint_88(h, ct0, w, f) }
     }
 }
 
