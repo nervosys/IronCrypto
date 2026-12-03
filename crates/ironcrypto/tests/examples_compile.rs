@@ -1045,6 +1045,29 @@ fn key_wrap_examples_compile_and_match() -> Result<()> {
     Ok(())
 }
 
+/// The SSH KDF: one transport key from K, H and the session identifier.
+#[test]
+fn ssh_kdf_example_compiles_and_matches() -> Result<()> {
+    // K as an mpint, from a key exchange; H and the session identifier.
+    let k: &[u8] = &[0, 0, 0, 2, 0x12, 0x34];
+    let h: &[u8] = &[0x11u8; 32];
+    let session_id: &[u8] = h;
+    let mut key = [0u8; 64];
+    kdf::ssh::derive(
+        kdf::Sha2::Sha256,
+        k,
+        h,
+        kdf::ssh::Letter::KeyClientToServer,
+        session_id,
+        &mut key,
+    )?;
+    check_example(
+        "ssh-kdf",
+        "ic_kdf::ssh::derive(ic_kdf::Sha2::Sha256, k, h, ic_kdf::ssh::Letter::KeyClientToServer, session_id, &mut key)?;",
+    );
+    Ok(())
+}
+
 /// OPAQUE: a registration, then the login the example shows.
 #[test]
 fn opaque_example_compiles_and_matches() -> Result<()> {

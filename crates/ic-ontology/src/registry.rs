@@ -2775,6 +2775,79 @@ pub static REGISTRY: &[Entry] = &[
                 shared secret or other non-uniform material.",
     },
     Entry {
+        id: "ssh-kdf",
+        name: "SSH KDF (SP 800-135, RFC 4253 section 7.2)",
+        aliases: &["sp800-135-ssh", "kdf-ssh", "rfc4253-kdf"],
+        summary: "Derives SSH's transport keys from the key exchange's shared secret and \
+                  exchange hash. For SSH only.",
+        class: Class::Kdf,
+        family: "SP 800-135",
+        purposes: &[Purpose::KeyDerivation],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-135r1", "RFC 4253"],
+        params: &[
+            Param {
+                name: "k",
+                unit: Unit::Bytes,
+                min: 5,
+                max: u64::MAX,
+                recommended: 37,
+                note: "The shared secret K in its SSH wire encoding, length prefix included: an \
+                       mpint for the DH and ECDH families (37 bytes at most for X25519), a \
+                       string for the post-quantum hybrids.",
+            },
+            Param {
+                name: "output",
+                unit: Unit::Bytes,
+                min: 1,
+                max: u64::MAX,
+                recommended: 32,
+                note: "Any length; past one digest the key is extended as RFC 4253 section 7.2 \
+                       prescribes. chacha20-poly1305@openssh.com takes 64.",
+            },
+        ],
+        constraints: &[
+            NOT_FOR_PASSWORDS,
+            Constraint {
+                id: "ssh-kdf-k-encoded",
+                requirement: "Pass K exactly as the key exchange method encodes it for the \
+                              exchange hash: an mpint for the DH and ECDH methods, a string for \
+                              the hybrid KEMs, length prefix included.",
+                consequence: "The two encodings hash differently, so the wrong one, or the raw \
+                              secret, derives keys the peer does not have. A raw secret is \
+                              refused; the wrong one of the two encodings cannot be detected \
+                              here.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "ssh-kdf-protocol-only",
+                requirement: "Use this only where SSH dictates it; derive keys anywhere else \
+                              with HKDF.",
+                consequence: "Nothing binds the output length, so a shorter key is a prefix of \
+                              a longer one, and keys are separated by one letter alone.",
+                severity: Severity::Advisory,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-512" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-224" },
+        ],
+        performance: Performance::Fast,
+        rust_path: "ic_kdf::ssh",
+        example: "ic_kdf::ssh::derive(ic_kdf::Sha2::Sha256, k, h, ic_kdf::ssh::Letter::KeyClientToServer, session_id, &mut key)?;",
+        notes: "K_1 = HASH(K || H || X || session_id), extended by HASH(K || H || K_1 || ...), \
+                where X is a letter A to F naming the key. The hash is the key exchange \
+                method's: SHA-256, SHA-384 or SHA-512 (SHA-224 too, as SP 800-135 lists it). \
+                SHA-1 is not offered. Checked against every SHA-2 record of NIST CAVP's \
+                SP 800-135 SSH vectors, and the extension past one digest against NIST's SHA-1 \
+                records through a test-only SHA-1, those being the only published values that \
+                reach it. Approved as SP 800-135 approves it, within SSH.",
+    },
+    Entry {
         id: "pbkdf2-hmac-sha2-256",
         name: "PBKDF2-HMAC-SHA-256",
         aliases: &["pbkdf2"],

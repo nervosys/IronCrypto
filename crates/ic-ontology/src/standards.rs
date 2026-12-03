@@ -1142,6 +1142,21 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "SP 800-135r1",
+        title: "Recommendation for Existing Application-Specific Key Derivation Functions",
+        body: Body::Nist,
+        scope: Scope::Algorithm,
+        year: 2011,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.6028/NIST.SP.800-135r1",
+        summary: "The KDFs of existing protocols that NIST approves for use within them: ANS \
+                  X9.63, IKE, SSH, TLS, SRTP, SNMP and TPM. Section 5.2 is SSH's (RFC 4253 \
+                  section 7.2). NIST announced on 2024-08-20 that it will revise the document. \
+                  CAVP's component tests carry its vectors.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "SP 800-132",
         title: "Recommendation for Password-Based Key Derivation",
         body: Body::Nist,
@@ -1656,6 +1671,20 @@ pub static STANDARDS: &[Standard] = &[
         summary: "scrypt: PBKDF2-HMAC-SHA256 around ROMix, a sequential memory-hard mix over \
                   Salsa20/8. Section 12 carries the four vectors this library is checked \
                   against.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 4253",
+        title: "The Secure Shell (SSH) Transport Layer Protocol",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2006,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc4253",
+        summary: "SSH's binary packet protocol and key exchange. Section 7.2 derives the six \
+                  transport keys from K, H and the session identifier, the KDF SP 800-135 \
+                  section 5.2 approves.",
         requirements: &NO_REQS,
     },
     Standard {

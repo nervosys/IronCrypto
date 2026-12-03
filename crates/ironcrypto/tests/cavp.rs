@@ -1,5 +1,5 @@
-//! AES (ECB and CBC), AES-GCM, AES-CCM, AES-CMAC and RSA signature
-//! verification against NIST's CAVP response files.
+//! AES (ECB and CBC), AES-GCM, AES-CCM, AES-CMAC, RSA signature
+//! verification and the SP 800-135 SSH KDF against NIST's CAVP response files.
 //!
 //! The files are NIST's, unchanged, under `testvectors/sources/`:
 //!
@@ -12,11 +12,13 @@
 //! - `nist-cavp-cmac/`: `cmactestvectors.zip`, the AES generate and verify
 //!   files;
 //! - `nist-cavp-rsa/`: `186-3rsatestvectors.zip`, `SigVer15_186-3.rsp` and
-//!   `SigVerPSS_186-3.rsp`.
+//!   `SigVerPSS_186-3.rsp`;
+//! - `nist-cavp-kdf135/`: the SP 800-135 component tests,
+//!   `800-135testvectors/ssh.zip`'s `ssh.rsp`.
 //!
 //! Each archive came from
 //! `https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/`
-//! (`aes/`, `mac/` and `dss/`); `docs/FIPS.md` gives each archive's SHA-256,
+//! (`aes/`, `mac/`, `dss/` and `components/`); `docs/FIPS.md` gives each archive's SHA-256,
 //! and `testvectors/sources/SHA256SUMS` each file's, which the first test
 //! here checks, so a line-end conversion on checkout cannot pass unnoticed.
 //!
@@ -112,9 +114,9 @@ fn every_bundled_source_file_has_its_recorded_sha256() {
         assert_eq!(hex(got.as_ref()), want, "{path}");
         n += 1;
     }
-    // 36 AES, 6 GCM, 15 CCM, 6 CMAC, 2 RSA, the two XTS files, and the nine
-    // Wycheproof ML-DSA files.
-    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9);
+    // 36 AES, 6 GCM, 15 CCM, 6 CMAC, 2 RSA, the two XTS files, the nine
+    // Wycheproof ML-DSA files, and the SP 800-135 SSH KDF file.
+    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9 + 1);
 }
 
 // --- AES: ECB and CBC --------------------------------------------------------
@@ -710,4 +712,91 @@ fn rsa_signature_verification_matches_cavp() {
     assert_eq!(tally["pkcs1 3072: P verified"], 9);
     // NIST's 3072-bit PSS salts are 0 and 24 bytes: none is this library's.
     assert_eq!(tally["pss 3072: P, other salt length, refused"], 9);
+}
+
+// --- SP 800-135 KDFs ----------------------------------------------------------
+
+/// Each record of a CAVP SP 800-135 file with the hash header in force
+/// (`SHA-1` .. `SHA-512`). The other headers state lengths that each record's
+/// own values already carry.
+fn kdf135_records(path: &str, key: &str) -> Vec<(String, Record)> {
+    let mut hash = String::new();
+    let mut out = Vec::new();
+    for item in parse_rsp(&source(path)) {
+        match item {
+            RspItem::Header(k, _) if k.starts_with("SHA-") => hash = k,
+            RspItem::Header(..) => {}
+            RspItem::Record(r) if r.contains_key(key) => out.push((hash.clone(), r)),
+            RspItem::Record(_) => {}
+        }
+    }
+    out
+}
+
+fn kdf_hash(name: &str) -> Option<ironcrypto::kdf::Sha2> {
+    use ironcrypto::kdf::Sha2;
+    match name {
+        "SHA-224" => Some(Sha2::Sha224),
+        "SHA-256" => Some(Sha2::Sha256),
+        "SHA-384" => Some(Sha2::Sha384),
+        "SHA-512" => Some(Sha2::Sha512),
+        _ => None,
+    }
+}
+
+/// NIST CAVP `ssh.rsp` (CAVS 14.1, from `800-135testvectors/ssh.zip`): every
+/// record, all six keys of each. `K` is given there as the key exchange
+/// encodes it, an `mpint` with its length prefix, which is what
+/// `ic_kdf::ssh::derive` takes. The SHA-1 records are counted here and run in
+/// `ic_kdf::ssh`'s own tests over a test-only SHA-1, since they are the only
+/// ones whose keys extend past one digest.
+#[test]
+fn ssh_kdf_matches_cavp() {
+    use ironcrypto::kdf::ssh::{derive, Letter};
+    const FIELDS: [(Letter, &str); 6] = [
+        (Letter::IvClientToServer, "Initial IV (client to server)"),
+        (Letter::IvServerToClient, "Initial IV (server to client)"),
+        (
+            Letter::KeyClientToServer,
+            "Encryption key (client to server)",
+        ),
+        (
+            Letter::KeyServerToClient,
+            "Encryption key (server to client)",
+        ),
+        (
+            Letter::MacClientToServer,
+            "Integrity key (client to server)",
+        ),
+        (
+            Letter::MacServerToClient,
+            "Integrity key (server to client)",
+        ),
+    ];
+    let mut tally = Tally::new();
+    for (hash, r) in kdf135_records("nist-cavp-kdf135/ssh.rsp", "K") {
+        let Some(alg) = kdf_hash(&hash) else {
+            count(&mut tally, format!("{hash}: no such hash here"));
+            continue;
+        };
+        let (k, h, sid) = (
+            hex_field(&r, "K"),
+            hex_field(&r, "H"),
+            hex_field(&r, "session_id"),
+        );
+        for (letter, field) in FIELDS {
+            let want = hex_field(&r, field);
+            let mut got = vec![0u8; want.len()];
+            derive(alg, &k, &h, letter, &sid, &mut got).unwrap();
+            assert_eq!(hex(&got), hex(&want), "{hash} COUNT {} {field}", r["COUNT"]);
+        }
+        count(&mut tally, format!("{hash}: six keys matched"));
+    }
+    println!("{tally:#?}");
+    // Two groups of ten records for each hash: 1024- and 2048-bit secrets.
+    for hash in ["SHA-224", "SHA-256", "SHA-384", "SHA-512"] {
+        assert_eq!(tally[&format!("{hash}: six keys matched")], 20, "{hash}");
+    }
+    assert_eq!(tally["SHA-1: no such hash here"], 20);
+    assert_eq!(tally.values().sum::<usize>(), 100);
 }

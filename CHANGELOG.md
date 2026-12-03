@@ -5,6 +5,23 @@ all of them.
 
 ## Unreleased
 
+### Added
+
+- **`ic_kdf::ssh`: the SSH key derivation (RFC 4253 section 7.2, SP 800-135
+  Rev. 1 section 5.2).** `derive(hash, k, h, letter, session_id, out)` over
+  `ic_kdf::Sha2` (SHA-224, -256, -384, -512; no SHA-1), writing any length
+  into the caller's buffer and extending past one digest as section 7.2
+  prescribes. `K` is taken as the key exchange encodes it, an `mpint` or a
+  `string` with its length prefix, because the two encodings hash
+  differently and only the protocol layer knows which its method uses; a
+  prefix that does not state the length of the rest, as a raw shared secret
+  would not, is refused with `MalformedEncoding`. Checked against every
+  SHA-2 record of NIST CAVP's SP 800-135 SSH vectors (80 records, 480 keys),
+  and the extension against NIST's 20 SHA-1 records through a test-only
+  SHA-1, the only published keys longer than a digest. Approved, with a
+  CAST (TEST_COUNT 124, 80 in an approved-only build) and an ontology entry,
+  `ssh-kdf`. For IronSecureShell, which takes its crypto from here.
+
 ### Changed
 
 - **`ic-mldsa`: the AVX2 NTT, inverse NTT and pointwise products are
