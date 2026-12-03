@@ -110,8 +110,13 @@ pub const CNSA_2_0: Profile = Profile {
     source: "draft-jenkins-cnsa2-pkix-profile-05 section 3 and \
              draft-becker-cnsa2-tls-profile-05 sections 3 and 4, both NSA-authored, read on \
              2026-10-08. NSA Press Release Article 4662430 (2026-12-02) directs National \
-             Security Systems to prioritize CNSA 2.0 but lists no algorithms; its companion \
-             advisory and NSA's FAQ were not read, and no transition date is recorded.",
+             Security Systems to prioritize CNSA 2.0. Its companion advisory, NSA CSA \
+             PP-26-4956 \"Immediate Actions to Push Toward Post-Quantum\" (December 2026, \
+             Ver 1.0), was read on 2026-12-03: its Table I, \"CNSA 2.0 algorithms from CNSS \
+             Policy 15 (March 2025)\", lists AES-256, ML-KEM-1024, ML-DSA-87 and SHA-384 or \
+             SHA-512, with LMS and XMSS for signing firmware and software, and SHA3-384 or \
+             SHA3-512 for internal hardware functionality only (not a member here). NSA's \
+             FAQ was not read, and no transition date is recorded.",
     members: &[
         Member {
             id: "ml-kem-1024",
