@@ -112,9 +112,10 @@ fn every_bundled_source_file_has_its_recorded_sha256() {
         assert_eq!(hex(got.as_ref()), want, "{path}");
         n += 1;
     }
-    // 36 AES, 6 GCM, 15 CCM, 6 CMAC, 2 RSA, the two XTS files, and the nine
-    // Wycheproof ML-DSA files.
-    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9);
+    // 36 AES, 6 GCM, 15 CCM, 6 CMAC, 2 RSA, the two XTS files, the nine
+    // Wycheproof ML-DSA files, and the three Wycheproof RSA files for 8192
+    // bits and the sizes between the standard ones.
+    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9 + 3);
 }
 
 // --- AES: ECB and CBC --------------------------------------------------------
