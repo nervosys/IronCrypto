@@ -49,7 +49,7 @@
 //! | KDF | HKDF, as rustls's `HkdfUsingHmac` over the above |
 //! | Signatures | ECDSA P-256/SHA-256 and P-384/SHA-384; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512. All verified and produced |
 //! | Key exchange | X25519, ECDH P-256, ECDH P-384 |
-//! | Hybrid key exchange | TLS 1.3 SecP384r1MLKEM1024 via [`post_quantum_provider`] |
+//! | Hybrid key exchange | TLS 1.3 SecP384r1MLKEM1024, X25519MLKEM768 and SecP256r1MLKEM768 (RFC 10024), opt-in; see below |
 //! | Randomness | SP 800-90A HMAC\_DRBG, seeded from the OS |
 //! | QUIC | Packet and header protection for all three AEADs, RFC 9001 |
 //!
@@ -58,8 +58,55 @@
 //! checked against RFC 5869 in the `hmac` module's tests, so the composition is verified
 //! and not just assumed.
 //!
+//! # Hybrid key exchange
+//!
+//! Four providers, by what they ask of the peer:
+//!
+//! | provider | key exchange groups, in the order a client offers them | TLS 1.2 |
+//! |---|---|---|
+//! | [`provider`] | X25519, P-256, P-384 | yes |
+//! | [`hybrid_preferred_provider`] | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768, then the three classical groups | yes, over the classical groups |
+//! | [`hybrid_provider`] | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768 | no |
+//! | [`post_quantum_provider`] | SecP384r1MLKEM1024 | no |
+//!
+//! Wherever a provider prefers post-quantum key exchange, SecP384r1MLKEM1024
+//! comes first. After the 2026 quantum result on Module-LWE, CIRG recommends
+//! the highest security level each application can carry, and this library's
+//! ontology answers post-quantum questions at category 5. The two ML-KEM-768
+//! hybrids, category 3, are there for peers that implement nothing else:
+//! X25519MLKEM768 is the hybrid browsers and most servers deploy, and RFC 10024
+//! marks it Recommended. That is why this crate offers a category-3 group at
+//! all, which the ontology's `prefer-the-highest-security-level` constraint
+//! asks to be told.
+//!
+//! The order governs what this crate *offers* as a client. A rustls 0.23
+//! server picks from the client's list in the client's order, so a server
+//! running [`hybrid_provider`] answers a browser that offers X25519MLKEM768
+//! first with X25519MLKEM768. A server that must have category 5 should run
+//! [`post_quantum_provider`].
+//!
+//! The ML-KEM implementation is the application's: pass `ic_mlkem::MlKem1024`
+//! and `ic_mlkem::MlKem768`, or any other implementation of the
+//! `ic_core::traits` interfaces, so this crate depends on no KEM itself.
+//! Under `ic_approved_only` X25519MLKEM768 is left out, with X25519.
+//!
 //! # What is not provided
 //!
+//! - **ML-KEM alone.** verified-garbage's provider also offers the pure
+//!   MLKEM768 and MLKEM1024 groups. This one does not, deliberately: that is
+//!   lattice cryptography alone, which the ontology's `no-lattice-alone` rule,
+//!   at critical severity, forbids. Every post-quantum group here is a hybrid.
+//! - **ML-DSA in TLS.** draft-ietf-tls-mldsa signs the handshake with ML-DSA
+//!   alone, which the same rule forbids, so it is neither produced nor
+//!   verified. Verification is no exception: a certificate whose only
+//!   signature is ML-DSA authenticates the peer on lattices alone. The
+//!   composite ML-DSA schemes of `ic_sig::composite` are the policy's answer,
+//!   but their TLS codepoints are still TBD in draft-ietf-tls-composite-mldsa-00,
+//!   and a guessed codepoint interoperates with nothing, so they are not
+//!   offered either.
+//! - **RSA above 4096 bits.** `ic_rsa` takes moduli of 2048 to 4096 bits, so a
+//!   chain with an RSA-8192 key fails here where verified-garbage's provider
+//!   accepts it.
 //! - **RSA below 2048 bits.** Refused, deliberately, when verifying and when
 //!   loading a key to sign with. See `crate::verify`.
 //! - **The mismatched ECDSA pairings.** A P-256 key signed with SHA-384, or
@@ -85,8 +132,9 @@ mod sign;
 mod verify;
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
-use ic_core::traits::MlKem1024;
+use ic_core::traits::{MlKem1024, MlKem768};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
 use rustls::pki_types::SignatureVerificationAlgorithm;
 use rustls::{SignatureScheme, SupportedCipherSuite};
@@ -109,11 +157,12 @@ pub fn provider() -> CryptoProvider {
     }
 }
 
-/// The TLS 1.3 provider that requires hybrid key exchange.
+/// The TLS 1.3 provider that requires category-5 hybrid key exchange.
 ///
 /// Uses SecP384r1MLKEM1024 ([RFC 10024]) as the sole key exchange group.
 /// Supply the `ic_mlkem::MlKem1024` backend from the application. A peer that
-/// offers only classical groups cannot negotiate with this provider.
+/// offers only classical groups, or only the ML-KEM-768 hybrids, cannot
+/// negotiate with this provider.
 ///
 /// Authentication continues to use the configured certificates and
 /// signature schemes.
@@ -124,17 +173,118 @@ pub fn provider() -> CryptoProvider {
 ///
 /// [RFC 10024]: https://www.rfc-editor.org/rfc/rfc10024.html
 pub fn post_quantum_provider<K: MlKem1024 + 'static>() -> CryptoProvider {
-    let mut p = provider();
-    p.cipher_suites
-        .retain(|suite| matches!(suite, SupportedCipherSuite::Tls13(_)));
-    p.kx_groups.clear();
-    p.kx_groups.push(hybrid_kx::group::<K>());
-    p
+    tls13_only_with(alloc::vec![secp384r1_mlkem1024::<K>()])
 }
 
 /// The hybrid-only provider, ready to hand to a rustls builder.
 pub fn arc_post_quantum_provider<K: MlKem1024 + 'static>() -> Arc<CryptoProvider> {
     Arc::new(post_quantum_provider::<K>())
+}
+
+/// The TLS 1.3 provider that requires hybrid key exchange: category 5 where
+/// the peer has it, category 3 where it does not.
+///
+/// Offers [`hybrid_kx_groups`]: SecP384r1MLKEM1024 first, then
+/// X25519MLKEM768 and SecP256r1MLKEM768 for peers that implement only those.
+/// A peer that offers only classical groups cannot negotiate with it. The
+/// crate documentation says why the category-3 groups are here, and what the
+/// order does and does not decide.
+pub fn hybrid_provider<K1024, K768>() -> CryptoProvider
+where
+    K1024: MlKem1024 + 'static,
+    K768: MlKem768 + 'static,
+{
+    tls13_only_with(hybrid_kx_groups::<K1024, K768>())
+}
+
+/// [`hybrid_provider`], ready to hand to a rustls builder.
+pub fn arc_hybrid_provider<K1024, K768>() -> Arc<CryptoProvider>
+where
+    K1024: MlKem1024 + 'static,
+    K768: MlKem768 + 'static,
+{
+    Arc::new(hybrid_provider::<K1024, K768>())
+}
+
+/// The provider that prefers hybrid key exchange and falls back to classical.
+///
+/// Every suite of [`provider`], with the groups of [`hybrid_kx_groups`] ahead
+/// of [`default_kx_groups`]. Against a peer with a hybrid group it negotiates
+/// one; against a classical peer, or over TLS 1.2, it negotiates a classical
+/// group. So it does not *require* post-quantum key exchange: use
+/// [`hybrid_provider`] or [`post_quantum_provider`] for that.
+pub fn hybrid_preferred_provider<K1024, K768>() -> CryptoProvider
+where
+    K1024: MlKem1024 + 'static,
+    K768: MlKem768 + 'static,
+{
+    let mut p = provider();
+    let mut groups = hybrid_kx_groups::<K1024, K768>();
+    groups.extend_from_slice(default_kx_groups());
+    p.kx_groups = groups;
+    p
+}
+
+/// [`hybrid_preferred_provider`], ready to hand to a rustls builder.
+pub fn arc_hybrid_preferred_provider<K1024, K768>() -> Arc<CryptoProvider>
+where
+    K1024: MlKem1024 + 'static,
+    K768: MlKem768 + 'static,
+{
+    Arc::new(hybrid_preferred_provider::<K1024, K768>())
+}
+
+/// The RFC 10024 hybrid groups, strongest first: SecP384r1MLKEM1024, then
+/// X25519MLKEM768 and SecP256r1MLKEM768.
+///
+/// X25519MLKEM768 is left out under `ic_approved_only`, with X25519. To build
+/// a provider of your own from these, keep SecP384r1MLKEM1024 first.
+pub fn hybrid_kx_groups<K1024, K768>() -> Vec<&'static dyn SupportedKxGroup>
+where
+    K1024: MlKem1024 + 'static,
+    K768: MlKem768 + 'static,
+{
+    alloc::vec![
+        secp384r1_mlkem1024::<K1024>(),
+        #[cfg(not(ic_approved_only))]
+        x25519_mlkem768::<K768>(),
+        secp256r1_mlkem768::<K768>(),
+    ]
+}
+
+/// SecP384r1MLKEM1024, `NamedGroup` 0x11ED: ECDH on P-384 and ML-KEM-1024,
+/// security category 5 ([RFC 10024] §7.3). TLS 1.3 only.
+///
+/// [RFC 10024]: https://www.rfc-editor.org/rfc/rfc10024.html
+pub fn secp384r1_mlkem1024<K: MlKem1024 + 'static>() -> &'static dyn SupportedKxGroup {
+    hybrid_kx::group::<hybrid_kx::Kem1024<K>, hybrid_kx::SecP384r1MlKem1024>()
+}
+
+/// X25519MLKEM768, `NamedGroup` 0x11EC: ML-KEM-768 and X25519, security
+/// category 3 ([RFC 10024] §7.1). TLS 1.3 only. ML-KEM's part comes first, in
+/// both shares and in the secret.
+///
+/// [RFC 10024]: https://www.rfc-editor.org/rfc/rfc10024.html
+#[cfg(not(ic_approved_only))]
+pub fn x25519_mlkem768<K: MlKem768 + 'static>() -> &'static dyn SupportedKxGroup {
+    hybrid_kx::group::<hybrid_kx::Kem768<K>, hybrid_kx::X25519MlKem768>()
+}
+
+/// SecP256r1MLKEM768, `NamedGroup` 0x11EB: ECDH on P-256 and ML-KEM-768,
+/// security category 3 ([RFC 10024] §7.2). TLS 1.3 only.
+///
+/// [RFC 10024]: https://www.rfc-editor.org/rfc/rfc10024.html
+pub fn secp256r1_mlkem768<K: MlKem768 + 'static>() -> &'static dyn SupportedKxGroup {
+    hybrid_kx::group::<hybrid_kx::Kem768<K>, hybrid_kx::SecP256r1MlKem768>()
+}
+
+/// [`provider`]'s TLS 1.3 suites, with `groups` as its only key exchange.
+fn tls13_only_with(groups: Vec<&'static dyn SupportedKxGroup>) -> CryptoProvider {
+    let mut p = provider();
+    p.cipher_suites
+        .retain(|suite| matches!(suite, SupportedCipherSuite::Tls13(_)));
+    p.kx_groups = groups;
+    p
 }
 
 /// The cipher suites this provider offers, strongest first.
@@ -227,6 +377,7 @@ pub fn arc_provider() -> Arc<CryptoProvider> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hybrid_kx::doubles::{TestKem1024, TestKem768};
 
     /// Everything the module documentation promises must actually be offered.
     ///
@@ -330,6 +481,87 @@ mod tests {
         );
     }
 
+    fn group_codepoints(p: &CryptoProvider) -> Vec<u16> {
+        p.kx_groups.iter().map(|g| u16::from(g.name())).collect()
+    }
+
+    /// RFC 10024's codepoints, written out rather than read from the groups.
+    const SECP384R1_MLKEM1024: u16 = 0x11ed;
+    const X25519_MLKEM768: u16 = 0x11ec;
+    const SECP256R1_MLKEM768: u16 = 0x11eb;
+
+    /// The pure ML-KEM groups of draft-ietf-tls-mlkem. No provider may offer
+    /// them: that is lattice cryptography alone.
+    const PURE_MLKEM: [u16; 3] = [0x0200, 0x0201, 0x0202];
+
+    fn tls13_only(p: &Arc<CryptoProvider>) {
+        assert!(p
+            .cipher_suites
+            .iter()
+            .all(|suite| suite.version() == &rustls::version::TLS13));
+        assert!(
+            rustls::ClientConfig::builder_with_provider(Arc::clone(p))
+                .with_protocol_versions(&[&rustls::version::TLS12])
+                .is_err(),
+            "a TLS 1.3-only provider accepted TLS 1.2"
+        );
+    }
+
+    #[test]
+    fn the_post_quantum_provider_offers_only_the_category_5_hybrid_in_tls13() {
+        let p = arc_post_quantum_provider::<TestKem1024>();
+        assert_eq!(group_codepoints(&p), [SECP384R1_MLKEM1024]);
+        tls13_only(&p);
+    }
+
+    /// Every provider that prefers post-quantum key exchange puts
+    /// SecP384r1MLKEM1024 first: category 3 does not displace category 5.
+    #[test]
+    fn every_hybrid_provider_puts_secp384r1_mlkem1024_first() {
+        let hybrid = arc_hybrid_provider::<TestKem1024, TestKem768>();
+        let preferred = arc_hybrid_preferred_provider::<TestKem1024, TestKem768>();
+        let pq = arc_post_quantum_provider::<TestKem1024>();
+        for p in [&hybrid, &preferred, &pq] {
+            assert_eq!(
+                u16::from(p.kx_groups[0].name()),
+                SECP384R1_MLKEM1024,
+                "{:?}",
+                p.kx_groups
+            );
+        }
+
+        let hybrids: &[u16] = if cfg!(ic_approved_only) {
+            &[SECP384R1_MLKEM1024, SECP256R1_MLKEM768]
+        } else {
+            &[SECP384R1_MLKEM1024, X25519_MLKEM768, SECP256R1_MLKEM768]
+        };
+        assert_eq!(group_codepoints(&hybrid), hybrids);
+        tls13_only(&hybrid);
+
+        // The hybrids, then the classical groups in their own order, and every
+        // suite, TLS 1.2's included.
+        let classical: Vec<u16> = default_kx_groups()
+            .iter()
+            .map(|g| u16::from(g.name()))
+            .collect();
+        assert_eq!(group_codepoints(&preferred), [hybrids, &classical].concat());
+        assert_eq!(preferred.cipher_suites, provider().cipher_suites);
+    }
+
+    #[test]
+    fn no_provider_offers_ml_kem_alone() {
+        for p in [
+            provider(),
+            post_quantum_provider::<TestKem1024>(),
+            hybrid_provider::<TestKem1024, TestKem768>(),
+            hybrid_preferred_provider::<TestKem1024, TestKem768>(),
+        ] {
+            for codepoint in group_codepoints(&p) {
+                assert!(!PURE_MLKEM.contains(&codepoint), "{codepoint:#06x}");
+            }
+        }
+    }
+
     /// Nothing in the provider may report FIPS validation.
     ///
     /// rustls surfaces this to applications, some of which gate behaviour on
@@ -357,6 +589,10 @@ mod tests {
         // Nine suites, three key exchange groups, nine signature algorithms.
         let floor = if cfg!(ic_approved_only) { 16 } else { 21 };
         assert!(checked >= floor, "only {checked} components examined");
+
+        let hybrid = hybrid_preferred_provider::<TestKem1024, TestKem768>();
+        assert!(!hybrid.fips());
+        assert!(hybrid.kx_groups.iter().all(|g| !g.fips()));
     }
 
     /// The suites must name the hash and HMAC this crate provides, or the key

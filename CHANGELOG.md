@@ -97,6 +97,21 @@ all of them.
   SecP384r1MLKEM1024 as specified by RFC 10024. The provider offers TLS 1.3
   suites and a single hybrid group. Peers need a shared group to connect.
 
+- **X25519MLKEM768 and SecP256r1MLKEM768 in `ic-rustls`**, RFC 10024's other
+  two hybrid groups (codepoints 0x11EC and 0x11EB), for peers that implement
+  only those. Opt-in through `ic_rustls::hybrid_provider` (hybrid groups
+  only, TLS 1.3) and `ic_rustls::hybrid_preferred_provider` (hybrid groups,
+  then the classical ones); both list SecP384r1MLKEM1024 first, so category 3
+  never displaces category 5 in what this crate offers. The ML-KEM-768 half
+  comes from the application through the new `ic_core::traits::MlKem768`,
+  which `ic_mlkem::MlKem768` implements. X25519MLKEM768 puts ML-KEM first in
+  both shares and in the secret, the NIST-curve groups put the curve first;
+  RFC 10024 has no test vectors, so unit tests check each group's order
+  against the RFC's text with test-double KEMs, and swapping either order
+  fails them. Handshake tests run each group, client and server both
+  `ic-rustls`, with the real ML-KEM. Pure MLKEM768 and MLKEM1024 groups are
+  deliberately not offered: `no-lattice-alone`.
+
 - **2026-11-30 and 2026-12-02 federal advisories in the ontology and security
   policy.** Recorded the 2026-12-02 NSA press release (Article 4662430) and
   the ONCD/NSA/CISA joint statement (Article 4662453), quoting only what they

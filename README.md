@@ -270,7 +270,15 @@ configuration in the process.
 | KDF | HKDF, as rustls's `HkdfUsingHmac` over the above |
 | Signatures | ECDSA P-256/SHA-256 and P-384/SHA-384; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512 — all verified and produced |
 | Key exchange | X25519, ECDH P-256, ECDH P-384 |
+| Hybrid key exchange (opt-in, TLS 1.3) | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768 (RFC 10024), category 5 first |
 | Randomness | SP 800-90A HMAC\_DRBG, OS-seeded |
+
+The hybrid groups are opt-in. `post_quantum_provider` offers only
+SecP384r1MLKEM1024; `hybrid_provider` adds the two ML-KEM-768 hybrids for
+peers that implement nothing else; `hybrid_preferred_provider` puts all three
+ahead of the classical groups. Each takes the ML-KEM implementation as a type
+parameter, `ic_mlkem::MlKem1024` and `ic_mlkem::MlKem768`. ML-KEM alone is
+not offered, nor ML-DSA in TLS: either would rest on lattices alone.
 
 HKDF is rustls's own extract-and-expand over IronCrypto's HMAC rather than a
 second HKDF written for the occasion — HKDF is a construction, HMAC is the

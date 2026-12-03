@@ -366,7 +366,15 @@ below. Each is quoted, with this library's bearing on it.
 For TLS, `ic-rustls` offers an opt-in provider whose only key exchange group is
 SecP384r1MLKEM1024 ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)).
 It requires TLS 1.3 and refuses peers that offer only classical groups. This is
-this project's response, not a requirement the press release states.
+this project's response, not a requirement the press release states. Two more
+opt-in providers add RFC 10024's category-3 hybrids, X25519MLKEM768 and
+SecP256r1MLKEM768, for peers that implement nothing else: `hybrid_provider`
+requires a hybrid group, and `hybrid_preferred_provider` falls back to classical
+ones. Both offer SecP384r1MLKEM1024 first. A rustls server picks in the
+client's order, so only the SecP384r1MLKEM1024-only provider holds a server to
+category 5. No provider offers ML-KEM alone, and none signs or verifies with
+ML-DSA alone (draft-ietf-tls-mldsa): both would rest authentication or key
+establishment on lattices alone, against `no-lattice-alone`.
 
 ### Evidence about the post-quantum code
 

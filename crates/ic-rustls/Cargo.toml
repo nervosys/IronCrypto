@@ -33,3 +33,8 @@ ic-pkix = { workspace = true, features = ["std"] }
 # and no `Iv::new`. Nothing else is enabled: no default provider, no logging,
 # so this pulls in rustls and its three required crates and nothing further.
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12"] }
+
+# The hybrid groups take their ML-KEM through `ic_core::traits`, so the
+# provider itself names no KEM crate. The handshake tests need a real one.
+[dev-dependencies]
+ic-mlkem = { workspace = true, features = ["std"] }
