@@ -65,8 +65,6 @@ pub(crate) fn parallel() -> bool {
 pub(crate) enum Task<'a> {
     /// `RejNTTPoly(rho || s || r)`, into `polys[slot]`. `index` is
     /// `[s, r]`, column first, as [`crate::sample::rej_ntt_poly`] takes it.
-    /// Only `std` builds hold `A`, so only they sample it this way.
-    #[cfg_attr(not(feature = "std"), allow(dead_code))]
     Uniform {
         rho: &'a [u8; 32],
         index: [u8; 2],

@@ -2052,7 +2052,15 @@ cases.
   `KeccakX8`, wiped on drop. ExpandMask is decoded a block at a time, so no
   lane holds a buffer of `y`'s bytes; the block buffer is wiped after each
   block. The same measurement reads 51095 for sign and 58711 for keygen,
-  6.8 KiB inside 65536.
+  6.8 KiB inside 65536; a release test build put keygen at 67007, outside
+  it, so secrets could sit below the scrubbed region. Fixed the same day:
+  with `std` everything signing holds across attempts (`A`, `NTT(s1)`,
+  `NTT(s2)`, `y`/`z`, `w`) is one heap allocation (`SignHeap`) whose
+  secret part is wiped on drop, and key generation's `s1` and `s2` are on
+  the heap and wiped on drop too. ML-DSA-87 now reaches 19575 (sign) and
+  31735 (keygen) in the benchmark build and 18239 and 40063 in a release
+  test build. Without `std` nothing is held across attempts and `y` is
+  drawn three times an attempt, as before 2026-12-02.
 - KMAC, `ic-mac/src/kmac.rs` (`STACK_SCRUB = 2048`), every build: `finalize`
   and `finalize_xof`. Its deepest dead frame measured 1.7 KiB.
 - Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,

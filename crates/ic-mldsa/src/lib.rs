@@ -110,6 +110,8 @@ pub mod ct_probes {
 }
 
 pub mod encode;
+// Only builds with `std` hold what the parallel samplers fill; see `lanes`.
+#[cfg(any(test, feature = "std"))]
 mod lanes;
 pub mod poly;
 pub mod rounding;
