@@ -726,6 +726,40 @@ const RFC8554_REQS: [Requirement; 2] = [
     },
 ];
 
+const RFC8391_REQS: [Requirement; 2] = [
+    Requirement {
+        id: "rfc-8391-one-time-keys",
+        section: "3.1",
+        obligation: Obligation::ShallNot,
+        statement: "A WOTS+ private key shall not sign more than one message (RFC 8391's MUST), \
+                    and so an XMSS index shall not be used twice.",
+        rationale: "Two signatures under one one-time key let a forger complete chains for a \
+                    third message: the scheme fails entirely.",
+        applies_to: &["xmss"],
+        compliance: Compliance::NotApplicable {
+            why: "IronCrypto verifies XMSS and XMSS^MT signatures and does not make them. It \
+                  holds no XMSS private key, so there is no one-time key or index here to \
+                  reuse. Signing belongs in a device that can keep its index across failure \
+                  and restoration.",
+        },
+    },
+    Requirement {
+        id: "rfc-8391-signature-format",
+        section: "4.1.8",
+        obligation: Obligation::Shall,
+        statement: "A signature shall be exactly the length its parameter set dictates, and \
+                    its index shall address a leaf of the tree.",
+        rationale: "A verifier that accepts trailing bytes accepts many encodings of one \
+                    signature, and an index past the last leaf is a tree address the key \
+                    does not have.",
+        applies_to: &["xmss"],
+        compliance: Compliance::Met {
+            file: "crates/ic-xmss/src/lib.rs",
+            symbol: "an_index_past_the_tree_is_refused",
+        },
+    },
+];
+
 const RFC8017_REQS: [Requirement; 2] = [
     Requirement {
         id: "rfc-8017-oaep-single-error",
@@ -1411,6 +1445,20 @@ pub static STANDARDS: &[Standard] = &[
         summary: "The SHA-256/192, SHAKE256/256 and SHAKE256/192 parameter sets of SP 800-208, \
                   with their typecodes and test cases.",
         requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 8391",
+        title: "XMSS: eXtended Merkle Signature Scheme",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2018,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc8391",
+        summary: "WOTS+ one-time signatures, XMSS trees of them, and XMSS^MT hierarchies of \
+                  trees, with the hash-function addressing, the keyed functions and the \
+                  formats. Its SHA-256 sets are SP 800-208's; it publishes no test vectors.",
+        requirements: &RFC8391_REQS,
     },
     Standard {
         id: "RFC 9180",

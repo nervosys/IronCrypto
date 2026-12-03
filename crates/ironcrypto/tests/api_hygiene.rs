@@ -41,6 +41,7 @@ const CRYPTO_CRATES: &[&str] = &[
     "ic-sig",
     "ic-lms",
     "ic-slhdsa",
+    "ic-xmss",
 ];
 
 fn workspace_root() -> PathBuf {

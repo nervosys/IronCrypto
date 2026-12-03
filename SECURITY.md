@@ -341,8 +341,9 @@ Three federal advisories bear on this library and the wider IronSecurity stack:
 - Service deployments choose a TLS policy, verify peer support, record the
   negotiated group and rotate certificate keys. IronSocketLayer provides
   policy selection for its native TLS and QUIC stack.
-- Firmware signing in hardware roots of trust, XMSS verification (not
-  implemented here), and CA / PKI trust-anchor lifecycle management.
+- Firmware signing in hardware roots of trust (this library verifies HSS/LMS
+  and XMSS signatures and makes neither), and CA / PKI trust-anchor lifecycle
+  management.
 - CISA AOF operational defenses: reducing internet-facing exposure, fleet patch
   management under BOD 26-04, phishing-resistant MFA enforcement and legacy
   authentication deprecation, least-privilege IAM, network segmentation, and

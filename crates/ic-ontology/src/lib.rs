@@ -284,6 +284,7 @@ mod tests {
             "ic_mldsa::",
             "ic_hpke::",
             "ic_lms::",
+            "ic_xmss::",
             "ic_slhdsa::",
             "ic_pkix::",
             "ic_sig::",

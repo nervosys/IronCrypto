@@ -1608,6 +1608,20 @@ fn hss_lms_example_compiles_and_matches() -> Result<()> {
     Ok(())
 }
 
+/// XMSS: the example verifies RFC 9802 appendix B's certificate signature.
+#[test]
+fn xmss_example_compiles_and_matches() -> Result<()> {
+    let (public_key, message, signature) = ironcrypto::xmss::example();
+    let message: &[u8] = &message;
+
+    ic_xmss::verify(&public_key, message, &signature)?;
+    check_example(
+        "xmss",
+        "ic_xmss::verify(&public_key, message, &signature)?;",
+    );
+    Ok(())
+}
+
 /// Shamir: the split, compiled, then three of the five shares recover the key.
 #[test]
 fn shamir_example_compiles_and_matches() -> Result<()> {
