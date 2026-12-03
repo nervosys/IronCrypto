@@ -39,20 +39,28 @@
 //! before anything is built on top of them.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-// `deny` rather than `forbid`: the AVX2 module is allowed unsafe, for the
-// intrinsics, and so is each runtime-detected call into it, one
-// `#[allow(unsafe_code)]` function at a time. Unsafe anywhere else is a
-// compile error.
+// `deny` rather than `forbid`: the AVX2 modules are allowed unsafe, for the
+// assembly and the calls into it, and so is each runtime-detected call into
+// them, one `#[allow(unsafe_code)]` function at a time. Unsafe anywhere else
+// is a compile error.
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
 // AVX2 NTT and pointwise multiplication, behind runtime detection. See
-// `avx2`.
+// `avx2`; the kernels themselves are generated assembly, `avx2_kernels`.
 #[cfg(all(target_arch = "x86_64", any(feature = "std", feature = "ct-probes")))]
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
 #[allow(unsafe_code)]
 mod avx2;
+#[cfg(all(target_arch = "x86_64", any(feature = "std", feature = "ct-probes")))]
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
+#[allow(unsafe_code)]
+mod avx2_kernels;
+// The intrinsics the kernels replaced, a second oracle for the tests.
+#[cfg(all(test, target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code)]
+mod avx2_oracle;
 
 /// The AVX2 routines, all of which see secrets in signing, for
 /// `scripts/ct-audit` to read after LTO. Not API, not covered by semver.

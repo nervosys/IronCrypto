@@ -420,18 +420,12 @@ X86_EXCUSE_CEILINGS = {
     "ct_mlkem_avx2_compress_11": {"counter loop": 1},
     "ct_mlkem_avx2_decode12": {"counter loop": 1},
     "ct_mlkem_avx2_to_mont": {"counter loop": 1},
-    # ML-DSA's AVX2 routines, over the polynomial's thirty-two registers: the
-    # NTT's two are its four blocks of 64 coefficients (a table offset run up
-    # to `cmpq $1888`) and its first three layers' four register groups (a
-    # pointer run up by 32 to zero); the inverse's three are the same two and the
-    # scaling over a group's eight registers (`cmpq $256`). The products' one
-    # is the thirty-two registers. The butterflies are written out and the
-    # zetas a block needs are its own table entry, so no index is computed in
-    # a loop. Read on 2026-12-03.
-    "ct_mldsa_avx2_ntt": {"counter loop": 2},
-    "ct_mldsa_avx2_inv_ntt": {"counter loop": 3},
-    "ct_mldsa_avx2_pointwise": {"counter loop": 1},
-    "ct_mldsa_avx2_pointwise_acc": {"counter loop": 1},
+    # ML-DSA's AVX2 routines need none. They were intrinsics with two, three,
+    # one and one counter loops (NTT, inverse, product, accumulated product);
+    # they are now generated straight-line `asm!` blocks
+    # (scripts/gen_mldsa_avx2.py), four calls a transform phase or a product,
+    # which LLVM writes out: the probes are calls and nothing else. Read on
+    # 2026-12-03.
     "ct_argon2_avx2_compress": {"counter loop": 2},
     "ct_argon2_avx2_compress_xor": {"counter loop": 2},
     "ct_rsa_ifma_pow_1024": {"counter loop": 9, "constant memset": 1},
