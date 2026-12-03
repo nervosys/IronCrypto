@@ -52,6 +52,7 @@
 use crate::encode::{bit_unpack, packed_len, z_bits};
 use crate::poly::{Poly, N, Q};
 use ic_core::traits::internal::Xof;
+use ic_core::Zeroize;
 #[cfg(test)]
 use ic_hash::XofReader;
 use ic_hash::{Shake128, Shake256};
@@ -167,16 +168,29 @@ pub fn rej_ntt_poly(rho: &[u8; 32], s: u8, r: u8) -> Poly {
 
     while filled < N {
         reader.read_unchecked(&mut buf);
-        let mut offset = 0;
-        while offset + 3 <= SQUEEZE_CHUNK && filled < N {
-            if let Some(z) = coeff_from_three_bytes(buf[offset], buf[offset + 1], buf[offset + 2]) {
-                out.c[filled] = z;
-                filled += 1;
-            }
-            offset += 3;
-        }
+        filled = rej_uniform_block(&mut out, filled, &buf);
     }
     out
+}
+
+/// One block of `RejNTTPoly`'s stream: the candidates in `block`, three bytes
+/// each, accepted into `out` from coefficient `filled` on until it is full.
+/// Returns how many coefficients are filled now.
+///
+/// Shared by [`rej_ntt_poly`] and the four-way sampler in `crate::lanes`, so
+/// that the two cannot differ in the rule. `block` is a whole SHAKE-128 rate,
+/// a multiple of three bytes, so no candidate straddles two blocks.
+pub(crate) fn rej_uniform_block(out: &mut Poly, mut filled: usize, block: &[u8]) -> usize {
+    for three in block.chunks_exact(3) {
+        if filled >= N {
+            break;
+        }
+        if let Some(z) = coeff_from_three_bytes(three[0], three[1], three[2]) {
+            out.c[filled] = z;
+            filled += 1;
+        }
+    }
+    filled
 }
 
 /// `RejBoundedPoly` (FIPS 204 Algorithm 31): a short secret from a seed.
@@ -197,24 +211,40 @@ pub fn rej_bounded_poly(rho: &[u8; 64], nonce: u16, eta: i32) -> Poly {
 
     while filled < N {
         reader.read_unchecked(&mut buf);
-        for &b in buf.iter() {
-            if filled >= N {
-                break;
-            }
-            if let Some(z) = coeff_from_half_byte(b & 0x0f, eta) {
-                out.c[filled] = z;
-                filled += 1;
-            }
-            if filled >= N {
-                break;
-            }
-            if let Some(z) = coeff_from_half_byte(b >> 4, eta) {
-                out.c[filled] = z;
-                filled += 1;
-            }
+        filled = rej_bounded_block(&mut out, filled, &buf, eta);
+    }
+    buf.zeroize();
+    out
+}
+
+/// One block of `RejBoundedPoly`'s stream: two candidates a byte, low nibble
+/// first, accepted into `out` from coefficient `filled` on until it is full.
+/// Returns how many coefficients are filled now.
+///
+/// Shared by [`rej_bounded_poly`] and the four-way sampler in `crate::lanes`.
+pub(crate) fn rej_bounded_block(
+    out: &mut Poly,
+    mut filled: usize,
+    block: &[u8],
+    eta: i32,
+) -> usize {
+    for &b in block.iter() {
+        if filled >= N {
+            break;
+        }
+        if let Some(z) = coeff_from_half_byte(b & 0x0f, eta) {
+            out.c[filled] = z;
+            filled += 1;
+        }
+        if filled >= N {
+            break;
+        }
+        if let Some(z) = coeff_from_half_byte(b >> 4, eta) {
+            out.c[filled] = z;
+            filled += 1;
         }
     }
-    out
+    filled
 }
 
 /// One polynomial of `ExpandMask` (FIPS 204 Algorithm 34).

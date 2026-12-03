@@ -198,6 +198,11 @@ X86_ONLY = (
     "ct_mlkem_avx2_to_mont",
     "ct_mlkem_avx2_add_assign",
     "ct_mlkem_avx2_reduce",
+    # ML-DSA's AVX2 routines, all of which see secrets in signing.
+    "ct_mldsa_avx2_ntt",
+    "ct_mldsa_avx2_inv_ntt",
+    "ct_mldsa_avx2_pointwise",
+    "ct_mldsa_avx2_pointwise_acc",
     # Argon2's compression function on AVX2, writing and XORing.
     "ct_argon2_avx2_compress", "ct_argon2_avx2_compress_xor",
     # AES-NI at AES-256 outside the bulk loops, and AES-GCM's short path.
@@ -372,6 +377,18 @@ X86_EXCUSE_CEILINGS = {
     "ct_mlkem_avx2_compress_11": {"counter loop": 1},
     "ct_mlkem_avx2_decode12": {"counter loop": 1},
     "ct_mlkem_avx2_to_mont": {"counter loop": 1},
+    # ML-DSA's AVX2 routines, over the polynomial's thirty-two registers: the
+    # NTT's two are its four blocks of 64 coefficients (a table offset run up
+    # to `cmpq $1888`) and its first three layers' four register groups (a
+    # pointer run up by 32 to zero); the inverse's three are the same two and the
+    # scaling over a group's eight registers (`cmpq $256`). The products' one
+    # is the thirty-two registers. The butterflies are written out and the
+    # zetas a block needs are its own table entry, so no index is computed in
+    # a loop. Read on 2026-12-03.
+    "ct_mldsa_avx2_ntt": {"counter loop": 2},
+    "ct_mldsa_avx2_inv_ntt": {"counter loop": 3},
+    "ct_mldsa_avx2_pointwise": {"counter loop": 1},
+    "ct_mldsa_avx2_pointwise_acc": {"counter loop": 1},
     "ct_argon2_avx2_compress": {"counter loop": 2},
     "ct_argon2_avx2_compress_xor": {"counter loop": 2},
     "ct_rsa_ifma_pow_1024": {"counter loop": 9, "constant memset": 1},

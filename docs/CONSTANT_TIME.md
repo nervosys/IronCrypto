@@ -134,6 +134,8 @@ release profile; this is not the workspace binary's overflow-checked profile.
   (`ct_p256_scan_avx2`), SHA-512's compression (`ct_sha512_avx2_compress`) and
   ML-KEM's routines that see secrets (`ct_mlkem_avx2_*`, eleven). See "ML-KEM,
   P-256's table scan and SHA-512 on AVX2" below.
+- On x86-64 only, on AVX2, ML-DSA's NTT, inverse NTT and pointwise products
+  (`ct_mldsa_avx2_*`, four). See "ML-DSA on AVX2" below.
 - On x86-64 only, Argon2's compression function on AVX2, writing and XORing
   (`ct_argon2_avx2_compress`, `ct_argon2_avx2_compress_xor`). See "Argon2 on
   AVX2" below.
@@ -1431,6 +1433,39 @@ which change a shift count and a mask; and whether `ntt` and `inv_ntt` leave the
 polynomial in their stack arrays, which the gate does not look at. They do not
 wipe them.
 
+## ML-DSA on AVX2
+
+Added 2026-12-03. `ic-mldsa/src/avx2.rs` runs the NTT, its inverse and the
+pointwise products eight coefficients to a register wherever detection finds
+AVX2 under `std`. In signing all four see secrets: the NTT takes `s1`, `s2`,
+`t0` and `y`, the inverse `c * s1`, `c * s2`, `c * t0` and `w`, and the
+products pair `c` and `A` with them. They are the scalar routines' integers,
+coefficient for coefficient; a test compares the two forms on 308 inputs at
+the edges of and inside each routine's input bound.
+
+`ic-mldsa` gains a `ct-probes` feature, as `ic-mlkem` has, and the module also
+compiles under it. The probes forward to the routines and run nothing else.
+
+The first run found bounds checks, and their panic path, in both transforms:
+the zetas of the 16-apart and 8-apart layers were indexed by the block number
+inside the block loop, and the butterfly loops over register indices were left
+rolled, so each register index was checked. Neither depends on a secret, but a
+bounds check is a branch the gate rejects and a panic path in a routine that
+must have none. Each block's zetas are now its own constant table entry and the
+butterflies are written out. What is left is loops over counters, excused by
+rule and held to `X86_EXCUSE_CEILINGS`: the NTT's four register groups and four
+blocks, the same in the inverse plus its scaling over eight registers, and the
+products' thirty-two registers.
+
+### Mutations
+
+Applied alone, the gate run on x86-64, and reverted: an early return on
+`c[0] == 0` at the top of `ntt` gives one finding in `ct_mldsa_avx2_ntt`.
+
+Not probed: whether the transforms leave coefficients in their stack arrays,
+which the gate does not look at; signing's stack scrub covers them in `std`
+builds, the only builds that run them.
+
 ## AES-GCM on x86-64, 2026-10-13
 
 The 128- and 256-bit fused AES-GCM kernels became assembly
@@ -2011,7 +2046,25 @@ cases.
   (`sign` and `sign_prehash`), `sign_mu`, and `keygen` after its consistency
   check.
   65536 is the next power of two above ML-DSA-87's sign, 37.5 KiB, and
-  covers all three parameter sets.
+  covers all three parameter sets. Since 2026-12-02 signing with `std` holds
+  `NTT(s1)`, `NTT(s2)` and `y` across its attempts, 22 KiB more for
+  ML-DSA-87; `bench/src/stack.rs` with the scrub set to 0 puts the deepest
+  byte ML-DSA-87 writes below its caller at 45567 for sign and 53183 for
+  keygen (22847 and 30463 before), still inside 65536. Since 2026-12-03 the
+  independent SHAKE streams (`A`, ExpandS, ExpandMask) run four or eight at a
+  time through `ic-mldsa/src/lanes.rs`, whose states are a `KeccakX4` or
+  `KeccakX8`, wiped on drop. ExpandMask is decoded a block at a time, so no
+  lane holds a buffer of `y`'s bytes; the block buffer is wiped after each
+  block. The same measurement reads 51095 for sign and 58711 for keygen,
+  6.8 KiB inside 65536; a release test build put keygen at 67007, outside
+  it, so secrets could sit below the scrubbed region. Fixed the same day:
+  with `std` everything signing holds across attempts (`A`, `NTT(s1)`,
+  `NTT(s2)`, `y`/`z`, `w`) is one heap allocation (`SignHeap`) whose
+  secret part is wiped on drop, and key generation's `s1` and `s2` are on
+  the heap and wiped on drop too. ML-DSA-87 now reaches 19575 (sign) and
+  31735 (keygen) in the benchmark build and 18239 and 40063 in a release
+  test build. Without `std` nothing is held across attempts and `y` is
+  drawn three times an attempt, as before 2026-12-02.
 - KMAC, `ic-mac/src/kmac.rs` (`STACK_SCRUB = 2048`), every build: `finalize`
   and `finalize_xof`. Its deepest dead frame measured 1.7 KiB.
 - Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,

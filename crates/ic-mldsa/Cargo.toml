@@ -15,6 +15,8 @@ publish.workspace = true
 [features]
 default = ["std"]
 std = ["ic-core/std", "ic-hash/std"]
+# Exposes the AVX2 routines for scripts/ct-audit. Not API.
+ct-probes = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
