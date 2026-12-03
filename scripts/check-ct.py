@@ -408,18 +408,12 @@ X86_EXCUSE_CEILINGS = {
     # SHA-512 on AVX2: `addq $5, %r15`/`cmpq $80`/`jne`, the five rounds to a
     # schedule group, over the eighty. The data decide no branch.
     "ct_sha512_avx2_compress": {"counter loop": 1},
-    # ML-KEM's AVX2 routines, over the polynomial's sixteen registers:
-    # `addq $32`/`cmpq $256 or $512`/`jne` (`decode12` `addq $24`/`cmpq $384`).
-    # `cbd2`, `normalize`, `add_assign` and `reduce` unroll to none. The NTT's
-    # one is its eight register pairs; the inverse's two are its eight pairs
-    # and the last pass over the sixteen registers. Read on 2026-11-04.
-    "ct_mlkem_avx2_ntt": {"counter loop": 1},
-    "ct_mlkem_avx2_inv_ntt": {"counter loop": 2},
-    "ct_mlkem_avx2_basemul_add": {"counter loop": 1},
-    "ct_mlkem_avx2_compress_1": {"counter loop": 1},
-    "ct_mlkem_avx2_compress_11": {"counter loop": 1},
-    "ct_mlkem_avx2_decode12": {"counter loop": 1},
-    "ct_mlkem_avx2_to_mont": {"counter loop": 1},
+    # ML-KEM's AVX2 routines need none. They were intrinsics with one counter
+    # loop each in `ntt`, `basemul_add`, `compress_1`, `compress_11`,
+    # `decode12` and `to_mont` and two in `inv_ntt`; they are now generated
+    # straight-line `asm!` blocks (scripts/gen_mlkem_avx2.py), the
+    # transforms' two calls of their group kernel written out by LLVM: the
+    # probes are calls and nothing else. Read on 2026-12-03.
     # ML-DSA's AVX2 routines need none. They were intrinsics with two, three,
     # one and one counter loops (NTT, inverse, product, accumulated product);
     # they are now generated straight-line `asm!` blocks

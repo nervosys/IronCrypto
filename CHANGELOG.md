@@ -7,6 +7,30 @@ all of them.
 
 ### Changed
 
+- **`ic-mlkem`: the AVX2 kernels are generated assembly with proof maps.**
+  `scripts/gen_mlkem_avx2.py` writes the NTT, inverse NTT, base
+  multiplication, compression (1, 4, 5, 10 and 11 bits), twelve-bit
+  decoding, `cbd2`, `normalize`, `to_mont`, `add_assign` and `reduce` as
+  sixteen straight-line `asm!` blocks of integer-domain AVX2
+  (`ic-mlkem/src/avx2_kernels.rs`), with the scheduler, allocator and
+  simulator of `gen_nist_ifma.py`, extended for 16-bit and 8-bit lanes
+  without changing any existing generator's output. Each block's input and
+  output bounds are proved, written per lane into its proof map
+  (`scripts/mlkem_avx2_proof_map/`), and checked against every caller
+  (docs/CONSTANT_TIME.md); IronProof has no result for these kernels yet.
+  Results are unchanged, byte for byte: tests compare the assembly, the
+  replaced intrinsics (kept as a test-only oracle) and the portable code at
+  and inside every bound, the reductions at every 16-bit value and
+  compression at every coefficient, and the ACVP and Wycheproof ML-KEM
+  vectors pass through it. The eleven `ct_mlkem_avx2_*` probes compile to
+  calls into the blocks, with no counter loop left to excuse (eight
+  before). Speed is at parity: ML-KEM-768/1024 key generation,
+  encapsulation and decapsulation against integrate-vg2, ten alternating
+  rounds on a shared Ryzen 9 9900X at full load, are within the run-to-run
+  spread (medians 13 percent faster to 22 percent slower, every range
+  overlapping); in one process the kernels match the intrinsics, base
+  multiplication after taking LLVM's three simplifications of it.
+
 - **`ic-mldsa`: the AVX2 NTT, inverse NTT and pointwise products are
   generated assembly with proof maps.** `scripts/gen_mldsa_avx2.py` writes
   them (`ic-mldsa/src/avx2_kernels.rs`) as six straight-line `asm!` blocks

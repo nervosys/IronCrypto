@@ -138,8 +138,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
 
 - On x86-64 only, on AVX2, P-256's generator table scan
   (`ct_p256_scan_avx2`), SHA-512's compression (`ct_sha512_avx2_compress`) and
-  ML-KEM's routines that see secrets (`ct_mlkem_avx2_*`, eleven). See "ML-KEM,
-  P-256's table scan and SHA-512 on AVX2" below.
+  ML-KEM's routines that see secrets (`ct_mlkem_avx2_*`, eleven; generated
+  assembly since 2026-12-03). See "ML-KEM, P-256's table scan and SHA-512 on
+  AVX2" below, and its "ML-KEM's AVX2 kernels as generated assembly".
 - On x86-64 only, on AVX2, ML-DSA's NTT, inverse NTT and pointwise products
   (`ct_mldsa_avx2_*`, four). See "ML-DSA on AVX2" below.
 - On x86-64 only, Argon2's compression function on AVX2, writing and XORing
@@ -1423,7 +1424,8 @@ against 7.80 microseconds at ML-KEM-768, sixteen alternated runs a side, medians
 with a spread of 6.6 to 11.4.
 
 What is left after that is loops over counters, excused by rule and held to the
-counts in `X86_EXCUSE_CEILINGS`; `cbd2`, `normalize`, `add_assign` and `reduce`
+counts in `X86_EXCUSE_CEILINGS` (for ML-KEM, until the generated assembly
+below removed them); `cbd2`, `normalize`, `add_assign` and `reduce`
 compile to none. A test compares both scans with the masked entry, including a
 zero digit's no entry at all, and the existing tests compare each ML-KEM routine
 with its scalar form. The probes forward to the routines and run nothing else.
@@ -1450,6 +1452,127 @@ the public encapsulation key; compression to the widths between one and eleven,
 which change a shift count and a mask; and whether `ntt` and `inv_ntt` leave the
 polynomial in their stack arrays, which the gate does not look at. They do not
 wipe them.
+
+### ML-KEM's AVX2 kernels as generated assembly, 2026-12-03
+
+The eleven routines behind the `ct_mlkem_avx2_*` probes are now generated
+`asm!` blocks (`ic-mlkem/src/avx2_kernels.rs`, from
+`scripts/gen_mlkem_avx2.py`), as ML-DSA's are: sixteen straight-line blocks
+of integer-domain AVX2 (`vpaddw`, `vpsubw`, `vpmulhw`, `vpmullw`, `vpsraw`,
+`vpsrlw`, `vpblendw`, `vpand`, `vpslld`, `vpsrld`, `vpaddd`,
+`vpsubd`, `vpmulld`, `vpmovsxwd`, `vpackusdw`, `vpermq`, `vpshufb`,
+`vinserti128`, `vpaddb`, `vpsubb`, `vpunpck*`, `vpsllq`, `vpsrlq`,
+`vpblendd`, `vperm2i128`, `vmovdqu`), no `vmovaps` or `vxorps`, nothing
+spilled, values crossing between blocks only through the polynomial, so the
+stack arrays the paragraph above says `ntt` and `inv_ntt` left unwiped are gone.
+`ic-mlkem/src/avx2.rs` calls them: `ntt_top` on each of the two register
+groups, then `ntt_bottom` on the whole polynomial; the inverse in reverse;
+every other routine one call, compression one kernel per width ML-KEM uses
+(1, 4, 5, 10, 11) and the scalar function for any other. The intrinsics stay,
+test-only, as a second oracle beside the portable code (`avx2_oracle.rs`).
+`rej_uniform` and `all_below_q_12`, which see only public data, stay
+intrinsics. `vpmullw`, `vpmulhw` and `vpmulld` are on Intel's MCDT list; the
+guard and the register wipe stay where they were, per operation in
+`scheme::mcdt_and_wipe`, outside the blocks.
+
+The probes now compile to calls into those blocks and nothing else; LLVM
+writes the transforms' two-trip loops out. Counter loops excused, before and
+after: `ct_mlkem_avx2_ntt` 1 and 0, `ct_mlkem_avx2_inv_ntt` 2 and 0,
+`ct_mlkem_avx2_basemul_add`, `_compress_1`, `_compress_11`, `_decode12` and
+`_to_mont` 1 and 0 each; `_cbd2`, `_normalize`, `_add_assign` and `_reduce` 0
+and 0. Their `X86_EXCUSE_CEILINGS` entries are gone. IronProof has no result
+for these kernels yet; every probe's code changed.
+
+#### Bounds, and the chain through the callers
+
+The generator proves each kernel for stated input bounds, its preconditions,
+and writes the output bounds it proved, its postconditions, per lane into the
+kernel's proof map (`scripts/mlkem_avx2_proof_map/<kernel>.json`, `inputs`,
+`outputs` and `preconditions`); a Barrett or Montgomery step's functional claim
+holds only inside them. Barrett reduction, `normalize`'s masked addition and
+`decode12`'s reduction are bounded by running every value of the lane's input
+interval through the exact operation; the rest by interval arithmetic, which
+refuses any 16-bit sum the scalar code makes that could overflow.
+
+| Kernel | Precondition | Postcondition |
+|---|---|---|
+| `ntt_top` | `[-q, q]` | `[-8845, 8845]` |
+| `ntt_bottom` | `[-8845, 8845]` (`ntt_top`'s output) | `[-1665, 1665]` |
+| `inv_ntt_bottom` | `[-16384, 16383]` | `[-1832, 1832]` |
+| `inv_ntt_top` | `[-1832, 1832]` (`inv_ntt_bottom`'s output) | `[-1704, 1704]` |
+| `basemul_add` | `a`, `b` in `[-q, q]`, accumulator in `[-8q, 8q]` | accumulator in `[-30300, 30300]`; the product alone is within `[-3668, 3668]` |
+| `compress_d` | `[0, q - 1]` | `[0, 2^d - 1]` |
+| `decode12` | any bytes | `[0, q - 1]` |
+| `cbd2` | any bytes | `[-3, 3]` (the true range is `[-2, 2]`; intervals over two-bit fields do not see it) |
+| `normalize` | any `i16` | `[0, q - 1]` |
+| `to_mont` | any `i16` | `[-2341, 2341]` |
+| `reduce` | any `i16` | `[-1665, 1665]` |
+| `add_assign` | both in `[-16384, 16383]` | the sum, in `[-32768, 32766]` |
+
+The two transforms' halves chain by construction: the generator takes each
+second block's precondition from the first's postcondition. The callers, in
+`scheme.rs` (streaming, held-matrix and prepared-key paths alike):
+
+- `ntt` takes sampled noise (`cbd2` or `cbd3`, within `[-3, 3]`) in key
+  generation and encryption, and `Decompress_du` of the ciphertext (`[0,
+  q - 1]`) in decryption: inside `[-q, q]`.
+- `basemul_add`'s first operand is a matrix entry from `SampleNTT` (`[0,
+  q - 1]`) or an element of `t` or `s` decoded by `decode12` (`[0, q - 1]`),
+  or a prepared copy of one; its second is a transform output (`[-1665,
+  1665]`). The accumulator starts at zero and takes `k <= 4` products, so
+  before the `j`th it is within `(j - 1) 3668 <= 11004 <= 8q`.
+- `reduce` follows every accumulation (any input), and `inv_ntt` always
+  follows a `reduce` (`[-1665, 1665]`, inside `[-16384, 16383]`).
+- `to_mont` takes a reduced row; `add_assign` adds a transform output to
+  `to_mont`'s (within `[-4006, 4006]`), noise to an inverse transform's output,
+  and `Decompress_1` of the message (`0` or `1665`) to that: within
+  `[-1707, 3372]`, inside `[-16384, 16383]`.
+- `normalize` follows a `reduce`; every compression takes `normalize`'s output
+  (`[0, q - 1]`).
+- `decode12` and `cbd2` take any bytes.
+
+Checked as well as argued: a one-off run, not committed, with a panicking
+bound check at the entry of each AVX2 call in `avx2.rs`, through the whole
+workspace's tests (ACVP, Wycheproof, the KATs and self-tests, HPKE, X-Wing,
+the TLS handshakes and every unit test), found no call outside its kernel's
+precondition. Test code that calls a kernel outside them does so on purpose:
+the past-the-bounds inputs of `avx2::tests` (values anywhere in `i16`, and the
+forward transform at `2^14`), compared with the intrinsics only, which wrap
+as the assembly does. `compress_encode` is public: a caller passing
+coefficients outside `[0, q)` gets the intrinsics' wrapped integers, as
+before, not the proved range.
+
+#### Equivalence and mutations
+
+The generator simulates the emitted instructions against the portable
+integers bit for bit and against the arithmetic modulo q (FIPS 203's rounding
+for compression), then runs every routine whole as `avx2.rs` calls it against
+an independent transcription of the portable loops, including the reductions
+at all 65536 values, compression at every `x` below q for each width, and
+decoding at every twelve-bit value. In Rust, `avx2::tests` compares assembly,
+intrinsics and portable code three ways at and inside every precondition and
+the assembly with the intrinsics past them; the existing tests compare it with
+the portable code; the ACVP and Wycheproof ML-KEM vectors pass through it.
+Each of these, applied alone and reverted, is caught by the generator's
+simulation and, injected into the generated file, by the Rust tests: a
+`vperm2i128` immediate flipped (0x20 to 0x31) in `ntt_bottom`; a Barrett
+reduction's `t q` subtraction dropped in `inv_ntt_bottom`; the first inverse
+butterfly's subtraction operands swapped. The dropped subtraction leaves the
+result correct modulo q, so the KEM tests and vectors pass it; only the
+bit-exact comparison catches it.
+Three more, on base multiplication's simplifications below, are caught the
+same way: the `vpshufb` swap's control, the pair sum's shift direction, and
+the shared quotient taken from the wrong operand.
+
+Base multiplication takes the three simplifications LLVM made to the
+intrinsics: `a q^-1` computed once for both of `a`'s products (`mullw` is a
+product modulo `2^16`, so `(a q^-1) b = (a b) q^-1` there), the swap of each
+pair's words one `vpshufb`, and the odd sum `cross + (cross << 16)`, whose
+even lanes the blend drops; the generator's simulation is what shows them
+equal. In formula order without them it measured 30 percent slower than the
+intrinsics in one process; with them, and four registers interleaved, it is
+at parity. Whole operations are at parity too (bench `vg-pq`, ten alternating
+rounds, 2026-12-03; the figures are in the commit).
 
 ## ML-DSA on AVX2
 
@@ -2722,7 +2845,7 @@ surveyed.
 | Poly1305 on AVX2 (`poly_avx2::absorb`) | `vpmuludq` (70) | powers of `r`, the accumulator | guard around `absorb` in `Poly1305::update` |
 | Poly1305 on AVX-512 IFMA (`poly_ifma::lanes`, merged 2026-12-03) | `vpmadd52luq`, `vpmadd52huq` (9 each in the text, in a loop over groups) | powers of `r`, the accumulator | guard around `poly_ifma::absorb` in `Poly1305::update` (`update_on`), beside the AVX2 one; at most one of the two runs per call |
 | Argon2 on AVX2 (`argon2::avx2::compress`) | `vpmuludq` (32), BlaMka's products | password-derived blocks | guard in `fill_segment`, on each thread that fills |
-| ML-KEM on AVX2 (`ic-mlkem/src/avx2.rs`) | `vpmullw`, `vpmulhw`, `vpmaddwd`, `vpmulld` | `s`, `e`, `r`, `m` | guard per operation (`scheme::mcdt_and_wipe`) |
+| ML-KEM on AVX2 (`ic-mlkem/src/avx2_kernels.rs`, generated assembly since 2026-12-03; intrinsics in `avx2.rs` before) | `vpmulhw` (412), `vpmullw` (268), `vpmulld` (320, compression), counted in the sixteen blocks' text; no `vpmaddwd`, which this row listed for the intrinsics | `s`, `e`, `r`, `m` | guard per operation (`scheme::mcdt_and_wipe`) |
 | ML-KEM portable, as compiled | `pmullw`, `pmulhuw`, `pmaddwd`, `pmuludq`, vectorised by the compiler in `pke_decrypt`, `decapsulate`, `keygen_body`, the NTT and reductions | as above | the same guard |
 | ML-DSA | the AVX2 NTT, inverse NTT and pointwise products (`ic-mldsa/src/avx2_kernels.rs`, generated assembly since 2026-12-03; intrinsics before): `vpmuldq` (`vpmulld` too, in the intrinsics); at `x86-64-v4` also the compiler's in `sign_mu_core`'s helpers (`c_s1`, `c_s2`, `mul_acc`), `vpmullq` among them | `s1`, `s2`, `t0`, `y` | guard in `keygen_inner` and `sign_mu_core`, which every key generation and signature reaches |
 | AES-NI, VAES, PCLMULQDQ/VPCLMULQDQ GHASH and AES-GCM, ChaCha20 (AVX2, AVX-512), SHA-NI, SHA-512 schedule on AVX2, Keccak (AVX2, AVX-512, AVX-512VL), BLAKE3, the P-256 and Ed25519 table scans, RSA's selects, the MULX/ADX field code | none, in all three builds | | nothing |

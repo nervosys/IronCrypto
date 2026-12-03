@@ -1,523 +1,205 @@
-//! The NTT, its inverse, base multiplication and reduction with AVX2, sixteen
-//! coefficients to a register.
+//! ML-KEM's arithmetic with AVX2, sixteen coefficients to a register: the
+//! calls into the generated kernels of [`crate::avx2_kernels`] for the
+//! routines that see secrets, and intrinsics for the two that see only
+//! public data.
 //!
 //! # Bit for bit, not merely equivalent
 //!
-//! Every function here computes exactly the integers its scalar counterpart in
-//! [`crate::poly`] does, in every coefficient, not just the same values modulo
-//! `q`. Montgomery multiplication is the scalar one split into the halves of a
-//! 32-bit product: the scalar form computes `t = low16(a * b) * q^-1` and then
-//! `(a * b - t * q) >> 16`, and since the low halves of the two products are
-//! equal by construction, that difference is exactly
-//! `high16(a * b) - high16(t * q)` -- which is `vpmulhw` twice and a
-//! subtraction. Barrett reduction rounds the way the scalar one does, by the
-//! identity `floor((x + 2^25) / 2^26) = floor((floor(x / 2^16) + 2^9) / 2^10)`.
-//! The butterflies are the scalar butterflies in the scalar order.
+//! Every routine here computes exactly the integers its scalar counterpart in
+//! [`crate::poly`], [`crate::encode`] or [`crate::sample`] does, in every
+//! coefficient, not just the same values modulo `q`, so the tests demand
+//! equality with the portable code on every input rather than agreement after
+//! normalisation. How the kernels do it, and how that is checked before they
+//! are written, is in `scripts/gen_mlkem_avx2.py`.
 //!
-//! That is what lets the tests demand equality with the portable code on every
-//! input rather than agreement after normalisation, and it means the bounds
-//! the scalar code relies on -- no coefficient overflowing sixteen bits -- hold
-//! here for the same reasons.
+//! # The calls
 //!
-//! # The last three layers
+//! The forward transform's first three layers pair whole registers 128, 64
+//! and 32 coefficients apart: `ntt_top` runs them on one group of eight
+//! registers `i, i + 2, .., i + 14`, called for `i = 0, 1`; `ntt_bottom` the
+//! other four layers and the final reduction, on the whole polynomial. The
+//! inverse is the same in reverse, its scaling in `inv_ntt_top`. Every other
+//! routine is one call over the whole polynomial; compression is one kernel
+//! per width ML-KEM uses (1, 4, 5, 10 and 11), the scalar function for any
+//! other. Each kernel is one straight-line `asm!` block, so the loops are
+//! here, over public counts, and a proof of a kernel covers every call.
 //!
-//! The NTT's first four layers pair whole registers. Its last three pair
-//! coefficients eight, four and two apart, inside a register, so for those the
-//! coefficients of two registers are shuffled so that the pairs line up across
-//! them -- 128-bit halves exchanged, then 64-bit words interleaved, then
-//! 32-bit words -- and shuffled back afterwards, so that the transform's output
-//! is in the standard order and nothing outside this file knows any of it
-//! happened. Each shuffle is its own inverse. The zetas each layer needs are
-//! laid out to match, by `const fn`s below that read them from
-//! [`crate::poly::ZETAS`] rather than restating them.
+//! # Bounds
+//!
+//! Each kernel is proved, by the generator, for the input bounds its proof
+//! map states (`scripts/mlkem_avx2_proof_map/`), and they are what the
+//! callers keep to: the forward transform's coefficients at most `q` in
+//! magnitude, the inverse's below `2^14`, base multiplication's operands at
+//! most `q` and its accumulator at most `8q`, compression's input in
+//! `[0, q)`, additions' operands below `2^14`; the reductions take anything.
+//! `docs/CONSTANT_TIME.md` ("ML-KEM's AVX2 kernels as generated assembly")
+//! follows every caller. Outside them the result is still the intrinsics'
+//! and the portable code's integers, sums wrapping, but no longer what the
+//! proof states.
 //!
 //! # Safety
 //!
-//! Every function is `unsafe` because `#[target_feature]` requires it: the
-//! caller must have established that the CPU supports AVX2, as
-//! [`crate::poly`] does once through `avx2()`. The loads and stores are
-//! unaligned and stay within the 256-coefficient arrays the references point
-//! to: every offset is `16 * r` for `r < 16`.
+//! The kernels need AVX2, which [`crate::poly`] establishes once through
+//! `avx2()` before calling any of these. Every pointer handed to a kernel
+//! points into the arrays the references name, with as many elements after it
+//! as the kernel's `# Safety` section asks for: a group at `16 i` reaches
+//! `16 i + 240 <= 256`, every other call takes whole arrays.
 //!
 //! # Constant time
 //!
-//! No branch and no memory index here depends on a coefficient. The
-//! multiplications, additions, shifts and shuffles are single instructions
-//! whose timing does not depend on their operands.
+//! No branch and no memory index in the kernels or their calls depends on a
+//! coefficient: the loops run a fixed number of times and every address is a
+//! pointer plus a constant. The kernels' instructions are integer-domain AVX2
+//! ones. `vpmullw`, `vpmulhw` and `vpmulld` are on Intel's MCDT list; their
+//! guard, `ic_core::mcdt::Guard`, and the clear of the vector registers they
+//! leave behind, `ic_core::vregs::Wipe`, are held for each whole key
+//! generation, encapsulation and decapsulation
+//! (`crate::scheme::mcdt_and_wipe`), not here. `rej_uniform` indexes a table
+//! by which candidates were accepted, which depends only on the public seed;
+//! `all_below_q_12` reads the public encapsulation key.
 
 use core::arch::x86_64::*;
 
-use crate::poly::{N, Q, ZETAS};
+use crate::avx2_kernels as k;
+use crate::poly::{N, Q};
 
-/// `q^-1 mod 2^16`, as the scalar `montgomery_reduce` uses it.
-const QINV: i16 = -3327;
-/// `floor(2^26 / q)`, computed by the expression the scalar `barrett_reduce`
-/// uses rather than restated. (It is 20158; writing 20159, `round(2^26 / q)`,
-/// gives a reduction that is still correct modulo `q` and differs from the
-/// scalar one at 1 in 3329 inputs, which the exhaustive test here found.)
-const BARRETT_V: i16 = ((1i32 << 26) / Q as i32) as i16;
-/// `2^16 * 2^-7 mod q`: the inverse transform's scaling, in Montgomery form.
-const INV_SCALE: i16 = 1441;
-
-/// `x * q^-1 mod 2^16`, the companion constant a Montgomery multiplication
-/// by `x` needs.
-const fn qinv_of(x: i16) -> i16 {
-    (x as i32).wrapping_mul(QINV as i32) as i16
-}
-
-/// A table of sixteen-lane registers and their Montgomery companions.
-type Table<const R: usize> = ([[i16; 16]; R], [[i16; 16]; R]);
-
-const fn with_qinv<const R: usize>(z: [[i16; 16]; R]) -> Table<R> {
-    let mut q = [[0i16; 16]; R];
-    let mut r = 0;
-    while r < R {
-        let mut l = 0;
-        while l < 16 {
-            q[r][l] = qinv_of(z[r][l]);
-            l += 1;
-        }
-        r += 1;
-    }
-    (z, q)
-}
-
-/// Zetas for the layer pairing coefficients eight apart, in the order the
-/// shuffled registers hold them: register `p` covers coefficients
-/// `32p..32p + 32`, whose two groups of sixteen take `zeta(base + 2p)` and
-/// `zeta(base + 2p + 1)`, one per 128-bit half. `step` is +1 for the forward
-/// transform's increasing zeta index and -1 for the inverse's decreasing one.
-const fn layer8(base: usize, step: isize) -> Table<8> {
-    let mut z = [[0i16; 16]; 8];
-    let mut p = 0;
-    while p < 8 {
-        let mut l = 0;
-        while l < 16 {
-            let g = 2 * p + l / 8;
-            z[p][l] = ZETAS[(base as isize + step * g as isize) as usize];
-            l += 1;
-        }
-        p += 1;
-    }
-    with_qinv(z)
-}
-
-/// Zetas for the layer pairing coefficients four apart: one per 64-bit word,
-/// the four groups of eight in a 32-coefficient block in order.
-const fn layer4(base: usize, step: isize) -> Table<8> {
-    let mut z = [[0i16; 16]; 8];
-    let mut p = 0;
-    while p < 8 {
-        let mut l = 0;
-        while l < 16 {
-            let g = 4 * p + l / 4;
-            z[p][l] = ZETAS[(base as isize + step * g as isize) as usize];
-            l += 1;
-        }
-        p += 1;
-    }
-    with_qinv(z)
-}
-
-/// Zetas for the layer pairing coefficients two apart: one per 32-bit word,
-/// the eight groups of four in a 32-coefficient block in order.
-const fn layer2(base: usize, step: isize) -> Table<8> {
-    let mut z = [[0i16; 16]; 8];
-    let mut p = 0;
-    while p < 8 {
-        let mut l = 0;
-        while l < 16 {
-            let g = 8 * p + l / 2;
-            z[p][l] = ZETAS[(base as isize + step * g as isize) as usize];
-            l += 1;
-        }
-        p += 1;
-    }
-    with_qinv(z)
-}
-
-/// Zetas for base multiplication, in the even lanes: the pair starting at
-/// coefficient `4i` takes `zeta(64 + i)` and the pair at `4i + 2` its
-/// negation. The odd lanes are unused.
-const fn basemul_zetas() -> Table<16> {
-    let mut z = [[0i16; 16]; 16];
-    let mut v = 0;
-    while v < 16 {
-        let mut l = 0;
-        while l < 16 {
-            let i = 4 * v + l / 4;
-            z[v][l] = match l % 4 {
-                0 => ZETAS[64 + i],
-                2 => -ZETAS[64 + i],
-                _ => 0,
-            };
-            l += 1;
-        }
-        v += 1;
-    }
-    with_qinv(z)
-}
-
-const NTT_8: Table<8> = layer8(16, 1);
-const NTT_4: Table<8> = layer4(32, 1);
-const NTT_2: Table<8> = layer2(64, 1);
-const INV_2: Table<8> = layer2(127, -1);
-const INV_4: Table<8> = layer4(63, -1);
-const INV_8: Table<8> = layer8(31, -1);
-const BASEMUL: Table<16> = basemul_zetas();
-
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. `r`
-/// must be below 16, so the sixteen coefficients accessed lie inside `c`.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn load(c: &[i16; N], r: usize) -> __m256i {
-    // SAFETY: `r < 16`, so `16 * r + 16 <= N`; the load is unaligned.
-    unsafe { _mm256_loadu_si256(c.as_ptr().add(16 * r).cast()) }
-}
-
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. `r`
-/// must be below 16, so the sixteen coefficients accessed lie inside `c`.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn store(c: &mut [i16; N], r: usize, v: __m256i) {
-    // SAFETY: as for `load`.
-    unsafe { _mm256_storeu_si256(c.as_mut_ptr().add(16 * r).cast(), v) }
-}
-
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. `t`
-/// is sixteen lanes, read whole by the unaligned load.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn row(t: &[i16; 16]) -> __m256i {
-    // SAFETY: sixteen readable lanes; the load is unaligned.
-    unsafe { _mm256_loadu_si256(t.as_ptr().cast()) }
-}
-
-/// Montgomery multiplication by a constant `z`, given `zq = z * q^-1`.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn fqmul_const(a: __m256i, z: __m256i, zq: __m256i) -> __m256i {
-    let t = _mm256_mullo_epi16(a, zq);
-    let hi = _mm256_mulhi_epi16(a, z);
-    _mm256_sub_epi16(hi, _mm256_mulhi_epi16(t, _mm256_set1_epi16(Q)))
-}
-
-/// Montgomery multiplication of two variables.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn fqmul(a: __m256i, b: __m256i) -> __m256i {
-    let lo = _mm256_mullo_epi16(a, b);
-    let hi = _mm256_mulhi_epi16(a, b);
-    let t = _mm256_mullo_epi16(lo, _mm256_set1_epi16(QINV));
-    _mm256_sub_epi16(hi, _mm256_mulhi_epi16(t, _mm256_set1_epi16(Q)))
-}
-
-/// The scalar `barrett_reduce`, sixteen at a time.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn barrett(a: __m256i) -> __m256i {
-    let h = _mm256_mulhi_epi16(a, _mm256_set1_epi16(BARRETT_V));
-    let t = _mm256_srai_epi16::<10>(_mm256_add_epi16(h, _mm256_set1_epi16(512)));
-    _mm256_sub_epi16(a, _mm256_mullo_epi16(t, _mm256_set1_epi16(Q)))
-}
-
-/// Cooley-Tukey: `t = zeta * hi; (lo + t, lo - t)`.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn ct(lo: &mut __m256i, hi: &mut __m256i, z: __m256i, zq: __m256i) {
-    let t = fqmul_const(*hi, z, zq);
-    *hi = _mm256_sub_epi16(*lo, t);
-    *lo = _mm256_add_epi16(*lo, t);
-}
-
-/// Gentleman-Sande: `(barrett(lo + hi), zeta * (hi - lo))`.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn gs(lo: &mut __m256i, hi: &mut __m256i, z: __m256i, zq: __m256i) {
-    let t = *lo;
-    *lo = barrett(_mm256_add_epi16(t, *hi));
-    *hi = fqmul_const(_mm256_sub_epi16(*hi, t), z, zq);
-}
-
-/// Exchange 128-bit halves: `(a, b) -> ([a.lo, b.lo], [a.hi, b.hi])`.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn swap128(a: __m256i, b: __m256i) -> (__m256i, __m256i) {
-    (
-        _mm256_permute2x128_si256::<0x20>(a, b),
-        _mm256_permute2x128_si256::<0x31>(a, b),
-    )
-}
-
-/// Interleave 64-bit words within each half.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn swap64(a: __m256i, b: __m256i) -> (__m256i, __m256i) {
-    (_mm256_unpacklo_epi64(a, b), _mm256_unpackhi_epi64(a, b))
-}
-
-/// Interleave 32-bit words: `([a0, b0, a2, b2, ..], [a1, b1, a3, b3, ..])`.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn swap32(a: __m256i, b: __m256i) -> (__m256i, __m256i) {
-    (
-        _mm256_blend_epi32::<0xaa>(a, _mm256_slli_epi64::<32>(b)),
-        _mm256_blend_epi32::<0xaa>(_mm256_srli_epi64::<32>(a), b),
-    )
-}
-
-/// The forward NTT, `Poly::ntt`'s arithmetic, final reduction included.
+/// The forward NTT, as [`crate::poly::Poly::ntt`], final reduction included.
 ///
 /// # Safety
 ///
 /// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
 pub(crate) unsafe fn ntt(c: &mut [i16; N]) {
-    // Written out: as a loop the compiler makes this a call to `memcpy`, on the
-    // secret polynomial, which `scripts/check-ct.py` refuses.
-    let mut r = [
-        load(c, 0),
-        load(c, 1),
-        load(c, 2),
-        load(c, 3),
-        load(c, 4),
-        load(c, 5),
-        load(c, 6),
-        load(c, 7),
-        load(c, 8),
-        load(c, 9),
-        load(c, 10),
-        load(c, 11),
-        load(c, 12),
-        load(c, 13),
-        load(c, 14),
-        load(c, 15),
-    ];
-
-    // len 128, 64, 32, 16: whole registers, `dist` apart, one zeta per group.
-    let mut k = 1;
-    for dist in [8usize, 4, 2, 1] {
-        let mut start = 0;
-        while start < 16 {
-            let z = _mm256_set1_epi16(ZETAS[k]);
-            let zq = _mm256_set1_epi16(qinv_of(ZETAS[k]));
-            k += 1;
-            for j in start..start + dist {
-                let (lo, hi) = r.split_at_mut(j + dist);
-                ct(&mut lo[j], &mut hi[0], z, zq);
-            }
-            start += 2 * dist;
+    let p = c.as_mut_ptr();
+    // SAFETY: AVX2, as the caller guarantees. `ntt_top` reads and writes 240
+    // coefficients from its pointer, `16 i + 240 <= 256`; `ntt_bottom` the
+    // whole array.
+    unsafe {
+        for i in 0..2 {
+            k::ntt_top(p.add(16 * i));
         }
-    }
-
-    // len 8, 4, 2: within each pair of registers.
-    for p in 0..8 {
-        let (a, b) = swap128(r[2 * p], r[2 * p + 1]);
-        let (mut a, mut b) = (a, b);
-        ct(&mut a, &mut b, row(&NTT_8.0[p]), row(&NTT_8.1[p]));
-        let (mut x, mut y) = swap64(a, b);
-        ct(&mut x, &mut y, row(&NTT_4.0[p]), row(&NTT_4.1[p]));
-        let (mut s, mut t) = swap32(x, y);
-        ct(&mut s, &mut t, row(&NTT_2.0[p]), row(&NTT_2.1[p]));
-        let (x, y) = swap32(s, t);
-        let (a, b) = swap64(x, y);
-        let (a, b) = swap128(a, b);
-        store(c, 2 * p, barrett(a));
-        store(c, 2 * p + 1, barrett(b));
+        k::ntt_bottom(p);
     }
 }
 
-/// The inverse NTT, `Poly::inv_ntt`'s arithmetic, scaling included.
+/// The inverse NTT, as [`crate::poly::Poly::inv_ntt`], scaling included.
 ///
 /// # Safety
 ///
 /// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
 pub(crate) unsafe fn inv_ntt(c: &mut [i16; N]) {
-    let mut r = [_mm256_setzero_si256(); 16];
-
-    // len 2, 4, 8, then 16: within each pair of registers.
-    for p in 0..8 {
-        let (a, b) = swap128(load(c, 2 * p), load(c, 2 * p + 1));
-        let (x, y) = swap64(a, b);
-        let (mut s, mut t) = swap32(x, y);
-        gs(&mut s, &mut t, row(&INV_2.0[p]), row(&INV_2.1[p]));
-        let (mut x, mut y) = swap32(s, t);
-        gs(&mut x, &mut y, row(&INV_4.0[p]), row(&INV_4.1[p]));
-        let (mut a, mut b) = swap64(x, y);
-        gs(&mut a, &mut b, row(&INV_8.0[p]), row(&INV_8.1[p]));
-        let (mut a, mut b) = swap128(a, b);
-        let z = ZETAS[15 - p];
-        gs(
-            &mut a,
-            &mut b,
-            _mm256_set1_epi16(z),
-            _mm256_set1_epi16(qinv_of(z)),
-        );
-        r[2 * p] = a;
-        r[2 * p + 1] = b;
-    }
-
-    // len 32, 64, 128: whole registers.
-    let mut k = 7usize;
-    for dist in [2usize, 4, 8] {
-        let mut start = 0;
-        while start < 16 {
-            let z = _mm256_set1_epi16(ZETAS[k]);
-            let zq = _mm256_set1_epi16(qinv_of(ZETAS[k]));
-            k = k.wrapping_sub(1);
-            for j in start..start + dist {
-                let (lo, hi) = r.split_at_mut(j + dist);
-                gs(&mut lo[j], &mut hi[0], z, zq);
-            }
-            start += 2 * dist;
+    let p = c.as_mut_ptr();
+    // SAFETY: as in `ntt`, the same extents.
+    unsafe {
+        k::inv_ntt_bottom(p);
+        for i in 0..2 {
+            k::inv_ntt_top(p.add(16 * i));
         }
     }
-
-    let f = _mm256_set1_epi16(INV_SCALE);
-    let fq = _mm256_set1_epi16(qinv_of(INV_SCALE));
-    for (i, v) in r.iter().enumerate() {
-        store(c, i, fqmul_const(*v, f, fq));
-    }
 }
 
-/// Swap the two sixteen-bit halves of every 32-bit word.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn swap_pairs(a: __m256i) -> __m256i {
-    _mm256_or_si256(_mm256_slli_epi32::<16>(a), _mm256_srli_epi32::<16>(a))
-}
-
-/// `acc += a o b`: `Poly::basemul_add`.
-///
-/// For each pair `(a0, a1)`, `(b0, b1)` with its `zeta`:
-/// `out0 = fqmul(fqmul(a1, b1), zeta) + fqmul(a0, b0)` and
-/// `out1 = fqmul(a0, b1) + fqmul(a1, b0)`, the scalar expressions. A
-/// lane-wise product puts `a0 b0` in the even lanes and `a1 b1` in the odd;
-/// against `b` with its halves swapped it puts `a0 b1` and `a1 b0` there.
-/// Swapping halves again lines each sum's terms up.
+/// `acc += a o b`, as `Poly::basemul_add`.
 ///
 /// # Safety
 ///
 /// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
 pub(crate) unsafe fn basemul_add(acc: &mut [i16; N], a: &[i16; N], b: &[i16; N]) {
-    for v in 0..16 {
-        let x = load(a, v);
-        let y = load(b, v);
-        let same = fqmul(x, y);
-        let cross = fqmul(x, swap_pairs(y));
-        let twisted = fqmul_const(swap_pairs(same), row(&BASEMUL.0[v]), row(&BASEMUL.1[v]));
-        let even = _mm256_add_epi16(twisted, same);
-        let odd = _mm256_add_epi16(cross, swap_pairs(cross));
-        let product = _mm256_blend_epi16::<0xaa>(even, odd);
-        store(acc, v, _mm256_add_epi16(load(acc, v), product));
-    }
+    // SAFETY: AVX2, as the caller guarantees; each pointer is a whole array of
+    // 256 coefficients, and `acc` is a distinct array from `a` and `b`, as
+    // `&mut` guarantees.
+    unsafe { k::basemul_add(acc.as_mut_ptr(), a.as_ptr(), b.as_ptr()) };
 }
 
 /// `Compress_d` of every coefficient, by the scalar `compress`'s arithmetic,
-/// eight coefficients to a register.
-///
-/// The scalar function is `t = (x << d) + q/2`, an estimate
-/// `e = ((t >> 8) * 40318) >> 19` of `t / q` that is exact or one short, and a
-/// correction adding one when `t - e q` reached `q`, taken from the sign bit
-/// of `(q - 1) - (t - e q)`. Those are the operations here, in 32-bit lanes:
-/// no division, and no branch for the correction. `x` is expected in
-/// `[0, q)`, as it is for the scalar function; the tests compare the two at
-/// every such `x` for every width ML-KEM uses.
-///
-/// The scalar function hides its correction behind `black_box` so that no
-/// compiler turns it into a branch on Cortex-M0. That is not a risk here:
-/// these are vector instructions, and there is no vector branch.
+/// `x` expected in `[0, q)` as for the scalar function: the kernel for `d`
+/// if ML-KEM uses that width, the scalar function otherwise.
 ///
 /// # Safety
 ///
 /// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
+#[inline]
 pub(crate) unsafe fn compress(c: &[i16; N], d: u32, out: &mut [i16; N]) {
-    let count = _mm_cvtsi32_si128(d as i32);
-    let mask = _mm256_set1_epi32(((1u32 << d) - 1) as i32);
-    for v in 0..16 {
-        let x = load(c, v);
-        let lo = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(x));
-        let hi = _mm256_cvtepi16_epi32(_mm256_extracti128_si256::<1>(x));
-        // `packus` works within 128-bit halves, leaving the 64-bit words in
-        // the order lo[0..4], hi[0..4], lo[4..8], hi[4..8]; restore it.
-        let packed = _mm256_packus_epi32(compress8(lo, count, mask), compress8(hi, count, mask));
-        store(out, v, _mm256_permute4x64_epi64::<0xd8>(packed));
+    let (o, a) = (out.as_mut_ptr(), c.as_ptr());
+    // SAFETY: AVX2, as the caller guarantees; both pointers are whole arrays
+    // of 256 coefficients, distinct as `&mut` guarantees.
+    unsafe {
+        match d {
+            1 => k::compress_1(o, a),
+            4 => k::compress_4(o, a),
+            5 => k::compress_5(o, a),
+            10 => k::compress_10(o, a),
+            11 => k::compress_11(o, a),
+            _ => {
+                for (y, x) in out.iter_mut().zip(c.iter()) {
+                    *y = crate::encode::compress(*x, d) as i16;
+                }
+            }
+        }
     }
 }
 
-/// [`compress`] for eight coefficients in 32-bit lanes.
+/// `ByteDecode_12`, with the reduction modulo `q`: `byte_decode(.., 12, ..)`
+/// coefficient for coefficient.
 ///
 /// # Safety
 ///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call. These
-/// touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn compress8(x: __m256i, count: __m128i, mask: __m256i) -> __m256i {
-    let q = _mm256_set1_epi32(Q as i32);
-    let t = _mm256_add_epi32(_mm256_sll_epi32(x, count), _mm256_set1_epi32(Q as i32 / 2));
-    let e = _mm256_srli_epi32::<19>(_mm256_mullo_epi32(
-        _mm256_srli_epi32::<8>(t),
-        _mm256_set1_epi32(40318),
-    ));
-    let r = _mm256_sub_epi32(t, _mm256_mullo_epi32(e, q));
-    let below = _mm256_sub_epi32(_mm256_set1_epi32(Q as i32 - 1), r);
-    let e = _mm256_add_epi32(e, _mm256_srli_epi32::<31>(below));
-    _mm256_and_si256(e, mask)
+/// The CPU must support AVX2.
+pub(crate) unsafe fn decode12(bytes: &[u8; 384], out: &mut [i16; N]) {
+    // SAFETY: AVX2, as the caller guarantees; 384 readable bytes and 256
+    // writable coefficients, distinct arrays.
+    unsafe { k::decode12(out.as_mut_ptr(), bytes.as_ptr()) };
+}
+
+/// `SamplePolyCBD_2` of 128 bytes: `sample_poly_cbd(2, ..)` coefficient for
+/// coefficient.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn cbd2(bytes: &[u8; 128], out: &mut [i16; N]) {
+    // SAFETY: AVX2, as the caller guarantees; 128 readable bytes and 256
+    // writable coefficients, distinct arrays.
+    unsafe { k::cbd2(out.as_mut_ptr(), bytes.as_ptr()) };
+}
+
+/// `Poly::normalize`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn normalize(c: &mut [i16; N]) {
+    // SAFETY: AVX2, as the caller guarantees; the whole array.
+    unsafe { k::normalize(c.as_mut_ptr()) };
+}
+
+/// `Poly::to_mont`: Montgomery multiplication by `2^32 mod q`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn to_mont(c: &mut [i16; N]) {
+    // SAFETY: AVX2, as the caller guarantees; the whole array.
+    unsafe { k::to_mont(c.as_mut_ptr()) };
+}
+
+/// `Poly::add_assign`: `a += b`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn add_assign(a: &mut [i16; N], b: &[i16; N]) {
+    // SAFETY: AVX2, as the caller guarantees; whole arrays, distinct as `&mut`
+    // guarantees.
+    unsafe { k::add_assign(a.as_mut_ptr(), b.as_ptr()) };
+}
+
+/// `Poly::reduce`: Barrett-reduce every coefficient.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn reduce(c: &mut [i16; N]) {
+    // SAFETY: AVX2, as the caller guarantees; the whole array.
+    unsafe { k::reduce(c.as_mut_ptr()) };
 }
 
 /// For each eight-bit mask, the `pshufb` pattern that moves the sixteen-bit
@@ -636,26 +318,6 @@ unsafe fn twelve_bit_fields(bytes: &[u8], pos: usize) -> __m256i {
     _mm256_and_si256(f, _mm256_set1_epi16(0x0fff))
 }
 
-/// `ByteDecode_12`, with the reduction modulo `q`: `byte_decode(.., 12, ..)`
-/// coefficient for coefficient, the reduction being the scalar
-/// `reduce_12`'s subtraction and sign mask.
-///
-/// Constant time: a decapsulation key's secret vector comes through here.
-///
-/// # Safety
-///
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn decode12(bytes: &[u8; 384], out: &mut [i16; N]) {
-    let q = _mm256_set1_epi16(Q);
-    for v in 0..16 {
-        let f = twelve_bit_fields(bytes, 24 * v);
-        let r = _mm256_sub_epi16(f, q);
-        let r = _mm256_add_epi16(r, _mm256_and_si256(_mm256_srai_epi16::<15>(r), q));
-        store(out, v, r);
-    }
-}
-
 /// Whether every twelve-bit field of `bytes` is below `q`, for the
 /// encapsulation key's modulus check. `bytes.len()` must be a multiple of 24;
 /// otherwise this answers `false`.
@@ -680,100 +342,332 @@ pub(crate) unsafe fn all_below_q_12(bytes: &[u8]) -> bool {
     _mm256_testz_si256(over, over) == 1
 }
 
-/// `SamplePolyCBD_2` of 128 bytes: `sample_poly_cbd(2, ..)` coefficient for
-/// coefficient.
-///
-/// Each byte holds two coefficients: the low nibble's two bit-counts give
-/// coefficient `2j`, the high nibble's give `2j + 1`. The counts are formed
-/// for every byte at once by adding the word to itself shifted, as the
-/// scalar `cbd2` does for a 32-bit word, the differences taken per byte, and
-/// the bytes interleaved and widened to sixteen bits in order.
-///
-/// Constant time: these are secret bits, and nothing here branches or
-/// indexes memory on them.
-///
-/// # Safety
-///
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn cbd2(bytes: &[u8; 128], out: &mut [i16; N]) {
-    let m55 = _mm_set1_epi8(0x55);
-    let m03 = _mm_set1_epi8(0x03);
-    for chunk in 0..8 {
-        // SAFETY: `16 * chunk + 16 <= 128`; the load is unaligned.
-        let w = unsafe { _mm_loadu_si128(bytes.as_ptr().add(16 * chunk).cast()) };
-        // Two-bit fields holding the sums of adjacent bit pairs.
-        let d = _mm_add_epi8(
-            _mm_and_si128(w, m55),
-            _mm_and_si128(_mm_srli_epi16::<1>(w), m55),
-        );
-        // The four fields of each byte. Shifting sixteen-bit words moves the
-        // next byte's low bits into this byte's top, which the mask drops.
-        let f0 = _mm_and_si128(d, m03);
-        let f1 = _mm_and_si128(_mm_srli_epi16::<2>(d), m03);
-        let f2 = _mm_and_si128(_mm_srli_epi16::<4>(d), m03);
-        let f3 = _mm_and_si128(_mm_srli_epi16::<6>(d), m03);
-        let lo = _mm_sub_epi8(f0, f1);
-        let hi = _mm_sub_epi8(f2, f3);
-        let first = _mm256_cvtepi8_epi16(_mm_unpacklo_epi8(lo, hi));
-        let second = _mm256_cvtepi8_epi16(_mm_unpackhi_epi8(lo, hi));
-        store(out, 2 * chunk, first);
-        store(out, 2 * chunk + 1, second);
-    }
-}
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use crate::avx2_oracle as oracle;
+    use crate::poly::Poly;
 
-/// `Poly::normalize`: Barrett-reduce, then add `q` where the result is
-/// negative, the sign taken by an arithmetic shift rather than a comparison.
-///
-/// # Safety
-///
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn normalize(c: &mut [i16; N]) {
-    let q = _mm256_set1_epi16(Q);
-    for v in 0..16 {
-        let x = barrett(load(c, v));
-        let fix = _mm256_and_si256(_mm256_srai_epi16::<15>(x), q);
-        store(c, v, _mm256_add_epi16(x, fix));
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        /// A value in `[lo, hi]`.
+        fn within(&mut self, lo: i32, hi: i32) -> i16 {
+            (lo + (self.next() % (hi - lo + 1) as u64) as i32) as i16
+        }
     }
-}
 
-/// `Poly::to_mont`: Montgomery multiplication by `2^32 mod q`.
-///
-/// # Safety
-///
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn to_mont(c: &mut [i16; N]) {
-    // 1353 = 2^32 mod q, as the scalar `to_mont` uses.
-    const R2: i16 = 1353;
-    let z = _mm256_set1_epi16(R2);
-    let zq = _mm256_set1_epi16(qinv_of(R2));
-    for v in 0..16 {
-        store(c, v, fqmul_const(load(c, v), z, zq));
+    /// Polynomials at the edges of `[lo, hi]` and inside it: every
+    /// coefficient `hi`, every one `lo`, alternating, zero, one in from
+    /// each edge, the edges and zero at random, and random values; then,
+    /// past every bound, values anywhere in `i16`, after the first
+    /// `in_bounds` entries.
+    fn inputs(rng: &mut Rng, lo: i32, hi: i32, random: usize, wide: usize) -> Vec<[i16; N]> {
+        let (l, h) = (lo as i16, hi as i16);
+        let mut out = vec![
+            [h; N],
+            [l; N],
+            core::array::from_fn(|i| if i % 2 == 0 { h } else { l }),
+            [0.clamp(l, h); N],
+            [h - 1; N],
+            [l + 1; N],
+        ];
+        out.push(core::array::from_fn(|_| {
+            [l, h, 0.clamp(l, h), l + 1, h - 1][(rng.next() % 5) as usize]
+        }));
+        for _ in 0..random {
+            out.push(core::array::from_fn(|_| rng.within(lo, hi)));
+        }
+        for _ in 0..wide {
+            out.push(core::array::from_fn(|_| rng.next() as i16));
+        }
+        out
     }
-}
 
-/// `Poly::add_assign`: `a += b`, coefficient by coefficient.
-///
-/// # Safety
-///
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn add_assign(a: &mut [i16; N], b: &[i16; N]) {
-    for v in 0..16 {
-        store(a, v, _mm256_add_epi16(load(a, v), load(b, v)));
+    const Q32: i32 = Q as i32;
+
+    /// The generated kernels against the intrinsics they replaced and the
+    /// portable code, every coefficient equal, three ways, at and inside
+    /// each kernel's input bounds (`scripts/gen_mlkem_avx2.py` proves the
+    /// kernels for these): the transform's input at most `q` in magnitude,
+    /// the inverse's below `2^14`, base multiplication's operands at most `q`
+    /// with accumulators at most `8q`, additions' operands below `2^14`.
+    /// Then past every bound, values anywhere in `i16`, against the
+    /// intrinsics, which wrap as the assembly does (the portable code panics
+    /// in a debug build when a sum overflows).
+    #[test]
+    fn the_assembly_matches_the_intrinsics_and_the_portable_code() {
+        if !crate::poly::avx2() {
+            println!("no AVX2 on this CPU; the kernels were not exercised");
+            return;
+        }
+        let mut rng = Rng(0x6d6c_6b65_6d61_7632);
+        let mut checked = 0;
+        let bounds = [(-Q32, Q32), (-16384, 16383), (-1665, 1665)];
+        for (which, &(lo, hi)) in bounds.iter().enumerate() {
+            for (n, c) in inputs(&mut rng, lo, hi, 150, 40).into_iter().enumerate() {
+                let wide = n >= 157;
+                let (mut asm, mut old, mut slow) = (c, c, Poly { c });
+                // SAFETY: the CPU has AVX2, tested above, as for every call
+                // below.
+                unsafe {
+                    ntt(&mut asm);
+                    oracle::ntt(&mut old);
+                }
+                assert_eq!(asm, old, "ntt, bound {which}, input {n}");
+                if !wide && which != 1 {
+                    slow.ntt_portable();
+                    assert_eq!(asm, slow.c, "ntt, bound {which}, input {n}");
+                }
+                let (mut asm, mut old, mut slow) = (c, c, Poly { c });
+                // SAFETY: as above.
+                unsafe {
+                    inv_ntt(&mut asm);
+                    oracle::inv_ntt(&mut old);
+                }
+                assert_eq!(asm, old, "inv_ntt, bound {which}, input {n}");
+                if !wide {
+                    slow.inv_ntt_portable();
+                    assert_eq!(asm, slow.c, "inv_ntt, bound {which}, input {n}");
+                }
+                let other = inputs(&mut rng, lo, hi, 1, 0)[n % 8];
+                let (mut asm, mut old, mut slow) = (c, c, Poly { c });
+                // SAFETY: as above.
+                unsafe {
+                    add_assign(&mut asm, &other);
+                    oracle::add_assign(&mut old, &other);
+                }
+                assert_eq!(asm, old, "add_assign, bound {which}, input {n}");
+                if !wide {
+                    slow.add_assign_portable(&Poly { c: other });
+                    assert_eq!(asm, slow.c, "add_assign, bound {which}, input {n}");
+                }
+                checked += 1;
+            }
+        }
+        // Base multiplication: operands at the edges of and inside `q`,
+        // accumulated four times from accumulators at and inside `q`, so that
+        // the fourth call's accumulator is past `3q`; then a single call on
+        // accumulators at `8q`.
+        let a = inputs(&mut rng, -Q32, Q32, 100, 25);
+        let b = inputs(&mut rng, -Q32, Q32, 100, 25);
+        let acc = inputs(&mut rng, -Q32, Q32, 100, 25);
+        let acc8 = inputs(&mut rng, -8 * Q32, 8 * Q32, 100, 25);
+        for (n, ((x, y), (z, z8))) in a
+            .iter()
+            .zip(b.iter().rev())
+            .zip(acc.iter().zip(acc8.iter()))
+            .enumerate()
+        {
+            let wide = n >= 107;
+            let (mut asm, mut old, mut slow) = (*z, *z, Poly { c: *z });
+            for _ in 0..4 {
+                // SAFETY: as above.
+                unsafe {
+                    basemul_add(&mut asm, x, y);
+                    oracle::basemul_add(&mut old, x, y);
+                }
+                if !wide {
+                    slow.basemul_add_portable(&Poly { c: *x }, &Poly { c: *y });
+                }
+            }
+            assert_eq!(asm, old, "basemul_add, input {n}");
+            if !wide {
+                assert_eq!(asm, slow.c, "basemul_add, input {n}");
+            }
+            let (mut asm, mut old, mut slow) = (*z8, *z8, Poly { c: *z8 });
+            // SAFETY: as above.
+            unsafe {
+                basemul_add(&mut asm, x, y);
+                oracle::basemul_add(&mut old, x, y);
+            }
+            assert_eq!(asm, old, "basemul_add at 8q, input {n}");
+            if !wide {
+                slow.basemul_add_portable(&Poly { c: *x }, &Poly { c: *y });
+                assert_eq!(asm, slow.c, "basemul_add at 8q, input {n}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 3 * 197 + 132, "the comparison did not run");
     }
-}
 
-/// `Poly::reduce`: Barrett-reduce every coefficient.
-///
-/// # Safety
-///
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn reduce(c: &mut [i16; N]) {
-    for v in 0..16 {
-        store(c, v, barrett(load(c, v)));
+    /// The reductions and the conversion at every 16-bit value, the Barrett
+    /// quotient's every boundary among them (and `i16::MAX`, where `t q`
+    /// wraps); and compression at every `x` in `[0, q)`, each width, so at
+    /// every rounding boundary, and past it against the intrinsics.
+    #[test]
+    fn the_assembly_matches_at_every_value() {
+        if !crate::poly::avx2() {
+            return;
+        }
+        for chunk in 0..256 {
+            let c: [i16; N] = core::array::from_fn(|i| (chunk * 256 + i) as u16 as i16);
+            type Kernel = unsafe fn(&mut [i16; N]);
+            type Named = (&'static str, Kernel, Kernel, fn(&mut Poly));
+            let kernels: [Named; 3] = [
+                ("reduce", reduce, oracle::reduce, Poly::reduce_portable),
+                (
+                    "normalize",
+                    normalize,
+                    oracle::normalize,
+                    Poly::normalize_portable,
+                ),
+                (
+                    "to_mont",
+                    to_mont,
+                    oracle::to_mont,
+                    Poly::montgomery_form_portable,
+                ),
+            ];
+            for (name, asm_fn, old_fn, slow_fn) in kernels {
+                let (mut asm, mut old, mut slow) = (c, c, Poly { c });
+                // SAFETY: the CPU has AVX2, tested above.
+                unsafe {
+                    asm_fn(&mut asm);
+                    old_fn(&mut old);
+                }
+                slow_fn(&mut slow);
+                assert_eq!(asm, old, "{name}, chunk {chunk}");
+                assert_eq!(asm, slow.c, "{name}, chunk {chunk}");
+            }
+        }
+        let mut rng = Rng(0x636f_6d70_7265_7373);
+        for d in 1..=12u32 {
+            for base in (0..Q).step_by(N) {
+                let c: [i16; N] = core::array::from_fn(|i| (base + i as i16).min(Q - 1));
+                let (mut asm, mut old) = ([0; N], [0; N]);
+                // SAFETY: as above.
+                unsafe {
+                    compress(&c, d, &mut asm);
+                    oracle::compress(&c, d, &mut old);
+                }
+                let slow: [i16; N] =
+                    core::array::from_fn(|i| crate::encode::compress(c[i], d) as i16);
+                assert_eq!(asm, old, "compress at d={d} from {base}");
+                assert_eq!(asm, slow, "compress at d={d} from {base}");
+            }
+            if [1, 4, 5, 10, 11].contains(&d) {
+                for n in 0..8 {
+                    let c: [i16; N] = core::array::from_fn(|_| rng.next() as i16);
+                    let (mut asm, mut old) = ([0; N], [0; N]);
+                    // SAFETY: as above.
+                    unsafe {
+                        compress(&c, d, &mut asm);
+                        oracle::compress(&c, d, &mut old);
+                    }
+                    assert_eq!(asm, old, "compress at d={d}, wide input {n}");
+                }
+            }
+        }
+    }
+
+    /// Twelve-bit decoding at every field value in every position, and on
+    /// random bytes; `cbd2` on bytes all zero, all one, alternating and
+    /// random: three ways, the portable side from `unpack8` and `reduce_12`,
+    /// and from `sample::cbd2`, the functions the portable paths run.
+    #[test]
+    fn the_assembly_decodes_and_samples_as_the_portable_code() {
+        if !crate::poly::avx2() {
+            return;
+        }
+        let mut rng = Rng(0x6465_636f_6465_3132);
+        let mut cases: Vec<[u8; 384]> = Vec::new();
+        for base in (0u16..4096).step_by(N) {
+            let p = Poly {
+                c: core::array::from_fn(|i| ((base as usize + i * 17) % 4096) as i16),
+            };
+            let mut packed = [0u8; 384];
+            crate::encode::byte_encode(&p, 12, &mut packed);
+            cases.push(packed);
+        }
+        cases.push([0xff; 384]);
+        for _ in 0..32 {
+            cases.push(core::array::from_fn(|_| rng.next() as u8));
+        }
+        for (n, bytes) in cases.iter().enumerate() {
+            let (mut asm, mut old) = ([0; N], [0; N]);
+            // SAFETY: the CPU has AVX2, tested above.
+            unsafe {
+                decode12(bytes, &mut asm);
+                oracle::decode12(bytes, &mut old);
+            }
+            let mut slow = [0i16; N];
+            for (g, chunk) in bytes.chunks_exact(12).enumerate() {
+                let mut buf = [0u8; 16];
+                buf[..12].copy_from_slice(chunk);
+                for (k, v) in crate::encode::unpack8::<12>(&buf).iter().enumerate() {
+                    slow[8 * g + k] = crate::encode::reduce_12(*v);
+                }
+            }
+            assert_eq!(asm, old, "decode12, case {n}");
+            assert_eq!(asm, slow, "decode12, case {n}");
+        }
+        let mut cases: Vec<[u8; 128]> =
+            vec![[0; 128], [0xff; 128], [0x55; 128], [0xaa; 128], [0x0f; 128]];
+        for _ in 0..64 {
+            cases.push(core::array::from_fn(|_| rng.next() as u8));
+        }
+        for (n, bytes) in cases.iter().enumerate() {
+            let (mut asm, mut old) = ([0; N], [0; N]);
+            // SAFETY: as above.
+            unsafe {
+                cbd2(bytes, &mut asm);
+                oracle::cbd2(bytes, &mut old);
+            }
+            let mut slow = [0i16; N];
+            for (i, w) in bytes.chunks_exact(4).enumerate() {
+                let w = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+                slow[8 * i..8 * i + 8].copy_from_slice(&crate::sample::cbd2(w));
+            }
+            assert_eq!(asm, old, "cbd2, case {n}");
+            assert_eq!(asm, slow, "cbd2, case {n}");
+        }
+    }
+
+    /// The whole multiplication through the kernels against schoolbook
+    /// multiplication: the check that the transform is the right one, not
+    /// only the same as another.
+    #[test]
+    fn the_assembly_multiplies_correctly() {
+        if !crate::poly::avx2() {
+            return;
+        }
+        let mut rng = Rng(0x0204_0608_0a0c_0e10);
+        for round in 0..4 {
+            let a: [i16; N] = core::array::from_fn(|_| (rng.next() % Q as u64) as i16);
+            let b: [i16; N] = core::array::from_fn(|_| (rng.next() % Q as u64) as i16);
+            let mut want = [0i64; N];
+            for i in 0..N {
+                for j in 0..N {
+                    let p = a[i] as i64 * b[j] as i64;
+                    if i + j < N {
+                        want[i + j] += p;
+                    } else {
+                        want[i + j - N] -= p;
+                    }
+                }
+            }
+            let (mut fa, mut fb, mut got) = (a, b, [0; N]);
+            // SAFETY: the CPU has AVX2, tested above.
+            unsafe {
+                ntt(&mut fa);
+                ntt(&mut fb);
+                basemul_add(&mut got, &fa, &fb);
+                reduce(&mut got);
+                inv_ntt(&mut got);
+            }
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert_eq!(
+                    (*g as i64).rem_euclid(Q as i64),
+                    w.rem_euclid(Q as i64),
+                    "round {round}"
+                );
+            }
+        }
     }
 }
