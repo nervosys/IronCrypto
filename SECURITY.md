@@ -320,7 +320,8 @@ hazard rather than a present one.
 
 ## Government advisories (2026-11-30 to 2026-12-02)
 
-These four documents bear on this library and the rest of the IronSecurity stack.
+These five documents, one of them published in two places, bear on this
+library and the rest of the IronSecurity stack.
 Quotations are taken from the documents' text; where a site refused automated
 retrieval, the text was taken from a search engine's crawl or from a copy the
 owner supplied, as noted.
@@ -339,9 +340,20 @@ owner supplied, as noted.
 3. **ONCD, NSA and CISA joint statement, 2026-12-02:** *Joint Statement from
    ONCD, NSA, and CISA on Recent Advances in Cryptographic and Cybersecurity
    Capabilities* ([Article 4662453](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/);
-   text from a search engine's crawl, truncated).
+   text from a search engine's crawl, truncated). CISA published the same
+   statement on 2026-12-02 as *Joint Statement on Recent Advances in
+   Cryptographic and Cybersecurity Capabilities*, subtitled *Importance of
+   Coordination Across Industries to Protect our Digital Infrastructure and the
+   American People*, from ONCD, NSA and CISA
+   ([CISA](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities)).
+   It cites Executive Order 14412 ("Securing the Nation Against Advanced
+   Cryptographic Attacks").
 4. **CISA alert, 2026-11-30:** *Defending Against Malicious Use of Agentic
    Offensive Frameworks* ([alert](https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks)).
+5. **CISA, the U.S. Army and federal partners, 2026-12-02:** *Defense Critical
+   Infrastructure Community Coordination Guide*
+   ([guide](https://www.cisa.gov/resources-tools/resources/defense-critical-infrastructure-community-coordination-guide)).
+   Mapped [below](#the-coordination-guide).
 
 The press release says "Frontier SI companies have engaged with the U.S.
 government to responsibly disclose recent discoveries that impact the security
@@ -529,6 +541,24 @@ same risks:
 - authentication building blocks: OPAQUE, Argon2id, and Ed25519, ECDSA and
   ML-DSA signatures.
 
+### The coordination guide
+
+The guide is about steady-state coordination between military installations
+and the utilities, commercial partners and local governments that supply their
+infrastructure, in five steps: identify stakeholders; map mission dependencies
+and single points of failure; establish relationships and information
+sharing; build resilience plans with roles, escalation, fallback and recovery;
+and exercise and validate them. As read on 2026-12-03 it says nothing about
+cryptography, post-quantum migration, AI or agentic systems, software
+suppliers or open source. It is organisational work for operators, and asks
+nothing of a library.
+
+What a library can supply is input to that work, no more: `ic sbom` gives this
+library's components in CycloneDX, `ic ontology list --json` and
+`ic ontology assumptions --json` the algorithms it implements and what each
+rests on, and [docs/FIPS.md](docs/FIPS.md) the provenance of its test
+vectors, which an exercise can cite as evidence about one dependency.
+
 ### What belongs to the rest of the stack
 
 - Service deployments choose a TLS policy, verify peer support, record the
@@ -548,7 +578,24 @@ same risks:
    [PDF](https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf),
    SHA-256 `7b71950d47bea41760b3e32908c7f90f470074d2d8e289c5daec01c139559b22`).
    The proofs were checked in a manual CI run at that commit (GitHub Actions
-   run 46534464019).
+   run 46534464019). The same folder, at the same commit, holds three more
+   papers and their formalizations
+   ([`lattices/README.md`](https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/README.md);
+   Lean entry points `PaperDefs/P01.lean` to `P04.lean`):
+   - *Approximate search SVP reduces to SIS and SIVP and, quantumly, to LWE and
+     GapSVP*
+     ([PDF](https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/02-search-svp-to-sis-and-lwe.pdf));
+   - *A converse of the dual attack, and a quantum equivalence of SIVP and LWE
+     at small noise rates*
+     ([PDF](https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/03-converse-of-the-dual-attack.pdf));
+   - *Public-key encryption from GapSVP within Õ(n), classically: an adaptive
+     reduction to decision LWE in dimension kn with exponential modulus*
+     ([PDF](https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/04-pke-from-gapsvp-classical.pdf)).
+
+   The folder's README says: "The results are asymptotic, and the algorithms
+   are not practical for the parameter sets of ML-KEM and ML-DSA." Only the
+   first paper's result is recorded in `Assumption::findings()`; the other
+   three are cited so that the folder is referenced whole.
 2. **Cryptography Incident Review Group, *Initial Assessment of Anthropic's
    Findings on Lattice Cryptography*, 2026-11-30**
    ([statement](https://cirg.org/statements/1/),
