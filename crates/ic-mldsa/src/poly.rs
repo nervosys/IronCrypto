@@ -41,7 +41,7 @@ pub const N: usize = 256;
 ///
 /// Derived rather than pasted. Six doublings of a three-bit seed cover 32 bits,
 /// the same construction the RSA and elliptic-curve code uses.
-const QINV: i32 = compute_qinv();
+pub(crate) const QINV: i32 = compute_qinv();
 
 const fn compute_qinv() -> i32 {
     let q = Q as u32;
@@ -112,6 +112,27 @@ pub fn caddq(a: i32) -> i32 {
     a + ((a >> 31) & Q)
 }
 
+/// Whether this CPU has AVX2, asked once.
+///
+/// Only under `std`, because the detection needs it: a `no_std` build has no
+/// way to ask, and guessing wrong is an illegal instruction rather than a
+/// wrong answer.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+pub(crate) fn avx2() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    // 0 not yet asked, 1 yes, 2 no.
+    static CACHED: AtomicU8 = AtomicU8::new(0);
+    match CACHED.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let have = std::is_x86_feature_detected!("avx2");
+            CACHED.store(u8::from(!have) + 1, Ordering::Relaxed);
+            have
+        }
+    }
+}
+
 /// A ring element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Poly {
@@ -165,7 +186,21 @@ impl Poly {
     /// `self += a o b`: [`Poly::pointwise`] accumulated in place, forming the
     /// sums `acc.add(&a.pointwise(b))` forms, without the two polynomials that
     /// expression holds.
+    ///
+    /// With AVX2 it runs eight coefficients at a time and produces the same
+    /// integers; see `crate::avx2`.
+    #[allow(unsafe_code)]
     pub(crate) fn pointwise_acc(&mut self, a: &Poly, b: &Poly) {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if avx2() {
+            // SAFETY: `avx2()` is the feature test `avx2::pointwise_acc` requires.
+            unsafe { crate::avx2::pointwise_acc(&mut self.c, &a.c, &b.c) };
+            return;
+        }
+        self.pointwise_acc_portable(a, b);
+    }
+
+    pub(crate) fn pointwise_acc_portable(&mut self, a: &Poly, b: &Poly) {
         for ((o, x), y) in self.c.iter_mut().zip(a.c.iter()).zip(b.c.iter()) {
             *o += montgomery_reduce((*x as i64) * (*y as i64));
         }
@@ -200,8 +235,24 @@ impl Poly {
     /// of unity. The result is a plain pointwise representation, so
     /// [`Poly::pointwise`] is a coefficient-wise multiply with no per-pair
     /// twiddle.
-    #[allow(clippy::needless_range_loop)]
+    ///
+    /// With AVX2 it runs eight coefficients at a time and produces the same
+    /// integers, coefficient for coefficient; see `crate::avx2`.
+    #[allow(unsafe_code)]
     pub fn ntt(&mut self) {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if avx2() {
+            // SAFETY: `avx2()` is the feature test `avx2::ntt` requires.
+            unsafe { crate::avx2::ntt(&mut self.c) };
+            return;
+        }
+        self.ntt_portable();
+    }
+
+    /// [`Poly::ntt`] in portable code: the reference the AVX2 form is
+    /// tested against, and what every other CPU runs.
+    #[allow(clippy::needless_range_loop)]
+    pub(crate) fn ntt_portable(&mut self) {
         let mut k = 0usize;
         let mut len = 128usize;
         while len > 0 {
@@ -226,8 +277,23 @@ impl Poly {
     /// factor it carries is what makes [`Poly::pointwise`] need no correction
     /// afterwards. A bare round trip through `ntt` and this does pick up a
     /// factor of `R`, which [`Poly::from_mont`] removes.
-    #[allow(clippy::needless_range_loop)]
+    ///
+    /// With AVX2 it runs eight coefficients at a time and produces the same
+    /// integers; see `crate::avx2`.
+    #[allow(unsafe_code)]
     pub fn inv_ntt(&mut self) {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if avx2() {
+            // SAFETY: `avx2()` is the feature test `avx2::inv_ntt` requires.
+            unsafe { crate::avx2::inv_ntt(&mut self.c) };
+            return;
+        }
+        self.inv_ntt_portable();
+    }
+
+    /// [`Poly::inv_ntt`] in portable code.
+    #[allow(clippy::needless_range_loop)]
+    pub(crate) fn inv_ntt_portable(&mut self) {
         // 41978 = 2^64 / 256 mod q, folding the inverse transform's 1/256 into
         // the Montgomery factor.
         const F: i64 = 41978;
@@ -255,7 +321,22 @@ impl Poly {
     }
 
     /// Coefficient-wise product in the transform domain.
+    ///
+    /// With AVX2 it runs eight coefficients at a time and produces the same
+    /// integers; see `crate::avx2`.
+    #[allow(unsafe_code)]
     pub fn pointwise(&self, other: &Poly) -> Poly {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if avx2() {
+            let mut out = Poly::ZERO;
+            // SAFETY: `avx2()` is the feature test `avx2::pointwise` requires.
+            unsafe { crate::avx2::pointwise(&mut out.c, &self.c, &other.c) };
+            return out;
+        }
+        self.pointwise_portable(other)
+    }
+
+    pub(crate) fn pointwise_portable(&self, other: &Poly) -> Poly {
         let mut out = Poly::ZERO;
         for ((o, a), b) in out.c.iter_mut().zip(self.c.iter()).zip(other.c.iter()) {
             *o = montgomery_reduce((*a as i64) * (*b as i64));
@@ -522,6 +603,93 @@ mod tests {
         assert_eq!(round, want);
     }
 
+    /// Polynomials at the edges of what each routine is given: every
+    /// coefficient `bound - 1`, every one `-(bound - 1)`, alternating, zero,
+    /// and then random values in `(-bound, bound)`.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    fn inputs(rng: &mut Rng, bound: i32, random: usize) -> Vec<Poly> {
+        let b = bound - 1;
+        let mut out = vec![
+            Poly { c: [b; N] },
+            Poly { c: [-b; N] },
+            Poly {
+                c: core::array::from_fn(|i| if i % 2 == 0 { b } else { -b }),
+            },
+            Poly::ZERO,
+        ];
+        for _ in 0..random {
+            let mut p = Poly::ZERO;
+            for c in p.c.iter_mut() {
+                *c = (rng.next() % (2 * bound as u64 - 1)) as i32 - b;
+            }
+            out.push(p);
+        }
+        out
+    }
+
+    /// The AVX2 forms compute exactly the portable ones' integers, every
+    /// coefficient, not just the same values modulo q: the forward
+    /// transform over inputs up to `q` in magnitude, the inverse over the
+    /// pointwise products it is given (below `q`), and the products over
+    /// inputs up to `9q`, the bound a forward transform's output keeps.
+    ///
+    /// Runs the comparison only where the CPU has AVX2; elsewhere the
+    /// portable code is the only code.
+    #[test]
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    fn the_avx2_arithmetic_matches_the_portable_arithmetic_exactly() {
+        if !avx2() {
+            return;
+        }
+        let mut rng = Rng(0x0dd_ba11_cafe_f00d);
+        let mut checked = 0;
+        for p in inputs(&mut rng, Q, 200) {
+            let (mut fast, mut slow) = (p, p);
+            fast.ntt();
+            slow.ntt_portable();
+            assert_eq!(fast, slow, "ntt");
+            let (mut fast, mut slow) = (p, p);
+            fast.inv_ntt();
+            slow.inv_ntt_portable();
+            assert_eq!(fast, slow, "inv_ntt");
+            checked += 1;
+        }
+        let a = inputs(&mut rng, 9 * Q, 100);
+        let b = inputs(&mut rng, 9 * Q, 100);
+        for (x, y) in a.iter().zip(b.iter().rev()) {
+            assert_eq!(x.pointwise(y), x.pointwise_portable(y), "pointwise");
+            let mut fast = *y;
+            let mut slow = *y;
+            fast.reduce();
+            slow.reduce();
+            fast.pointwise_acc(x, y);
+            slow.pointwise_acc_portable(x, y);
+            assert_eq!(fast, slow, "pointwise_acc");
+            checked += 1;
+        }
+        assert_eq!(checked, 308, "the comparison did not run");
+    }
+
+    /// The portable transform multiplies correctly by itself, on a CPU that
+    /// would otherwise run only the AVX2 form in the test above it.
+    #[test]
+    fn the_portable_transform_multiplies_correctly() {
+        let mut rng = Rng(0x1357_9bdf_2468_ace0);
+        for round in 0..4 {
+            let a = rng.poly();
+            let b = rng.poly();
+            let mut want = schoolbook(&a, &b);
+            want.normalize();
+            let (mut fa, mut fb) = (a, b);
+            fa.ntt_portable();
+            fb.ntt_portable();
+            let mut got = fa.pointwise_portable(&fb);
+            got.inv_ntt_portable();
+            got.normalize();
+            assert_eq!(got, want, "round {round}");
+        }
+    }
+
     /// The rejection gate signing depends on.
     #[test]
     fn the_bound_check_is_exact() {
@@ -545,13 +713,17 @@ mod tests {
         }
     }
 
-    /// The inverse transform's input bound, which `a_row_times` and signing's
+    /// The inverse transform's input bound, which `row_times` and signing's
     /// `w` rely on by reducing first.
     ///
     /// Seven pointwise products each just under q, the most ML-DSA-87 sums,
     /// overflow `i32` in the inverse transform's first lane, which adds all
     /// 256 inputs before reducing; with overflow checks on that is a panic.
     /// Reduced first, the same values transform without one.
+    ///
+    /// Asked of the portable form, which is the one with overflow checks:
+    /// the AVX2 form wraps instead, so past this bound the two would differ,
+    /// which is one more reason every caller stays inside it.
     #[test]
     fn an_unreduced_worst_case_sum_overflows_the_inverse_transform() {
         let worst = Poly {
@@ -559,7 +731,7 @@ mod tests {
         };
         let unreduced = std::panic::catch_unwind(|| {
             let mut p = worst;
-            p.inv_ntt();
+            p.inv_ntt_portable();
             p
         });
         assert!(unreduced.is_err(), "the bound this guards no longer holds");

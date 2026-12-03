@@ -1509,6 +1509,53 @@ mod x86_mlkem {
     }
 }
 
+// x86-64: ML-DSA's AVX2 routines, all of which see secrets in signing.
+// Compiled to be read, never run.
+#[cfg(target_arch = "x86_64")]
+mod x86_mldsa {
+    use ic_mldsa::ct_probes as d;
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_ntt(c: &mut [i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::ntt(c) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_inv_ntt(c: &mut [i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::inv_ntt(c) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_pointwise(out: &mut [i32; 256], a: &[i32; 256], b: &[i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::pointwise(out, a, b) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_pointwise_acc(
+        acc: &mut [i32; 256],
+        a: &[i32; 256],
+        b: &[i32; 256],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::pointwise_acc(acc, a, b) }
+    }
+}
+
 // x86-64: P-256's generator table scan and SHA-512's compression, on AVX2.
 // Compiled to be read, never run.
 #[cfg(target_arch = "x86_64")]
