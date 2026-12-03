@@ -122,35 +122,65 @@ pub fn stack_scrub<const N: usize>() {
     // SAFETY: `buf` is `N` bytes of writable storage owned by this frame, and
     // the pointer is valid for `N` bytes for the length of the call.
     unsafe { wipe_raw(buf.as_mut_ptr().cast::<u8>(), N) };
-    // The buffer is never read. Its stores are volatile, so they are not
-    // removed as dead, and the fence keeps them ordered before the return.
+    // The buffer is never read. Its stores are assembly or volatile, so they
+    // are not removed as dead, and the fence keeps them ordered before the
+    // return.
 }
 
-/// Writes zeros over `n` bytes at `p`, with volatile stores, then fences.
+/// Writes zeros over `n` bytes at `p`, then fences: with `rep stosb` on
+/// x86-64, with volatile stores elsewhere.
 ///
 /// # Safety
 ///
 /// `p` must be valid for writes of `n` bytes for the duration of the call.
 #[inline(always)]
 unsafe fn wipe_raw(p: *mut u8, n: usize) {
-    // Sixteen bytes per volatile store, which is one 128-bit store on every
-    // target this builds for, so a 32 KiB scrub is 2048 stores, not 4096.
-    let mut i = 0;
-    while i + 16 <= n {
-        // SAFETY: `i + 16 <= n`, so these sixteen bytes lie inside the `n`
-        // bytes the caller promised; `[u8; 16]` has alignment 1.
-        unsafe { core::ptr::write_volatile(p.add(i).cast::<[u8; 16]>(), [0u8; 16]) };
-        i += 16;
+    // One string store. The block is opaque to the optimiser, which must
+    // assume it writes through the pointer it is given, so it is no more
+    // removable than a volatile store. It is not a loop of stores either:
+    // the processor's fast-string microcode writes whole cache lines at a
+    // time, and a 16 KiB scrub took 66 ns against 316-342 ns for the 16-byte
+    // volatile stores below, on the Zen 5 part the stack scrub was measured
+    // on (2026-12-03). Its timing depends on `n` and the alignment of `p`,
+    // never on the bytes it overwrites.
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: the caller guarantees `p` is valid for writes of `n` bytes,
+        // which is exactly the range `rep stosb` writes with the direction
+        // flag clear, as the Rust ABI keeps it at an `asm!` block. It touches
+        // no stack and leaves the flags as they were.
+        unsafe {
+            core::arch::asm!(
+                "rep stosb",
+                inout("rcx") n => _,
+                inout("rdi") p => _,
+                in("al") 0u8,
+                options(nostack, preserves_flags),
+            );
+        }
     }
-    while i + 8 <= n {
-        // SAFETY: `i + 8 <= n`, as above.
-        unsafe { core::ptr::write_volatile(p.add(i).cast::<[u8; 8]>(), [0u8; 8]) };
-        i += 8;
-    }
-    while i < n {
-        // SAFETY: `i < n`, inside the caller's `n` bytes.
-        unsafe { core::ptr::write_volatile(p.add(i), 0) };
-        i += 1;
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        // Sixteen bytes per volatile store, which is one 128-bit store on
+        // every other target this builds for, so a 32 KiB scrub is 2048
+        // stores, not 4096.
+        let mut i = 0;
+        while i + 16 <= n {
+            // SAFETY: `i + 16 <= n`, so these sixteen bytes lie inside the `n`
+            // bytes the caller promised; `[u8; 16]` has alignment 1.
+            unsafe { core::ptr::write_volatile(p.add(i).cast::<[u8; 16]>(), [0u8; 16]) };
+            i += 16;
+        }
+        while i + 8 <= n {
+            // SAFETY: `i + 8 <= n`, as above.
+            unsafe { core::ptr::write_volatile(p.add(i).cast::<[u8; 8]>(), [0u8; 8]) };
+            i += 8;
+        }
+        while i < n {
+            // SAFETY: `i < n`, inside the caller's `n` bytes.
+            unsafe { core::ptr::write_volatile(p.add(i), 0) };
+            i += 1;
+        }
     }
     compiler_fence(Ordering::SeqCst);
 }
@@ -242,14 +272,18 @@ mod tests {
 
     #[test]
     fn raw_wipe_zeroes_exactly_its_range() {
-        // Every length up to two chunks and a tail, inside a buffer whose
-        // bytes either side must survive. If the volatile stores were removed
-        // the range would keep its pattern and this would fail.
-        for n in 0..=19 {
-            let mut buf = [0xa5u8; 24];
-            // SAFETY: `buf` is 24 valid bytes and `2 + n <= 21`, so the range
-            // `2..2 + n` lies inside it.
-            unsafe { wipe_raw(buf.as_mut_ptr().add(2), n) };
+        // Every length up to two chunks and a tail, then lengths around the
+        // sizes the scrubs use, inside a buffer whose bytes either side must
+        // survive, at two different alignments. If the stores
+        // were removed the range would keep its pattern and this would fail.
+        let lengths = (0..=19).chain([63, 64, 65, 4095, 4096, 4097, 16384, 32768]);
+        for (n, skew) in lengths.flat_map(|n| [(n, 2), (n, 33)]) {
+            let mut whole = [0xa5u8; 32768 + 36];
+            let buf = &mut whole[..skew + n + 3];
+            // SAFETY: `buf` is `skew + n + 3` valid bytes, so the range
+            // `skew..skew + n` lies inside it.
+            unsafe { wipe_raw(buf.as_mut_ptr().add(skew), n) };
+            let buf = &buf[skew - 2..];
             assert!(
                 buf[..2].iter().all(|&b| b == 0xa5),
                 "length {n}: leading guard"
