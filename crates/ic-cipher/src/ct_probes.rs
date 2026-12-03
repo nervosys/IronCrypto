@@ -107,6 +107,202 @@ mod aesni {
         }
     }
 
+    /// One batch of eight blocks decrypted together.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_decrypt8(round_keys: &[u8; 240], data: &mut [u8; 128]) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            let keys = load(round_keys);
+            let _ = aes::decrypt_blocks(&keys, data);
+        }
+    }
+
+    /// CBC decryption of one batch of eight blocks from a chaining value.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_cbc_decrypt8(
+        round_keys: &[u8; 240],
+        chain: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            let keys = load(round_keys);
+            let _ = aes::cbc_decrypt(&keys, chain, data);
+        }
+    }
+
+    /// CBC encryption of four blocks: the serial chain, in a register.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_cbc_encrypt4(
+        round_keys: &[u8; 240],
+        chain: &mut [u8; 16],
+        data: &mut [u8; 64],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            let keys = load(round_keys);
+            let _ = aes::cbc_encrypt(&keys, chain, data);
+        }
+    }
+
+    /// The CBC-MAC chain (CMAC's, CCM's, S2V's) over four blocks.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_cbc_mac4(
+        round_keys: &[u8; 240],
+        chain: &mut [u8; 16],
+        data: &[u8; 64],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            let keys = load(round_keys);
+            let _ = aes::cbc_mac(&keys, chain, data);
+        }
+    }
+
+    /// SP 800-38A counter mode, whole block big-endian, over one batch of
+    /// eight blocks.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_ctr128_8(
+        round_keys: &[u8; 240],
+        counter: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            let keys = load(round_keys);
+            aes::ctr_xor_with(&keys, counter, data, |c| {
+                *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
+            });
+        }
+    }
+
+    /// XTS over one batch of eight blocks, encrypting: the tweaks doubled
+    /// in registers from the enciphered tweak, which is secret.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_xts8_encrypt(
+        round_keys: &[u8; 240],
+        tweak: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            let keys = load(round_keys);
+            let _ = aes::xts_blocks::<false>(&keys, tweak, data);
+        }
+    }
+
+    /// As [`aes256_aesni_xts8_encrypt`], decrypting.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_xts8_decrypt(
+        round_keys: &[u8; 240],
+        tweak: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            let keys = load(round_keys);
+            let _ = aes::xts_blocks::<true>(&keys, tweak, data);
+        }
+    }
+
+    /// OCB's whole blocks, one batch of eight, encrypting: the offsets from
+    /// the secret `L` table, indexed by the public block number.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_ocb8_encrypt(
+        round_keys: &[u8; 240],
+        offset: &mut [u8; 16],
+        checksum: &mut [u8; 16],
+        l: &[[u8; 16]; 64],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            let keys = load(round_keys);
+            let mut n = 0u64;
+            let _ = aes::ocb_blocks::<false>(&keys, offset, checksum, &mut n, l, data);
+        }
+    }
+
+    /// As [`aes256_aesni_ocb8_encrypt`], decrypting.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_ocb8_decrypt(
+        round_keys: &[u8; 240],
+        offset: &mut [u8; 16],
+        checksum: &mut [u8; 16],
+        l: &[[u8; 16]; 64],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            let keys = load(round_keys);
+            let mut n = 0u64;
+            let _ = aes::ocb_blocks::<true>(&keys, offset, checksum, &mut n, l, data);
+        }
+    }
+
+    /// POLYVAL's eight-block absorb over three groups, in POLYVAL's byte
+    /// order, and its one-block multiply.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have PCLMULQDQ and SSSE3.
+    #[target_feature(enable = "pclmulqdq,ssse3")]
+    pub unsafe fn polyval_clmul_absorb8(
+        acc: &mut [u8; 16],
+        powers: &[[u8; 16]; 8],
+        blocks: &[u8; 384],
+    ) {
+        // SAFETY: as the caller guarantees; 384 is three groups of 128.
+        unsafe { crate::clmul::polyval_absorb8(acc, powers, blocks) }
+    }
+
+    /// As [`polyval_clmul_absorb8`], one block.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have PCLMULQDQ and SSSE3.
+    #[target_feature(enable = "pclmulqdq,ssse3")]
+    pub unsafe fn polyval_clmul_mul(acc: &mut [u8; 16], block: &[u8; 16], h: &[u8; 16]) {
+        // SAFETY: as the caller guarantees.
+        unsafe { crate::clmul::polyval_mul(acc, block, h) }
+    }
+
     /// A 31-byte message sealed with 13 bytes of AAD, shorter than a group:
     /// the AAD's and the tail's GHASH, the partial block, the length block,
     /// and the tag.
@@ -215,6 +411,130 @@ mod aesni_probe_tests {
             portable::encrypt_block(&sched, &mut want).unwrap();
             assert_eq!(ks, want, "keystream block {i}");
         }
+    }
+
+    #[test]
+    fn mode_probes_match_the_portable_backend() {
+        let Some((sched, rk)) = setup() else { return };
+        let enc = |b: &[u8; 16]| {
+            let mut b = *b;
+            portable::encrypt_block(&sched, &mut b).unwrap();
+            b
+        };
+        let plain: [u8; 128] = core::array::from_fn(|i| (i as u8).wrapping_mul(29) ^ 0x5c);
+        let iv: [u8; 16] = core::array::from_fn(|i| 0x30 + i as u8);
+
+        // Eight blocks out and back.
+        let mut d = plain;
+        // SAFETY: `setup` found AES-NI (here and below).
+        unsafe { aes256_aesni_encrypt8(&rk, &mut d) };
+        unsafe { aes256_aesni_decrypt8(&rk, &mut d) };
+        assert_eq!(d, plain);
+
+        // CBC: the serial encryption checked block by block, its chain the
+        // MAC's, and the parallel decryption back.
+        let mut chain = iv;
+        let mut want = [0u8; 64];
+        let mut c = iv;
+        for (i, out) in want.chunks_exact_mut(16).enumerate() {
+            let mut x = [0u8; 16];
+            for j in 0..16 {
+                x[j] = plain[i * 16 + j] ^ c[j];
+            }
+            c = enc(&x);
+            out.copy_from_slice(&c);
+        }
+        let mut d4: [u8; 64] = plain[..64].try_into().unwrap();
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_cbc_encrypt4(&rk, &mut chain, &mut d4) };
+        assert_eq!((d4, chain), (want, c));
+        let mut mac = iv;
+        let p4: [u8; 64] = plain[..64].try_into().unwrap();
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_cbc_mac4(&rk, &mut mac, &p4) };
+        assert_eq!(mac, c);
+        let mut d8 = plain;
+        let mut ch = iv;
+        // CBC decryption of anything is the inverse of the encryption of its
+        // output; encrypt with the four-block probe twice.
+        let (a, b) = d8.split_at_mut(64);
+        let a: &mut [u8; 64] = a.try_into().unwrap();
+        let b: &mut [u8; 64] = b.try_into().unwrap();
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_cbc_encrypt4(&rk, &mut ch, a) };
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_cbc_encrypt4(&rk, &mut ch, b) };
+        let mut ch2 = iv;
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_cbc_decrypt8(&rk, &mut ch2, &mut d8) };
+        assert_eq!((d8, ch2), (plain, ch));
+
+        // Whole-block counter, across the carry out of the low 64 bits.
+        let mut ctr = iv;
+        ctr[8..].copy_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfd]);
+        let start = ctr;
+        let mut ks = [0u8; 128];
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_ctr128_8(&rk, &mut ctr, &mut ks) };
+        for (i, got) in ks.chunks_exact(16).enumerate() {
+            let c = (u128::from_be_bytes(start).wrapping_add(i as u128)).to_be_bytes();
+            assert_eq!(got, enc(&c), "ctr block {i}");
+        }
+        assert_eq!(
+            ctr,
+            u128::from_be_bytes(start).wrapping_add(8).to_be_bytes()
+        );
+
+        // XTS and OCB, each out and back with the same starting state.
+        let (mut t1, mut t2) = (iv, iv);
+        let mut d = plain;
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_xts8_encrypt(&rk, &mut t1, &mut d) };
+        assert_ne!(d, plain);
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_xts8_decrypt(&rk, &mut t2, &mut d) };
+        assert_eq!((d, t1), (plain, t2));
+        let l: [[u8; 16]; 64] = core::array::from_fn(|i| [i as u8 ^ 0xa5; 16]);
+        let (mut o1, mut s1, mut o2, mut s2) = (iv, [0u8; 16], iv, [0u8; 16]);
+        let mut d = plain;
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_ocb8_encrypt(&rk, &mut o1, &mut s1, &l, &mut d) };
+        // SAFETY: `setup` found AES-NI.
+        unsafe { aes256_aesni_ocb8_decrypt(&rk, &mut o2, &mut s2, &l, &mut d) };
+        assert_eq!((d, o1, s1), (plain, o2, s2));
+    }
+
+    #[test]
+    fn polyval_probes_match_the_portable_route() {
+        if setup().is_none() {
+            return;
+        }
+        let h: [u8; 16] = core::array::from_fn(|i| 0x91 ^ (i as u8).wrapping_mul(37));
+        let blocks: [u8; 384] = core::array::from_fn(|i| (i as u8).wrapping_mul(53) ^ 0x17);
+        let mut want = crate::polyval::Polyval::new_portable(h);
+        want.update_padded(&blocks);
+        want.update_padded(&blocks[..16]);
+        let want = want.finish();
+
+        // The GHASH key and its powers, as `Polyval` makes them.
+        let mut hr = h;
+        hr.reverse();
+        let v = u128::from_be_bytes(hr);
+        let hg = ((v >> 1) ^ (0u128.wrapping_sub(v & 1) & (0xe1u128 << 120))).to_be_bytes();
+        let mut powers = [hg; 8];
+        for i in 1..8 {
+            let mut p = powers[i - 1];
+            // SAFETY: `setup` found PCLMULQDQ and SSSE3.
+            unsafe { crate::clmul::mul(&mut p, &hg) };
+            powers[i] = p;
+        }
+        let mut acc = [0u8; 16];
+        // SAFETY: as above.
+        unsafe { polyval_clmul_absorb8(&mut acc, &powers, &blocks) };
+        let first: [u8; 16] = blocks[..16].try_into().unwrap();
+        // SAFETY: as above.
+        unsafe { polyval_clmul_mul(&mut acc, &first, &hg) };
+        assert_eq!(acc, want);
     }
 
     #[test]

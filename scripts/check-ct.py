@@ -212,6 +212,16 @@ X86_ONLY = (
     "ct_gcm_vaes512_seal", "ct_gcm_vaes512_open",
     "ct_gcm_vaes512x32_seal", "ct_gcm_vaes512x32_open",
     "ct_gcm_twist",
+    # AES-NI's other modes at AES-256: eight blocks decrypted, CBC's
+    # parallel decryption and its serial encryption and MAC chain, the
+    # whole-block counter, XTS and OCB each way over one batch of eight; and
+    # POLYVAL's carry-less absorb and multiply in its own byte order.
+    "ct_aes256_aesni_decrypt8", "ct_aes256_aesni_cbc_decrypt8",
+    "ct_aes256_aesni_cbc_encrypt4", "ct_aes256_aesni_cbc_mac4",
+    "ct_aes256_aesni_ctr128_8",
+    "ct_aes256_aesni_xts8_encrypt", "ct_aes256_aesni_xts8_decrypt",
+    "ct_aes256_aesni_ocb8_encrypt", "ct_aes256_aesni_ocb8_decrypt",
+    "ct_polyval_clmul_absorb8", "ct_polyval_clmul_mul",
     # P-256's and P-384's point formulas on AVX-512 IFMA (nist::ifma_kernels,
     # generated), each kernel one block of straight-line assembly; the secret
     # digit's read of a window of lane vectors, every entry under a mask; and

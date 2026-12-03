@@ -90,7 +90,7 @@ pub(crate) fn portable_ghash_mul(x: &mut [u8; BLOCK_LEN], h: &[u8; BLOCK_LEN]) {
 }
 
 /// The GHASH universal hash over a sequence of 16-byte blocks.
-struct Ghash {
+pub(crate) struct Ghash {
     h: [u8; BLOCK_LEN],
     /// `H`, `H^2` .. `H^8`: index `i` holds `H^(i+1)`. The first four serve
     /// the four-block path; the rest the eight-block `PCLMULQDQ` kernel, and
@@ -130,7 +130,7 @@ struct Ghash {
 }
 
 impl Ghash {
-    fn new(h: [u8; BLOCK_LEN]) -> Self {
+    pub(crate) fn new(h: [u8; BLOCK_LEN]) -> Self {
         let mut me = Self {
             h,
             powers: [[0u8; BLOCK_LEN]; 8],
@@ -228,7 +228,7 @@ impl Ghash {
     }
 
     /// Absorb `data`, zero-padding the final partial block.
-    fn update_padded(&mut self, mut data: &[u8]) {
+    pub(crate) fn update_padded(&mut self, mut data: &[u8]) {
         // Whole groups of eight through the carry-less kernel, which reduces
         // once per group; see `clmul::absorb8` and `pmull::absorb8`.
         #[cfg(any(
@@ -270,7 +270,7 @@ impl Ghash {
         }
     }
 
-    fn finalize(self) -> [u8; BLOCK_LEN] {
+    pub(crate) fn finalize(self) -> [u8; BLOCK_LEN] {
         self.acc
     }
 }

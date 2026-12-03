@@ -8,6 +8,7 @@
 //! cargo run --release -- vg-pq     # ML-KEM-768/1024, ML-DSA-44/65/87
 //! cargo run --release -- vg-rsa    # RSA PKCS#1 v1.5 and PSS at 2048, 3072 and 4096 bits
 //! cargo run --release -- vg-kdf    # HKDF, PBKDF2, scrypt, Argon2id
+//! cargo run --release -- vg-modes  # AES-XTS, CBC, CTR, CCM, OCB3, GCM-SIV, SIV, CMAC
 //! ```
 //!
 //! verified-garbage (pyca, Apache-2.0 OR BSD-3-Clause) is pinned to one
@@ -88,6 +89,7 @@ fn rows(which: &str) {
         "vg-pq" => pq(),
         "vg-rsa" => rsa(&[2048, 3072, 4096]),
         "vg-kdf" => kdf(),
+        "vg-modes" => modes(),
         _ => {
             aead();
             hash();
@@ -303,9 +305,25 @@ fn aead() {
     );
 }
 
+/// The sizes the AEAD rows are timed at.
+const AEAD_SIZES: [(&str, usize); 4] =
+    [("64 B", 64), ("1 KiB", 1024), ("16 KiB", 16384), ("4 MiB", SIZE)];
+
 /// Checks, then times, one AEAD's sealing and opening at four sizes.
 fn aead_rows(
     name: &str,
+    ic_seal: impl Fn(&mut [u8]) -> [u8; 16],
+    ic_open: impl Fn(&mut [u8], &[u8; 16]) -> bool,
+    vg_seal: impl Fn(&mut [u8]) -> [u8; 16],
+    vg_open: impl Fn(&mut [u8], &[u8; 16]) -> bool,
+) {
+    aead_rows_at(name, &AEAD_SIZES, ic_seal, ic_open, vg_seal, vg_open);
+}
+
+/// Checks, then times, one AEAD's sealing and opening at `sizes`.
+fn aead_rows_at(
+    name: &str,
+    sizes: &[(&str, usize)],
     ic_seal: impl Fn(&mut [u8]) -> [u8; 16],
     ic_open: impl Fn(&mut [u8], &[u8; 16]) -> bool,
     vg_seal: impl Fn(&mut [u8]) -> [u8; 16],
@@ -330,7 +348,7 @@ fn aead_rows(
     if !good {
         return;
     }
-    for (label, size) in [("64 B", 64), ("1 KiB", 1024), ("16 KiB", 16384), ("4 MiB", SIZE)] {
+    for &(label, size) in sizes {
         let mut d1 = pattern(SIZE);
         let mut d2 = d1.clone();
         pair(
@@ -365,6 +383,315 @@ fn aead_rows(
                 }
             },
         );
+    }
+}
+
+// ------------------------------------------------------ other AES modes ---
+
+/// The sizes the mode rows are timed at.
+const MODE_SIZES: [(&str, usize); 4] =
+    [("64 B", 64), ("1 KiB", 1024), ("16 KiB", 16384), ("1 MiB", 1 << 20)];
+
+/// Message lengths each mode is cross-checked at before it is timed: every
+/// partial-block shape near the start, the timed sizes, and a long odd tail.
+const MODE_CHECK_LENS: [usize; 16] =
+    [0, 1, 15, 16, 17, 31, 32, 33, 47, 64, 100, 255, 1000, 1024, 16384, 16384 + 3];
+
+fn modes() {
+    println!();
+    println!(
+        "AES modes other than GCM: key prepared once. AEADs: 12-byte nonce, 16-byte tag, no AAD;"
+    );
+    println!(
+        "open includes copying the ciphertext in. CBC and CTR on verified-garbage's side run as"
+    );
+    println!(
+        "one long message continued call to call (its API binds the key to the IV): the same work."
+    );
+    use ic_cipher::{Aes128, Aes256};
+    use ic_core::traits::BlockCipher;
+
+    let k16 = [0x2au8; 16];
+    let k32 = [0x2au8; 32];
+    let nonce = [0x24u8; 12];
+    // The counter crosses a 32-bit boundary within the checked lengths.
+    let mut iv = [0x5au8; 16];
+    iv[12..].copy_from_slice(&[0xff, 0xff, 0xff, 0xfe]);
+
+    // XTS: two different key halves; IronCrypto has no AES-192-XTS.
+    let tweak = ic_cipher::xts::tweak_from_sector(0x0123_4567_89ab_cdef);
+    let xk: Vec<u8> = (0..64).map(|i| (i * 7 + 1) as u8).collect();
+    let ic = ic_cipher::Aes128Xts::new(&xk[..32]).unwrap();
+    xts_rows(
+        "aes-128-xts",
+        &xk[..32],
+        &tweak,
+        |m| ic.encrypt(&tweak, m).unwrap(),
+        |m| ic.decrypt(&tweak, m).unwrap(),
+    );
+    let ic = ic_cipher::Aes256Xts::new(&xk).unwrap();
+    xts_rows(
+        "aes-256-xts",
+        &xk,
+        &tweak,
+        |m| ic.encrypt(&tweak, m).unwrap(),
+        |m| ic.decrypt(&tweak, m).unwrap(),
+    );
+
+    // CBC, whole blocks only, and CTR, any length.
+    let ic128 = <Aes128 as BlockCipher>::new(&k16).unwrap();
+    let ic256 = <Aes256 as BlockCipher>::new(&k32).unwrap();
+    let blocks: Vec<usize> = MODE_CHECK_LENS.iter().copied().filter(|n| n % 16 == 0).collect();
+    cbc_ctr_rows("aes-128", &k16, &ic128, &iv, &blocks);
+    cbc_ctr_rows("aes-256", &k32, &ic256, &iv, &blocks);
+
+    // The AEADs.
+    let ic = ic_cipher::Aes128Ccm::new(&k16).unwrap();
+    let theirs = vg::aead::aes_ccm::AesCcm::new(&k16).unwrap();
+    aead_rows_at(
+        "aes-128-ccm",
+        &MODE_SIZES,
+        |m| seal16(&ic, &nonce, m),
+        |m, t| ic.open_detached(&nonce, b"", m, t).is_ok(),
+        |m| theirs.encrypt_in_place::<16>(&nonce, b"", m).unwrap(),
+        |m, t| theirs.decrypt_in_place::<16>(&nonce, b"", m, t).is_ok(),
+    );
+    let ic = ic_cipher::Aes256Ccm::new(&k32).unwrap();
+    let theirs = vg::aead::aes_ccm::AesCcm::new(&k32).unwrap();
+    aead_rows_at(
+        "aes-256-ccm",
+        &MODE_SIZES,
+        |m| seal16(&ic, &nonce, m),
+        |m, t| ic.open_detached(&nonce, b"", m, t).is_ok(),
+        |m| theirs.encrypt_in_place::<16>(&nonce, b"", m).unwrap(),
+        |m, t| theirs.decrypt_in_place::<16>(&nonce, b"", m, t).is_ok(),
+    );
+
+    let ic = ic_cipher::Aes128Ocb3::new(&k16).unwrap();
+    let theirs = vg::aead::aes_ocb::AesOcb::new(&k16).unwrap();
+    aead_rows_at(
+        "aes-128-ocb3",
+        &MODE_SIZES,
+        |m| seal16(&ic, &nonce, m),
+        |m, t| ic.open_detached(&nonce, b"", m, t).is_ok(),
+        |m| theirs.encrypt_in_place::<16>(&nonce, b"", m).unwrap(),
+        |m, t| theirs.decrypt_in_place::<16>(&nonce, b"", m, t).is_ok(),
+    );
+    let ic = ic_cipher::Aes256Ocb3::new(&k32).unwrap();
+    let theirs = vg::aead::aes_ocb::AesOcb::new(&k32).unwrap();
+    aead_rows_at(
+        "aes-256-ocb3",
+        &MODE_SIZES,
+        |m| seal16(&ic, &nonce, m),
+        |m, t| ic.open_detached(&nonce, b"", m, t).is_ok(),
+        |m| theirs.encrypt_in_place::<16>(&nonce, b"", m).unwrap(),
+        |m, t| theirs.decrypt_in_place::<16>(&nonce, b"", m, t).is_ok(),
+    );
+
+    let ic = ic_cipher::Aes128GcmSiv::new(&k16).unwrap();
+    let theirs = vg::aead::aes_gcm_siv::AesGcmSiv::new(&k16).unwrap();
+    aead_rows_at(
+        "aes-128-gcm-siv",
+        &MODE_SIZES,
+        |m| seal16(&ic, &nonce, m),
+        |m, t| ic.open_detached(&nonce, b"", m, t).is_ok(),
+        |m| theirs.encrypt_in_place(&nonce, b"", m).unwrap(),
+        |m, t| theirs.decrypt_in_place(&nonce, b"", m, t).is_ok(),
+    );
+    let ic = ic_cipher::Aes256GcmSiv::new(&k32).unwrap();
+    let theirs = vg::aead::aes_gcm_siv::AesGcmSiv::new(&k32).unwrap();
+    aead_rows_at(
+        "aes-256-gcm-siv",
+        &MODE_SIZES,
+        |m| seal16(&ic, &nonce, m),
+        |m, t| ic.open_detached(&nonce, b"", m, t).is_ok(),
+        |m| theirs.encrypt_in_place(&nonce, b"", m).unwrap(),
+        |m, t| theirs.decrypt_in_place(&nonce, b"", m, t).is_ok(),
+    );
+
+    // SIV with one associated-data component, the nonce.
+    let ads: [&[u8]; 1] = [&nonce];
+    let k64: Vec<u8> = (0..64).map(|i| (i * 5 + 3) as u8).collect();
+    let ic = ic_cipher::AesSiv256::new(&k64[..32]).unwrap();
+    let theirs = vg::aead::aes_siv::AesSiv::new(&k64[..32]).unwrap();
+    aead_rows_at(
+        "aes-siv-256",
+        &MODE_SIZES,
+        |m| {
+            let mut t = [0u8; 16];
+            ic.seal_ads(&ads, m, &mut t).unwrap();
+            t
+        },
+        |m, t| ic.open_ads(&ads, m, t).is_ok(),
+        |m| theirs.encrypt_in_place(&ads, m).unwrap(),
+        |m, t| theirs.decrypt_in_place(&ads, m, t).is_ok(),
+    );
+    let ic = ic_cipher::AesSiv512::new(&k64).unwrap();
+    let theirs = vg::aead::aes_siv::AesSiv::new(&k64).unwrap();
+    aead_rows_at(
+        "aes-siv-512",
+        &MODE_SIZES,
+        |m| {
+            let mut t = [0u8; 16];
+            ic.seal_ads(&ads, m, &mut t).unwrap();
+            t
+        },
+        |m, t| ic.open_ads(&ads, m, t).is_ok(),
+        |m| theirs.encrypt_in_place(&ads, m).unwrap(),
+        |m, t| theirs.decrypt_in_place(&ads, m, t).is_ok(),
+    );
+
+    // CMAC: a prepared key cloned per message, on both sides.
+    cmac_rows::<ic_mac::CmacAes128>("cmac-aes-128", &k16);
+    cmac_rows::<ic_mac::CmacAes256>("cmac-aes-256", &k32);
+}
+
+/// One AEAD's detached seal with a 16-byte tag and no AAD.
+fn seal16<A: Aead>(ic: &A, nonce: &[u8], m: &mut [u8]) -> [u8; 16] {
+    let mut t = [0u8; 16];
+    ic.seal_detached(nonce, b"", m, &mut t).unwrap();
+    t
+}
+
+/// Cross-checks an in-place cipher in both directions at `lens`: the two
+/// ciphertexts agree, and each library decrypts the other's.
+fn check_cipher(
+    name: &str,
+    lens: &[usize],
+    ic_enc: &dyn Fn(&mut [u8]),
+    ic_dec: &dyn Fn(&mut [u8]),
+    vg_enc: impl Fn(&mut [u8]),
+    vg_dec: impl Fn(&mut [u8]),
+) -> bool {
+    let mut good = true;
+    for &len in lens {
+        let msg = pattern(len);
+        let mut a = msg.clone();
+        ic_enc(&mut a);
+        let mut b = msg.clone();
+        vg_enc(&mut b);
+        let check = format!("{name} ciphertext, {len} B");
+        good &= same(&check, &a, &b);
+        let mut x = b.clone();
+        ic_dec(&mut x);
+        good &= same(&format!("{name} ironcrypto decrypts verified-garbage's, {len} B"), &x, &msg);
+        let mut y = flipped(&check, &a);
+        vg_dec(&mut y);
+        good &= ok(
+            &format!("{name} verified-garbage decrypts ironcrypto's, {len} B"),
+            ic_core::ct::verify(&y, &msg),
+        );
+    }
+    good
+}
+
+/// Times one in-place operation at every size of `MODE_SIZES`.
+fn bulk_rows(name: &str, mut ic: impl FnMut(&mut [u8]), mut theirs: impl FnMut(&mut [u8])) {
+    for &(label, size) in &MODE_SIZES {
+        let mut d1 = pattern(SIZE);
+        let mut d2 = d1.clone();
+        pair(
+            &format!("{name}, {label}"),
+            Unit::Bulk(SIZE),
+            &mut || d1.chunks_mut(size).for_each(&mut ic),
+            &mut || d2.chunks_mut(size).for_each(&mut theirs),
+        );
+    }
+}
+
+/// XTS encryption and decryption over one key, from 16 bytes up, so that
+/// ciphertext stealing is crossed at every partial length checked.
+fn xts_rows(
+    name: &str,
+    key: &[u8],
+    tweak: &[u8; 16],
+    ic_enc: impl Fn(&mut [u8]),
+    ic_dec: impl Fn(&mut [u8]),
+) {
+    let theirs = vg::cipher::aes::AesXts::new(key).unwrap();
+    let lens: Vec<usize> = MODE_CHECK_LENS.iter().copied().filter(|&n| n >= 16).collect();
+    if check_cipher(
+        name,
+        &lens,
+        &ic_enc,
+        &ic_dec,
+        |m| theirs.encrypt_in_place(tweak, m).unwrap(),
+        |m| theirs.decrypt_in_place(tweak, m).unwrap(),
+    ) {
+        bulk_rows(&format!("{name} encrypt"), &ic_enc, |m| {
+            theirs.encrypt_in_place(tweak, m).unwrap()
+        });
+        bulk_rows(&format!("{name} decrypt"), &ic_dec, |m| {
+            theirs.decrypt_in_place(tweak, m).unwrap()
+        });
+    }
+}
+
+/// CBC encryption and decryption, and CTR, over one AES key.
+fn cbc_ctr_rows<C: ic_core::traits::BlockCipher>(
+    name: &str,
+    key: &[u8],
+    ic: &C,
+    iv: &[u8; 16],
+    blocks: &[usize],
+) {
+    use vg::cipher::aes as va;
+    let cbc = format!("{name}-cbc");
+    if check_cipher(
+        &cbc,
+        blocks,
+        &|m: &mut [u8]| ic_cipher::cbc_encrypt(ic, iv, m).unwrap(),
+        &|m: &mut [u8]| ic_cipher::cbc_decrypt(ic, iv, m).unwrap(),
+        |m| va::AesCbcEncryptor::new(key, iv).unwrap().encrypt(m).unwrap(),
+        |m| va::AesCbcDecryptor::new(key, iv).unwrap().decrypt(m).unwrap(),
+    ) {
+        let mut e = va::AesCbcEncryptor::new(key, iv).unwrap();
+        bulk_rows(
+            &format!("{cbc} encrypt"),
+            |m| ic_cipher::cbc_encrypt(ic, iv, m).unwrap(),
+            |m| e.encrypt(m).unwrap(),
+        );
+        let mut d = va::AesCbcDecryptor::new(key, iv).unwrap();
+        bulk_rows(
+            &format!("{cbc} decrypt"),
+            |m| ic_cipher::cbc_decrypt(ic, iv, m).unwrap(),
+            |m| d.decrypt(m).unwrap(),
+        );
+    }
+    let ctr = format!("{name}-ctr");
+    let xor = |m: &mut [u8]| ic_cipher::ctr_xor(ic, iv, m).unwrap();
+    let theirs = |m: &mut [u8]| va::AesCtr::new(key, iv).unwrap().apply_keystream_final(m);
+    if check_cipher(&ctr, &MODE_CHECK_LENS, &xor, &xor, theirs, theirs) {
+        let mut s = va::AesCtr::new(key, iv).unwrap();
+        bulk_rows(&ctr, xor, |m| s.apply_keystream(m).unwrap());
+    }
+}
+
+/// CMAC over one AES key: checked at `MODE_CHECK_LENS`, then timed.
+fn cmac_rows<M: Mac<Tag = [u8; 16]>>(name: &str, key: &[u8]) {
+    let ic = M::new(key).unwrap();
+    let theirs = vg::cmac::aes::AesCmac::new(key).unwrap();
+    let ic_mac = |m: &[u8]| {
+        let mut s = ic.clone();
+        s.update(m);
+        s.finalize().unwrap()
+    };
+    let vg_mac = |m: &[u8]| {
+        let mut s = theirs.clone();
+        s.update(m);
+        s.finalize()
+    };
+    let mut good = true;
+    for &len in &MODE_CHECK_LENS {
+        let m = pattern(len);
+        good &= same(&format!("{name}, {len} B"), &ic_mac(&m), &vg_mac(&m));
+    }
+    if good {
+        bulk_rows(name, |m| {
+            black_box(ic_mac(m));
+        }, |m| {
+            black_box(vg_mac(m));
+        });
     }
 }
 

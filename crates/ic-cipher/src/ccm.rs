@@ -72,6 +72,16 @@ impl<'a, C: BlockCipher> CbcMac<'a, C> {
 
     fn update(&mut self, mut data: &[u8]) -> Result<()> {
         while !data.is_empty() {
+            // On a block boundary, the run of whole blocks goes to the
+            // cipher's CBC-MAC chain in one call, which keeps the chaining
+            // value in a register where it can. The chain is serial; only
+            // the per-block overhead goes.
+            if self.filled == 0 && data.len() >= BLOCK_LEN {
+                let whole = data.len() - data.len() % BLOCK_LEN;
+                self.cipher.cbc_mac_blocks(&mut self.y, &data[..whole])?;
+                data = &data[whole..];
+                continue;
+            }
             let take = (BLOCK_LEN - self.filled).min(data.len());
             for (y, d) in self.y[self.filled..].iter_mut().zip(&data[..take]) {
                 *y ^= *d;
@@ -194,7 +204,7 @@ fn finish_tag<C: BlockCipher>(
     Ok(y)
 }
 
-fn ccm_seal<C: BlockCipher>(
+pub(crate) fn ccm_seal<C: BlockCipher>(
     cipher: &C,
     nonce: &[u8],
     aad: &[u8],
