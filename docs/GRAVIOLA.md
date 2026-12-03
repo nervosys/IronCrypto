@@ -1470,7 +1470,8 @@ Where this stops, and where Graviola remains ahead:
   zeta moves by at most 2 a divstep, so |zeta| <= 1201 over 600 of them)
   and the bound of 590 divsteps that makes its 600 enough, leaving f[4]
   +-1 and so W the inverse, which is Bernstein and Yang's, argued;
-  the IFMA kernels (P-256, P-384, X25519 and RSA), the AVX-512 IFMA
+  the IFMA kernels (P-256, P-384, X25519 and RSA) beyond the pieces the
+  table above names, the AVX-512 IFMA
   Poly1305, which has no IronProof result, the code around the ChaCha20
   AVX-512 block (the block is re-proved on IronProof local master
   a6ddf73, not yet published, for any table of lane offsets; `run`'s loop
