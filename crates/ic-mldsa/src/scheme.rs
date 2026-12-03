@@ -317,6 +317,9 @@ macro_rules! ml_dsa {
                 for (cell, v) in row.iter().zip(v_hat.iter()) {
                     acc = acc.add(&cell.pointwise(v));
                 }
+                // Reduced first, as the live code and FIPS 204's reference do: the
+                // inverse transform's input bound is q - 1 in magnitude.
+                acc.reduce();
                 acc.inv_ntt();
                 *dest = acc;
             }
@@ -1611,6 +1614,9 @@ macro_rules! ml_dsa {
                     }
                 }
                 for (acc, chunk) in w.iter_mut().zip(w1_packed.chunks_mut(W1_LEN)) {
+                    // Reduced first, as the live code and FIPS 204's reference do: the
+                    // inverse transform's input bound is q - 1 in magnitude.
+                    acc.reduce();
                     acc.inv_ntt();
                     acc.normalize();
                     let (w1, _) = decompose_poly(acc, GAMMA2);
@@ -1910,6 +1916,9 @@ macro_rules! ml_dsa {
                 for (s, v) in z.iter().enumerate() {
                     acc = acc.add(&a_entry(&rho, r, s).pointwise(v));
                 }
+                // Reduced first, as the live code and FIPS 204's reference do: the
+                // inverse transform's input bound is q - 1 in magnitude.
+                acc.reduce();
                 acc.inv_ntt();
                 let mut w_approx = acc.sub(&scale(&c, &t1));
                 w_approx.normalize();
