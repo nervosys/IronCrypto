@@ -410,6 +410,37 @@ pub trait MlKem1024: Algorithm {
     ) -> Result<()>;
 }
 
+/// The FIPS 203 ML-KEM-768 operations used by protocol adapters.
+///
+/// The same shape as [`MlKem1024`], at ML-KEM-768's sizes. Adapters take it
+/// only to pair ML-KEM-768 with a classical exchange, as the TLS hybrids of
+/// RFC 10024 do: this library never deploys ML-KEM alone.
+pub trait MlKem768: Algorithm {
+    /// Generate a fresh encapsulation key and its secret decapsulation key.
+    fn keygen(
+        rng: &mut dyn RandomSource,
+        encapsulation_key: &mut [u8; 1184],
+        decapsulation_key: &mut [u8; 2400],
+    ) -> Result<()>;
+
+    /// Check the encapsulation key as in FIPS 203 §7.2, then produce a
+    /// ciphertext and shared secret with fresh randomness.
+    fn encapsulate(
+        rng: &mut dyn RandomSource,
+        encapsulation_key: &[u8; 1184],
+        ciphertext: &mut [u8; 1088],
+        shared_secret: &mut [u8; 32],
+    ) -> Result<()>;
+
+    /// Recover the shared secret. Use FIPS 203 implicit rejection whenever
+    /// ciphertext verification fails, returning the resulting secret.
+    fn decapsulate(
+        decapsulation_key: &[u8; 2400],
+        ciphertext: &[u8; 1088],
+        shared_secret: &mut [u8; 32],
+    ) -> Result<()>;
+}
+
 /// A Diffie-Hellman style key agreement scheme.
 pub trait KeyAgreement: Algorithm {
     /// Private key (scalar) length in bytes.
