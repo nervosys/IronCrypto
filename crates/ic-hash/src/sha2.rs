@@ -378,6 +378,8 @@ impl Core256 {
         }
         #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
         if aarch64::sha256_available() {
+            // PSTATE.DIT for the kernel; see ic_core::dit.
+            let _dit = ic_core::dit::Guard::enter();
             // SAFETY: `sha256_available()` is exactly the feature test this
             // requires, and the length is a whole number of blocks.
             unsafe { aarch64::compress256(&mut self.h, data) };
@@ -404,6 +406,8 @@ impl Core256 {
         }
         #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
         if aarch64::sha256_available() {
+            // PSTATE.DIT for the kernel; see ic_core::dit.
+            let _dit = ic_core::dit::Guard::enter();
             // SAFETY: as above; the buffer is one whole block.
             unsafe { aarch64::compress256(&mut self.h, &self.buf) };
             return;
@@ -682,6 +686,8 @@ impl Core512 {
         // alike, so that backend shares nothing below.
         #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
         if aarch64::sha512_available() {
+            // PSTATE.DIT for the kernel; see ic_core::dit.
+            let _dit = ic_core::dit::Guard::enter();
             // SAFETY: `sha512_available()` is the feature test this requires,
             // and `block` is one block by `update`'s chunking.
             unsafe { aarch64::compress512(&mut self.h, block) };
@@ -709,6 +715,8 @@ impl Core512 {
         debug_assert!(data.len().is_multiple_of(128));
         #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
         if aarch64::sha512_available() {
+            // PSTATE.DIT for the kernel; see ic_core::dit.
+            let _dit = ic_core::dit::Guard::enter();
             // SAFETY: `sha512_available()` is the feature test this requires,
             // and the length is a whole number of blocks.
             unsafe { aarch64::compress512(&mut self.h, data) };

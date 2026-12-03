@@ -26,6 +26,10 @@
 pub mod codec;
 pub mod cpu;
 pub mod ct;
+// Setting Arm's data-independent timing mode is a system-register write, which
+// only inline assembly can do.
+#[allow(unsafe_code)]
+pub mod dit;
 // The operating system's entropy source is a syscall; there is no safe way to
 // ask for it.
 #[allow(unsafe_code)]

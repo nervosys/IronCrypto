@@ -136,6 +136,31 @@ pub fn has_ghash_pmull() -> bool {
     }
 }
 
+/// Whether this core implements FEAT_DIT, Arm's data-independent timing mode
+/// (`PSTATE.DIT`), which [`crate::dit::Guard`] sets around the ARMv8 backends.
+///
+/// Not tied to the `aarch64-crypto` feature: the mode is the caller's
+/// processor state, not a backend, and a guard that finds it absent does
+/// nothing. With `std` it is detected at run time; without, it is known only
+/// if the build targets a core that has it (`target_feature = "dit"`), and is
+/// otherwise reported absent, which leaves the mode as the caller had it.
+#[inline]
+#[must_use]
+pub fn has_dit() -> bool {
+    #[cfg(all(target_arch = "aarch64", target_feature = "dit"))]
+    {
+        true
+    }
+    #[cfg(all(target_arch = "aarch64", not(target_feature = "dit"), feature = "std"))]
+    {
+        std::arch::is_aarch64_feature_detected!("dit")
+    }
+    #[cfg(not(all(target_arch = "aarch64", any(target_feature = "dit", feature = "std"))))]
+    {
+        false
+    }
+}
+
 /// Whether the x86-64 wide-multiply instructions are available: `MULX` (BMI2)
 /// and the two independent carry chains of `ADCX`/`ADOX` (ADX).
 ///
@@ -182,12 +207,14 @@ mod tests {
         let c = has_bmi2_adx();
         let d = has_armv8_aes();
         let e = has_ghash_pmull();
+        let f = has_dit();
         for _ in 0..8 {
             assert_eq!(has_aes(), a);
             assert_eq!(has_pclmulqdq(), b);
             assert_eq!(has_bmi2_adx(), c);
             assert_eq!(has_armv8_aes(), d);
             assert_eq!(has_ghash_pmull(), e);
+            assert_eq!(has_dit(), f);
         }
     }
 

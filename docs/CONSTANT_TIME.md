@@ -1063,7 +1063,9 @@ instructions, failed nine of those.
   `EXT` are vector operations with no data-dependent behaviour in the
   architecture; Arm lists the crypto instructions among those covered by
   FEAT_DIT (data-independent timing). This library does not set
-  `PSTATE.DIT`, and the gate does not look at timing.
+  `PSTATE.DIT`, and the gate does not look at timing. (Since 2026-11-24 it
+  does; what Arm's text says the mode covers, and what was not checked, is
+  under "Arm's data-independent timing mode" below.)
 
 Probe count: seven on aarch64 alone, and the forty-four shared, fifty-one
 there, all passing. With 114 on x86-64 and 44 on each 32-bit target:
@@ -2263,3 +2265,56 @@ the intrinsics form measured 179 to 200 ns, and 262 once, alternating the
 builds minutes apart; an ML-KEM-768 keygen, encapsulation and decapsulation
 under `ic-bench stack mlkem` were within the run-to-run spread of one another.
 That is parity.
+
+## Arm's data-independent timing mode, 2026-11-24
+
+The ARMv8 backends now run with `PSTATE.DIT` set on a core that implements
+FEAT_DIT. `ic_core::dit::Guard` reads the mode, sets it if it was clear, and
+clears it on drop only if it set it, so a caller's own setting, or an
+enclosing guard, is left as it was. The guard is taken in the dispatchers,
+around each call into a kernel: the three AES entry points in `aes.rs`, the
+`PMULL` multiply and eight-block absorb in `gcm.rs`, and the four SHA-256 and
+SHA-512 compression calls in `sha2.rs`. It is not taken inside the kernels,
+so the seven aarch64 probes, which call the kernels directly, are unchanged.
+Detection is `ic_core::cpu::has_dit`: at run time with `std`, from
+`target_feature = "dit"` without it, and otherwise absent, in which case the
+guard does nothing. On a core without FEAT_DIT any access to the register is
+UNDEFINED, which is why nothing touches it before detection says yes.
+
+The accesses are `mrs`/`msr` on the register's encoding, `S3_3_C4_C2_5`; the
+disassembler, given FEAT_DIT, prints them as `DIT`. None is `nomem`, so each
+is a compiler barrier for memory: the kernels' loads of secret inputs stay
+after the set and their stores before the clear.
+
+What was run: `ic-core`'s tests, and the AES, GHASH and SHA-2 backends' tests
+with `aarch64-crypto`, under `qemu-aarch64` 10.0.13 with `-cpu max`, which
+implements FEAT_DIT, and `ic-core`'s under `-cpu cortex-a57`, which does not.
+The guard's test fails, as it should, with the set removed and with the clear
+removed. None of it has run on ARM hardware.
+
+Not established:
+
+- **Which instructions the mode covers, and what it promises.** Read on
+  2026-11-24 in a transcription of Arm's own SysReg XML (A-profile release
+  2026-03, the `DIT` register page, mirrored at kib.kiev.ua/x86docs/ARM/XML/;
+  the 2024-03 release at df.lth.se/~getz/ARM/SysReg/), not on
+  developer.arm.com, whose pages could not be fetched. Its list of
+  data-independent-time instructions names `AESE`/`AESD`/`AESMC`/`AESIMC`,
+  `PMULL`/`PMULL2`, `SHA256H`/`SHA256H2`/`SHA256SU0`/`SHA256SU1`,
+  `SHA512H`/`SHA512H2`/`SHA512SU0`/`SHA512SU1`, `EXT`, vector
+  `RBIT`/`REV32`/`REV64`, vector `EOR`/`AND`/`ORR`, and `LD1`/`ST1`. The
+  2024-03 text of the bit says that with it set "the timing of every load and
+  store instruction is insensitive to the value of the data being loaded or
+  stored" -- the data, not the address -- and that the listed instructions
+  take "a time which is independent of" their register values and the NZCV
+  flags. The 2026-03 text says it in terms of a "data-independent-time
+  sequence", defined in DDI 0487's "About PSTATE.DIT", which was not read.
+  Not checked: every instruction the kernels use one by one (moves, `INS`,
+  `DUP`, the vector `ADD` forms), and the text against Arm's own site.
+  PSTATE.DIT is saved to and restored from SPSR bit 24 on exceptions
+  (`SPSR_EL1` page, same transcription).
+- **That the mode makes anything constant time.** It speaks to the timing of
+  the instructions it lists; branches and addresses are what the gate and
+  IronProof check, and they are unchanged.
+- **Speculation.** AWS-LC has proposed a speculation barrier after setting
+  the mode on Apple cores. Not done here.

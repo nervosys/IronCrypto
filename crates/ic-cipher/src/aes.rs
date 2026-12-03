@@ -208,8 +208,12 @@ impl Keys {
             // SAFETY: this variant is only constructed after a feature check.
             Keys::Aesni(k) => unsafe { x86::encrypt_block(k, block) },
             #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
-            // SAFETY: this variant is only constructed after a feature check.
-            Keys::Armv8(k) => unsafe { aarch64::encrypt_block(k, block) },
+            Keys::Armv8(k) => {
+                // PSTATE.DIT for the kernel; see ic_core::dit.
+                let _dit = ic_core::dit::Guard::enter();
+                // SAFETY: this variant is only constructed after a feature check.
+                unsafe { aarch64::encrypt_block(k, block) }
+            }
         }
     }
 
@@ -228,8 +232,12 @@ impl Keys {
             // SAFETY: this variant is only constructed after a feature check.
             Keys::Aesni(k) => unsafe { x86::decrypt_block(k, block) },
             #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
-            // SAFETY: this variant is only constructed after a feature check.
-            Keys::Armv8(k) => unsafe { aarch64::decrypt_block(k, block) },
+            Keys::Armv8(k) => {
+                // PSTATE.DIT for the kernel; see ic_core::dit.
+                let _dit = ic_core::dit::Guard::enter();
+                // SAFETY: this variant is only constructed after a feature check.
+                unsafe { aarch64::decrypt_block(k, block) }
+            }
         }
     }
 
@@ -275,8 +283,12 @@ impl Keys {
             // SAFETY: this variant is only constructed after a feature check.
             Keys::Aesni(k) => unsafe { x86::encrypt_blocks(k, data) },
             #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
-            // SAFETY: this variant is only constructed after a feature check.
-            Keys::Armv8(k) => unsafe { aarch64::encrypt_blocks(k, data) },
+            Keys::Armv8(k) => {
+                // PSTATE.DIT for the kernel; see ic_core::dit.
+                let _dit = ic_core::dit::Guard::enter();
+                // SAFETY: this variant is only constructed after a feature check.
+                unsafe { aarch64::encrypt_blocks(k, data) }
+            }
         }
     }
 
