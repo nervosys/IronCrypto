@@ -130,6 +130,28 @@ CLASS = {
     "srl": "shift", "sll": "shift", "sra": "shift", "perm": "perm",
 }
 PORTS = {"mul": 2, "alu": 4, "shift": 2, "perm": 2}
+# AVX2 on 32-bit lanes, for `gen_mldsa_avx2.py`; the kernels above use none
+# of these, so adding them changes nothing they emit. `ld` is a load emitted
+# as an instruction rather than read from a memory home on demand: what an
+# in-place kernel needs, so that no input is read again after an output has
+# been stored over it. `srlq` is `srl` without the memory source, which AVX2
+# does not have for a shift by an immediate; `blendd` is `vpblendd` with any
+# immediate, where `blend` moves whole 64-bit lanes. `ldc` loads a constant
+# vector from the table into a register, for a constant used often enough
+# that reading it as a memory operand each time costs more than a register.
+AVX2_LAT = {
+    "add32": 1, "sub32": 1, "muldq": 3, "srlq": 1, "blendd": 1,
+    "unpckl32": 1, "unpckh32": 1, "unpckl64": 1, "unpckh64": 1, "perm2i128": 3,
+    "ld": 4, "ldc": 4,
+}
+AVX2_CLASS = {
+    "add32": "alu", "sub32": "alu", "muldq": "mul", "srlq": "shift", "blendd": "alu",
+    "unpckl32": "perm", "unpckh32": "perm", "unpckl64": "perm", "unpckh64": "perm",
+    "perm2i128": "perm", "ld": "load", "ldc": "load",
+}
+LAT.update(AVX2_LAT)
+CLASS.update(AVX2_CLASS)
+PORTS["load"] = 2
 # Values that live in memory and are only ever operands, or a register zeroed
 # where it is needed: never scheduled as instructions themselves.
 MEMORY_OPS = ("load", "bcast", "cvec", "zero", "maskb")
@@ -1496,6 +1518,15 @@ MEM_POS = {
 COMMUTES = {"lo": (1, 2), "hi": (1, 2), "add": (0, 1), "mullo": (0, 1), "and": (0, 1)}
 # Instructions that cannot take an embedded broadcast.
 NO_BCAST = ("perm", "blend", "blendv")
+# The AVX2 instructions (`AVX2_LAT`). A position past the last source means
+# no memory operand at all: `srlq` has none, and `ld` has no source.
+MEM_POS.update({
+    "add32": 1, "sub32": 1, "muldq": 1, "srlq": 9, "blendd": 1,
+    "unpckl32": 1, "unpckh32": 1, "unpckl64": 1, "unpckh64": 1, "perm2i128": 1,
+    "ld": 9, "ldc": 0,
+})
+COMMUTES.update({"add32": (0, 1), "muldq": (0, 1)})
+NO_BCAST += tuple(AVX2_LAT)
 
 
 class Alloc:
@@ -1754,6 +1785,9 @@ MNEMONIC = {
     "add": "vpaddq", "sub": "vpsubq", "and": "vpandq",
     "srl": "vpsrlq", "sll": "vpsllq", "sra": "vpsraq", "perm": "vpermq",
     "blend": "vpblendd", "blendv": "vpblendvb",
+    "add32": "vpaddd", "sub32": "vpsubd", "muldq": "vpmuldq", "srlq": "vpsrlq",
+    "blendd": "vpblendd", "unpckl32": "vpunpckldq", "unpckh32": "vpunpckhdq",
+    "unpckl64": "vpunpcklqdq", "unpckh64": "vpunpckhqdq", "perm2i128": "vperm2i128",
 }
 
 
@@ -1812,6 +1846,16 @@ def to_text(prog, consts):
             out.append(f"vpblendd ymm{dst}, {operand_text(srcs[0], consts)}, {operand_text(srcs[1], consts)}, {imm}")
         elif op == "blendv":
             out.append(f"vpblendvb ymm{dst}, {operand_text(srcs[0], consts)}, {operand_text(srcs[1], consts)}, {operand_text(srcs[2], consts)}")
+        elif op == "srlq":
+            out.append(f"vpsrlq ymm{dst}, {operand_text(srcs[0], consts)}, {imm}")
+        elif op in ("blendd", "perm2i128"):
+            out.append(f"{MNEMONIC[op]} ymm{dst}, {operand_text(srcs[0], consts)}, {operand_text(srcs[1], consts)}, {imm}")
+        elif op == "ld":
+            base, off = imm
+            a = f"[{{{base}}} + {off}]" if off else f"[{{{base}}}]"
+            out.append(f"vmovdqu ymm{dst}, ymmword ptr {a}")
+        elif op == "ldc":
+            out.append(f"vmovdqu ymm{dst}, {operand_text(srcs[0], consts)}")
         else:
             out.append(f"{MNEMONIC[op]} ymm{dst}, {operand_text(srcs[0], consts)}, {operand_text(srcs[1], consts)}")
     return out
@@ -1859,6 +1903,10 @@ class Sim:
             elif op == "store":
                 base, off = imm
                 self.mem[(base, off)] = list(self.r[srcs[0]])
+            elif op == "ld":
+                self.r[dst] = list(self.mem[imm])
+            elif op == "ldc":
+                self.r[dst] = self.read(srcs[0])
             else:
                 vals = [self.read(s) for s in srcs]
                 self.r[dst] = [self.lane(op, imm, [v[l] for v in vals], self.r[dst][l]) for l in range(NL)]
@@ -1887,6 +1935,16 @@ class Sim:
             return (s64(v[0]) >> imm) & M64
         if op == "blendv":
             return v[1] if v[2] >> 63 else v[0]
+        # AVX2 on 32-bit lanes: each 64-bit word is two of them, low first.
+        if op in ("add32", "sub32"):
+            f = (lambda x, y: x + y) if op == "add32" else (lambda x, y: x - y)
+            lo = f(v[0] & M32, v[1] & M32) & M32
+            hi = f(v[0] >> 32, v[1] >> 32) & M32
+            return lo | hi << 32
+        if op == "muldq":
+            return (s32(v[0]) * s32(v[1])) & M64
+        if op == "srlq":
+            return v[0] >> imm
         raise AssertionError(op)
 
     def run_lanes(self, prog):
@@ -1898,8 +1956,65 @@ class Sim:
             elif op == "blend":
                 a, b = self.read(srcs[0]), self.read(srcs[1])
                 self.r[dst] = [b[l] if (imm >> (2 * l)) & 3 else a[l] for l in range(NL)]
+            elif op in AVX2_SHUFFLES:
+                a, b = (dwords(self.read(s)) for s in srcs)
+                self.r[dst] = words(AVX2_SHUFFLES[op](a, b, imm))
             else:
                 self.run([(op, dst, srcs, imm)])
+
+
+M32 = (1 << 32) - 1
+
+
+def s32(x):
+    x &= M32
+    return x - (1 << 32) if x >> 31 else x
+
+
+def dwords(v):
+    """A vector of four 64-bit words as its eight 32-bit lanes, low first."""
+    return [(w >> (32 * h)) & M32 for w in v for h in (0, 1)]
+
+
+def words(d):
+    """Eight 32-bit lanes as four 64-bit words."""
+    return [(d[2 * l] & M32) | (d[2 * l + 1] & M32) << 32 for l in range(NL)]
+
+
+def _unpack(a, b, half, width):
+    """`vpunpck{l,h}{dq,qdq}`: in each 128-bit half, the low or high half's
+    elements of `a` and `b` interleaved, `width` lanes of 32 bits at a time."""
+    out = []
+    for h in (0, 4):
+        if width == 1:
+            i, j = h + 2 * half, h + 2 * half + 1
+            out += [a[i], b[i], a[j], b[j]]
+        else:
+            i = h + 2 * half
+            out += [a[i], a[i + 1], b[i], b[i + 1]]
+    return out
+
+
+def _perm2i128(a, b, imm):
+    out = []
+    for h in (imm & 15, imm >> 4 & 15):
+        if h & 8:
+            out += [0] * 4
+        else:
+            src = (a, b)[h >> 1 & 1]
+            out += src[4 * (h & 1):4 * (h & 1) + 4]
+    return out
+
+
+# The AVX2 instructions that move 32-bit lanes, on lists of eight.
+AVX2_SHUFFLES = {
+    "unpckl32": lambda a, b, imm: _unpack(a, b, 0, 1),
+    "unpckh32": lambda a, b, imm: _unpack(a, b, 1, 1),
+    "unpckl64": lambda a, b, imm: _unpack(a, b, 0, 2),
+    "unpckh64": lambda a, b, imm: _unpack(a, b, 1, 2),
+    "perm2i128": _perm2i128,
+    "blendd": lambda a, b, imm: [b[i] if imm >> i & 1 else a[i] for i in range(8)],
+}
 
 
 def build(field, name, fn):
@@ -2084,6 +2199,7 @@ def estimate(prog, ports=True):
     LATX = {"lo": 4, "hi": 4, "mullo": 3, "add": 1, "sub": 1, "and": 1,
             "srl": 1, "sll": 1, "sra": 1, "perm": 3, "blend": 1, "blendv": 1,
             "load": 7, "bload": 7, "zero": 0, "copy": 0, "store": 1}
+    LATX.update(AVX2_LAT, ld=7, ldc=7)
     reg_ready = [0] * NREGS
     mem_ready = {}
     busy = {}
@@ -2122,7 +2238,10 @@ def estimate(prog, ports=True):
         if op in ("lo", "hi"):
             ready = max(ready, reg_ready[dst])
         cls = {"lo": "mul", "hi": "mul", "mullo": "mul", "srl": "sp", "sll": "sp",
-               "sra": "sp", "perm": "sp", "load": "load", "bload": "load", "copy": None}.get(op, "alu")
+               "sra": "sp", "perm": "sp", "load": "load", "bload": "load", "copy": None,
+               "muldq": "mul", "srlq": "sp", "unpckl32": "sp", "unpckh32": "sp",
+               "unpckl64": "sp", "unpckh64": "sp", "perm2i128": "sp", "ld": "load",
+               "ldc": "load"}.get(op, "alu")
         t = take(cls, ready)
         reg_ready[dst] = t + LATX[op]
         end = max(end, reg_ready[dst])
