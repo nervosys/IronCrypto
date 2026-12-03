@@ -72,6 +72,26 @@ all of them.
   entries. Every wipe of data that still exists is kept; the copies that
   needed wiping are gone. Outputs are unchanged, against the BLAKE3 team's
   vectors in all three modes.
+- **`ic-hash`: BLAKE2s and BLAKE2b are faster**, BLAKE2s about 2x and
+  BLAKE2b about 1.4x on 4 MiB, and 1.3-1.4x on 64-byte messages (an
+  interleaved A/B on a Ryzen 9 9900X at full load from other jobs). The
+  rounds are written out with SIGMA's message indices as constants; looped
+  through the table, the compiler had loaded and bounds-checked each index
+  and kept the state on the stack. Outputs are unchanged, against RFC 7693's
+  vectors and self-tests.
+- **`ic-kdf`: Argon2 with more than one lane starts its threads once a
+  run**, and they meet at a barrier after each slice, where every slice had
+  started its own; the threads also fold in the final block and wipe their
+  own lanes. On a loaded machine, where starting a thread took about 10 ms,
+  64 MiB, t=3, p=4 went from 1.4-1.9 s to 0.2-0.4 s. Each segment sits
+  behind its own lock, which no thread ever waits on; nothing new is
+  unsafe. Outputs are unchanged, against RFC 9106's and libargon2's vectors.
+- **`ic-kdf`: PBKDF2-HMAC-SHA256 is about 1.3x faster on SHA-NI** (600 000
+  iterations: 51-52 ms from 62-76, a loaded Ryzen 9 9900X). Each iteration
+  runs the HMAC's end from the two keyed chaining values on a block built
+  once, instead of cloning both keyed states, buffering, padding and wiping
+  the clones. Outputs are unchanged, against Wycheproof's PBKDF2 cases and a
+  new property test against RFC 8018 transcribed from HMAC.
 
 ### Fixed
 

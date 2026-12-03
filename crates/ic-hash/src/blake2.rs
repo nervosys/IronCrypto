@@ -35,7 +35,11 @@ const IV: [u64; 8] = [
     0x5be0cd19137e2179,
 ];
 
-/// The message-word permutation, ten rows of sixteen.
+/// The message-word permutation, ten rows of sixteen: RFC 7693 section 2.7.
+///
+/// The definition. The rounds are written out from it as literals
+/// (`sigma_rounds!`), and `rounds_take_sigma_s_order` holds them to it.
+#[cfg_attr(not(test), allow(dead_code))]
 const SIGMA: [[usize; 16]; 10] = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
     [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
@@ -48,6 +52,44 @@ const SIGMA: [[usize; 16]; 10] = [
     [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
     [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
 ];
+
+/// One round: `G` over the four columns, then the four diagonals, taking
+/// the message words in the order one row of [`SIGMA`] gives.
+///
+/// The row is written out as literals so that every message index is a
+/// constant. Indexed through `SIGMA` at run time, LLVM kept the round loop
+/// rolled: it loaded each index from the table, checked it against the
+/// bounds, and kept the state on the stack between `G`s.
+macro_rules! round {
+    ($g:ident, $v:ident, $m:ident, $s0:literal, $s1:literal, $s2:literal, $s3:literal,
+     $s4:literal, $s5:literal, $s6:literal, $s7:literal, $s8:literal, $s9:literal,
+     $s10:literal, $s11:literal, $s12:literal, $s13:literal, $s14:literal, $s15:literal) => {
+        $g(&mut $v, 0, 4, 8, 12, $m[$s0], $m[$s1]);
+        $g(&mut $v, 1, 5, 9, 13, $m[$s2], $m[$s3]);
+        $g(&mut $v, 2, 6, 10, 14, $m[$s4], $m[$s5]);
+        $g(&mut $v, 3, 7, 11, 15, $m[$s6], $m[$s7]);
+        $g(&mut $v, 0, 5, 10, 15, $m[$s8], $m[$s9]);
+        $g(&mut $v, 1, 6, 11, 12, $m[$s10], $m[$s11]);
+        $g(&mut $v, 2, 7, 8, 13, $m[$s12], $m[$s13]);
+        $g(&mut $v, 3, 4, 9, 14, $m[$s14], $m[$s15]);
+    };
+}
+
+/// `$round!` over the ten rows of [`SIGMA`], in order.
+macro_rules! sigma_rounds {
+    ($round:ident, $g:ident, $v:ident, $m:ident) => {
+        $round!($g, $v, $m, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        $round!($g, $v, $m, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3);
+        $round!($g, $v, $m, 11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4);
+        $round!($g, $v, $m, 7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8);
+        $round!($g, $v, $m, 9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13);
+        $round!($g, $v, $m, 2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9);
+        $round!($g, $v, $m, 12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11);
+        $round!($g, $v, $m, 13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10);
+        $round!($g, $v, $m, 6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5);
+        $round!($g, $v, $m, 10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0);
+    };
+}
 
 /// The BLAKE2b mixing function.
 #[inline(always)]
@@ -141,17 +183,10 @@ impl Blake2b {
             v[14] = !v[14];
         }
 
-        for round in 0..12 {
-            let s = &SIGMA[round % 10];
-            g(&mut v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
-            g(&mut v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
-            g(&mut v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
-            g(&mut v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
-            g(&mut v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
-            g(&mut v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
-            g(&mut v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
-            g(&mut v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
-        }
+        // Twelve rounds: SIGMA's ten rows, then its first two again.
+        sigma_rounds!(round, g, v, m);
+        round!(g, v, m, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        round!(g, v, m, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3);
 
         for i in 0..8 {
             self.h[i] ^= v[i] ^ v[i + 8];
@@ -331,16 +366,7 @@ impl Blake2s {
         if last {
             v[14] = !v[14];
         }
-        for s in &SIGMA {
-            g_s(&mut v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
-            g_s(&mut v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
-            g_s(&mut v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
-            g_s(&mut v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
-            g_s(&mut v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
-            g_s(&mut v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
-            g_s(&mut v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
-            g_s(&mut v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
-        }
+        sigma_rounds!(round, g_s, v, m);
         for i in 0..8 {
             self.h[i] ^= v[i] ^ v[i + 8];
         }
@@ -709,6 +735,42 @@ mod tests {
         h.finalize_into(&mut got).unwrap();
         Blake2s::hash(&data[..64], &mut expected).unwrap();
         assert_eq!(got, expected);
+    }
+
+    /// The literal rows in `sigma_rounds!` and the two extra BLAKE2b rounds
+    /// are SIGMA's, and each `G` gets the state words RFC 7693 gives it.
+    #[test]
+    fn rounds_take_sigma_s_order() {
+        type Log = Vec<([usize; 4], usize, usize)>;
+        fn rec(log: &mut Log, a: usize, b: usize, c: usize, d: usize, x: usize, y: usize) {
+            log.push(([a, b, c, d], x, y));
+        }
+        let m: [usize; 16] = core::array::from_fn(|i| i);
+        let mut log = Log::new();
+        sigma_rounds!(round, rec, log, m);
+        round!(rec, log, m, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        round!(rec, log, m, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3);
+        let positions = [
+            [0, 4, 8, 12],
+            [1, 5, 9, 13],
+            [2, 6, 10, 14],
+            [3, 7, 11, 15],
+            [0, 5, 10, 15],
+            [1, 6, 11, 12],
+            [2, 7, 8, 13],
+            [3, 4, 9, 14],
+        ];
+        assert_eq!(log.len(), 12 * 8);
+        for (i, (at, x, y)) in log.iter().enumerate() {
+            let (round, k) = (i / 8, i % 8);
+            let row = &SIGMA[round % 10];
+            assert_eq!(*at, positions[k], "round {round}, G {k}");
+            assert_eq!(
+                (*x, *y),
+                (row[2 * k], row[2 * k + 1]),
+                "round {round}, G {k}"
+            );
+        }
     }
 
     #[test]
