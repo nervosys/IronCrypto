@@ -268,7 +268,7 @@ configuration in the process.
 | Hash | SHA-256, SHA-384 |
 | MAC | HMAC-SHA256, HMAC-SHA384 |
 | KDF | HKDF, as rustls's `HkdfUsingHmac` over the above |
-| Signatures | ECDSA P-256/SHA-256, P-384/SHA-384 and P-521/SHA-512; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512, 2048 to 4096 bits — all verified and produced |
+| Signatures | ECDSA P-256/SHA-256, P-384/SHA-384 and P-521/SHA-512; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512, 2048 to 8192 bits — all verified and produced |
 | Key exchange | X25519, ECDH P-256, ECDH P-384 |
 | Hybrid key exchange (opt-in, TLS 1.3) | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768 (RFC 10024), category 5 first |
 | Session tickets | AES-256-GCM ticketer, keys from the OS-seeded DRBG, rotated (`ic_rustls::ticketer::Ticketer`) |
@@ -382,7 +382,7 @@ leaving the stronger claim to stand for all of them.
 | Oblivious PRFs | OPRF, VOPRF and POPRF (RFC 9497) over P-256 with SHA-256, and hashing to P-256 (RFC 9380) |
 | Password authentication | OPAQUE-3DH (RFC 9807) over P-256: the server never sees the password; Argon2id or scrypt for stretching |
 | Public-key encryption | HPKE (RFC 9180) base mode with DHKEM(X25519, HKDF-SHA256) or DHKEM(P-384, HKDF-SHA384) -- MLS suites 1 and 7 -- and AES-128-GCM, AES-256-GCM or ChaCha20-Poly1305, with the exporter |
-| RSA | RSASSA-PSS and PKCS#1 v1.5 over SHA-256/384/512; 2048/3072/4096-bit key generation; CRT private operations |
+| RSA | RSASSA-PSS and PKCS#1 v1.5 over SHA-256/384/512; keys of 2048 to 8192 bits, generated in steps of 128; CRT private operations |
 | Backends | portable, written constant-time; on x86-64 AES-NI, `PCLMULQDQ`, SHA-NI and AVX2, each behind runtime detection; on AArch64 the ARMv8 AES, `PMULL`, SHA-256 and SHA-512 instructions behind runtime detection and the off-by-default `aarch64-crypto` feature, run so far under QEMU only and not measured. On 32-bit RISC-V the curve and RSA arithmetic runs on 32-bit words, because the 64-bit form compiled to branches on secrets there; [SECURITY.md](SECURITY.md) has what was checked on which target |
 | Encodings | DER and PEM for SubjectPublicKeyInfo, PKCS#8, SEC1, and ECDSA signatures |
 | TLS and QUIC | a rustls `CryptoProvider`: TLS 1.2, TLS 1.3 and QUIC; AES-GCM and ChaCha20-Poly1305; ECDSA, Ed25519 and RSA, verified and produced; ECDH and X25519; HKDF and the TLS 1.2 PRF |
