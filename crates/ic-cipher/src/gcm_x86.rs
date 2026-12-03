@@ -312,15 +312,23 @@ impl HashKey {
 impl Drop for HashKey {
     fn drop(&mut self) {
         // As key-derived as `H` itself.
-        for p in self
+        //
+        // One sixteen-byte volatile store per block and one fence for the
+        // lot. Each block's `zeroize` was a loop and a fence of its own,
+        // ninety-seven times, and that cost more than computing the table.
+        let blocks = self
             .powers
             .iter_mut()
             .chain(self.twisted.iter_mut())
             .chain(self.kara.iter_mut())
-        {
-            p.zeroize();
+            .chain(core::iter::once(&mut self.h));
+        for p in blocks {
+            // SAFETY: `p` is a valid, exclusive reference to sixteen bytes,
+            // and `[u8; 16]` has alignment 1. Volatile, so that the stores are
+            // not removed as dead.
+            unsafe { core::ptr::write_volatile(p, [0u8; BLOCK]) };
         }
-        self.h.zeroize();
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -330,14 +338,35 @@ fn compute_powers(keys: &Keys, hk: &mut HashKey) {
     let h = aes1(rk, rounds, _mm_setzero_si128());
     // SAFETY: `hk.h` is 16 bytes; the store is unaligned.
     unsafe { _mm_storeu_si128(hk.h.as_mut_ptr() as *mut __m128i, h) };
-    let hs = _mm_shuffle_epi8(h, bswap());
-    let mut p = hs;
-    for i in (0..NPOW).rev() {
-        if i < NPOW - 1 {
-            let (lo, mid, hi) = product(p, hs);
-            p = reduce(lo, mid, hi);
+    // `pw[k]` is `H^(k+1)` and `tw[k]` its twist, both byte-reversed.
+    //
+    // Built as a tree, not a chain. Multiplying by `H` thirty-one times in a
+    // row made every product wait for the one before it, and a key used for
+    // one short message paid for that chain in full. Doubling the table
+    // instead -- `H^(n+j+1) = H^n * H^(j+1)` for `j < n` -- takes the same
+    // thirty-one multiplies, but those in one doubling are independent of
+    // each other, so the chain is five products deep. Field multiplication is
+    // exact and commutative, so each entry is the same element whichever way
+    // it was reached; `the_power_tree_matches_the_chain` checks the table
+    // against repeated multiplication by `H`.
+    const { assert!(NPOW.is_power_of_two() && NPOW >= 2) };
+    let mut pw = [_mm_setzero_si128(); NPOW];
+    let mut tw = [_mm_setzero_si128(); NPOW];
+    pw[0] = _mm_shuffle_epi8(h, bswap());
+    tw[0] = twist(pw[0]);
+    pw[1] = mul_twisted(pw[0], tw[0]);
+    tw[1] = twist(pw[1]);
+    let mut n = 2;
+    while n < NPOW {
+        let top = pw[n - 1];
+        for j in 0..n {
+            pw[n + j] = mul_twisted(top, tw[j]);
+            tw[n + j] = twist(pw[n + j]);
         }
-        let t = twist(p);
+        n *= 2;
+    }
+    for i in 0..NPOW {
+        let (p, t) = (pw[NPOW - 1 - i], tw[NPOW - 1 - i]);
         let k = _mm_xor_si128(t, _mm_shuffle_epi32::<0x4e>(t));
         // SAFETY: each destination is 16 bytes; the stores are unaligned.
         unsafe {
@@ -346,6 +375,32 @@ fn compute_powers(keys: &Keys, hk: &mut HashKey) {
             _mm_storeu_si128(hk.kara[i].as_mut_ptr() as *mut __m128i, k);
         }
     }
+    // As key-derived as the table they were copied into.
+    wipe(&mut pw);
+    wipe(&mut tw);
+}
+
+/// `a * b` in GCM's field, for `a` byte-reversed and `tb` the twist of `b`
+/// ([`twist`]), with the result byte-reversed: the multiply the assembly
+/// kernels do, here for one block.
+///
+/// Against a twisted factor the carry-less product is the 256-bit product
+/// already aligned, and it reduces with two carry-less multiplies by the high
+/// half of `x^-1`, as `gcm_x86_asm::x8_reduce!` does it -- each fold
+/// multiplies the low half by `x^-64` modulo the field polynomial -- rather
+/// than with the shifts `clmul::reduce` needs to realign an untwisted product.
+#[inline]
+#[target_feature(enable = "pclmulqdq,ssse3")]
+fn mul_twisted(a: __m128i, tb: __m128i) -> __m128i {
+    let (lo, mid, hi) = product(a, tb);
+    let lo = _mm_xor_si128(lo, _mm_slli_si128::<8>(mid));
+    let hi = _mm_xor_si128(hi, _mm_srli_si128::<8>(mid));
+    // `x^-1`, byte-reversed: `0xc2000000_00000000` is its high half.
+    let c = _mm_set_epi64x(0xc200_0000_0000_0000_u64 as i64, 1);
+    let t = _mm_clmulepi64_si128::<0x10>(lo, c);
+    let lo = _mm_xor_si128(_mm_shuffle_epi32::<0x4e>(lo), t);
+    let t = _mm_clmulepi64_si128::<0x10>(lo, c);
+    _mm_xor_si128(_mm_xor_si128(_mm_shuffle_epi32::<0x4e>(lo), hi), t)
 }
 
 /// Seal or open `data` in place and return the expected tag.
@@ -1074,4 +1129,61 @@ fn bulk_zmm(
     state.zeroize();
     ctr.0 = c;
     y
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gcm::portable_ghash_mul;
+    use ic_core::traits::BlockCipher;
+
+    /// Every entry of the table [`compute_powers`] builds by doubling is the
+    /// power of `H` that multiplying by `H` again and again, in the portable
+    /// field arithmetic, reaches; and `twisted` and `kara` are derived from
+    /// it. Over many keys, so that `H` is not one lucky value.
+    #[test]
+    fn the_power_tree_matches_the_chain() {
+        if !(std::arch::is_x86_feature_detected!("aes")
+            && std::arch::is_x86_feature_detected!("pclmulqdq")
+            && std::arch::is_x86_feature_detected!("ssse3"))
+        {
+            return;
+        }
+        for seed in 0u32..64 {
+            let key: [u8; 32] = core::array::from_fn(|i| {
+                (seed.wrapping_mul(0x9e37_79b9) >> (i % 4 * 8)) as u8 ^ (i as u8).wrapping_mul(29)
+            });
+            let cipher = crate::aes::Aes256::new(&key).unwrap();
+            let Some(keys) = cipher.aesni_keys() else {
+                return;
+            };
+            // SAFETY: AES-NI, PCLMULQDQ and SSSE3 were detected above.
+            let hk = unsafe { HashKey::new(keys, Kernel::Clmul8) };
+            let mut h = [0u8; BLOCK];
+            cipher.encrypt_block(&mut h).unwrap();
+            assert_eq!(hk.h, h);
+            let mut want = h;
+            for i in (0..NPOW).rev() {
+                // `powers[i]` is `H^(NPOW-i)`, byte-reversed.
+                let mut got = hk.powers[i];
+                got.reverse();
+                assert_eq!(got, want, "seed {seed}: H^{}", NPOW - i);
+                // SAFETY: SSE2 is part of x86-64.
+                let (t, k) = unsafe {
+                    let p = _mm_loadu_si128(hk.powers[i].as_ptr() as *const __m128i);
+                    let t = twist(p);
+                    (t, _mm_xor_si128(t, _mm_shuffle_epi32::<0x4e>(t)))
+                };
+                let (mut tb, mut kb) = ([0u8; BLOCK], [0u8; BLOCK]);
+                // SAFETY: each destination is 16 bytes; the stores are unaligned.
+                unsafe {
+                    _mm_storeu_si128(tb.as_mut_ptr() as *mut __m128i, t);
+                    _mm_storeu_si128(kb.as_mut_ptr() as *mut __m128i, k);
+                }
+                assert_eq!(hk.twisted[i], tb);
+                assert_eq!(hk.kara[i], kb);
+                portable_ghash_mul(&mut want, &h);
+            }
+        }
+    }
 }
