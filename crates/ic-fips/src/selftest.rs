@@ -234,6 +234,8 @@ static CASTS: &[Cast] = &[
     #[cfg(not(ic_approved_only))]
     ("hpke-x25519-sha256", ic_hpke::Hpke::self_test),
     #[cfg(not(ic_approved_only))]
+    ("hpke-p256-sha256", ic_hpke::p256::HpkeP256::self_test),
+    #[cfg(not(ic_approved_only))]
     ("hpke-p384-sha384", ic_hpke::p384::HpkeP384::self_test),
     #[cfg(not(ic_approved_only))]
     ("x-wing", ic_hpke::xwing::XWing::self_test),
@@ -878,7 +880,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 123;
+pub const TEST_COUNT: usize = 124;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -983,7 +985,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "745e0aaf3930ea7570ba7303ab74bfc9626cc2e78eb591b028b1f083dbf92404";
+const INTEGRITY_TAG: &str = "e63a56400926dbc4a282117da8d7039dbd60cfead05d624d38cd2515c9054c72";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

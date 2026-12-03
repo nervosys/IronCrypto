@@ -215,6 +215,35 @@ all of them.
 
 ### Added
 
+- **HPKE with DHKEM(P-256, HKDF-SHA256), and recipient keys held in
+  hardware.** `ic_hpke::p256` is RFC 9180's KEM `0x0010` with HKDF-SHA256
+  over AES-128-GCM, AES-256-GCM or ChaCha20-Poly1305, base mode, the same
+  shape as `p384`: `KeyPair` (`generate`, `from_private`, `derive`),
+  `setup_sender`, `setup_sender_with_ephemeral`, `setup_receiver`, and the
+  `HpkeP256` CAST, RFC 9180 appendix A.3.1's first encryption. For a
+  private key that never leaves a secure element -- the iOS Secure Enclave is
+  P-256 only -- `ic_hpke::DhPrivate` asks for the one thing decapsulation
+  needs, a raw Diffie-Hellman (X25519's output, or the x-coordinate the
+  Enclave's `ECDHKeyExchangeStandard` returns), and
+  `setup_receiver_with(enc, &key, info, aead)` does the rest for X25519,
+  P-256 and P-384: it checks `enc`'s length and, for the NIST curves, that it
+  is an uncompressed point on the curve, before the key sees it; refuses a
+  result that is not exactly `Kem::dh_len()` bytes, and an all-zero X25519
+  one; and wipes the result. Every in-memory `KeyPair` implements the trait,
+  and the three suites' `setup_receiver` functions now run through it. An
+  adapter over `ironkeys::KeyAgreement` converts its DER
+  `SubjectPublicKeyInfo` with `ic_pkix::PublicKeyInfo::from_der`.
+  `EcdhP256::validate_public_key` and `EcdhP384::validate_public_key` are the
+  ECDH peer-key checks on their own. Checked against every base-mode vector
+  the CFRG publishes for the suite -- 3 setups, 771 encryptions, 9 exports
+  (`testvectors/hpke-p256.json`, transcribed by
+  `scripts/gen_hpke_p256_vectors.py` with both sources pinned by digest, two
+  of the three cases also compared with RFC 9180 appendices A.3.1 and A.5.1)
+  -- through the in-memory receiver and through a hardware-modelled key
+  whose public key is only DER and whose ECDH is `ic_ec`'s directly; the
+  X25519 and P-384 files open through it too. Not FIPS-approved, as the
+  P-384 suite is not. `TEST_COUNT` 124.
+
 - **ML-DSA external mu.** `sign_mu`, `verify_mu`, `mu` and `MU_LEN` for
   ML-DSA-44, -65 and -87: FIPS 204 section 6.2's split, where whoever holds
   the message computes `mu` and the module holding the key signs it. The

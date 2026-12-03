@@ -233,6 +233,7 @@ mod tests {
             "sha2-256",
             "sha3-384",
             "chacha20-poly1305",
+            "hpke-p256-sha256",
             "hpke-p384-sha384",
         ] {
             assert!(!p.permits(id), "{id} must not be in CNSA 2.0");

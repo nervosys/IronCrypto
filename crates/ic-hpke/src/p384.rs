@@ -298,21 +298,33 @@ pub fn setup_sender_with_ephemeral(
 
 /// Set up a recipient's context from the sender's encapsulated key.
 /// `SetupBaseR` in RFC 9180.
+///
+/// [`crate::setup_receiver_with`] with this key pair as the private key: the
+/// in-memory key and a hardware-held one take the same path.
 pub fn setup_receiver(enc: &[u8], recipient: &KeyPair, info: &[u8], aead: Aead) -> Result<Context> {
-    ic_core::module::operational()?;
-    check_public(enc, "hpke p-384 enc must be 97 bytes, uncompressed")?;
-    let mut dh = Zeroizing::new([0u8; 48]);
-    EcdhP384::agree(recipient.private.get(), enc, dh.get_mut())?;
-    let mut shared_secret = Zeroizing::new([0u8; SHARED_SECRET_LEN]);
-    dhkem_extract_and_expand(
-        KEM_ID,
-        KDF,
-        dh.get(),
-        enc,
-        &recipient.public,
-        shared_secret.get_mut(),
-    )?;
-    key_schedule(KEM_ID, KDF, aead, shared_secret.get(), info)
+    crate::setup_receiver_with(enc, recipient, info, aead)
+}
+
+impl crate::DhPrivate for KeyPair {
+    fn kem(&self) -> crate::Kem {
+        crate::Kem::P384Sha384
+    }
+
+    fn public_key(&self, out: &mut [u8]) -> Result<usize> {
+        crate::write_front(&self.public, out)
+    }
+
+    /// The x-coordinate of `private * peer`, 48 bytes, after ECDH's own
+    /// validation of the peer point.
+    fn agree(&self, peer_public: &[u8], out: &mut [u8]) -> Result<usize> {
+        ensure!(
+            out.len() >= 48,
+            InvalidLength,
+            "hpke p-384 agreement buffer shorter than 48 bytes"
+        );
+        EcdhP384::agree(self.private.get(), peer_public, &mut out[..48])?;
+        Ok(48)
+    }
 }
 
 impl SelfTest for HpkeP384 {
