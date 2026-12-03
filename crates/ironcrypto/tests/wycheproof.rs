@@ -26,7 +26,7 @@ use ic_vectors::{hex, hex_field, VectorFile};
 use ironcrypto::ec::p256::EcdhP256;
 use ironcrypto::ec::p384::EcdhP384;
 use ironcrypto::ec::p521::EcdhP521;
-use ironcrypto::mac::{HmacSha256, HmacSha512, Kmac128, Kmac256};
+use ironcrypto::mac::{HmacSha224, HmacSha256, HmacSha384, HmacSha512, Kmac128, Kmac256};
 use ironcrypto::rsa::{
     Pkcs1Sha256, Pkcs1Sha384, Pkcs1Sha512, PssSha256, PssSha384, PssSha512, RsaPrivateKey,
     RsaPublicKey,
@@ -341,8 +341,14 @@ fn pbkdf2_matches_wycheproof() {
         let iterations: u32 = case["iterations"].parse().expect("iterations");
         let mut out = vec![0u8; derived.len()];
         let result = match case["prf"].as_str() {
+            "hmac-sha2-224" => {
+                ironcrypto::kdf::pbkdf2::<HmacSha224>(&password, &salt, iterations, &mut out)
+            }
             "hmac-sha2-256" => {
                 ironcrypto::kdf::pbkdf2::<HmacSha256>(&password, &salt, iterations, &mut out)
+            }
+            "hmac-sha2-384" => {
+                ironcrypto::kdf::pbkdf2::<HmacSha384>(&password, &salt, iterations, &mut out)
             }
             "hmac-sha2-512" => {
                 ironcrypto::kdf::pbkdf2::<HmacSha512>(&password, &salt, iterations, &mut out)
@@ -383,4 +389,10 @@ fn pbkdf2_matches_wycheproof() {
         tally.get("hmac-sha2-512 matched").copied().unwrap_or(0) > 0,
         "{tally:?}"
     );
+    for prf in ["hmac-sha2-224", "hmac-sha2-384"] {
+        assert!(
+            tally.get(&format!("{prf} matched")).copied().unwrap_or(0) > 0,
+            "{tally:?}"
+        );
+    }
 }

@@ -472,9 +472,11 @@ macro_rules! mac_family {
 }
 
 mac_family! {
+    "hmac-sha2-224" => HmacSha224, 32,
     "hmac-sha2-256" => HmacSha256, 32,
     "hmac-sha2-384" => HmacSha384, 32,
     "hmac-sha2-512" => HmacSha512, 32,
+    "hmac-sha2-512-224" => HmacSha512_224, 32,
     "hmac-sha2-512-256" => HmacSha512_256, 32,
     "hmac-sha3-256" => HmacSha3_256, 32,
     "hmac-sha3-512" => HmacSha3_512, 32,
@@ -832,6 +834,31 @@ fn derivation_examples_compile_and_match() -> Result<()> {
         "pbkdf2-hmac-sha2-512",
         "ic_kdf::pbkdf2::<ic_mac::HmacSha512>(password, salt, 600_000, &mut key)?;",
     );
+
+    // The same, for the other PRFs. A macro and not a function, because each
+    // is a different type.
+    macro_rules! pbkdf2_example {
+        ($id:literal, $ty:ident) => {{
+            let mut key = [0u8; 32];
+            if slow_examples() {
+                kdf::pbkdf2::<mac::$ty>(password, salt, 600_000, &mut key)?;
+            } else {
+                kdf::pbkdf2::<mac::$ty>(password, salt, 1_000, &mut key)?;
+            }
+            check_example(
+                $id,
+                concat!(
+                    "ic_kdf::pbkdf2::<ic_mac::",
+                    stringify!($ty),
+                    ">(password, salt, 600_000, &mut key)?;"
+                ),
+            );
+        }};
+    }
+    pbkdf2_example!("pbkdf2-hmac-sha2-224", HmacSha224);
+    pbkdf2_example!("pbkdf2-hmac-sha2-384", HmacSha384);
+    pbkdf2_example!("pbkdf2-hmac-sha2-512-224", HmacSha512_224);
+    pbkdf2_example!("pbkdf2-hmac-sha2-512-256", HmacSha512_256);
 
     let mut key = [0u8; 32];
     kdf::kbkdf_counter::<mac::HmacSha256>(kdk, b"label", ctx, &mut key)?;

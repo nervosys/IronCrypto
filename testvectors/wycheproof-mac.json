@@ -1,7 +1,1555 @@
 {
- "algorithm": "HMAC with SHA-256, SHA-384 and SHA-512, and AES-CMAC",
- "source": "Project Wycheproof, https://github.com/C2SP/wycheproof commit 12fd3aaf33eb, testvectors_v1/hmac_sha256_test.json, hmac_sha384_test.json, hmac_sha512_test.json and aes_cmac_test.json, converted by scripts/gen_wycheproof_vectors.py. `result` is Wycheproof's: valid, invalid, or acceptable for an input a correct implementation may take either way. A tag may be a truncation of the full one.",
+ "algorithm": "HMAC with SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224 and SHA-512/256, and AES-CMAC",
+ "source": "Project Wycheproof, https://github.com/C2SP/wycheproof commit 12fd3aaf33eb, testvectors_v1/hmac_sha224_test.json, hmac_sha256_test.json, hmac_sha384_test.json, hmac_sha512_test.json, hmac_sha512_224_test.json, hmac_sha512_256_test.json and aes_cmac_test.json, converted by scripts/gen_wycheproof_vectors.py. `result` is Wycheproof's: valid, invalid, or acceptable for an input a correct implementation may take either way. A tag may be a truncation of the full one.",
  "cases": [
+  {
+   "mac": "hmac-sha2-224",
+   "key": "7eef1e40253350eb9307cc6bd8ab8df434bc2faf7095e45b50ffdd64",
+   "message": "",
+   "tag": "45b466021214d19245506900532f5272f44b5ad9b3d829f0f5c2108c",
+   "comment": "empty message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "8648ee936c6ebc5ae4bb48c1139a54e3ac5d897beec492dc4d740752",
+   "message": "2e",
+   "tag": "5b72e3208679e63f929e6ee19a257d0555f21484c7caac7c9861be43",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "2297d78cc45faf9b885b36ac80205cc08e1b730f264f23f4edbbb406",
+   "message": "329f",
+   "tag": "2e7a81c4e29a435d91e95f37fb0a62fbe9a69e061f416c1ad17a7fca",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "0361a904f7cbd107a617614ab69d11208ee6d423b3ae90e2bb6d7e54",
+   "message": "e6e765",
+   "tag": "bbfa7ff960931e2f5ed8c925cd74272990e755f31422e5c858995b73",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "264a8d2128e8fd0972d9acc66dc275b1286beeb0aff7ce8e97c7b96c",
+   "message": "25838e50",
+   "tag": "b25c33bba1a91024f42cfb93232ad685d54be2ca310b0ff9ba5107b8",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "6dde8828f09b7aa981082aa116fca3b7341721c0440803f52cc9732e",
+   "message": "be81602da7",
+   "tag": "e510fbf14bd7301f751cc0ae89f8725a7654ebbba6bb2f741626471d",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "3ba156ffdc55d155bd085105aca64d13044db60c82cf2cd9d61d098f",
+   "message": "69c76c8937a0",
+   "tag": "a9d38740245038d9c23cbb59ba6513f7034d8047a07a904a2a23d2fc",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "9c2739bae2a863fb0236466ba3408f4eec8d43206d56bb7aa2f8f75e",
+   "message": "aaf4c9146db948",
+   "tag": "2110393c6ba01f53be203533fbc5471fc8f04940fe912411564ba36e",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "31d9cae2c3df064018209b121f9e883976ea757942ecda9d92fdadfd",
+   "message": "b844289529206f5a",
+   "tag": "1f1ddb8680b0d99893c498a772a7bea63c2e08c0257a7f31e3db2b88",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "89a1b9e9004444c1d4e967570c21a05512d3f618ec168fc3e13ea5a2",
+   "message": "6b42eb6d84e90c70c2",
+   "tag": "3b6f3b09e03424c8adc267fccefaf614db6d74977754fcad8a8d1a9b",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "4398731752fd7af1db86ebccbee0ad65eb5faf00ace6c9aa35441faa",
+   "message": "1ae2e7d917c48026570d",
+   "tag": "5f1948336953337c381d449c17ab5c327c86121a8b1e0db19f624e3f",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "339460d6bb26ca60ebcef10c38587b9e575c398491782ccf9e8f6803",
+   "message": "ca03eb4f37536b2377738e",
+   "tag": "51c5661c31fc7edd09de60c91957036824a19761bcc54f1e93c43c3c",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "025f8380d10b8207b3623e4a90f79c3e753b1be6a35b88b68330a40c",
+   "message": "e57daef9ede4e915c3a9eece",
+   "tag": "8afdb371714e9d6063ec9e43c8cd55e1c032b2fda57f91e9ec0f6601",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "0bdc5f51f8a1a35d75554be70efbcdf51e54f30fa4696f727431941f",
+   "message": "cc3dd1eb0690f7af09ad408f9c",
+   "tag": "c0918951c3422b48502635b6e58c5dcee9fea51c9dce5c7c215c9b93",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "5ada97d90a74a7d4a68c5464fff25a9b7fa2e75d6acf0a59f143a2e9",
+   "message": "3fe4ede158af108e09f543e14ab7",
+   "tag": "180a6b8814ae34228ae9ac76da8379376aae6f1aa0102e8f06b022dc",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "007afe6b7c0701c30cb76b431afa3510c8b31d21cfe0bbaa5289cd08",
+   "message": "c2cf80005c591c1f737369fcc212f0",
+   "tag": "fbfdb450a42f9a4154146f73c590a0ee9187af8505d60790a9615447",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "26491168a32ce8cbc4c0cd64107e4fcc432f07d59c992862e1e55b1e",
+   "message": "15e51091b4f424ba1fdecb5e2fba11f6",
+   "tag": "3fa99ee160328fddc47a7c5043e9ef645b8b07462b71cad58a024517",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "6978b6c134dd6949832d65e4cb9c1e1dc36beae4a134907c80da0f44",
+   "message": "6641d834b3fbfdb5d178007801f7b4e7b1",
+   "tag": "61387230446f31fde8552f22ec52a7fef82e16d0ad399de939d8229b",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "9f9fb280adf12e739548b1d676cb794d685b9104e63b619b055cb60f",
+   "message": "91513dd6de40a1c23f8d1eb0ab8f5ea6f6835506ec750894",
+   "tag": "e6b92f9c030270897c5d27162a5d40f6d373ff136105d1a90e0f9a60",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "3b1b16e6dd2e69559dbeb964e10fc94c068471b2374d3a2d24d2d466",
+   "message": "8ecd55b56c668dcb8e8b1efd699c0e4a464204d29af140f87d3f5075495378a3",
+   "tag": "175856b8f56a8c6fbebc36541771545046bb416254f01ff11a218d2e",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "fc296398845063e661bdf36ff3615926eaccbf06947cd31e6677f710",
+   "message": "62bd0ad75d64c554cb2cc109c6e4019fc601c61cabdf99f8de871edc17a301b4c1f55a15ed66f91eb4666dd08bc59c",
+   "tag": "b7cf741cf96d6bf57d216c43611c20869ca0d008a4542f5c850605bc",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "6c98d1feafff9861351966bc6ed19ed467f9dc767fa0df6b56955554",
+   "message": "e99d51a1d9a25c5842501a5383133578c8debe501581b1610f7575519bbd26f01ab7cbe069bfd5df3699a2fea5b461a3",
+   "tag": "0fe64fdd912966a6542069a22bfd084b484c015cf434d86bca15cdb6",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "42a164f94e33d574118e0f8c938bbc2874bab219ee7a179f21e13b02",
+   "message": "e895639631f8b5d48e3ce00eb310bf129976ffced96a6f30a09d6ac1c291f73e93690526d86cc4d1a8e21c11f5a8979308",
+   "tag": "1ea982226e8d4cb7b07922158e535af2233b4c4d39d26b062d6d2aae",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "c1b5b91210667e72aa510346e1811358815a3330c5ed27a695c39451",
+   "message": "bf1086c3ea8b8840418c690c92152c73a6730bd1a0210c8b1d25c43a2193e739684f04a25a52cc305599f22ba6f70c8ed00d10b914a9522a25e06c471ebca2ff1bb4fa6799b85122020978dfa66ef12ed26ad38331b26eaf591afceac96d8c771eae50fb7f46242337dd0029f4813b53",
+   "tag": "4f355edbe6a3c93fa7add384be899bb4fb55385a78812a26cb64e44f",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "4f09d14d40e475b68288c080668ebb1bc8c6be3191f6664d91a23fcd",
+   "message": "ae8b6ecc219b368d22fb596e42652d0bffee0b20d69cfd089ce3dc9303ba2f054ccaf5f5147c7968a028b140f5e3c9274eae2afc61c3bb6298dc598df77dec1cd2dd84212693b082b8132ad0f0b19f66db69fa7f6bf352b4feac724ce048440d2a42b44d53bb62fe2ab25f7f54bedf9ce7ddafd8e09330dacc6d52ee9b65f5",
+   "tag": "29ba268103019e158a35614c80780fda3f5ec3fc32c80aaa27b4025d",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "613f414cd94130bb8a6243e12eccd90836808428b4a7177867934da0",
+   "message": "f696b9063b64816a45064f48ca05ffe4d5cc3d0b3beb0dd4057b6ada994969bf039bfbb72ce197101cc4e4b3959b3702f045afb7fb3113c997606dcaf2aaab31e02ac6ee597dfc0f9143d0effedc9ae7ea10e7ddb1db860a91afec62c48ed9c0a6c10b4da1de748caf7f7a5e01799ac57090daf4e3352fe859c5131c205d262d",
+   "tag": "8129e2093070168a20899793a04447a7ef01ae723419256a8cb42f6d",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "5b88275307aaf691a0cf0c51f50553dda972d14f8afff98e62c2d972",
+   "message": "57e4efbde1ce9fee2e29db19dfc6ba3bcb17f33765af7f20133bbd1910d542145c7def187a304517b8d8954454a90a717f67f9c8cc587965fd9b43f41ecc50b3458d8ce9f66b475f1eaef4a29ba89a3d58e5011c92acd1536fcd18abec29411b389b64f7f344777ed6deae32127abaa69a50ba22a11d6e59354f2ff0e3c3e3293cdc335411cf55b180bab59da36903a6fba91df34d2aadf7017ff49a4fbd73c9c74469f225dafc0a0c7048c2b824cc0cba8cad8aced11b8cdac3243cdb5b654f7a15ce2014e92ee287d06904d778512a1b1f5ec0c9b090b9ab439c44266b6be3d6a98947d26d079e4f7e849f3c6d93de98624e6c5f53ec02dbd368bc24a300",
+   "tag": "657dd04b970219edd63abf9d4aa108474aa316b6bb66bca76ed806c6",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6f99e862e532e8936d78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0c216faedf3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6c99e862e532e8936d78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0f216faedf3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "ee99e862e532e8936d78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8d216faedf3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e98e862e532e8936d78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d206faedf3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e8e2e532e8936d78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216f2edf3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e432e8936d78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faede3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e732e8936d78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedd3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8136d78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf30534d51fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936c78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd50fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e893ed78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cdd1fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d58b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51dcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b4f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcae417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02809b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417322c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02b09b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417022c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f0a909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf41f222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02909b130ab09806b2af02f7cb9d39d13",
+   "comment": "Flipped bit 216 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d88b",
+   "comment": "Flipped bit 216 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02909b130ab09806b2af02f7cb9d39d10",
+   "comment": "Flipped bit 217 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d888",
+   "comment": "Flipped bit 217 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02909b130ab09806b2af02f7cb9d39d52",
+   "comment": "Flipped bit 222 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d8ca",
+   "comment": "Flipped bit 222 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02909b130ab09806b2af02f7cb9d39d92",
+   "comment": "Flipped bit 223 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417222c8f144abd5f2f7fa00ab4667d80a",
+   "comment": "Flipped bit 223 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6f99e862e532e8936c78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0c216faedf3053cd50fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e8e2e532e8136d78b5f02909b130ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216f2edf30534d51fcaf417222c8f144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8136d78b5f02909b1b0ab09806b2af02f7cb9d39d12",
+   "comment": "Flipped bits 63 and 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf30534d51fcaf417222c87144abd5f2f7fa00ab4667d88a",
+   "comment": "Flipped bits 63 and 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "9166179d1acd176c92874a0fd6f64ecf54f67f94d50fd083462c62ed",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "f2de905120cfac32ae0350be8ddd370ebb542a0d0805ff54b9982775",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "00000000000000000000000000000000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "00000000000000000000000000000000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "ee1968e265b26813edf83570a98931b02b8900ebaa70affc39531d92",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8da1ef2e5fb0d34dd17c2fc1f2a24871c42b5572777a802bc6e7580a",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6f98e963e433e9926c79b4f12808b031aa08816a2bf12e7db8d29c13",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0c206eafde3152cc50fdae407323c9f045aad4f3f6fb01aa4766d98b",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "26f314170b054daef5349804da18f969c94174baca2beeb009d47a23",
+   "message": "",
+   "tag": "816d7af2475e94713f2dc3aa3069",
+   "comment": "empty message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "17429a622dc18d38715b31f8f2b963108e952a6708f3e52d5b25848a",
+   "message": "da",
+   "tag": "26630777d85f777187630bb94674",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "0acfe12d89acd7d9ca49bae6318f35b2fbbfc84e5d2c9d4954beded7",
+   "message": "03a8",
+   "tag": "aa4c4bb63cad66ac675150f718b2",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "5a0680f112354bd467865b19ae956b2719e21ecee1a913bdca294339",
+   "message": "a0fb73",
+   "tag": "36c7cd3f290d1d7d332b951aa471",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "46fa59aa524fe30a0f4e39561b5666854440dbd970bb59925ce0ae1a",
+   "message": "c8b2f557",
+   "tag": "c1a8a7d43df34d917f0cb512c57d",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "29efc5ab5d30e535357603f2711b6e0aa6cf4613546c23144436d213",
+   "message": "c8d9f5b373",
+   "tag": "a8cc7bebef4cfcd5ac2f401a372d",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "fe60e0322035538f2b1de9de380cde35f291deeb6e027b5d829ecd1e",
+   "message": "185e4cada4f4",
+   "tag": "32faa154396b0b62436e6bf937ee",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "1bf7fcdf3742fa77991528cc1c678b98be9876a8c8c5b809beab7d9c",
+   "message": "9c0f34a5654279",
+   "tag": "086170c46d2b0a76c61527c2d052",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "32533c16f792ed0acf8e9e60f54aa173937c7194b882ecc3e671009f",
+   "message": "f968dc7a19afe339",
+   "tag": "3fb4eb4450ac4b26a714bcfb224c",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "3cf28a476ce7eaecfc3fbf1b0859a042a568740a584c77cb8f9603ac",
+   "message": "dbca9e4bdd84b38934",
+   "tag": "2cf14eb8f4c7537e9831983bb5af",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "a2a8090aef69277f92830ec7404c032f8fdebfbceabb9e590968a77f",
+   "message": "6b790a946a83364c79d7",
+   "tag": "d467209f63a9bd3d2c5398c305da",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "6f999929e91672bac35ea70f8ff8b9aeefa5489493c99b0d27797207",
+   "message": "b7dabb237aeae2be8b5e19",
+   "tag": "09b2bb6eaeda5f0229b8c35a2f54",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "4525b96c263e4d2dab2890aa55f3cc503dc1206d9f1915a6fba5ae61",
+   "message": "ef858f496fcb7c3fabbfb52e",
+   "tag": "6f5ca7efcb9a70d0abf8425f42ca",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "f89401acb0a60d07fd733ed563f2ee241f4ecfea8114587a44dfdb0c",
+   "message": "7d3c0918085984df95097afa81",
+   "tag": "fc227f29b51f9c855343dcd0ea11",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "58bce8c0d17fc7131d2fa2262409bb14663a6e68019f88299987893e",
+   "message": "1ca50cd6c3f1225eb6c4ec4d6a90",
+   "tag": "53e103bbded7b825affa240f8578",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "658e510fba4e2208afac98333f9e242bc118f6e79ef0661d619dd32b",
+   "message": "32c385b75ae84558ca302881c51639",
+   "tag": "485f351e2a9a82910c3c949e32b8",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "6a41cc3ca7142ae14e6d979a3f890a331597e592dd74520ce4ea660f",
+   "message": "78e3a770a8aaaf039fd4c9b6a1780411",
+   "tag": "331a58ed96fc8b9e684ab05f636c",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "b8972b93b68302cbaa08d32904eae6375a66f3508ece3c9b22382c7e",
+   "message": "3687e6287d73c9e3f679a50e7671247127",
+   "tag": "27d8113955026d4d318070fbfd8f",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "bc570932abfa11050ad4fc80a6d5afe3271d86aa29dc62738b207d14",
+   "message": "d53202acd2ec74d746531bd9ad3016d0980e0166fb427a08",
+   "tag": "020e3e0c2940ce15eeb67392570f",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "c92a0665c12e87026e1b344f971fdb0e474d450cba834aae40e2d21e",
+   "message": "4a3a85ac09f5190ab94f73fd91d98f056015263c89ed5da223fc4675cab25cdd",
+   "tag": "922853f159c42b9e274fcef7bdf3",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "6fbef67cfbacc98c63252b1ca009a60e8e3479769a2d449fb4639064",
+   "message": "006e179eacfa9e1e628bb7823ee9609ae7968b6df90e176f772a79088d37e9b15cab312922aaf8fc6583a341002bda",
+   "tag": "0a27a12afbb9c3136202e02ae3b2",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "700b09908174f1072e31ae8ccbda1c4460fcf21fdf146a11482b210d",
+   "message": "f772564ecb109e80eefb1d5a7f1c95e203ba4c980233dd8d13de3046079a6b2ca26dc3521e5e0c807eae7a79877c73e9",
+   "tag": "04c718a4cd8b583d5ffb8170276c",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "e18a20246ebe1b5796dbfe35110efc7637d74a355f0a6758d4a00b7d",
+   "message": "77720dde530e6eeaa0e9af3311f7e99189d6c4f7d71d0a4207d62c766bee32020c92f5d5d28d5de4d0d9c94b57ec05f0c3",
+   "tag": "25ebc8611f4b636d892f11df2b29",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "3c4585a775bec76c7d8b27b87e70a5863a85e6111f3161b3815f59b4",
+   "message": "628c0ff8c432d74f4cfb77ba46b7cef67a48ac053cf0c18be41648736abcc8c6fbe4981529babd4b27866e34ced16d8b0bec456e14653a1422f5a62556d20b0fe4e03749d5f6e986375062dbdd82f6e9e1d4ad547c31530c2a31383c25ff57e879eae99d9b3a0da1f3c1dacb975067ac",
+   "tag": "deb94b2d43e98926af51fc0c88dc",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "acaf94cb1a8ff4677fc586d2bdf981ac3a656b208215e0a7647b420f",
+   "message": "314c2c25465de3427279dbc89436505fee6d37d56fbda0e5e2a49449d9dbf003027f2e4ef5c52f7af93fd80155a66a1cd6b9885b56d828058a0de7d247e19580b2e8dcbdef2ae46840565fd8b276569c19d7e185116ea11ad67d5fc27f4a6816ba45be5d14f3ba4315c74d1edb20f217b116be852b62a7f4e32b3e708ff9f7",
+   "tag": "5b0d7aec7fbd196ee69ed373e131",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "e490348ad78fd2cd5b51f2795b79e5805ce1d9baf1151dbdf995e1b0",
+   "message": "f6ff1845842b9e46f79adb1079aff47397391dc269bc0c899ba4087b58a676f5408c3f7637ffc4772af3e41b5cea51058bc528ea09bb4bd797594c798b0f0ff881695e98c08bbb040c12c5cbdb228d61cc99e332e963128d06e97ed2eefded2e1b5a035f3bea68273efac03a894dcf2fcc79a5696218595404b2758deb9a80ee",
+   "tag": "590727f344d8a540e5c5e0f4dae9",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "c8e099dbb60a8f19d8b86856b21c55f3437ae27f77dff9808f12a1b5",
+   "message": "edbc109bf28c8ab32b1238eff1cd14308cdd845fa919bfd8a00c991cf9a8d6b05dd8cc7d2393782949c899de79e771ef7d8567f32287623963048e6c80d91f0778dd63311106e9d0913c08b7a0b7253fa3ce307ac40ec55a4c445f5455a570fec090e251e8646bada1a486d41c3794bce5639732f2c6cfd58081c479a68c515f5d47bc5b2f1622a08d38a596a817f3d4efef8003ae430e6ae93b0a3ae8fa95a2ace3d24d90a9ef861dc04c13e38f6e524b3abdf9cce4fa490707c80c16e254b7a71af00a12dbf473b50b9fe4097ec00ab27e66b6f3022b0f101ee1a9f7fa8652e9f095ca240a446067446867f78e8352c4110794c2e3383dfedfb35e74a33e",
+   "tag": "33e7dcb0fde3b1c5b92506e635eb",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6f99e862e532e8936d78b5f02909",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0c216faedf3053cd51fcaf417222",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6c99e862e532e8936d78b5f02909",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0f216faedf3053cd51fcaf417222",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "ee99e862e532e8936d78b5f02909",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8d216faedf3053cd51fcaf417222",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e98e862e532e8936d78b5f02909",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d206faedf3053cd51fcaf417222",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e8e2e532e8936d78b5f02909",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216f2edf3053cd51fcaf417222",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e432e8936d78b5f02909",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faede3053cd51fcaf417222",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e732e8936d78b5f02909",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedd3053cd51fcaf417222",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8136d78b5f02909",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf30534d51fcaf417222",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936c78b5f02909",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd50fcaf417222",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e893ed78b5f02909",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cdd1fcaf417222",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d58b5f02909",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51dcaf417222",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b4f02909",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcae417222",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02809",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417322",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02b09",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417022",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f0a909",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf41f222",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02908",
+   "comment": "Flipped bit 104 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417223",
+   "comment": "Flipped bit 104 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f0290b",
+   "comment": "Flipped bit 105 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417220",
+   "comment": "Flipped bit 105 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02949",
+   "comment": "Flipped bit 110 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf417262",
+   "comment": "Flipped bit 110 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e862e532e8936d78b5f02989",
+   "comment": "Flipped bit 111 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216faedf3053cd51fcaf4172a2",
+   "comment": "Flipped bit 111 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6f99e862e532e8936c78b5f02909",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0c216faedf3053cd50fcaf417222",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6e99e8e2e532e8136d78b5f02909",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0d216f2edf30534d51fcaf417222",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "9166179d1acd176c92874a0fd6f6",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "f2de905120cfac32ae0350be8ddd",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "0000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "ffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "ffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "ee1968e265b26813edf83570a989",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8da1ef2e5fb0d34dd17c2fc1f2a2",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "6f98e963e433e9926c79b4f12808",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0c206eafde3152cc50fdae407323",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "77b0de54e893642caeac34bfd1ab",
+   "message": "",
+   "tag": "2014a9f272378fa1c9f6744d4db4861b52e61a19eb28320ebee2d174",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "7346c7e4b118b24e51f4512f906a",
+   "message": "506d4faf624f92965aa6b5c01e0c80a8",
+   "tag": "c4e0ad2f62279898a7ede0f709a1ccb8c1004941f3c5074392e79533",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "caa864179f66e826a0ef3b5edbe3",
+   "message": "73f64253706ce6b5094c24ee012ece9ac2495283dcd8c7f1114e81e4587d8ea4",
+   "tag": "a1220745bb03d982763bfa7ce352b8bc87576a0ad5d46a0da08ff2d6",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "663a97d6b5493dbfa60c8dd087ed",
+   "message": "",
+   "tag": "0c6e21a85e3cd2cd413f36507d6e",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "b08c345a7c7166fdd33ce768c1dc",
+   "message": "9964d80ee2338cffe28483aa446a6f76",
+   "tag": "aa003015309f2ed6fd7752e49c31",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "fc9d2883c67534fefbd6ed4a9798",
+   "message": "a49820c194a43deef11f3a0f4eaa80425439fca9d9f1d7c8e665d6b130e4e908",
+   "tag": "1c2b96623c91ca9c5027f8f81ede",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "cfa639656cd49f8d70f0b1a5a056ab4fc0aeeebc91338d067f36c47b6012dc8d856b8abcc4e1abffc910aeaee21b4d366e907488ffd0ca55b36a621aee0b2e9f0c",
+   "message": "",
+   "tag": "0ef4fedaeaab4ad52c843657047b19788a9fa91061b7a14adda8c490",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "b36d3d47a4585b401fc64c98eff56243d4da78863063d814e88f370b92576406d447fcf3d129a1ede57ddc56ea3a0a1f100105a95e83138cdf45ecf2a5992acf90",
+   "message": "15c75a64b04d097af2371af380079eb8",
+   "tag": "4ecb2daa5fb08dbd836e92a51e200bb230f54ac2c9778f5226b3abc9",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "cf78b991382db5e8666ccb2333fb672179b10a75cf9e5a7699ae640005e19772ef6499a3bc97f12e58e835bb0017bb3b2e64c6ab44a0d619dfa0363484d1c991e2",
+   "message": "f661e598f180f25dc6dd76db8a9e0e4c9c272b9665a6b1756560c723b8e08595",
+   "tag": "cd55cdb0c4f02b9f6148392993b18b4ff00a5e73b6f3fbf83a854aeb",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "3772ff6bb4e5b2811cfd4d6a3d34dc74bca3dbf89a5817b79d8472a1383b8c9afb27b3006196ce9966829eae6a313c2d724d995f4def17117c09edcfc8c0cbbc93",
+   "message": "",
+   "tag": "40beb1d3aaab25a403224e577770",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "2ba910bc0bca90644cb21e96063e2cd85f5dd02fda75d353c9b51eaf45eee94c165ca6592d6cfdd987bfdc1cba66363d535a14b2f7ead841b17c4d76a5049105f9",
+   "message": "7ba461040de9ea3cefd4809124f78b39",
+   "tag": "4d28a926df1b188e85d092bacf11",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-224",
+   "key": "7fcf3cb1b1c5b537492aede4689284b5881935e3537bb7307198d6518e7a6aabf70b50b44e4a8dfee35e9f5cbada7447e511a37209390fcd171c62075c6a8bf1eb",
+   "message": "83d29c1c4d059ddb0d2aca787e5b701bac3953fb9bc72dc87b1ef92a582e9748",
+   "tag": "392ce38f7838b2f87163eea00b86",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
   {
    "mac": "hmac-sha2-256",
    "key": "1e225cafb90339bba1b24076d4206c3e79c355805d851682bc818baa4f5a7779",
@@ -4696,6 +6244,3138 @@
    "key": "21178e26bc28ffc27c06f762ba190a627075856d7ca6feab79ac63149b17126e34fd9e5590e0e90aac801df09505d8af2dd0a2703b352c573ac9d2cb063927f2af",
    "message": "7d5f1d6b993452b1b53a4375760d10a20d46a0ab9ec3943fc4b07a2ce735e731",
    "tag": "88d579c2801905b818070ccebd2c7192f97bb3e7acdcaf613cecc74d0e411232",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "313233343030",
+   "tag": "61d2fbea647212738aeb15d76ef078c3b66b0daa3bfdd55ce600145d",
+   "comment": "using SHA-512 instead of SHA-512/224",
+   "flags": "TruncatedHmac",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "7eef1e40253350eb9307cc6bd8ab8df434bc2faf7095e45b50ffdd64",
+   "message": "",
+   "tag": "de1ea6d2880770285591af1f04be43e44fd55ae0c5130b5a18af7d9b",
+   "comment": "empty message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "8648ee936c6ebc5ae4bb48c1139a54e3ac5d897beec492dc4d740752",
+   "message": "2e",
+   "tag": "5979cc5dcdaf49daaadfc3388de3f5a04d183ebc896fd4f9dbdcc513",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "2297d78cc45faf9b885b36ac80205cc08e1b730f264f23f4edbbb406",
+   "message": "329f",
+   "tag": "ed41089eb265e7b3c265c13426cefd0b934dfd05b3a8b0cd6962539e",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "0361a904f7cbd107a617614ab69d11208ee6d423b3ae90e2bb6d7e54",
+   "message": "e6e765",
+   "tag": "742bfa0582e39a539a98068b989507f63bcbd8f99798746686846f53",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "264a8d2128e8fd0972d9acc66dc275b1286beeb0aff7ce8e97c7b96c",
+   "message": "25838e50",
+   "tag": "bebb169e5470c13fcae6e3f9726a6d8894bf22e72dcddf6ebc669345",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "6dde8828f09b7aa981082aa116fca3b7341721c0440803f52cc9732e",
+   "message": "be81602da7",
+   "tag": "91379c58125c721afc3e47813bc5f6946a22413f05becfbf0faf85d0",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "3ba156ffdc55d155bd085105aca64d13044db60c82cf2cd9d61d098f",
+   "message": "69c76c8937a0",
+   "tag": "4c9d5622bebf233b68b087ad802736b5027f013ca6382b11ac4cc992",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "9c2739bae2a863fb0236466ba3408f4eec8d43206d56bb7aa2f8f75e",
+   "message": "aaf4c9146db948",
+   "tag": "543d1984aec6d26085c4fb62e1684a0b93d1f94ca22a6252324bae2b",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "31d9cae2c3df064018209b121f9e883976ea757942ecda9d92fdadfd",
+   "message": "b844289529206f5a",
+   "tag": "9f7209e0d880c1bcd9af1379ac84bf0d10230b8a2f84fd653bddda9e",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "89a1b9e9004444c1d4e967570c21a05512d3f618ec168fc3e13ea5a2",
+   "message": "6b42eb6d84e90c70c2",
+   "tag": "685e480dfd6c29f8fb87e616c18ec6d5a9405777dd092e03dca1a67a",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "4398731752fd7af1db86ebccbee0ad65eb5faf00ace6c9aa35441faa",
+   "message": "1ae2e7d917c48026570d",
+   "tag": "07f2a5d4fde17d5b4fe1b97fbb96fac05863bf45a963702e2c51b045",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "339460d6bb26ca60ebcef10c38587b9e575c398491782ccf9e8f6803",
+   "message": "ca03eb4f37536b2377738e",
+   "tag": "354c2bdedcf3c7d22054435391984c4ced92f4c6de20d2d057cc3ea1",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "025f8380d10b8207b3623e4a90f79c3e753b1be6a35b88b68330a40c",
+   "message": "e57daef9ede4e915c3a9eece",
+   "tag": "01d8f38ff5e10f7497cb76846245cc7d25a139f31ec8b40f055b7c50",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "0bdc5f51f8a1a35d75554be70efbcdf51e54f30fa4696f727431941f",
+   "message": "cc3dd1eb0690f7af09ad408f9c",
+   "tag": "c08767ccaae2148b2c7f5a19ccbe0c59993d5b3401ee2a3e50f0bc5b",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "5ada97d90a74a7d4a68c5464fff25a9b7fa2e75d6acf0a59f143a2e9",
+   "message": "3fe4ede158af108e09f543e14ab7",
+   "tag": "15c164bd2d2e729bdf205a78ef3a2ae2d9c24d963b04995411a22b31",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "007afe6b7c0701c30cb76b431afa3510c8b31d21cfe0bbaa5289cd08",
+   "message": "c2cf80005c591c1f737369fcc212f0",
+   "tag": "d97c88423ad64a10a66c471979589f155f2020d6cde7adfda5b76487",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "26491168a32ce8cbc4c0cd64107e4fcc432f07d59c992862e1e55b1e",
+   "message": "15e51091b4f424ba1fdecb5e2fba11f6",
+   "tag": "7820d75782cbcb699bdf3a46a5be7b4ec43a00b2b78000ea738345a2",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "6978b6c134dd6949832d65e4cb9c1e1dc36beae4a134907c80da0f44",
+   "message": "6641d834b3fbfdb5d178007801f7b4e7b1",
+   "tag": "3b76bfd395df3bfd1e26e8c97639ee2a1549f44327a6cbdea2c320d2",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "9f9fb280adf12e739548b1d676cb794d685b9104e63b619b055cb60f",
+   "message": "91513dd6de40a1c23f8d1eb0ab8f5ea6f6835506ec750894",
+   "tag": "ef1c83ce9ebbc0b210bf488534d56149d1e67f6f13e0b3b5c0eff85c",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "3b1b16e6dd2e69559dbeb964e10fc94c068471b2374d3a2d24d2d466",
+   "message": "8ecd55b56c668dcb8e8b1efd699c0e4a464204d29af140f87d3f5075495378a3",
+   "tag": "79960b85cf3b9c36e36e98a8438253a7ac42fa700029323a671725c0",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "fc296398845063e661bdf36ff3615926eaccbf06947cd31e6677f710",
+   "message": "62bd0ad75d64c554cb2cc109c6e4019fc601c61cabdf99f8de871edc17a301b4c1f55a15ed66f91eb4666dd08bc59c",
+   "tag": "8714e7993140c4811cfa66565d10f2e7f12a64e92fbce35243b2bb93",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "6c98d1feafff9861351966bc6ed19ed467f9dc767fa0df6b56955554",
+   "message": "e99d51a1d9a25c5842501a5383133578c8debe501581b1610f7575519bbd26f01ab7cbe069bfd5df3699a2fea5b461a3",
+   "tag": "2d14e4be0d01fc2d8672d99100c00e8e04189163e4c933b6354b880f",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "42a164f94e33d574118e0f8c938bbc2874bab219ee7a179f21e13b02",
+   "message": "e895639631f8b5d48e3ce00eb310bf129976ffced96a6f30a09d6ac1c291f73e93690526d86cc4d1a8e21c11f5a8979308",
+   "tag": "a097c8fef5ac1138bc3aafb208d62dcbdc7ff9269edf0d2f17d37ad4",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "c1b5b91210667e72aa510346e1811358815a3330c5ed27a695c39451",
+   "message": "bf1086c3ea8b8840418c690c92152c73a6730bd1a0210c8b1d25c43a2193e739684f04a25a52cc305599f22ba6f70c8ed00d10b914a9522a25e06c471ebca2ff1bb4fa6799b85122020978dfa66ef12ed26ad38331b26eaf591afceac96d8c771eae50fb7f46242337dd0029f4813b53",
+   "tag": "09877e2602fefd379afe23f0e75a3979f11ad516bd11d0c04e77ec64",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "4f09d14d40e475b68288c080668ebb1bc8c6be3191f6664d91a23fcd",
+   "message": "ae8b6ecc219b368d22fb596e42652d0bffee0b20d69cfd089ce3dc9303ba2f054ccaf5f5147c7968a028b140f5e3c9274eae2afc61c3bb6298dc598df77dec1cd2dd84212693b082b8132ad0f0b19f66db69fa7f6bf352b4feac724ce048440d2a42b44d53bb62fe2ab25f7f54bedf9ce7ddafd8e09330dacc6d52ee9b65f5",
+   "tag": "b4ad5a816e5e7f93cd357b7d9c3ff8fa46f4440c39a0d2c19b4ee1f3",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "613f414cd94130bb8a6243e12eccd90836808428b4a7177867934da0",
+   "message": "f696b9063b64816a45064f48ca05ffe4d5cc3d0b3beb0dd4057b6ada994969bf039bfbb72ce197101cc4e4b3959b3702f045afb7fb3113c997606dcaf2aaab31e02ac6ee597dfc0f9143d0effedc9ae7ea10e7ddb1db860a91afec62c48ed9c0a6c10b4da1de748caf7f7a5e01799ac57090daf4e3352fe859c5131c205d262d",
+   "tag": "c6912ef24a670cd423391ff7cff4c44329c5e604cf6d8bd9a5acffa1",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "5b88275307aaf691a0cf0c51f50553dda972d14f8afff98e62c2d972",
+   "message": "57e4efbde1ce9fee2e29db19dfc6ba3bcb17f33765af7f20133bbd1910d542145c7def187a304517b8d8954454a90a717f67f9c8cc587965fd9b43f41ecc50b3458d8ce9f66b475f1eaef4a29ba89a3d58e5011c92acd1536fcd18abec29411b389b64f7f344777ed6deae32127abaa69a50ba22a11d6e59354f2ff0e3c3e3293cdc335411cf55b180bab59da36903a6fba91df34d2aadf7017ff49a4fbd73c9c74469f225dafc0a0c7048c2b824cc0cba8cad8aced11b8cdac3243cdb5b654f7a15ce2014e92ee287d06904d778512a1b1f5ec0c9b090b9ab439c44266b6be3d6a98947d26d079e4f7e849f3c6d93de98624e6c5f53ec02dbd368bc24a300",
+   "tag": "3699b1e0af2aedb5eb7db914df2267d7ec8982869ad2117dab613297",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "49efbd72991a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "879315366722fe790cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "4aefbd72991a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "849315366722fe790cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "c8efbd72991a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "069315366722fe790cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48eebd72991a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869215366722fe790cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbdf2991a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315b66722fe790cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72981a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366622fe790cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd729b1a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366522fe790cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1bec1a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fef90cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1b276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790dae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c9a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe798cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a076d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790c8e426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276c5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae436b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f36b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b34a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f35b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b37a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5fb7b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426bb5a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c67",
+   "comment": "Flipped bit 216 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b35a9354196cee5f968db30eb0b5163b3",
+   "comment": "Flipped bit 216 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c64",
+   "comment": "Flipped bit 217 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b35a9354196cee5f968db30eb0b5163b0",
+   "comment": "Flipped bit 217 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366c26",
+   "comment": "Flipped bit 222 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b35a9354196cee5f968db30eb0b5163f2",
+   "comment": "Flipped bit 222 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f37b62e55deaddbe0bd107e4bfa366ce6",
+   "comment": "Flipped bit 223 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b35a9354196cee5f968db30eb0b516332",
+   "comment": "Flipped bit 223 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "49efbd72991a1b6c1b276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "879315366722fe790dae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbdf2991a1bec1a276d5f37b62e55deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315b66722fef90cae426b35a9354196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1bec1a276d5f37b62ed5deaddbe0bd107e4bfa366c66",
+   "comment": "Flipped bits 63 and 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fef90cae426b35a935c196cee5f968db30eb0b5163b2",
+   "comment": "Flipped bits 63 and 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "b710428d66e5e493e5d892a0c849d1aa2152241f42ef81b405c99399",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "796ceac998dd0186f351bd94ca56cabe69311a069724cf14f4ae9c4d",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "00000000000000000000000000000000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "00000000000000000000000000000000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "c86f3df2199a9bec9aa7eddfb736aed55e2d5b603d90fecb7ab6ece6",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "061395b6e7a27ef98c2ec2ebb529b5c1164e6579e85bb06b8bd1e332",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "49eebc73981b1a6d1b266c5e36b72f54dfacdae1bc117f4afb376d67",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "879214376623ff780daf436a34a8344097cfe4f869da31ea0a5062b3",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "26f314170b054daef5349804da18f969c94174baca2beeb009d47a23",
+   "message": "",
+   "tag": "a27305b736f48c15db5a8b4c99e2",
+   "comment": "empty message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "17429a622dc18d38715b31f8f2b963108e952a6708f3e52d5b25848a",
+   "message": "da",
+   "tag": "4e44747b2af2ec7d4c2f3eaee226",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "0acfe12d89acd7d9ca49bae6318f35b2fbbfc84e5d2c9d4954beded7",
+   "message": "03a8",
+   "tag": "52ddf94b5f544840ded36fae52ef",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "5a0680f112354bd467865b19ae956b2719e21ecee1a913bdca294339",
+   "message": "a0fb73",
+   "tag": "5c0448f858fca81d5fb874d0d9eb",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "46fa59aa524fe30a0f4e39561b5666854440dbd970bb59925ce0ae1a",
+   "message": "c8b2f557",
+   "tag": "3ec7e0c6da0faa258e6eaf15b115",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "29efc5ab5d30e535357603f2711b6e0aa6cf4613546c23144436d213",
+   "message": "c8d9f5b373",
+   "tag": "95bdce6766b6aadd3dd42551f14d",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "fe60e0322035538f2b1de9de380cde35f291deeb6e027b5d829ecd1e",
+   "message": "185e4cada4f4",
+   "tag": "bed5a5e44558a8994d786ba9b3d2",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "1bf7fcdf3742fa77991528cc1c678b98be9876a8c8c5b809beab7d9c",
+   "message": "9c0f34a5654279",
+   "tag": "6cccde17c6681e556ec608a356eb",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "32533c16f792ed0acf8e9e60f54aa173937c7194b882ecc3e671009f",
+   "message": "f968dc7a19afe339",
+   "tag": "2ecc97ae579f761908dd63cabcc5",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "3cf28a476ce7eaecfc3fbf1b0859a042a568740a584c77cb8f9603ac",
+   "message": "dbca9e4bdd84b38934",
+   "tag": "735cf724c76e81abaf6f2ffac034",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "a2a8090aef69277f92830ec7404c032f8fdebfbceabb9e590968a77f",
+   "message": "6b790a946a83364c79d7",
+   "tag": "86415126c1fc8ebfea4b9027415f",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "6f999929e91672bac35ea70f8ff8b9aeefa5489493c99b0d27797207",
+   "message": "b7dabb237aeae2be8b5e19",
+   "tag": "521d98d1ec2e55b5df46e3e2dcb1",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "4525b96c263e4d2dab2890aa55f3cc503dc1206d9f1915a6fba5ae61",
+   "message": "ef858f496fcb7c3fabbfb52e",
+   "tag": "f57cda8a74b524d1271c8b979249",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "f89401acb0a60d07fd733ed563f2ee241f4ecfea8114587a44dfdb0c",
+   "message": "7d3c0918085984df95097afa81",
+   "tag": "4374d99e54cd51ea7efb4db69fc1",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "58bce8c0d17fc7131d2fa2262409bb14663a6e68019f88299987893e",
+   "message": "1ca50cd6c3f1225eb6c4ec4d6a90",
+   "tag": "a489401e20b7d456d3db526a1533",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "658e510fba4e2208afac98333f9e242bc118f6e79ef0661d619dd32b",
+   "message": "32c385b75ae84558ca302881c51639",
+   "tag": "0c8a6c34fb28cce7bf39f9c399ee",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "6a41cc3ca7142ae14e6d979a3f890a331597e592dd74520ce4ea660f",
+   "message": "78e3a770a8aaaf039fd4c9b6a1780411",
+   "tag": "11c226517ace709316e552f5ef92",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "b8972b93b68302cbaa08d32904eae6375a66f3508ece3c9b22382c7e",
+   "message": "3687e6287d73c9e3f679a50e7671247127",
+   "tag": "7c9fa33e9a8e351538e53711a65c",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "bc570932abfa11050ad4fc80a6d5afe3271d86aa29dc62738b207d14",
+   "message": "d53202acd2ec74d746531bd9ad3016d0980e0166fb427a08",
+   "tag": "38907c41f54cdc605500a417839e",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "c92a0665c12e87026e1b344f971fdb0e474d450cba834aae40e2d21e",
+   "message": "4a3a85ac09f5190ab94f73fd91d98f056015263c89ed5da223fc4675cab25cdd",
+   "tag": "394248ebf929c3b5caf3c66a2be2",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "6fbef67cfbacc98c63252b1ca009a60e8e3479769a2d449fb4639064",
+   "message": "006e179eacfa9e1e628bb7823ee9609ae7968b6df90e176f772a79088d37e9b15cab312922aaf8fc6583a341002bda",
+   "tag": "7c30f2ddfd88a67b4d248feac3ef",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "700b09908174f1072e31ae8ccbda1c4460fcf21fdf146a11482b210d",
+   "message": "f772564ecb109e80eefb1d5a7f1c95e203ba4c980233dd8d13de3046079a6b2ca26dc3521e5e0c807eae7a79877c73e9",
+   "tag": "4a50251d607bf6b159ab8251278c",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "e18a20246ebe1b5796dbfe35110efc7637d74a355f0a6758d4a00b7d",
+   "message": "77720dde530e6eeaa0e9af3311f7e99189d6c4f7d71d0a4207d62c766bee32020c92f5d5d28d5de4d0d9c94b57ec05f0c3",
+   "tag": "5b7e9454b9a59fc7b63a4f4509ee",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "3c4585a775bec76c7d8b27b87e70a5863a85e6111f3161b3815f59b4",
+   "message": "628c0ff8c432d74f4cfb77ba46b7cef67a48ac053cf0c18be41648736abcc8c6fbe4981529babd4b27866e34ced16d8b0bec456e14653a1422f5a62556d20b0fe4e03749d5f6e986375062dbdd82f6e9e1d4ad547c31530c2a31383c25ff57e879eae99d9b3a0da1f3c1dacb975067ac",
+   "tag": "a17024021a2ea88f885eb1ea63b0",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "acaf94cb1a8ff4677fc586d2bdf981ac3a656b208215e0a7647b420f",
+   "message": "314c2c25465de3427279dbc89436505fee6d37d56fbda0e5e2a49449d9dbf003027f2e4ef5c52f7af93fd80155a66a1cd6b9885b56d828058a0de7d247e19580b2e8dcbdef2ae46840565fd8b276569c19d7e185116ea11ad67d5fc27f4a6816ba45be5d14f3ba4315c74d1edb20f217b116be852b62a7f4e32b3e708ff9f7",
+   "tag": "8abf1099527ceb51ae8adbff4ef8",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "e490348ad78fd2cd5b51f2795b79e5805ce1d9baf1151dbdf995e1b0",
+   "message": "f6ff1845842b9e46f79adb1079aff47397391dc269bc0c899ba4087b58a676f5408c3f7637ffc4772af3e41b5cea51058bc528ea09bb4bd797594c798b0f0ff881695e98c08bbb040c12c5cbdb228d61cc99e332e963128d06e97ed2eefded2e1b5a035f3bea68273efac03a894dcf2fcc79a5696218595404b2758deb9a80ee",
+   "tag": "8af7f1421d15ae9b407b19815e8e",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "c8e099dbb60a8f19d8b86856b21c55f3437ae27f77dff9808f12a1b5",
+   "message": "edbc109bf28c8ab32b1238eff1cd14308cdd845fa919bfd8a00c991cf9a8d6b05dd8cc7d2393782949c899de79e771ef7d8567f32287623963048e6c80d91f0778dd63311106e9d0913c08b7a0b7253fa3ce307ac40ec55a4c445f5455a570fec090e251e8646bada1a486d41c3794bce5639732f2c6cfd58081c479a68c515f5d47bc5b2f1622a08d38a596a817f3d4efef8003ae430e6ae93b0a3ae8fa95a2ace3d24d90a9ef861dc04c13e38f6e524b3abdf9cce4fa490707c80c16e254b7a71af00a12dbf473b50b9fe4097ec00ab27e66b6f3022b0f101ee1a9f7fa8652e9f095ca240a446067446867f78e8352c4110794c2e3383dfedfb35e74a33e",
+   "tag": "ad5b46cdc16ac10c3f027236a44a",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "49efbd72991a1b6c1a276d5f37b6",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "879315366722fe790cae426b35a9",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "4aefbd72991a1b6c1a276d5f37b6",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "849315366722fe790cae426b35a9",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "c8efbd72991a1b6c1a276d5f37b6",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "069315366722fe790cae426b35a9",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48eebd72991a1b6c1a276d5f37b6",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869215366722fe790cae426b35a9",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbdf2991a1b6c1a276d5f37b6",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315b66722fe790cae426b35a9",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72981a1b6c1a276d5f37b6",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366622fe790cae426b35a9",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd729b1a1b6c1a276d5f37b6",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366522fe790cae426b35a9",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1bec1a276d5f37b6",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fef90cae426b35a9",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1b276d5f37b6",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790dae426b35a9",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c9a276d5f37b6",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe798cae426b35a9",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a076d5f37b6",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790c8e426b35a9",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276c5f37b6",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae436b35a9",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f36b6",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b34a9",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f35b6",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b37a9",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5fb7b6",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426bb5a9",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f37b7",
+   "comment": "Flipped bit 104 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b35a8",
+   "comment": "Flipped bit 104 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f37b4",
+   "comment": "Flipped bit 105 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b35ab",
+   "comment": "Flipped bit 105 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f37f6",
+   "comment": "Flipped bit 110 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b35e9",
+   "comment": "Flipped bit 110 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbd72991a1b6c1a276d5f3736",
+   "comment": "Flipped bit 111 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315366722fe790cae426b3529",
+   "comment": "Flipped bit 111 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "49efbd72991a1b6c1b276d5f37b6",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "879315366722fe790dae426b35a9",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "48efbdf2991a1bec1a276d5f37b6",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "869315b66722fef90cae426b35a9",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "b710428d66e5e493e5d892a0c849",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "796ceac998dd0186f351bd94ca56",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "0000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "ffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "ffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "c86f3df2199a9bec9aa7eddfb736",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "061395b6e7a27ef98c2ec2ebb529",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "",
+   "tag": "49eebc73981b1a6d1b266c5e36b7",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "879214376623ff780daf436a34a8",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "77b0de54e893642caeac34bfd1ab",
+   "message": "",
+   "tag": "08dc9a2f35e07d60e1aa64d3defa46f9338bac3c8591e9f9f9935ca0",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "7346c7e4b118b24e51f4512f906a",
+   "message": "506d4faf624f92965aa6b5c01e0c80a8",
+   "tag": "b54d31dd8ed124255aeca208d438e5b08ae1116057a1cb8f758d61db",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "caa864179f66e826a0ef3b5edbe3",
+   "message": "73f64253706ce6b5094c24ee012ece9ac2495283dcd8c7f1114e81e4587d8ea4",
+   "tag": "80abd30d83e3e6dc89b14eee6f875a06f0b4b807abde66900129daae",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "663a97d6b5493dbfa60c8dd087ed",
+   "message": "",
+   "tag": "08fcd608bc979c84d52887313e66",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "b08c345a7c7166fdd33ce768c1dc",
+   "message": "9964d80ee2338cffe28483aa446a6f76",
+   "tag": "056f6a8e114741ad674322f21fdd",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "fc9d2883c67534fefbd6ed4a9798",
+   "message": "a49820c194a43deef11f3a0f4eaa80425439fca9d9f1d7c8e665d6b130e4e908",
+   "tag": "569ee7d61a6e7f7c47254edf5937",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "cfa639656cd49f8d70f0b1a5a056ab4fc0aeeebc91338d067f36c47b6012dc8d856b8abcc4e1abffc910aeaee21b4d366e907488ffd0ca55b36a621aee0b2e9f0c",
+   "message": "",
+   "tag": "3191e7a11401b7229d39f710c79c0d3c863525983582eb78ee259c8e",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "b36d3d47a4585b401fc64c98eff56243d4da78863063d814e88f370b92576406d447fcf3d129a1ede57ddc56ea3a0a1f100105a95e83138cdf45ecf2a5992acf90",
+   "message": "15c75a64b04d097af2371af380079eb8",
+   "tag": "6d1e2f1d736b429096292dd6e07c1f6589eccc0bb751cc0b778cfc95",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "cf78b991382db5e8666ccb2333fb672179b10a75cf9e5a7699ae640005e19772ef6499a3bc97f12e58e835bb0017bb3b2e64c6ab44a0d619dfa0363484d1c991e2",
+   "message": "f661e598f180f25dc6dd76db8a9e0e4c9c272b9665a6b1756560c723b8e08595",
+   "tag": "f2381927c5382b0db8355f362be7f77d6f4412a7a30e93746eb97a05",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "3772ff6bb4e5b2811cfd4d6a3d34dc74bca3dbf89a5817b79d8472a1383b8c9afb27b3006196ce9966829eae6a313c2d724d995f4def17117c09edcfc8c0cbbc93",
+   "message": "",
+   "tag": "ea5345000128c0738c8f599a6e3b",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "2ba910bc0bca90644cb21e96063e2cd85f5dd02fda75d353c9b51eaf45eee94c165ca6592d6cfdd987bfdc1cba66363d535a14b2f7ead841b17c4d76a5049105f9",
+   "message": "7ba461040de9ea3cefd4809124f78b39",
+   "tag": "94b6b9944a2150c2352ec433f37d",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-224",
+   "key": "7fcf3cb1b1c5b537492aede4689284b5881935e3537bb7307198d6518e7a6aabf70b50b44e4a8dfee35e9f5cbada7447e511a37209390fcd171c62075c6a8bf1eb",
+   "message": "83d29c1c4d059ddb0d2aca787e5b701bac3953fb9bc72dc87b1ef92a582e9748",
+   "tag": "c5bda15644f48a624902d3251aa6",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "313233343030",
+   "tag": "61d2fbea647212738aeb15d76ef078c3b66b0daa3bfdd55ce600145d7c910753",
+   "comment": "using SHA-512 instead of SHA-512/256",
+   "flags": "TruncatedHmac",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "1e225cafb90339bba1b24076d4206c3e79c355805d851682bc818baa4f5a7779",
+   "message": "",
+   "tag": "baae6ac18c37dbf3a71b22741ced96e1e2dbe6e7a737142e14bd93fda144dad0",
+   "comment": "empty message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "8159fd15133cd964c9a6964c94f0ea269a806fd9f43f0da58b6cd1b33d189b2a",
+   "message": "77",
+   "tag": "aee7a277e0f36a042368ae52b1337ba13f1c00fdb2dfb1d5f0c304e485c3a7dc",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "85a7cbaae825bb82c9b6f6c5c2af5ac03d1f6daa63d2a93c189948ec41b9ded9",
+   "message": "a59b",
+   "tag": "10e53513a8a4749d977ab7ed4a718727b9e2346fc735e4ee202de37a5fadb2f7",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "48f3029334e55cfbd574ccc765fb2c3685aab1f4837d23370874a3e634c3a76d",
+   "message": "c7b8b2",
+   "tag": "238bff443bf9c439227f2b1e2e7298c576909ff8ee618d0f74f0ec63629b4df7",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "de8b5b5b2f09645be47ecb6407a4e1d9c6b33ae3c2d22517d3357da0357a3139",
+   "message": "cc021d65",
+   "tag": "df7cf9e3cbc2770d2ca7f91f8c3acb7f7d1c8d549706cd54c6cd14725b268468",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "b7938910f518f13205ca1492c669001a14ff913c8ab4a0dc3564e7418e91297c",
+   "message": "a4a6ef6ebd",
+   "tag": "89ebd94af4d3d963f29d7b443ddb023f230208e371daa586629fe407f2d1bcd2",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "1bb997ff4de8a5a391de5c08a33bc2c7c2891e47ad5b9c63110192f78b98fe78",
+   "message": "667e015df7fc",
+   "tag": "ae7a29fd949066b682b6efda53aedfaea2afb217460825085d76ba05c3146676",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "32fdeda39f98b4f4426c2d2ac00ab5dd4bfabb68f311447256ed6d3d3a51b154",
+   "message": "4163a9f77e41f5",
+   "tag": "a5e439420fa9dedc9db6c2479305fe66d462499f05c383f628fb0f51b5ff11b1",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "233e4fdee70bcc20235b6977ddfc05b0df66f5635d827c66e5a63cdb16a24938",
+   "message": "fdb2ee4b6d1a0ac2",
+   "tag": "37597f0aeba2c247c3bf3ecc6ec5e6beb0efe1c08499daa98428c03c5f8e8504",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "b984c6734e0bd12b1737b2fc7a1b3803b4dfec402140a57b9eccc35414ae661b",
+   "message": "dea584d0e2a14ad5fd",
+   "tag": "8e323512445ad61949af45242f01ed91162617812e827b79508008f5c5ba5d0b",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "d0caf1456ac5e255fa6afd61a79dc8c716f5358a298a508271363fe1ff983561",
+   "message": "18261dc806913c534666",
+   "tag": "d6d5d3d7522af212cf539dfa3d25652aafb93881739db248a4fcd0fc48c66e4e",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "835bc8241ed817735ec9d3d0e2df4c173ee4dded4a8ef0c04a96c48f11820463",
+   "message": "26f8083e944bacf04e9a4d",
+   "tag": "0866e924b0ea366795c0ce78d0217b0d6308285b1be4effbd9ac075b1ee54c0b",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "055f95c9461b0809575eccdfa5cdd06275f25d30915c4eb8db40e1acd3ab7591",
+   "message": "bfb7d6a08dbaa5225f320887",
+   "tag": "8901caf87509a9ad50907be7ed64786440da6e12900236989a30449ebe13aa5a",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "e40f7a3eb88ddec4c6347ea4d67610756c82c8ebcc237629bf873ccabc32984a",
+   "message": "7fe43febc78474649e45bf99b2",
+   "tag": "993d5ae37dd031c74a5ee1514ae152ddb24283b03bc2fa7fdfee6b164ca06c1d",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "b020ad1de1c141f7ec615ee5701521773f9b232e4d06376c382894ce51a61f48",
+   "message": "81c7581a194b5e71b41146a582c1",
+   "tag": "f1f15fd253c0e1abe524643c6830422420243c71267de7ea7b5fab173f8d528a",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "9f3fd61a105202648ecff6074c95e502c1c51acd32ec538a5cce89ef841f7989",
+   "message": "2a76f2acdace42e3b779724946912c",
+   "tag": "d75cafdafc0711855db378b5b525fc77df150c6b3cb9bbc21627dc56d17d6a32",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "6fa353868c82e5deeedac7f09471a61bf749ab5498239e947e012eee3c82d7c4",
+   "message": "aeed3e4d4cb9bbb60d482e98c126c0f5",
+   "tag": "f2503f147ad7cc3d411e25211491914b658a6676dfd45ed54f6b279ffeb939c1",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "5300489494ca86221c91d6d953952ae1a5e097139dc9cf1179c2f56433753824",
+   "message": "90fea6cf2bd811b449f333ee9233e57697",
+   "tag": "7f0470eb227de250cfac8e690767b4ff49ee3f8e68a7d03716921e5c018ca3ce",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "383e7c5c13476a62268423ef0500479f9e86e236c5a081c6449189e6afdf2af5",
+   "message": "3202705af89f9555c540b0e1276911d01971abb2c35c78b2",
+   "tag": "fa928790bde88ad98ef3ac926097368eb6cdac1ca9b2b0b101c501171478a176",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "186e248ad824e1eb93329a7fdcd565b6cb4eaf3f85b90b910777128d8c538d27",
+   "message": "92ef9ff52f46eccc7e38b9ee19fd2de3b37726c8e6ce9e1b96db5dda4c317902",
+   "tag": "3fc7a4a6677c1b0b5b90555847d16819d285a5cff63ea21c98253e58031d4ff5",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "28855c7efc8532d92567300933cc1ca2d0586f55dcc9f054fcca2f05254fbf7f",
+   "message": "9c09207ff0e6e582cb3747dca954c94d45c05e93f1e6f21179cf0e25b4cede74b5479d32f5166935c86f0441905865",
+   "tag": "fc8a7726fd9ffcf936e554e984732750dac592d6ee86fc81839e24f18c3afd31",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "8e540cb30c94836ae2a5950f355d482a7002e255207e94fda3f7ef1a099013a0",
+   "message": "d6500f95e11262e308bf3df4df4b855f33e857563d4543f195639a0a17b442eb9fdcc1367d2eee75c8f805730b89290f",
+   "tag": "46b170a647cb6bc3ca975195e62f54e1f1f966cf42ce553546f4d43269131d14",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "69c50d5274358188cff4c0fae742243d4e8a5e5ba55d94ff40edd90f6a43dd10",
+   "message": "1ac5255aff052828d8ea21b376f1ebdd4bb879949913900405aebce83e48feb6813b5e9c89f94501a8ade41b26b815c521",
+   "tag": "24902a3e64c863f137d9dc84ebb629a071a9ac266bd583625225cef98f278c45",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "23209b7c5aadcbd13f7279af1a86d3c7ae8f179d1bcaaad0dff9a15302e78dbf",
+   "message": "84bdac37e1af35d9356404e2787d47ece58348dea76a4a46e8aade3463d4db8c94a051be3733b38d756984865d56c60e8025f15e3f968f093e7fb7ebc7e31189c5692d15ed4256737b9b1894e5809503aaa1c9983fb096aa21916361eeb6ef455b129723a1a1ddf9deddea208529a648",
+   "tag": "141c849ca20286c73f95c674cd15886bf48443bf71deae36935762d553c9685f",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "7c9cc667cae175f448faa96647319633b2d48531373ae7d316c44ddd8b9f69cf",
+   "message": "9233c1d73b498c5106ff88951e07b9652cb0ddae740737ec205c9876d094978bfc947f7dc937119fd6a93915b19b625958a7a22363aa2ac33fb869ed16b303336ab740a0498a2df66a6599da710094481a7b544bd955b6f97135ba4673401db2db144a6e287041e47a51ed9b6ba956c13508c1c0c25310105239ab73629e30",
+   "tag": "40b2235a0ebf00b7e5f89059114cf37d28b7da2201be2a8502a9eeb61be15f30",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "82314540564ea3ce30591e97f68b2602de40fa29f773c2508327471b8348e8c4",
+   "message": "6a6d2f45cebf2757ae16ea33c68617671d77f8fdf80bed8fc5cdc5c8b7086bd28e7eb3eecc7163491104e5309455e67f836579b82a1da3bf5991a8e2b2f189a49e05700e46c409ed5de77780a5f389e3f13dad406c9d55675329c5c921f07034180937c0f6ef34a2308b6ff3e1a0e9dc1ea65f5632730e8744d1db2c40a6595b",
+   "tag": "bd2ae0fd279df94ee8366ddb78a38431e48975780c8d2820ca68c66453e771c4",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "d115acc9a636915241795f48852052e07b51273ae2448251ec1d0d0f9807f3db",
+   "message": "696d2456de853fa028f486fef437b6b6d1b530a8475e299db3a9005ae9cef8401985b7d31e172e8f439ccd1ad1ec44c9b86b78f3f243c1305b53bc21abad7a8fc5256311bfd34c98e37dfdc649e7ae4bda08cf2994b063c0c7106ed0b02a1f48af9191cbfb0d6a953b7e04327dfe8c93779cb574ba9cba575d01674e83621aa0c5f400d6e6cd24b301e33c9f3303e73bf357408c1be86c2489c09de998ff2ef32df554f1247d9313ce1a7160115d06f4c18d6556ff7986ef8a55e2adcfa27e4c69c71cc2ff01639e9d49bd9ed0687f530ffeb0890132457df2088081bc4a2f7f0a9f4dcea2c80d991db7f3747a1803d7619aaf3dd382c69536a0bcdb931cbe",
+   "tag": "33dae4d519d63031654e93f3bc8a319e8946723793487b6c3185c10a6ccbd872",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "63d06962dd2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8bd41561cada5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "60d06962dd2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "88d41561cada5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "e2d06962dd2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0ad41561cada5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d16962dd2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad51561cada5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d069e2dd2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad415e1cada5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dc2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cbda5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962df2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561c8da5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4194a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5a3ccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a17d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccd606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114207d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abc4c606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a05d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc406f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0a1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606e00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef06df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c5a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef36df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c6a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1e716df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f0044a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacd",
+   "comment": "Flipped bit 248 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3eb",
+   "comment": "Flipped bit 248 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aace",
+   "comment": "Flipped bit 249 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3e8",
+   "comment": "Flipped bit 249 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aa8c",
+   "comment": "Flipped bit 254 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3aa",
+   "comment": "Flipped bit 254 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aa4c",
+   "comment": "Flipped bit 255 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c4a35931794eb51a2709dd667de3c6c2e684e36a",
+   "comment": "Flipped bit 255 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "63d06962dd2c4114a17d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8bd41561cada5abccd606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d069e2dd2c4194a07d0b1ef16df27cc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad415e1cada5a3ccc606f00c4a35931794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4194a07d0b1ef16df2fcc5f2d9c80fc246e8a9ef7b9b7c59aacc",
+   "comment": "Flipped bits 63 and 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5a3ccc606f00c4a359b1794eb51a2709dd667de3c6c2e684e3ea",
+   "comment": "Flipped bits 63 and 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "9d2f969d22d3beeb5f82f4e10e920d833a0d2637f03db9175610846483a65533",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "752bea9e3525a543339f90ff3b5ca6ce86b14ae5d8f62299821c393d197b1c15",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "0000000000000000000000000000000000000000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0000000000000000000000000000000000000000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "e250e9e25dacc19420fd8b9e71ed72fc457259488f42c668296ffb1bfcd92a4c",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0a5495e14a5ada3c4ce0ef804423d9b1f9ce359aa7895de6fd6346426604636a",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "63d16863dc2d4015a17c0a1ff06cf37dc4f3d8c90ec347e9a8ee7a9a7d58abcd",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8bd51460cbdb5bbdcd616e01c5a25830784fb41b2608dc677ce2c7c3e785e2eb",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "7bf9e536b66a215c22233fe2daaa743a898b9acb9f7802de70b40e3d6e43ef97",
+   "message": "",
+   "tag": "c155ff4bc0bf8c1436b23cb9c16591e0",
+   "comment": "empty message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "e754076ceab3fdaf4f9bcab7d4f0df0cbbafbc87731b8f9b7cd2166472e8eebc",
+   "message": "40",
+   "tag": "ecde21a991aa09dd7f42836d97e3e7d2",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "ea3b016bdd387dd64d837c71683808f335dbdc53598a4ea8c5f952473fafaf5f",
+   "message": "6601",
+   "tag": "d8890a46022eea99fc958d93b3c7eeb7",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "73d4709637857dafab6ad8b2b0a51b06524717fedf100296644f7cfdaae1805b",
+   "message": "f1d300",
+   "tag": "2ec85a2a3867f613184ce3493c250964",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "d5c81b399d4c0d1583a13da56de6d2dc45a66e7b47c24ab1192e246dc961dd77",
+   "message": "2ae63cbf",
+   "tag": "fad84b8631a89b9cafac065d788ffcfe",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "2521203fa0dddf59d837b2830f87b1aa61f958155df3ca4d1df2457cb4284dc8",
+   "message": "af3a015ea1",
+   "tag": "35e5ceaf32b221534ac6d9ab786ac3f1",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "665a02bc265a66d01775091da56726b6668bfd903cb7af66fb1b78a8a062e43c",
+   "message": "3f56935def3f",
+   "tag": "08151bc441cf73348a79576e79392737",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "facd75b22221380047305bc981f570e2a1af38928ea7e2059e3af5fc6b82b493",
+   "message": "57bb86beed156f",
+   "tag": "b905064ddd9b6e626cc9c6342ff2f315",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "505aa98819809ef63b9a368a1e8bc2e922da45b03ce02d9a7966b15006dba2d5",
+   "message": "2e4e7ef728fe11af",
+   "tag": "8e510fd967f69f9cc49e834ddf624399",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "f942093842808ba47f64e427f7351dde6b9546e66de4e7d60aa6f328182712cf",
+   "message": "852a21d92848e627c7",
+   "tag": "09fe45cf3d0003c306886904474fc698",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "64be162b39c6e5f1fed9c32d9f674d9a8cde6eaa2443214d86bd4a1fb53b81b4",
+   "message": "195a3b292f93baff0a2c",
+   "tag": "142da85605caa57a667415e62b0e420f",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "b259a555d44b8a20c5489e2f38392ddaa6be9e35b9833b67e1b5fdf6cb3e4c6c",
+   "message": "afd73117330c6e8528a6e4",
+   "tag": "9623f00ec64c2d49863972a90ff7c517",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "2c6fc62daa77ba8c6881b3dd6989898fef646663cc7b0a3db8228a707b85f2dc",
+   "message": "0ff54d6b6759120c2e8a51e3",
+   "tag": "b368cf82ae3b0b853a7bc56383030576",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "abab815d51df29f740e4e2079fb798e0152836e6ab57d1536ae8929e52c06eb8",
+   "message": "f0058d412a104e53d820b95a7f",
+   "tag": "1ee4ee38698299221682e64fd6d34469",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "3d5da1af83f7287458bff7a7651ea5d8db72259401333f6b82096996dd7eaf19",
+   "message": "aacc36972f183057919ff57b49e1",
+   "tag": "a8c810be7051080126f502a98aa32b68",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "c19bdf314c6cf64381425467f42aefa17c1cc9358be16ce31b1d214859ce86aa",
+   "message": "5d066a92c300e9b6ddd63a7c13ae33",
+   "tag": "1a38156d8b622cbf2436c3dffdf279ac",
+   "comment": "short message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "612e837843ceae7f61d49625faa7e7494f9253e20cb3adcea686512b043936cd",
+   "message": "cc37fae15f745a2f40e2c8b192f2b38d",
+   "tag": "705c80da3c3166dbec0a3ae959f598f8",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "73216fafd0022d0d6ee27198b2272578fa8f04dd9f44467fbb6437aa45641bf7",
+   "message": "d5247b8f6c3edcbfb1d591d13ece23d2f5",
+   "tag": "afdb30a48f80e415ca75f8b2d3358df1",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "0427a70e257528f3ab70640bba1a5de12cf3885dd4c8e284fbbb55feb35294a5",
+   "message": "13937f8544f44270d01175a011f7670e93fa6ba7ef02336e",
+   "tag": "263dc73eb64add7a9019b64255f2a8f8",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "96e1e4896fb2cd05f133a6a100bc5609a7ac3ca6d81721e922dadd69ad07a892",
+   "message": "91a17e4dfcc3166a1add26ff0e7c12056e8a654f28a6de24f4ba739ceb5b5b18",
+   "tag": "8c294a89504ef2f79971a4ff70bb79ee",
+   "comment": "",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "41201567be4e6ea06de2295fd0e6e8a7d862bb57311894f525d8adeabba4a3e4",
+   "message": "58c8c73bdd3f350c97477816eae4d0789c9369c0e99c248902c700bc29ed986425985eb3fa55709b73bf620cd9b1cb",
+   "tag": "5019c69ebfa62356726f4543446758f0",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "649e373e681ef52e3c10ac265484750932a9918f28fb824f7cb50adab39781fe",
+   "message": "39b447bd3a01983c1cb761b456d69000948ceb870562a536126a0d18a8e7e49b16de8fe672f13d0808d8b7d957899917",
+   "tag": "55f23db259bc635115aeef59258c838b",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "7b0d237f7b536e2c6950990e61b361b384333dda690045c591321a4e3f79747f",
+   "message": "3d6283d11c0219b525620e9bf5b9fd887d3f0f707acb1fbdffab0d97a5c6d07fc547762e0e7dd7c43ad35fab1c790f8047",
+   "tag": "bab79ecf91bad0ac1badbf9aab2137ab",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "17c92663741f012e5bb6714e614c2d155948617f10936269d954c58aba2ae62d",
+   "message": "7fdd6a15c861d0313f6635d77dc55e115ff18c8ab063b5d03eab472eeca87a378188f25813515cf90b6cffa94a8ff36b29d65603eab3fbd2aa9500b261e184049893dc6ca2010becac163053f211070bdda621b8bd8af77e450268603b52db34c90be836dfebddef42303f724e63bf0f",
+   "tag": "4b87f61c68360dbf845039b15e0c5dde",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "424c6b22606fcc094ae82fc5d3cbe484174c2211b3ec778091cac34a8e38a152",
+   "message": "d96ff062e2490e8e0c54c5a8b89e85b25a66d93d7c2b93bdfef846b70d38672746a4b988d08f15a5c527ca4f2c80e53f7c6ac0521bc57ebe38209180cbf934e0bbeb58cfb63d75da64af41d09ce174af1896f42522910fced35ea000402e95fd3ac7aa6d5e0a6b533b0879bc466019b3a5e6b16e4bd1ea6cdfc9ccc1d6f0f0",
+   "tag": "10e5402f82acc86e3d200ca36e69c191",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "15d553c8da433d53cdc7f15087a70349caab57b379a4078928ce9b99302e31a6",
+   "message": "d6c0c53b73f74fb426adfdc143d70db7f7a8f8ed32a2faef263cf9ab117537b6b9d1728bd1000c1f28906c6ce6ad21862bfa4d689c1a8ebe3868b992098b7f981b2af5189a6adedff53a6c70c83693f5c8d6385a9a8a4dca017c5716ac4d5b9765c5ca2ab5f9867e02795198c0b9527e07d08af52dbcb91ceb3d8b412a2b2402",
+   "tag": "8c95675eab75e627c5a55db4c09a4a62",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "ffe559468a1031dfb3ced2e381e74b5821a36d9abf5f2e59895a7fdca0fa56a0",
+   "message": "238899a84a3cf15202a1fbef4741e133fb24c009a0cd83854c6d1d7c9266d4c3eafe6d1dfc18f13845ccdad7fe277627b5fd5ff2555ce6dfde1ee078540a0a3590c6d9bf2fb63ba9afbe9380e797be7cd017645c5a3613eef38ef89e3b7461e6e700ff2b4deef5636c9d2198b143f797ca1820a3dcc5d462ebf4a8c4c09eb202a23592eb9524082c79adda8fcd56d256041a26bf8f523962ba911ce5a5786570d65be3c4df722ed8830302065febdf944715298a1fbb7d10b68d7da2bf889324314ce51e815c7fbf03aa0a8358aff3a86eb7a33f9a4923660db3047e793bebb0c6918f4395d400381723fdae2832c36efc8e368a68f30f6351c3bc942cd560",
+   "tag": "98cdd47d3bfdb3ecdabe5e3abaed2058",
+   "comment": "long message",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "63d06962dd2c4114a07d0b1ef16df27c",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8bd41561cada5abccc606f00c4a35931",
+   "comment": "Flipped bit 0 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "60d06962dd2c4114a07d0b1ef16df27c",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "88d41561cada5abccc606f00c4a35931",
+   "comment": "Flipped bit 1 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "e2d06962dd2c4114a07d0b1ef16df27c",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0ad41561cada5abccc606f00c4a35931",
+   "comment": "Flipped bit 7 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d16962dd2c4114a07d0b1ef16df27c",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad51561cada5abccc606f00c4a35931",
+   "comment": "Flipped bit 8 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d069e2dd2c4114a07d0b1ef16df27c",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad415e1cada5abccc606f00c4a35931",
+   "comment": "Flipped bit 31 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dc2c4114a07d0b1ef16df27c",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cbda5abccc606f00c4a35931",
+   "comment": "Flipped bit 32 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962df2c4114a07d0b1ef16df27c",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561c8da5abccc606f00c4a35931",
+   "comment": "Flipped bit 33 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4194a07d0b1ef16df27c",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5a3ccc606f00c4a35931",
+   "comment": "Flipped bit 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a17d0b1ef16df27c",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccd606f00c4a35931",
+   "comment": "Flipped bit 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114207d0b1ef16df27c",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abc4c606f00c4a35931",
+   "comment": "Flipped bit 71 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a05d0b1ef16df27c",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc406f00c4a35931",
+   "comment": "Flipped bit 77 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0a1ef16df27c",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606e00c4a35931",
+   "comment": "Flipped bit 80 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef06df27c",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c5a35931",
+   "comment": "Flipped bit 96 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef36df27c",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c6a35931",
+   "comment": "Flipped bit 97 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1e716df27c",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f0044a35931",
+   "comment": "Flipped bit 103 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef16df27d",
+   "comment": "Flipped bit 120 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c4a35930",
+   "comment": "Flipped bit 120 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef16df27e",
+   "comment": "Flipped bit 121 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c4a35933",
+   "comment": "Flipped bit 121 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef16df23c",
+   "comment": "Flipped bit 126 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c4a35971",
+   "comment": "Flipped bit 126 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4114a07d0b1ef16df2fc",
+   "comment": "Flipped bit 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5abccc606f00c4a359b1",
+   "comment": "Flipped bit 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "63d06962dd2c4114a17d0b1ef16df27c",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8bd41561cada5abccd606f00c4a35931",
+   "comment": "Flipped bits 0 and 64 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d069e2dd2c4194a07d0b1ef16df27c",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad415e1cada5a3ccc606f00c4a35931",
+   "comment": "Flipped bits 31 and 63 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "62d06962dd2c4194a07d0b1ef16df2fc",
+   "comment": "Flipped bits 63 and 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8ad41561cada5a3ccc606f00c4a359b1",
+   "comment": "Flipped bits 63 and 127 in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "9d2f969d22d3beeb5f82f4e10e920d83",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "752bea9e3525a543339f90ff3b5ca6ce",
+   "comment": "all bits of tag flipped",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "00000000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "00000000000000000000000000000000",
+   "comment": "Tag changed to all zero",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "ffffffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "ffffffffffffffffffffffffffffffff",
+   "comment": "tag changed to all 1",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "e250e9e25dacc19420fd8b9e71ed72fc",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "0a5495e14a5ada3c4ce0ef804423d9b1",
+   "comment": "msbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "",
+   "tag": "63d16863dc2d4015a17c0a1ff06cf37d",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "message": "000102030405060708090a0b0c0d0e0f",
+   "tag": "8bd51460cbdb5bbdcd616e01c5a25830",
+   "comment": "lsbs changed in tag",
+   "flags": "ModifiedTag",
+   "result": "invalid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "a349ac0a9f9f74e48e099cc3dbf9a9c9",
+   "message": "",
+   "tag": "4a8f573fd11a441f7387bec1c5db992ca8ff0dea08639d25f0479f9d5b73eeee",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "ac686ba0f1a51b4ec4f0b30492b7f556",
+   "message": "2fa43a14ae500507deb95ab5bd32b0fe",
+   "tag": "444ec6f9b3a6afe977a93d080425526cf25367fcea2bc88b534b2e9a0dbe659f",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "73ef9ef1a4225e51e3c1db3ace1fa24f",
+   "message": "ffad380d9aabb0acede5c1bf112925cdfc3d379fc2376a4fe2644490d0430ac3",
+   "tag": "5b79aae2aa78b9aaa6ffbbaebb71fb6e622d49f7e7d6275178c879d9fbc0a7d6",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "e34f15c7bd819930fe9d66e0c166e61c",
+   "message": "",
+   "tag": "2fd8b5b96fe9ca363c7031310f436bc6",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "e09eaa5a3f5e56d279d5e7a03373f6ea",
+   "message": "ef4eab37181f98423e53e947e7050fd0",
+   "tag": "9033b0a30e67e22f2a255486dbb87097",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "9bd3902ed0996c869b572272e76f3889",
+   "message": "a7ba19d49ee1ea02f098aa8e30c740d893a4456ccc294040484ed8a00a55f93e",
+   "tag": "e4a8eb8bb6fc019258048e069919dd03",
+   "comment": "short key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "8a0c46eb8a2959e39865330079763341e7439dab149694ee57e0d61ec73d947e1d5301cd974e18a5e0d1cf0d2c37e8aadd9fd589d57ef32e47024a99bc3f70c077",
+   "message": "",
+   "tag": "05a64be452f9c6e190113eea89bd4ca6ecd14e8fe924a3adf41a53a381615f34",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "2877ebb81f80334fd00516337446c5cf5ad4a3a2e197269e5b0ad1889dfe2b4b0aaa676fac55b36ce3affc7f1092ab89c53273a837bd5bc94d1a9d9e5b02e9856f",
+   "message": "ba448db88f154f775028fdecf9e6752d",
+   "tag": "786b60be5e986337f1c64a67704a180c65d8b0d6e8befe4abb7979d8a114bd38",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "21178e26bc28ffc27c06f762ba190a627075856d7ca6feab79ac63149b17126e34fd9e5590e0e90aac801df09505d8af2dd0a2703b352c573ac9d2cb063927f2af",
+   "message": "7d5f1d6b993452b1b53a4375760d10a20d46a0ab9ec3943fc4b07a2ce735e731",
+   "tag": "9bae00d08a9dfc0eb02c225a57e9ffb3ae38a096da54f025dc901cd174a9212f",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "813e0c078c221375e80590ace6774eafd2d2c242350988d02efa550e05aecbe100c1b8bf154c932cf9e57177015c816c42bc7fbc71ceaa5328c7316b7f0f30330f",
+   "message": "",
+   "tag": "87ba20fe77815786e5159ab713c1bab5",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "5713343096b0aaf0562a6b92c1a15535924160475a4e4233589159728c562e3b2ad96f740c6a4da2bc3f768ce98c9bd66bac28d1646ff592028c940d455f35eeb4",
+   "message": "71712de2fac1fb855673bff72af64257",
+   "tag": "2db582e6ceaadb885a36e27a2bf50dea",
+   "comment": "long key",
+   "flags": "Pseudorandom",
+   "result": "valid"
+  },
+  {
+   "mac": "hmac-sha2-512-256",
+   "key": "7208afbecf5f1f34828f98b719414e280716de64f5edd1ae1c774153cd2022337bb20fade1b7856f1dbfd40e2b4307f1293ceff1692ee90d8c90b5fdf953ab01a5",
+   "message": "43b53302b604d613e62db002044a4782d572ac8fbd3cd0ece91b43bc52e18e98",
+   "tag": "75531ead9c8db199ba2b1ec6b7e00d60",
    "comment": "long key",
    "flags": "Pseudorandom",
    "result": "valid"

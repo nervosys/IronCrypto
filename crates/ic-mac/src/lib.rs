@@ -28,7 +28,8 @@ mod scratch;
 
 pub use cmac::{CmacAes128, CmacAes192, CmacAes256};
 pub use hmac::{
-    Hmac, HmacSha256, HmacSha384, HmacSha3_256, HmacSha3_512, HmacSha512, HmacSha512_256,
+    Hmac, HmacSha224, HmacSha256, HmacSha384, HmacSha3_256, HmacSha3_512, HmacSha512,
+    HmacSha512_224, HmacSha512_256,
 };
 // Each `not(ic_approved_only)` below is an algorithm FIPS approved mode does
 // not permit, left out of that build; see `ic_core::APPROVED_ONLY`.
@@ -38,9 +39,11 @@ pub use kmac::{Kmac128, Kmac256};
 
 /// Ontology identifiers for the MACs this crate provides.
 pub const MAC_IDS: &[&str] = &[
+    "hmac-sha2-224",
     "hmac-sha2-256",
     "hmac-sha2-384",
     "hmac-sha2-512",
+    "hmac-sha2-512-224",
     "hmac-sha2-512-256",
     "hmac-sha3-256",
     "hmac-sha3-512",

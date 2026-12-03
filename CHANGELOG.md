@@ -215,6 +215,24 @@ all of them.
 
 ### Added
 
+- **HMAC-SHA-224 and HMAC-SHA-512/224, and PBKDF2 over four more PRFs.**
+  `ic_mac::HmacSha224` (`hmac-sha2-224`) and `ic_mac::HmacSha512_224`
+  (`hmac-sha2-512-224`) beside the SHA-256, -384, -512, -512/256 and SHA-3
+  instantiations that were already there; and `pbkdf2-hmac-sha2-224`,
+  `-384`, `-512-224` and `-512-256`, which need no new code, `pbkdf2` being
+  generic over its PRF, only ontology entries, self-tests and vectors. The
+  password-storage floors are unchanged and apply to all of them: at least
+  1000 iterations and a 16-byte salt, enforced in `pbkdf2` itself, and
+  600 000 iterations for password hashing, enforced by `ic lint`. Six more
+  self-tests (`TEST_COUNT` 129, 85 in an approved-only build). Checked
+  against RFC 4231 (SHA-224, cases 1, 2 and 6) and Project Wycheproof's
+  `hmac_sha224`, `hmac_sha512_224`, `hmac_sha512_256`, `pbkdf2_hmacsha224`
+  and `pbkdf2_hmacsha384` files, every case; Wycheproof has no PBKDF2 file
+  for SHA-512/224 or SHA-512/256, so those two are held to RFC 8018
+  section 5.2 transcribed from HMAC's one-shot tags, and their self-test
+  values are OpenSSL's. Provenance in `docs/FIPS.md`. RC4, RC2, IDEA, CAST5
+  and SEED already resolve to refusals (8856401); nothing was added there.
+
 - **ML-DSA external mu.** `sign_mu`, `verify_mu`, `mu` and `MU_LEN` for
   ML-DSA-44, -65 and -87: FIPS 204 section 6.2's split, where whoever holds
   the message computes `mu` and the module holding the key signs it. The

@@ -31,8 +31,8 @@ Five files are written, for what NIST's sample vectors do not reach here:
   as an encoded point, every case.
 - wycheproof-kmac.json: KMAC128 and KMAC256 with no customization string,
   every case.
-- wycheproof-pbkdf2.json: PBKDF2 with HMAC-SHA-256 and HMAC-SHA-512, every
-  case.
+- wycheproof-pbkdf2.json: PBKDF2 with HMAC-SHA-224, -256, -384 and -512,
+  every case. Wycheproof has no PBKDF2 file for SHA-512/224 or SHA-512/256.
 
 Seven more are written for inputs an attacker chooses, where what matters is
 less the right answer than the refusal of a wrong one:
@@ -48,7 +48,8 @@ less the right answer than the refusal of a wrong one:
   or not reduced -- and are marked acceptable.
 - wycheproof-aead.json: AES-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305 and
   AES-GCM-SIV.
-- wycheproof-mac.json: HMAC with SHA-256, SHA-384 and SHA-512, and AES-CMAC.
+- wycheproof-mac.json: HMAC with SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224
+  and SHA-512/256, and AES-CMAC.
 - wycheproof-hkdf.json: HKDF with SHA-256, SHA-384 and SHA-512.
 - wycheproof-keywrap.json: AES Key Wrap, with and without padding.
 
@@ -78,12 +79,17 @@ PINNED = {
     "hkdf_sha256_test.json": "bb2b462a38b251cb52a2aede706d6d4b62b26864",
     "hkdf_sha384_test.json": "69ff6ea3657bb9c1b8cdffbbb4e7832353d08fd1",
     "hkdf_sha512_test.json": "bb9a21f4e86041caf5d7792b030349f8ff289087",
+    "hmac_sha224_test.json": "9b3a2470fe5bc8aa2d3e55f19772dc1f88fda897",
     "hmac_sha256_test.json": "2d201cfa61d1bf95e6f5d07d96634b4a348b31e8",
     "hmac_sha384_test.json": "28b9776e979dd755d852ca471043ea6cedce8b15",
+    "hmac_sha512_224_test.json": "b7d3d3e5b71307a2ef3f667137ca62b03b9f1dc0",
+    "hmac_sha512_256_test.json": "6b279a036899a0b6f9e4796a353a20a505655f12",
     "hmac_sha512_test.json": "b6c90477bdb4a6fc8ee3d1f7b2c0b69a8dfffab3",
     "kmac128_no_customization_test.json": "9482c88537dd71fe94048bffc479ce37398bc532",
     "kmac256_no_customization_test.json": "950b9e8f64bd4e614aa3d825f0cd0570ec33c6cd",
+    "pbkdf2_hmacsha224_test.json": "e6c835600fe798c5da9ee33cf4f17ca9ceff520d",
     "pbkdf2_hmacsha256_test.json": "1bf37af2cefe40c829ee9ecebb3505bb6424be88",
+    "pbkdf2_hmacsha384_test.json": "892613e78d38f1b81df77f1321a59a9fbf6d5c5d",
     "pbkdf2_hmacsha512_test.json": "6a764a448b7a283478340d58f5dc20455524e858",
     "rsa_pkcs1_2048_sig_gen_test.json": "587b3d27d3429f2118cb02818da4d08eb3f36f50",
     "rsa_pkcs1_3072_sig_gen_test.json": "45153219d486fd135d35aa968a957a0c015c7829",
@@ -115,10 +121,12 @@ PKCS1 = ["rsa_signature_2048_sha256", "rsa_signature_2048_sha384", "rsa_signatur
          "rsa_signature_3072_sha256", "rsa_signature_4096_sha256"]
 ECDH = ["ecdh_secp256r1_ecpoint", "ecdh_secp384r1_ecpoint", "ecdh_secp521r1_ecpoint"]
 KMAC = ["kmac128_no_customization", "kmac256_no_customization"]
-PBKDF2 = ["pbkdf2_hmacsha256", "pbkdf2_hmacsha512"]
+PBKDF2 = ["pbkdf2_hmacsha224", "pbkdf2_hmacsha256", "pbkdf2_hmacsha384",
+          "pbkdf2_hmacsha512"]
 ECDSA = ["ecdsa_secp256r1_sha256", "ecdsa_secp384r1_sha384", "ecdsa_secp521r1_sha512"]
 AEAD = ["aes_gcm", "chacha20_poly1305", "xchacha20_poly1305", "aes_gcm_siv"]
-MAC = ["hmac_sha256", "hmac_sha384", "hmac_sha512", "aes_cmac"]
+MAC = ["hmac_sha224", "hmac_sha256", "hmac_sha384", "hmac_sha512", "hmac_sha512_224",
+       "hmac_sha512_256", "aes_cmac"]
 HKDF = ["hkdf_sha256", "hkdf_sha384", "hkdf_sha512"]
 KEYWRAP = ["aes_wrap", "aes_kwp"]
 SIGN = ["rsa_pkcs1_2048_sig_gen", "rsa_pkcs1_3072_sig_gen", "rsa_pkcs1_4096_sig_gen"]
@@ -249,8 +257,9 @@ def pbkdf2(directory, out):
                               "password": test["password"], "salt": test["salt"],
                               "iterations": str(test["iterationCount"]), "derived": test["dk"],
                               **common(test)})
-    write(out, "wycheproof-pbkdf2", "PBKDF2 with HMAC-SHA-256 and HMAC-SHA-512",
-          SOURCE.format(names="pbkdf2_hmacsha256_test.json and pbkdf2_hmacsha512_test.json"),
+    write(out, "wycheproof-pbkdf2", "PBKDF2 with HMAC-SHA-224, -256, -384 and -512",
+          SOURCE.format(names="pbkdf2_hmacsha224_test.json, pbkdf2_hmacsha256_test.json, "
+                        "pbkdf2_hmacsha384_test.json and pbkdf2_hmacsha512_test.json"),
           cases)
 
 
@@ -315,9 +324,11 @@ def mac(directory, out):
                 cases.append({"mac": name.replace("_", "-").replace("sha", "sha2-"),
                               "key": test["key"], "message": test["msg"], "tag": test["tag"],
                               **common(test)})
-    write(out, "wycheproof-mac", "HMAC with SHA-256, SHA-384 and SHA-512, and AES-CMAC",
-          SOURCE.format(names="hmac_sha256_test.json, hmac_sha384_test.json, "
-                        "hmac_sha512_test.json and aes_cmac_test.json")
+    write(out, "wycheproof-mac", "HMAC with SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224 and SHA-512/256, and AES-CMAC",
+          SOURCE.format(names="hmac_sha224_test.json, hmac_sha256_test.json, "
+                        "hmac_sha384_test.json, hmac_sha512_test.json, "
+                        "hmac_sha512_224_test.json, hmac_sha512_256_test.json and "
+                        "aes_cmac_test.json")
           + "A tag may be a truncation of the full one.", cases)
 
 

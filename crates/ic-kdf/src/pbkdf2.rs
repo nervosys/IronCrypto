@@ -212,6 +212,74 @@ mod tests {
         }
     }
 
+    /// RFC 8018 section 5.2 again, for the PRFs `pbkdf2` offers beyond
+    /// SHA-256: each output block is the XOR chain of PRF applications,
+    /// transcribed from the MAC's one-shot tags and held against `derive`
+    /// over random passwords (some longer than the block), salts, iteration
+    /// counts and output lengths, including lengths that end mid-block and
+    /// cross into a third. Wycheproof has no PBKDF2 file for SHA-512/224 or
+    /// SHA-512/256, so this is what covers them beyond their self-tests.
+    #[test]
+    fn the_other_prfs_match_the_definition() {
+        fn check<M: Mac>() {
+            let mut state = 0x9e37_79b9_7f4a_7c15u64 ^ M::TAG_LEN as u64;
+            let mut next = move || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            for _ in 0..40 {
+                let password: Vec<u8> = (0..next() % 200).map(|_| next() as u8).collect();
+                let salt: Vec<u8> = (0..next() % 40).map(|_| next() as u8).collect();
+                let iterations = 1 + (next() % 30) as u32;
+                let mut out = vec![0u8; 1 + (next() % (3 * M::TAG_LEN as u64)) as usize];
+                derive::<M>(&password, &salt, iterations, &mut out).unwrap();
+
+                let mut want = Vec::new();
+                for block in 1..=out.len().div_ceil(M::TAG_LEN) as u32 {
+                    let mut first = salt.clone();
+                    first.extend_from_slice(&block.to_be_bytes());
+                    let mut u = M::mac(&password, &first).unwrap();
+                    let mut acc = u.as_ref().to_vec();
+                    for _ in 1..iterations {
+                        u = M::mac(&password, u.as_ref()).unwrap();
+                        for (a, b) in acc.iter_mut().zip(u.as_ref()) {
+                            *a ^= b;
+                        }
+                    }
+                    want.extend_from_slice(&acc);
+                }
+                assert_eq!(
+                    hex(&out),
+                    hex(&want[..out.len()]),
+                    "{} {iterations} iterations",
+                    M::ID
+                );
+            }
+        }
+        check::<ic_mac::HmacSha224>();
+        check::<ic_mac::HmacSha384>();
+        check::<ic_mac::HmacSha512_224>();
+        check::<ic_mac::HmacSha512_256>();
+    }
+
+    /// The new PRFs sit under the same password-storage floors as the old:
+    /// 1000 iterations and a 16-byte salt, through the same function.
+    #[test]
+    fn the_other_prfs_keep_the_floors() {
+        fn refuses<M: Mac>() {
+            let mut out = [0u8; 32];
+            assert!(pbkdf2::<M>(b"pw", b"0123456789abcdef", 999, &mut out).is_err());
+            assert!(pbkdf2::<M>(b"pw", b"short", 100_000, &mut out).is_err());
+            assert!(pbkdf2::<M>(b"pw", b"0123456789abcdef", 1_000, &mut out).is_ok());
+        }
+        refuses::<ic_mac::HmacSha224>();
+        refuses::<ic_mac::HmacSha384>();
+        refuses::<ic_mac::HmacSha512_224>();
+        refuses::<ic_mac::HmacSha512_256>();
+    }
+
     #[test]
     fn is_deterministic() {
         let mut a = [0u8; 32];
