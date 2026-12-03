@@ -27,6 +27,7 @@ DISCOVERY
         --fips                      Require FIPS-approved algorithms
         --post-quantum              Require quantum resistance
         --aes-hardware              Target has AES acceleration
+        --compat                    The rankings before CNSA 2.0 became the default
         --without <assumption>      Exclude everything resting on it (repeatable)
     ontology list               List algorithms
         --class <class>             Filter by kind
@@ -189,6 +190,7 @@ pub fn run(args: &[&str]) -> Result<String, String> {
                 has_flag(args, "--fips"),
                 has_flag(args, "--post-quantum"),
                 has_flag(args, "--aes-hardware"),
+                has_flag(args, "--compat"),
                 &opts(args, "--without"),
             )?;
             Ok(if want_json {
@@ -1006,8 +1008,17 @@ mod tests {
 
     #[test]
     fn recommend_declines_rather_than_substituting() {
-        // With an approved implementation present, the FIPS policy selects it.
+        // Under the CNSA 2.0 default a FIPS policy has no approved hybrid
+        // signature, and declines rather than answering ML-DSA-87 alone or a
+        // classical curve.
         let out = run(&["recommend", "sign-data", "--fips"]).unwrap();
+        assert!(out.contains("no recommendation"), "{out}");
+        assert!(out.contains("--compat"), "{out}");
+        assert!(!out.contains("use:"), "{out}");
+
+        // With --compat an approved implementation is present, and the FIPS
+        // policy selects it.
+        let out = run(&["recommend", "sign-data", "--fips", "--compat"]).unwrap();
         assert!(out.contains("use: ecdsa-p256-sha256"));
         assert!(!out.contains("use: ed25519"));
 
@@ -1020,6 +1031,51 @@ mod tests {
         assert!(!out.contains("use: x-wing"), "{out}");
         assert!(!out.contains("use: x25519"), "{out}");
         assert!(!out.contains("use: ml-kem-768"), "{out}");
+    }
+
+    /// With no flags each intent answers from the CNSA 2.0 profile, and
+    /// --post-quantum gives the same answers but for hash-data, where the
+    /// 128-bit quantum floor takes CNSA 2.0's SHA-512 over SHA-384. (ic-cli
+    /// is never built approved-only.)
+    #[test]
+    fn recommend_answers_from_the_cnsa_2_0_profile_by_default() {
+        for (intent, want, pq) in [
+            ("encrypt-message", "aes-256-gcm", "aes-256-gcm"),
+            ("hash-data", "sha2-384", "sha2-512"),
+            ("authenticate-message", "hmac-sha2-384", "hmac-sha2-384"),
+            ("derive-key", "hkdf-sha2-384", "hkdf-sha2-384"),
+            (
+                "hash-password",
+                "pbkdf2-hmac-sha2-512",
+                "pbkdf2-hmac-sha2-512",
+            ),
+            ("agree-key", "mlkem1024-p384", "mlkem1024-p384"),
+            (
+                "sign-data",
+                "mldsa87-ecdsa-p384-sha512",
+                "mldsa87-ecdsa-p384-sha512",
+            ),
+            (
+                "generate-random",
+                "hmac-drbg-sha2-512",
+                "hmac-drbg-sha2-512",
+            ),
+        ] {
+            for (args, want) in [
+                (vec!["recommend", intent, "--json"], want),
+                (vec!["recommend", intent, "--post-quantum", "--json"], pq),
+            ] {
+                let out = ic_json::parse(&run(&args).unwrap()).unwrap();
+                assert_eq!(
+                    out.get("recommended").unwrap().as_str(),
+                    Some(want),
+                    "{args:?}"
+                );
+                assert_eq!(out.get("preference").unwrap().as_str(), Some("cnsa-2.0"));
+            }
+        }
+        let out = run(&["recommend", "agree-key", "--compat"]).unwrap();
+        assert!(out.contains("use: x25519"), "{out}");
     }
 
     #[test]

@@ -8,7 +8,9 @@
 use ic_core::traits::{Aead, Digest, Mac};
 use ic_json::Json;
 use ic_ontology::frameworks::{self, Control, Framework};
-use ic_ontology::select::{recommend, Intent, NoRecommendation, Policy};
+use ic_ontology::select::{
+    decline_reason, recommend, Intent, NoRecommendation, Policy, Preference,
+};
 use ic_ontology::standards::{self, Compliance, Requirement, Standard};
 use ic_ontology::{Assumption, Assumptions, Entry, ImplStatus};
 
@@ -263,11 +265,15 @@ pub fn intent_list() -> String {
 }
 
 /// Produce a recommendation as JSON, including the honest failure cases.
+///
+/// The ranking is CNSA 2.0 first unless `compat` asks for the rankings before
+/// it ([`Preference::Compat`]); the output names which in `preference`.
 pub fn recommend_json(
     intent: &str,
     fips: bool,
     post_quantum: bool,
     aes_hardware: bool,
+    compat: bool,
     without: &[&str],
 ) -> Result<Json, String> {
     let parsed = Intent::from_id(intent)
@@ -295,12 +301,19 @@ pub fn recommend_json(
         min_quantum_bits: if post_quantum { 128 } else { 0 },
         aes_hardware: aes_hardware || ic_ontology::runtime::backend().fast_bulk_symmetric(),
         excluded,
+        prefer: if compat {
+            Preference::Compat
+        } else {
+            Preference::Cnsa2
+        },
     };
+    let preference = Json::str(policy.prefer.id());
 
     match recommend(parsed, policy) {
         Ok(r) => Ok(Json::object([
             ("intent", Json::str(r.intent.id())),
             ("status", Json::str("ok")),
+            ("preference", preference),
             ("recommended", Json::str(r.primary.id)),
             ("rustPath", Json::str(r.primary.rust_path)),
             ("example", Json::str(r.primary.example)),
@@ -344,6 +357,7 @@ pub fn recommend_json(
             Ok(Json::object([
                 ("intent", Json::str(parsed.id())),
                 ("status", Json::str("unavailable")),
+                ("preference", preference),
                 ("recommended", Json::Null),
                 ("correctAnswer", Json::str(id)),
                 (
@@ -359,10 +373,13 @@ pub fn recommend_json(
         Err(NoRecommendation::NothingSatisfiesPolicy) => Ok(Json::object([
             ("intent", Json::str(parsed.id())),
             ("status", Json::str("impossible")),
+            ("preference", preference),
             ("recommended", Json::Null),
             (
                 "explanation",
-                Json::str(if excluded.is_empty() {
+                Json::str(if let Some(why) = decline_reason(parsed, policy) {
+                    why
+                } else if excluded.is_empty() {
                     "No algorithm in the ontology satisfies this combination of intent and policy."
                 } else {
                     "No algorithm in the ontology satisfies this combination of intent and \
@@ -1362,14 +1379,24 @@ mod tests {
 
     #[test]
     fn recommend_json_reports_availability_honestly() {
-        let ok = recommend_json("encrypt-message", true, false, false, &[]).unwrap();
+        let ok = recommend_json("encrypt-message", true, false, false, false, &[]).unwrap();
         assert_eq!(ok.get("status").unwrap().as_str(), Some("ok"));
         assert_eq!(ok.get("recommended").unwrap().as_str(), Some("aes-256-gcm"));
+        assert_eq!(ok.get("preference").unwrap().as_str(), Some("cnsa-2.0"));
 
-        // Under a FIPS policy the approved scheme is chosen, never the
+        // Under a FIPS policy the CNSA 2.0 ranking has no approved hybrid
+        // signature, and says so rather than answering ML-DSA-87 alone or a
+        // classical curve.
+        let signing = recommend_json("sign-data", true, false, false, false, &[]).unwrap();
+        assert_eq!(signing.get("status").unwrap().as_str(), Some("impossible"));
+        let why = signing.get("explanation").unwrap().as_str().unwrap();
+        assert!(why.contains("No approved hybrid signature"), "{why}");
+
+        // Under compat the approved scheme is chosen, never the
         // available-but-unapproved Ed25519.
-        let signing = recommend_json("sign-data", true, false, false, &[]).unwrap();
+        let signing = recommend_json("sign-data", true, false, false, true, &[]).unwrap();
         assert_eq!(signing.get("status").unwrap().as_str(), Some("ok"));
+        assert_eq!(signing.get("preference").unwrap().as_str(), Some("compat"));
         assert_eq!(
             signing.get("recommended").unwrap().as_str(),
             Some("ecdsa-p256-sha256")
@@ -1378,7 +1405,7 @@ mod tests {
         // Post-quantum key agreement was the example of declining here, because
         // ML-KEM-768 was implemented but not vector-tested. It is checked
         // against ACVP now, so it is offered.
-        let pq = recommend_json("agree-key", false, true, false, &[]).unwrap();
+        let pq = recommend_json("agree-key", false, true, false, false, &[]).unwrap();
         assert_eq!(pq.get("status").unwrap().as_str(), Some("ok"));
         // The category 5 hybrid since 2026-11-30, not ML-KEM alone.
         assert_eq!(
@@ -1388,13 +1415,14 @@ mod tests {
 
         // Something genuinely unsatisfiable still declines, which is the
         // behaviour those lines were really there to protect: this asks for a
-        // FIPS-approved signature and gets one, and would rather have nothing
-        // than Ed25519.
-        let signing = recommend_json("sign-data", true, false, false, &[]).unwrap();
-        assert_ne!(
-            signing.get("recommended").unwrap().as_str(),
-            Some("ed25519")
-        );
+        // FIPS-approved signature and would rather have nothing than Ed25519.
+        for compat in [false, true] {
+            let signing = recommend_json("sign-data", true, false, false, compat, &[]).unwrap();
+            assert_ne!(
+                signing.get("recommended").unwrap().as_str(),
+                Some("ed25519")
+            );
+        }
     }
 
     #[test]

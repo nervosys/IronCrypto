@@ -74,7 +74,7 @@ pub use assumptions::{affected_by, rests_on, Assumption, Assumptions, Finding};
 pub use query::{all, get, related, Query};
 pub use registry::REGISTRY;
 pub use rules::{Rule, RULES};
-pub use select::{recommend, Intent, NoRecommendation, Policy, Recommendation};
+pub use select::{recommend, Intent, NoRecommendation, Policy, Preference, Recommendation};
 pub use types::{
     Class, Constraint, Edge, Entry, FipsStatus, ImplStatus, Param, Performance, Purpose, Relation,
     Severity, Strength, Unit,
