@@ -147,6 +147,23 @@ and `ic recommend --without <assumption>` (repeatable; the MCP tool takes a
 "impossible", never a substitute: every post-quantum KEM here is lattice-based,
 so `--post-quantum` key agreement without Module-LWE has no answer.
 
+Outside FIPS mode. `check` refuses everything until the module is
+operational, so a caller that never initializes it cannot ask `check` about
+assumptions. `ic_fips::assumption_allowed(id)` (and `check_assumptions`, with
+the reason) answers in any state of the module, and the switch is still
+one-way. `ironcrypto::assumption_allowed` re-exports it, and
+`ironcrypto::recommend` applies `policy_with_disabled` itself. `ic_rustls`
+consults it whether or not the module is up. Every provider leaves out the
+suites and groups that rest on a disabled assumption when it is built. Key
+exchanges, signers and verifiers refuse at use time, which covers providers
+built before the switch and rustls's `&'static` verification tables.
+`ic-rustls/tests/agility.rs` and `ironcrypto/tests/assumption_agility_outside_fips.rs`
+each run in their own process and never initialize the module. Each of these
+mutations fails one of them (measured): `check_assumptions` reading an empty
+set instead of the disabled one; the facade's `recommend` dropping
+`policy_with_disabled`; the provider filter removed; the ECDSA verifier's
+use-time refusal removed.
+
 ### A build with only the approved algorithms
 
 `check` refuses a non-approved algorithm only when it is asked. Building with

@@ -250,6 +250,13 @@ change, so others are not ruled out.
   wrote** (`Result<usize>`, was `Result<()>`) and takes a buffer of at least
   `signature_len()`, the longest. One more self-test (`TEST_COUNT` 130; 85
   in an approved-only build, unchanged).
+- **Disabled assumptions honoured outside FIPS mode.**
+  `ic_fips::assumption_allowed` and `ic_fips::check_assumptions` answer in
+  any state of the module, re-exported as `ironcrypto::assumption_allowed`,
+  and `ironcrypto::recommend` applies the disabled set itself. `ic-rustls`
+  now honours `disable_assumption`. Providers leave out what rests on a
+  disabled assumption, and key exchanges, signers and verifiers refuse it at
+  use time. Disabling is still one-way.
 - **HMAC-SHA-224 and HMAC-SHA-512/224, and PBKDF2 over four more PRFs.**
   `ic_mac::HmacSha224` (`hmac-sha2-224`) and `ic_mac::HmacSha512_224`
   (`hmac-sha2-512-224`) beside the SHA-256, -384, -512, -512/256 and SHA-3

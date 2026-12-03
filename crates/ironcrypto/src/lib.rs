@@ -43,6 +43,7 @@
 //! | pick an algorithm | [`recommend`], [`ic_ontology::Query`] |
 //! | use an algorithm | the re-exports in [`prelude`] |
 //! | enforce a policy | [`ic_fips::check`], [`ic_fips::guarded`] |
+//! | honour disabled assumptions, in or out of FIPS mode | [`assumption_allowed`], [`recommend`] |
 //! | inspect this build | [`ic_ontology::runtime`] |
 //!
 //! ## Rules that hold for every algorithm
@@ -225,11 +226,29 @@ pub mod prelude {
     #[cfg(feature = "std")]
     pub use ic_drbg::Rng;
 
-    pub use ic_ontology::select::{recommend, Intent, NoRecommendation, Policy, Recommendation};
+    pub use crate::{assumption_allowed, recommend};
+    pub use ic_ontology::select::{Intent, NoRecommendation, Policy, Recommendation};
     pub use ic_ontology::{Class, FipsStatus, Purpose, Query};
 }
 
-pub use ic_ontology::select::{recommend, Intent, Policy};
+pub use ic_fips::assumption_allowed;
+pub use ic_ontology::select::{Intent, Policy};
+
+/// Ask what to use for `intent` under `policy`, leaving out everything that
+/// rests on an assumption disabled with [`ic_fips::disable_assumption`].
+///
+/// [`ic_ontology::select::recommend`] with [`ic_fips::policy_with_disabled`]
+/// applied, so the answer never names an algorithm that
+/// [`assumption_allowed`] refuses. That holds whatever state the module is
+/// in: a caller outside FIPS mode, or before [`initialize`], gets the same
+/// answer as one inside it. The ontology's own `recommend` does not consult
+/// the switch, and is there for a caller that wants the unfiltered answer.
+pub fn recommend(
+    intent: Intent,
+    policy: Policy,
+) -> Result<ic_ontology::select::Recommendation, ic_ontology::select::NoRecommendation> {
+    ic_ontology::select::recommend(intent, ic_fips::policy_with_disabled(policy))
+}
 
 /// The library version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

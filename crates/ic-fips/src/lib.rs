@@ -50,10 +50,13 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use ic_core::{ensure, Error, ErrorKind, Result};
 use ic_ontology::select::Policy;
-use ic_ontology::{Assumption, Assumptions, FipsStatus, ImplStatus};
+use ic_ontology::{FipsStatus, ImplStatus};
 
 pub mod selftest;
 
+/// What [`disable_assumption`] takes and [`disabled_assumptions`] returns,
+/// re-exported so a caller of the agility switch needs no other crate.
+pub use ic_ontology::{Assumption, Assumptions};
 pub use selftest::{run_all_self_tests, SelfTestReport, TestOutcome};
 
 // ---------------------------------------------------------------------------
@@ -285,7 +288,10 @@ static DISABLED: [AtomicBool; Assumption::ALL.len()] =
 ///
 /// This gates [`check`] and [`guarded`], which is where the policy layer
 /// sits. A primitive called directly does not consult it, as with the approved
-/// mode.
+/// mode. Code that does not run under the module -- outside FIPS mode, before
+/// [`initialize`], or in a protocol layer such as `ic_rustls` -- asks
+/// [`assumption_allowed`] or [`check_assumptions`], which answer in every
+/// state of the module.
 pub fn disable_assumption(a: Assumption) {
     #[cfg(target_has_atomic = "32")]
     DISABLED.fetch_or(a.bit(), Ordering::SeqCst);
@@ -323,6 +329,39 @@ fn read_disabled_flags() -> Assumptions {
         }
     }
     disabled
+}
+
+/// Whether `algorithm_id` rests on no assumption disabled so far.
+///
+/// [`check`] refuses an algorithm whose assumptions were disabled, but only
+/// once the module is operational, and only for the caller who asks it. This
+/// is the same test on its own, answered whatever state the module is in:
+/// before [`initialize`], outside approved mode, or with no FIPS policy at
+/// all. A protocol layer that negotiates algorithms calls it for each one it
+/// would offer or accept. `ic_rustls`'s providers do.
+///
+/// An identifier the ontology does not know is `false`: an algorithm that
+/// cannot be placed under its assumptions cannot be shown to be unaffected.
+/// A hybrid is `false` when either half's assumption is disabled, as in
+/// [`check`]. The answer only changes from `true` to `false`, since nothing
+/// re-enables an assumption.
+pub fn assumption_allowed(algorithm_id: &str) -> bool {
+    check_assumptions(algorithm_id).is_ok()
+}
+
+/// [`assumption_allowed`], with the reason: `Unsupported` for an identifier
+/// the ontology does not know, and [`ErrorKind::AssumptionDisabled`], naming
+/// the assumption, for one that rests on a disabled assumption.
+pub fn check_assumptions(algorithm_id: &str) -> Result<()> {
+    let entry = ic_ontology::get(algorithm_id)
+        .ok_or(Error::new(ErrorKind::Unsupported, "unknown algorithm"))?;
+    match ic_ontology::rests_on(entry.id).and_then(|r| r.first_in(disabled_assumptions())) {
+        Some(a) => Err(Error::new(
+            ErrorKind::AssumptionDisabled,
+            disabled_message(a),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// `policy`, also excluding every assumption disabled so far, so that
@@ -415,14 +454,7 @@ pub fn check(algorithm_id: &str) -> Result<ServiceIndicator> {
     // Last, so that the answer a caller most needs wins: an algorithm that is
     // unimplemented or unapproved says so before it says it was also switched
     // off. Hybrids are refused as well: see `disable_assumption`.
-    if let Some(a) =
-        ic_ontology::rests_on(entry.id).and_then(|r| r.first_in(disabled_assumptions()))
-    {
-        return Err(Error::new(
-            ErrorKind::AssumptionDisabled,
-            disabled_message(a),
-        ));
-    }
+    check_assumptions(entry.id)?;
 
     Ok(match entry.fips {
         FipsStatus::Approved | FipsStatus::Deprecated => ServiceIndicator::Approved,
