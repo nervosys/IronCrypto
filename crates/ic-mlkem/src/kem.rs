@@ -41,9 +41,70 @@
 
 crate::scheme::ml_kem!(MlKem768, "ML-KEM-768.", 3, 2, 2, 10, 4);
 
+impl ic_core::traits::Algorithm for MlKem768 {
+    const ID: &'static str = "ml-kem-768";
+    const NAME: &'static str = "ML-KEM-768";
+}
+
+// For protocol adapters that pair ML-KEM-768 with a classical exchange, such
+// as `ic-rustls`'s RFC 10024 hybrids, without depending on this crate.
+impl ic_core::traits::MlKem768 for MlKem768 {
+    fn keygen(
+        rng: &mut dyn ic_core::traits::RandomSource,
+        ek: &mut [u8; ENCAPS_KEY_LEN],
+        dk: &mut [u8; DECAPS_KEY_LEN],
+    ) -> ic_core::Result<()> {
+        Self::keygen(rng, ek, dk)
+    }
+
+    fn encapsulate(
+        rng: &mut dyn ic_core::traits::RandomSource,
+        ek: &[u8; ENCAPS_KEY_LEN],
+        ct: &mut [u8; CIPHERTEXT_LEN],
+        shared: &mut [u8; SHARED_SECRET_LEN],
+    ) -> ic_core::Result<()> {
+        Self::encapsulate(rng, ek, ct, shared)
+    }
+
+    fn decapsulate(
+        dk: &[u8; DECAPS_KEY_LEN],
+        ct: &[u8; CIPHERTEXT_LEN],
+        shared: &mut [u8; SHARED_SECRET_LEN],
+    ) -> ic_core::Result<()> {
+        Self::decapsulate(dk, ct, shared)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The adapter trait reaches the same operations: keys and secrets agree
+    /// through it, a tampered ciphertext is implicitly rejected rather than
+    /// refused, and an encapsulation key that fails FIPS 203 §7.2's modulus
+    /// check is refused before any ciphertext is made.
+    #[test]
+    fn the_adapter_trait_agrees_and_checks_the_key() {
+        use ic_core::traits::MlKem768 as Adapter;
+        let mut r = rng(b"mlkem-adapter");
+        let mut ek = [0u8; ENCAPS_KEY_LEN];
+        let mut dk = [0u8; DECAPS_KEY_LEN];
+        <MlKem768 as Adapter>::keygen(&mut r, &mut ek, &mut dk).unwrap();
+        let mut ct = [0u8; CIPHERTEXT_LEN];
+        let (mut sent, mut received) = ([0u8; 32], [0u8; 32]);
+        <MlKem768 as Adapter>::encapsulate(&mut r, &ek, &mut ct, &mut sent).unwrap();
+        <MlKem768 as Adapter>::decapsulate(&dk, &ct, &mut received).unwrap();
+        assert_eq!(sent, received);
+        ct[3] ^= 1;
+        <MlKem768 as Adapter>::decapsulate(&dk, &ct, &mut received).unwrap();
+        assert_ne!(sent, received);
+
+        // The first coefficient set to 0xfff, above q = 3329.
+        let mut bad = ek;
+        bad[0] = 0xff;
+        bad[1] |= 0x0f;
+        assert!(<MlKem768 as Adapter>::encapsulate(&mut r, &bad, &mut ct, &mut sent).is_err());
+    }
 
     fn rng(label: &[u8]) -> ic_drbg::Rng {
         ic_drbg::Rng::from_entropy(&[0x5au8; 32], label).unwrap()

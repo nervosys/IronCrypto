@@ -187,6 +187,7 @@ static TLS12_ECDSA_SCHEMES: &[SignatureScheme] = &[
     SignatureScheme::ED25519,
     SignatureScheme::ECDSA_NISTP384_SHA384,
     SignatureScheme::ECDSA_NISTP256_SHA256,
+    SignatureScheme::ECDSA_NISTP521_SHA512,
 ];
 
 /// The signature schemes a TLS 1.2 RSA suite may use, strongest first.
@@ -235,9 +236,9 @@ mod tests {
                 checked += 1;
             }
         }
-        // Three ECDSA suites at three schemes each, three RSA suites at six;
-        // under `ic_approved_only`, two at two and two at six.
-        let floor = if cfg!(ic_approved_only) { 16 } else { 27 };
+        // Three ECDSA suites at four schemes each, three RSA suites at six;
+        // under `ic_approved_only`, two at three and two at six.
+        let floor = if cfg!(ic_approved_only) { 18 } else { 30 };
         assert!(
             checked >= floor,
             "only {checked} advertised schemes examined"

@@ -102,6 +102,49 @@ all of them.
   SecP384r1MLKEM1024 as specified by RFC 10024. The provider offers TLS 1.3
   suites and a single hybrid group. Peers need a shared group to connect.
 
+- **X25519MLKEM768 and SecP256r1MLKEM768 in `ic-rustls`**, RFC 10024's other
+  two hybrid groups (codepoints 0x11EC and 0x11EB), for peers that implement
+  only those. Opt-in through `ic_rustls::hybrid_provider` (hybrid groups
+  only, TLS 1.3) and `ic_rustls::hybrid_preferred_provider` (hybrid groups,
+  then the classical ones); both list SecP384r1MLKEM1024 first, so category 3
+  never displaces category 5 in what this crate offers. The ML-KEM-768 half
+  comes from the application through the new `ic_core::traits::MlKem768`,
+  which `ic_mlkem::MlKem768` implements. X25519MLKEM768 puts ML-KEM first in
+  both shares and in the secret, the NIST-curve groups put the curve first;
+  RFC 10024 has no test vectors, so unit tests check each group's order
+  against the RFC's text with test-double KEMs, and swapping either order
+  fails them. Handshake tests run each group, client and server both
+  `ic-rustls`, with the real ML-KEM. Pure MLKEM768 and MLKEM1024 groups are
+  deliberately not offered: `no-lattice-alone`.
+
+- **`ic-rustls` interoperates with OpenSSL 3.5.9 on all three RFC 10024
+  groups**, the independent check the self-handshake tests cannot be. The new
+  `tests/openssl_interop.rs`, ignored by default, finds OpenSSL 3.5 or later
+  through `IC_OPENSSL` or `PATH` and runs each group both ways: this crate's
+  client against `openssl s_server`, and `openssl s_client` against its
+  server, on loopback, with certificates OpenSSL issues at run time. Both
+  sides must report the group, OpenSSL's trace must show RFC 10024's share
+  sizes, and data must cross both ways. It also has an OpenSSL P-521 server
+  sign with `ecdsa_secp521r1_sha512` to this crate's client, and `s_client`
+  resume from a `Ticketer` ticket over SecP384r1MLKEM1024 ("Reused").
+  Putting X25519MLKEM768's curve first fails it in both directions, where
+  the self-handshake tests still pass. Run it with
+  `cargo test -p ic-rustls --test openssl_interop -- --ignored`.
+
+- **ECDSA P-521 with SHA-512 in `ic-rustls`**, signed and verified
+  (`ecdsa_secp521r1_sha512`, 0x0603), in TLS 1.3 and in the TLS 1.2 ECDSA
+  suites. Only the matched pairing, as for P-256 and P-384. RSA stays at 2048
+  to 4096 bits, the range `ic_rsa` takes; RSA-8192 certificates are refused.
+
+- **A session ticketer in `ic-rustls`**, `ic_rustls::ticketer::Ticketer`, for
+  `ServerConfig::ticketer`. AES-256-GCM under keys drawn from
+  `ic_drbg::Rng::from_os()` and held in `Zeroizing`; nonces from
+  `ic_cipher::Sealer`, so none repeats under a key; the key's random name
+  leads each ticket and is its additional data. Keys rotate on a fixed
+  schedule (six hours by default, at most 84); the previous key opens tickets
+  for one more period, so no ticket is accepted more than twice the lifetime
+  after it was issued. Resumption is tested over TLS 1.3 and TLS 1.2.
+
 - **2026-11-30 and 2026-12-02 federal advisories in the ontology and security
   policy.** Recorded the 2026-12-02 NSA press release (Article 4662430) and
   the ONCD/NSA/CISA joint statement (Article 4662453), quoting only what they
