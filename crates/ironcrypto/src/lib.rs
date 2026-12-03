@@ -165,6 +165,7 @@ pub use ic_mldsa as mldsa;
 pub use ic_mlkem as mlkem;
 pub use ic_ontology as ontology;
 pub use ic_pkix as pkix;
+pub use ic_ratchet as ratchet;
 pub use ic_rsa as rsa;
 pub use ic_sig as sig;
 pub use ic_slhdsa as slhdsa;

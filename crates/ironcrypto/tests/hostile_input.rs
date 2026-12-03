@@ -1103,8 +1103,131 @@ fn hammered_here() -> Vec<&'static str> {
         "pkcs8-pbes2",
         "oprf-p256-sha256",
         "opaque-3dh-p256",
+        "ic-ratchet-pqxdh-triple",
     ]);
     ids
+}
+
+/// Everything ic-ratchet parses comes from the other side or from storage:
+/// envelopes, bundles, mailbox keys, sealed envelopes, provisioning messages
+/// and state blobs. Random bytes of every length up to a few kilobytes, and
+/// valid messages changed one byte at a time, end in an error: never a
+/// panic, never a plaintext.
+#[test]
+fn ratchet_inputs_fail_closed() {
+    use ironcrypto::ratchet::{
+        self, provision, sealed, DeviceId, IdentityPublic, MailboxPublic, PrekeyBundle,
+        PrekeyStore, Session, SoftwareIdentity, StateKey,
+    };
+    let mut rng = drbg::Rng::from_entropy(&[0x61u8; 32], b"hostile ratchet").unwrap();
+    let key = StateKey::generate(&mut rng).unwrap();
+    let alice_keys = SoftwareIdentity::generate(&mut rng).unwrap();
+    let bob_keys = SoftwareIdentity::generate(&mut rng).unwrap();
+    let alice = alice_keys.identity(&mut rng).unwrap();
+    let bob = bob_keys.identity(&mut rng).unwrap();
+    let mut store = PrekeyStore::new(DeviceId::new(1).unwrap());
+    store.generate_signed_prekey(&bob, &mut rng).unwrap();
+    store.generate_one_time_prekeys(&bob, 2, &mut rng).unwrap();
+    store.generate_kem_prekeys(&bob, 2, &mut rng).unwrap();
+    store
+        .generate_last_resort_kem_prekey(&bob, &mut rng)
+        .unwrap();
+    store.generate_mailbox_key(&bob, &mut rng).unwrap();
+    let bundle = store.bundle(bob.public(), true).unwrap();
+    let mut a = Session::initiate(&alice, DeviceId::new(1).unwrap(), &bundle, &mut rng).unwrap();
+    let first = a
+        .encrypt(b"hi", &mut rng)
+        .unwrap()
+        .commit(&key, |_| Ok::<(), ()>(()))
+        .unwrap();
+    let mailbox = store.publication(bob.public()).mailbox.unwrap();
+    let sealed_first = sealed::seal(&mailbox, &a, b"", &first, &mut rng).unwrap();
+    let store_blob = store.to_blob(&key, &mut rng).unwrap();
+    let (mut b, _) = Session::accept(&bob, &mut store, &first, &mut rng)
+        .unwrap()
+        .commit(&key, |_, _| Ok::<(), ()>(()))
+        .unwrap();
+    let reply = b
+        .encrypt(b"r", &mut rng)
+        .unwrap()
+        .commit(&key, |_| Ok::<(), ()>(()))
+        .unwrap();
+    let session_blob = b.to_blob(&key, &mut rng).unwrap();
+    let (secret, offer) = provision::offer(&mut rng).unwrap();
+    let payload = provision::ProvisioningPayload {
+        identity_secret: ratchet::SecretBytes::from_slice(&[1; 64]),
+        device: DeviceId::new(2).unwrap(),
+        app_data: ratchet::SecretBytes::from_slice(b""),
+    };
+    let (prov, _) =
+        provision::provision(&offer.qr(), offer.key_bytes(), &payload, &mut rng).unwrap();
+    let bundle_bytes = bundle.to_bytes();
+
+    // Every parser on random bytes.
+    let parse_all = |bytes: &[u8], a: &mut Session, rng: &mut drbg::Rng| {
+        let _ = ratchet::classify(bytes);
+        assert!(a.decrypt(bytes, rng).is_err());
+        let mut s = PrekeyStore::from_blob(&key, &store_blob).unwrap();
+        assert!(Session::accept(&bob, &mut s, bytes, rng).is_err());
+        assert!(PrekeyBundle::from_bytes(bytes).is_err() || bytes == bundle_bytes.as_slice());
+        let _ = MailboxPublic::from_bytes(bytes);
+        let _ = IdentityPublic::from_bytes(bytes);
+        assert!(sealed::open(&store, bob.public(), bytes).is_err());
+        assert!(Session::from_blob(&key, bytes).is_err());
+        assert!(PrekeyStore::from_blob(&key, bytes).is_err());
+        assert!(provision::provision(bytes, bytes, &payload, rng).is_err());
+    };
+    for len in (0..4200).step_by(37) {
+        let mut bytes = vec![0u8; len];
+        rng.fill(&mut bytes).unwrap();
+        if len > 2 {
+            // Past the magic and kind bytes, so the deeper parsers are reached.
+            bytes[0] = 0xc1;
+            bytes[1] = 1 + (len % 2) as u8;
+        }
+        parse_all(&bytes, &mut a, &mut rng);
+    }
+
+    // Valid inputs, one byte changed at a time.
+    for i in (0..reply.len()).step_by(3) {
+        let mut t = reply.clone();
+        t[i] ^= 0x20;
+        assert!(a.decrypt(&t, &mut rng).is_err(), "reply byte {i}");
+    }
+    for i in (0..sealed_first.len()).step_by(41) {
+        let mut t = sealed_first.clone();
+        t[i] ^= 0x20;
+        assert!(
+            sealed::open(&store, bob.public(), &t).is_err(),
+            "sealed byte {i}"
+        );
+    }
+    for i in (0..session_blob.len()).step_by(17) {
+        let mut t = session_blob.clone();
+        t[i] ^= 0x20;
+        assert!(Session::from_blob(&key, &t).is_err(), "blob byte {i}");
+    }
+    for i in (0..bundle_bytes.len()).step_by(29) {
+        let mut t = bundle_bytes.clone();
+        t[i] ^= 0x20;
+        if let Ok(parsed) = PrekeyBundle::from_bytes(&t) {
+            assert!(
+                Session::initiate(&alice, DeviceId::new(1).unwrap(), &parsed, &mut rng).is_err(),
+                "bundle byte {i}"
+            );
+        }
+    }
+    let mut t = prov.clone();
+    t[100] ^= 1;
+    assert!(secret.open(&t).is_err());
+    // And the untouched reply still opens: nothing above changed the session.
+    assert_eq!(
+        &*a.decrypt(&reply, &mut rng)
+            .unwrap()
+            .commit(&key, |_| Ok::<(), ()>(()))
+            .unwrap(),
+        b"r"
+    );
 }
 
 /// Every OPAQUE message comes from the other side. Each byte of KE1, KE2
@@ -1362,6 +1485,7 @@ fn the_suite_hammers_every_implemented_primitive() {
         "password-encryption",
         "oprf",
         "pake",
+        "secure-messaging",
     ];
 
     let hammered = hammered_here();

@@ -103,6 +103,10 @@ const COMPONENTS: &[Component] = &[
             "HPKE (RFC 9180) base mode with DHKEM(X25519, HKDF-SHA256) and DHKEM(P-384, HKDF-SHA384).",
     },
     Component {
+        name: "ic-ratchet",
+        description: "End-to-end messaging: PQXDH (ML-KEM-1024) and the Triple Ratchet with the                       ML-KEM Braid, from Signal's public-domain specifications; not                       wire-compatible with Signal.",
+    },
+    Component {
         name: "ic-lms",
         description:
             "HSS/LMS hash-based signature verification (RFC 8554, RFC 9858, SP 800-208).",

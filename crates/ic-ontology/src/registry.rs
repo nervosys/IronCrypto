@@ -3330,6 +3330,122 @@ pub static REGISTRY: &[Entry] = &[
                 message and key.",
     },
     Entry {
+        id: "ic-ratchet-pqxdh-triple",
+        name: "ic-ratchet: PQXDH (ML-KEM-1024) and the Triple Ratchet",
+        aliases: &["ic-ratchet", "pqxdh", "triple-ratchet", "spqr", "double-ratchet", "e2ee"],
+        summary: "One-to-one end-to-end encryption: a post-quantum hybrid handshake, then a \
+                  ratchet that gives every message its own key, with forward secrecy and \
+                  recovery after compromise.",
+        class: Class::SecureMessaging,
+        family: "Double Ratchet",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::KeyEstablishment],
+        // Confidentiality rests on X25519 and ML-KEM-1024 together, and the
+        // message keys on ChaCha20 and SHA-256: 128 bits against a quantum
+        // adversary recording traffic today. Authentication is Ed25519 and
+        // X25519 (ratchet-classical-authentication).
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["Signal PQXDH r3", "Signal Double Ratchet r4", "Signal ML-KEM Braid r1"],
+        params: &NO_PARAMS,
+        constraints: &[
+            Constraint {
+                id: "ratchet-message-key-once",
+                requirement: "Each message key encrypts or decrypts one message and is then \
+                              erased; a message whose key was used is refused.",
+                consequence: "A reused message key is a reused AEAD key, and a replayed \
+                              message would be shown twice.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "ratchet-chain-key-erased",
+                requirement: "A chain key is replaced, not kept, when it advances.",
+                consequence: "A kept chain key derives every later message key of its chain, \
+                              so a device compromise would expose past messages.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "ratchet-skipped-keys-bounded",
+                requirement: "Skip at most MAX_SKIP keys per chain, store at most \
+                              MAX_STORED_SKIPPED, and erase them after SKIPPED_KEY_LIFETIME \
+                              ratchet steps.",
+                consequence: "Unbounded skipping lets a peer exhaust memory with one header, \
+                              and stored keys kept forever undo forward secrecy.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "ratchet-prekey-signature-first",
+                requirement: "Verify the identity binding and every prekey signature before \
+                              computing anything from a bundle.",
+                consequence: "A server could substitute its own prekeys and read the session.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "ratchet-one-time-prekey-once",
+                requirement: "Delete a one-time prekey when the first message using it is \
+                              accepted, and refuse an initial message seen before.",
+                consequence: "A replayed initial message would start a second session from the \
+                              same keys.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "ratchet-identities-bound",
+                requirement: "Bind both identities, both keys each, and both device ids into \
+                              the associated data and the handshake transcript.",
+                consequence: "A message could be accepted under the wrong identity or replayed \
+                              to another device.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "ratchet-persist-before-release",
+                requirement: "Store the next session state before sending a ciphertext or \
+                              showing a plaintext: commit through the persist closure, and \
+                              return Ok from it only once the state is durable.",
+                consequence: "A crash after sending and before storing restarts from the old \
+                              state, which derives the same message key again.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "ratchet-classical-authentication",
+                requirement: "Treat authentication as classical: compare safety numbers out of \
+                              band and surface every identity key change.",
+                consequence: "Identities are Ed25519 and X25519; an active quantum adversary, \
+                              or a server never checked against a safety number, could \
+                              impersonate a party.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "x25519" },
+            Edge { relation: Relation::BuiltOn, target: "ed25519" },
+            Edge { relation: Relation::BuiltOn, target: "ml-kem-1024" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "hmac-sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
+            Edge { relation: Relation::BuiltOn, target: "sha3-256" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-512" },
+            Edge { relation: Relation::BuiltOn, target: "x-wing" },
+            Edge { relation: Relation::BuiltOn, target: "mlkem1024-p384" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: if_built("ic_ratchet::Session"),
+        example: if_built("let mut session = ic_ratchet::Session::initiate(&alice, device, &bundle, &mut rng)?;\nlet pending = session.encrypt(b\"hello\", &mut rng)?;\nlet envelope = pending.commit(&state_key, persist);"),
+        notes: "PQXDH (revision 3) with ML-KEM-1024, then the Triple Ratchet (Double Ratchet \
+                revision 4): the elliptic-curve Double Ratchet with header encryption and the \
+                Sparse Post-Quantum Ratchet over the ML-KEM Braid (revision 1), ML-KEM-1024. \
+                Built from Signal's public-domain specifications, not from libsignal, and not \
+                wire-compatible with Signal: identities are separate Ed25519 and X25519 keys \
+                with a binding signature (no XEdDSA), every protocol string is new, all \
+                prekeys are signed, and the handshake transcript is hashed into the key \
+                derivation. encrypt and decrypt return a Pending whose only exit is commit, \
+                which stores the next state before releasing anything. Sealed sender (X-Wing) \
+                names the session so the recipient does one lookup; QR provisioning uses \
+                MLKEM1024-P384 and a confirmation code; safety numbers cover both keys of \
+                both identities. No published vectors exist: every key derivation is checked \
+                against an independent transcription, the incremental ML-KEM the Braid needs \
+                against FIPS 203 Encaps, and the protocol by property tests.",
+    },
+    Entry {
         id: "blake2s",
         name: "BLAKE2s",
         aliases: &["blake2s-256"],

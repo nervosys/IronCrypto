@@ -45,6 +45,9 @@ pub enum Intent {
     SignData,
     /// Generate unpredictable bytes.
     GenerateRandom,
+    /// Encrypt a conversation end to end between people or agents, with
+    /// forward secrecy and recovery after compromise.
+    E2eeMessaging,
 }
 
 impl Intent {
@@ -59,6 +62,7 @@ impl Intent {
             Self::AgreeKey => "agree-key",
             Self::SignData => "sign-data",
             Self::GenerateRandom => "generate-random",
+            Self::E2eeMessaging => "e2ee-messaging",
         }
     }
 
@@ -72,6 +76,7 @@ impl Intent {
         Intent::AgreeKey,
         Intent::SignData,
         Intent::GenerateRandom,
+        Intent::E2eeMessaging,
     ];
 
     /// Parse an intent from its identifier.
@@ -94,6 +99,7 @@ impl Intent {
             Self::AgreeKey => (None, Purpose::KeyEstablishment),
             Self::SignData => (Some(Class::Signature), Purpose::NonRepudiation),
             Self::GenerateRandom => (Some(Class::Drbg), Purpose::RandomGeneration),
+            Self::E2eeMessaging => (Some(Class::SecureMessaging), Purpose::Confidentiality),
         }
     }
 }
@@ -854,6 +860,25 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
             ),
             None => fallback(base),
         },
+        Intent::E2eeMessaging => match available("ic-ratchet-pqxdh-triple") {
+            Some(a) => (
+                a,
+                "PQXDH with ML-KEM-1024 and the Triple Ratchet key every message from both                  X25519 and ML-KEM, erase keys as they are used, and recover after a device                  compromise. Not FIPS-approved, and not wire-compatible with Signal.",
+                None,
+                [
+                    Some(Rejected {
+                        id: "hpke-x25519-sha256",
+                        reason: "Encrypts each message to a public key on its own: no forward                                  secrecy within a conversation and no recovery after a key is                                  stolen.",
+                    }),
+                    Some(Rejected {
+                        id: "x-wing",
+                        reason: "A KEM, not a messaging protocol; ic-ratchet uses it for                                  sealed sender.",
+                    }),
+                    None,
+                ],
+            ),
+            None => fallback(base),
+        },
     };
 
     Recommendation {
@@ -1142,6 +1167,15 @@ mod tests {
     fn every_intent_resolves_under_the_default_policy() {
         for intent in Intent::ALL {
             let outcome = recommend(*intent, Policy::DEFAULT);
+            // No messaging protocol is approved, so an approved-only build,
+            // which answers every policy as FIPS, has none to offer.
+            if cfg!(ic_approved_only) && *intent == Intent::E2eeMessaging {
+                assert_eq!(
+                    outcome.unwrap_err(),
+                    NoRecommendation::NothingSatisfiesPolicy
+                );
+                continue;
+            }
             assert!(
                 outcome.is_ok(),
                 "{} produced no recommendation: {:?}",
@@ -1287,6 +1321,25 @@ mod tests {
             "nothing was declined anywhere in the space, so the strict policies \
              are not as strict as they look"
         );
+    }
+
+    /// End-to-end messaging names ic-ratchet with its constraints, and a FIPS
+    /// policy gets an honest "nothing satisfies this", not a substitute.
+    #[test]
+    fn e2ee_messaging_is_ic_ratchet_and_nothing_under_fips() {
+        let err = recommend(Intent::E2eeMessaging, Policy::FIPS_APPROVED).unwrap_err();
+        assert_eq!(err, NoRecommendation::NothingSatisfiesPolicy);
+        if cfg!(ic_approved_only) {
+            return;
+        }
+        for policy in [Policy::DEFAULT, Policy::POST_QUANTUM] {
+            let r = recommend(Intent::E2eeMessaging, policy).unwrap();
+            assert_eq!(r.primary.id, "ic-ratchet-pqxdh-triple");
+            assert!(r
+                .must_observe
+                .iter()
+                .any(|c| c.id == "ratchet-persist-before-release"));
+        }
     }
 
     #[test]

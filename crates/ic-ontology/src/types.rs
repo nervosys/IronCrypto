@@ -44,6 +44,9 @@ pub enum Class {
     Oprf,
     /// A password-authenticated key exchange.
     Pake,
+    /// An end-to-end messaging protocol: session setup and a ratchet that
+    /// keys every message.
+    SecureMessaging,
 }
 
 impl Class {
@@ -67,6 +70,7 @@ impl Class {
             Self::HashToCurve => "hash-to-curve",
             Self::Oprf => "oprf",
             Self::Pake => "pake",
+            Self::SecureMessaging => "secure-messaging",
         }
     }
 
@@ -89,6 +93,7 @@ impl Class {
         Class::HashToCurve,
         Class::Oprf,
         Class::Pake,
+        Class::SecureMessaging,
     ];
 
     /// Parse a class from its identifier.

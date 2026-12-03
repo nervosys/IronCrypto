@@ -1,0 +1,36 @@
+[package]
+name = "ic-ratchet"
+description = "End-to-end messaging encryption for IronCrypto: PQXDH with ML-KEM-1024 and the Triple Ratchet (Double Ratchet plus the ML-KEM Braid), built from Signal's public-domain specifications with separate Ed25519 and X25519 identity keys; not wire-compatible with Signal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[features]
+default = ["std"]
+std = ["ic-core/std", "ic-hash/std", "ic-mac/std", "ic-kdf/std", "ic-cipher/std", "ic-ec/std", "ic-mlkem/std", "ic-hpke/std"]
+
+# `ic_approved_only` leaves out every algorithm FIPS approved mode does not
+# permit; see docs/FIPS.md.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ic_approved_only)"] }
+
+[dependencies]
+ic-core = { workspace = true }
+ic-hash = { workspace = true }
+ic-mac = { workspace = true }
+ic-kdf = { workspace = true }
+ic-cipher = { workspace = true }
+ic-ec = { workspace = true }
+ic-mlkem = { workspace = true }
+ic-hpke = { workspace = true }
+
+# For the tests' and examples' random source only.
+[dev-dependencies]
+ic-drbg = { workspace = true, features = ["std"] }

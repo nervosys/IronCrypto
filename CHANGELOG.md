@@ -1,6 +1,6 @@
 # Changelog
 
-All twenty-three crates share a version and are released together, so this covers
+All twenty-four crates share a version and are released together, so this covers
 all of them.
 
 ## Unreleased
@@ -214,6 +214,45 @@ all of them.
   an ML-DSA key without its seed.
 
 ### Added
+
+- **`ic-ratchet`: end-to-end messaging, PQXDH and the Triple Ratchet.** A new
+  crate for one-to-one encryption between people and agents (IronChat's
+  layer), built from Signal's public-domain specifications -- PQXDH revision
+  3, the Double Ratchet revision 4 with its Sparse Post-Quantum Ratchet and
+  Triple Ratchet, and the ML-KEM Braid revision 1 -- not from libsignal, and
+  not wire-compatible with Signal: identities are separate Ed25519 and X25519
+  keys bound by a signature (no XEdDSA), every protocol string is new, every
+  prekey is signed, and a hash of the whole handshake transcript goes into the
+  key derivation. ML-KEM-1024 in both the handshake and the Braid;
+  ChaCha20-Poly1305 with keys and nonces derived per message from the message
+  key and a random salt, so a state restored from a backup cannot repeat one;
+  header encryption always on; MAX_SKIP 1000, at most 2000 stored skipped
+  keys, erased after eight ratchet steps. `encrypt`, `decrypt` and `accept`
+  return a `Pending` whose only exit is `commit`, which hands the app the
+  sealed next state and releases the ciphertext or plaintext only if storing
+  it succeeded. Sealed sender over X-Wing names the session, so a recipient
+  does one lookup; QR provisioning over MLKEM1024-P384 with an eight-digit
+  confirmation code; safety numbers over both keys of both identities;
+  identity keys reached through `ic_core::sig::Signer` and a `KeyAgreement`
+  trait shaped like IronKeys'. The specifications publish no test vectors:
+  every key derivation, and PQXDH end to end from the responder's secrets, is
+  checked against an independent transcription on HMAC-SHA256; the rest by
+  property tests. Ten gaps and inconsistencies in the specifications are
+  recorded, with how each is closed, among them `KDF_SCKA_CK`'s printed
+  recommendation, which uses neither of its inputs. Registered as
+  `ic-ratchet-pqxdh-triple` (new class `secure-messaging`, not FIPS-approved,
+  empty under `ic_approved_only`) with the new intent `e2ee-messaging`, the
+  three Signal documents in the standards knowledgebase, the 124th CAST, the
+  SBOM, the facade (`ironcrypto::ratchet`), the hostile-input suite and the
+  compiled examples.
+
+- **`ic-mlkem`: incremental encapsulation.** `encapsulate1` (from the key's
+  seed and hash alone: the first ciphertext part and the shared secret) and
+  `encapsulate2` (the second part, once the key's vector arrives), as the
+  ML-KEM Braid needs. Tested equal to `encapsulate` byte for byte, ciphertext
+  and shared secret, on random keys; `encapsulate2` refuses a key whose hash
+  or seed is not the one the first half used, and one with a coefficient at
+  or above q.
 
 - **ML-DSA external mu.** `sign_mu`, `verify_mu`, `mu` and `MU_LEN` for
   ML-DSA-44, -65 and -87: FIPS 204 section 6.2's split, where whoever holds

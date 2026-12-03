@@ -1073,6 +1073,51 @@ fn opaque_example_compiles_and_matches() -> Result<()> {
     Ok(())
 }
 
+/// ic-ratchet: a session started from a bundle, its first message committed.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn ratchet_example_compiles_and_matches() -> Result<()> {
+    use ironcrypto::ratchet::{DeviceId, PrekeyStore, Session, SoftwareIdentity, StateKey};
+    let mut rng = drbg::Rng::from_entropy(&[0x41u8; 32], b"examples/ratchet")?;
+    let state_key = StateKey::generate(&mut rng)?;
+    let (alice_keys, bob_keys) = (
+        SoftwareIdentity::generate(&mut rng)?,
+        SoftwareIdentity::generate(&mut rng)?,
+    );
+    let alice = alice_keys.identity(&mut rng)?;
+    let bob = bob_keys.identity(&mut rng)?;
+    let mut store = PrekeyStore::new(DeviceId::new(1)?);
+    store.generate_signed_prekey(&bob, &mut rng)?;
+    store.generate_last_resort_kem_prekey(&bob, &mut rng)?;
+    let bundle = store.bundle(bob.public(), false)?;
+    let device = DeviceId::new(1)?;
+    let mut stored = Vec::new();
+    let persist = |blob: &[u8]| -> core::result::Result<(), ()> {
+        stored = blob.to_vec();
+        Ok(())
+    };
+
+    let mut session = ironcrypto::ratchet::Session::initiate(&alice, device, &bundle, &mut rng)?;
+    let pending = session.encrypt(b"hello", &mut rng)?;
+    let envelope = pending.commit(&state_key, persist);
+
+    let envelope = envelope.expect("persist succeeded");
+    assert!(!stored.is_empty());
+    let (_, text) = Session::accept(&bob, &mut store, &envelope, &mut rng)?
+        .commit(&state_key, |_, _| -> core::result::Result<(), ()> {
+            Ok(())
+        })
+        .expect("persist succeeded");
+    assert_eq!(&*text, b"hello");
+    check_example(
+        "ic-ratchet-pqxdh-triple",
+        "let mut session = ic_ratchet::Session::initiate(&alice, device, &bundle, &mut rng)?;
+let pending = session.encrypt(b\"hello\", &mut rng)?;
+let envelope = pending.commit(&state_key, persist);",
+    );
+    Ok(())
+}
+
 /// Hash-to-curve and the OPRF.
 #[test]
 fn oprf_examples_compile_and_match() -> Result<()> {

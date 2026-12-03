@@ -203,6 +203,8 @@ mod tests {
         assert_eq!(DECAPS_KEY_LEN, 2400, "ML-KEM-768 decapsulation key");
         assert_eq!(CIPHERTEXT_LEN, 1088, "ML-KEM-768 ciphertext");
         assert_eq!(SHARED_SECRET_LEN, 32);
+        // Signal's ML-KEM Braid specification, revision 1, section 2.2.
+        assert_eq!((EK_VECTOR_LEN, CT1_LEN, CT2_LEN), (1152, 960, 128));
     }
 
     #[test]

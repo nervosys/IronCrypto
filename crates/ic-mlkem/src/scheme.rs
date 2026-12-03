@@ -146,6 +146,17 @@ macro_rules! ml_kem {
         pub const CIPHERTEXT_LEN: usize = 32 * (DU as usize * K + DV as usize);
         /// Shared secret size.
         pub const SHARED_SECRET_LEN: usize = 32;
+        /// Length of `ct1`, the compressed vector `u` that opens a ciphertext:
+        /// what the incremental interface's first half produces.
+        pub const CT1_LEN: usize = 32 * DU as usize * K;
+        /// Length of `ct2`, the compressed scalar `v` that ends a ciphertext.
+        pub const CT2_LEN: usize = 32 * DV as usize;
+        /// Length of the vector part of an encapsulation key, `ByteEncode12(t)`;
+        /// the key is this followed by the 32-byte seed `rho`.
+        pub const EK_VECTOR_LEN: usize = 384 * K;
+        /// Length of the secret carried from the first half of an incremental
+        /// encapsulation to the second: `m`, `r`, `H(ek)` and `rho`.
+        pub const ENCAPS_SECRET_LEN: usize = 128;
 
         /// A vector of `K` ring elements.
         type Vector = [Poly; K];
@@ -276,6 +287,62 @@ macro_rules! ml_kem {
             v.normalize();
             compress_encode(&v, DV, &mut out[K * du_len..]);
 
+            for p in y.iter_mut() {
+                p.zeroize();
+            }
+            mu.zeroize();
+        }
+
+        /// `y`, the encryption's secret vector, for coins `r`, in the
+        /// transform domain: nonces `0..k`, as `pke_encrypt` draws them.
+        fn encryption_y(r: &[u8; 32]) -> Vector {
+            let mut y = zero_vector();
+            for (i, p) in y.iter_mut().enumerate() {
+                *p = sample_noise(ETA1, r, i as u8);
+                p.ntt();
+            }
+            y
+        }
+
+        /// The first half of K-PKE encryption: `u`, compressed, which needs
+        /// only the seed `rho`. `pke_encrypt`'s arithmetic for `u`, in its
+        /// order.
+        fn pke_encrypt_u(rho: &[u8; 32], r: &[u8; 32], out: &mut [u8]) {
+            let du_len = encoded_len(DU);
+            let mut y = encryption_y(r);
+            for i in 0..K {
+                let mut u = matrix_row(rho, i, true, &y);
+                u.inv_ntt();
+                u.add_assign(&sample_noise(ETA2, r, (K + i) as u8));
+                u.reduce();
+                u.normalize();
+                compress_encode(&u, DU, &mut out[i * du_len..(i + 1) * du_len]);
+            }
+            for p in y.iter_mut() {
+                p.zeroize();
+            }
+        }
+
+        /// The second half: `v`, compressed, which needs the vector `t`
+        /// (`ByteEncode12(t)`, the key without `rho`). `pke_encrypt`'s
+        /// arithmetic for `v`, in its order.
+        fn pke_encrypt_v(t_bytes: &[u8], m: &[u8; 32], r: &[u8; 32], out: &mut [u8]) {
+            let mut y = encryption_y(r);
+            let mut v = Poly::ZERO;
+            for (i, yi) in y.iter().enumerate() {
+                let mut t = Poly::ZERO;
+                byte_decode(&t_bytes[i * 384..(i + 1) * 384], 12, &mut t);
+                v.basemul_add(&t, yi);
+            }
+            v.reduce();
+            v.inv_ntt();
+            v.add_assign(&sample_noise(ETA2, r, (2 * K) as u8));
+            let mut mu = Poly::ZERO;
+            decode_decompress(m, 1, &mut mu);
+            v.add_assign(&mu);
+            v.reduce();
+            v.normalize();
+            compress_encode(&v, DV, out);
             for p in y.iter_mut() {
                 p.zeroize();
             }
@@ -1664,6 +1731,119 @@ macro_rules! ml_kem {
                 #[cfg(feature = "std")]
                 ic_core::stack_scrub::<{ $crate::scheme::stack_scrub_bytes($k, false) }>();
                 Ok(())
+            }
+
+            /// Incremental encapsulation, first half (`Encaps1` in Signal's
+            /// ML-KEM Braid specification, revision 1, section 1.2): the
+            /// ciphertext's first part `ct1` and the shared secret, from the
+            /// key's seed `rho` and its hash `H(ek)` alone, before the vector
+            /// `t` has arrived.
+            ///
+            /// This is FIPS 203 `ML-KEM.Encaps` split where it can be: `(K, r)
+            /// = G(m || H(ek))` and `u` need only `rho` and `H(ek)`; `v` needs
+            /// `t`. [`Self::encapsulate2`] finishes it, and the two halves
+            /// together are byte for byte `encapsulate_deterministic`'s output
+            /// for the same `m` (tested). `H(ek)` is SHA3-256 of the whole key
+            /// in FIPS 203's order, `ByteEncode12(t) || rho`.
+            ///
+            /// `secret` carries `m`, `r`, `H(ek)` and `rho` to the second half:
+            /// keep it as secret as a decapsulation key, and erase it after.
+            pub fn encapsulate1<R: RandomSource + ?Sized>(
+                rng: &mut R,
+                rho: &[u8; 32],
+                ek_hash: &[u8; 32],
+                ct1: &mut [u8; CT1_LEN],
+                secret: &mut [u8; ENCAPS_SECRET_LEN],
+                shared: &mut [u8; SHARED_SECRET_LEN],
+            ) -> Result<()> {
+                let mut m = [0u8; 32];
+                rng.fill(&mut m)?;
+                let outcome =
+                    Self::encapsulate1_deterministic(&m, rho, ek_hash, ct1, secret, shared);
+                m.zeroize();
+                outcome
+            }
+
+            /// [`Self::encapsulate1`] with an explicit message, for tests.
+            pub fn encapsulate1_deterministic(
+                m: &[u8; 32],
+                rho: &[u8; 32],
+                ek_hash: &[u8; 32],
+                ct1: &mut [u8; CT1_LEN],
+                secret: &mut [u8; ENCAPS_SECRET_LEN],
+                shared: &mut [u8; SHARED_SECRET_LEN],
+            ) -> Result<()> {
+                ic_core::module::operational()?;
+                Self::encapsulate1_inner(m, rho, ek_hash, ct1, secret, shared);
+                #[cfg(feature = "std")]
+                ic_core::stack_scrub::<{ $crate::scheme::stack_scrub_bytes($k, false) }>();
+                Ok(())
+            }
+
+            #[inline(never)]
+            fn encapsulate1_inner(
+                m: &[u8; 32],
+                rho: &[u8; 32],
+                ek_hash: &[u8; 32],
+                ct1: &mut [u8; CT1_LEN],
+                secret: &mut [u8; ENCAPS_SECRET_LEN],
+                shared: &mut [u8; SHARED_SECRET_LEN],
+            ) {
+                let _guards = $crate::scheme::mcdt_and_wipe();
+                let (mut k, mut r) = $crate::scheme::g(&[m, ek_hash]);
+                pke_encrypt_u(rho, &r, ct1);
+                shared.copy_from_slice(&k);
+                secret[..32].copy_from_slice(m);
+                secret[32..64].copy_from_slice(&r);
+                secret[64..96].copy_from_slice(ek_hash);
+                secret[96..].copy_from_slice(rho);
+                k.zeroize();
+                r.zeroize();
+            }
+
+            /// Incremental encapsulation, second half (`Encaps2`): the
+            /// ciphertext's last part `ct2`, now that the whole key `ek` is here.
+            ///
+            /// Checks first, refusing with nothing written: FIPS 203 section
+            /// 7.2's modulus check on `ek` (`MalformedEncoding`), and that `ek`
+            /// is the key the first half was given -- its hash is `H(ek)` and
+            /// its seed is `rho` (`InvalidParameter`). Without the second check
+            /// a substituted vector would yield a ciphertext that decapsulates to
+            /// a different secret, silently.
+            pub fn encapsulate2(
+                secret: &[u8; ENCAPS_SECRET_LEN],
+                ek: &[u8; ENCAPS_KEY_LEN],
+                ct2: &mut [u8; CT2_LEN],
+            ) -> Result<()> {
+                ic_core::module::operational()?;
+                Self::validate_encapsulation_key(ek)?;
+                let hash = $crate::scheme::h(ek);
+                ensure!(
+                    ic_core::ct::verify(&hash, &secret[64..96])
+                        && ic_core::ct::verify(&ek[384 * K..], &secret[96..]),
+                    InvalidParameter,
+                    "encapsulation key is not the one the first half was given"
+                );
+                Self::encapsulate2_inner(secret, ek, ct2);
+                #[cfg(feature = "std")]
+                ic_core::stack_scrub::<{ $crate::scheme::stack_scrub_bytes($k, false) }>();
+                Ok(())
+            }
+
+            #[inline(never)]
+            fn encapsulate2_inner(
+                secret: &[u8; ENCAPS_SECRET_LEN],
+                ek: &[u8; ENCAPS_KEY_LEN],
+                ct2: &mut [u8; CT2_LEN],
+            ) {
+                let _guards = $crate::scheme::mcdt_and_wipe();
+                let mut m = [0u8; 32];
+                let mut r = [0u8; 32];
+                m.copy_from_slice(&secret[..32]);
+                r.copy_from_slice(&secret[32..64]);
+                pke_encrypt_v(&ek[..384 * K], &m, &r, ct2);
+                m.zeroize();
+                r.zeroize();
             }
 
             /// [`Self::encapsulate_deterministic`] after the caller has checked the

@@ -371,6 +371,28 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         .unwrap();
     let software_signer = sig::SoftwareSigner::from_pkcs8(&pkcs8[..pkcs8_len]).unwrap();
 
+    // An ic-ratchet session, its peer's prekeys and a state key, made while the
+    // module worked.
+    let ratchet_key = ironcrypto::ratchet::StateKey::generate(&mut rng).unwrap();
+    let ratchet_alice = ironcrypto::ratchet::SoftwareIdentity::generate(&mut rng).unwrap();
+    let ratchet_bob = ironcrypto::ratchet::SoftwareIdentity::generate(&mut rng).unwrap();
+    let ratchet_device = ironcrypto::ratchet::DeviceId::new(1).unwrap();
+    let ratchet_bundle = {
+        let bob = ratchet_bob.identity(&mut rng).unwrap();
+        let mut store = ironcrypto::ratchet::PrekeyStore::new(ratchet_device);
+        store.generate_signed_prekey(&bob, &mut rng).unwrap();
+        store
+            .generate_last_resort_kem_prekey(&bob, &mut rng)
+            .unwrap();
+        store.bundle(bob.public(), false).unwrap()
+    };
+    let mut ratchet_session = {
+        let alice = ratchet_alice.identity(&mut rng).unwrap();
+        ironcrypto::ratchet::Session::initiate(&alice, ratchet_device, &ratchet_bundle, &mut rng)
+            .unwrap()
+    };
+    let ratchet_blob = ratchet_session.to_blob(&ratchet_key, &mut rng).unwrap();
+
     // Hashers and readers made while the module worked, which must produce
     // nothing after it has failed.
     let mut sha256_before = hash::Sha256::new();
@@ -1802,6 +1824,32 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     assert_eq!(hk_ss, [0u8; 32], "mlkem1024-p384: no shared secret written");
     assert_eq!(out, [0u8; 64], "nothing above wrote to the shared buffer");
     assert_eq!(block, [0u8; 16]);
+
+    {
+        use ironcrypto::ratchet::{provision, Session};
+        let id = "ic-ratchet-pqxdh-triple";
+        seen.refused(
+            id,
+            "encrypt",
+            ratchet_session.encrypt(b"x", &mut rng).map(|_| ()),
+        );
+        seen.refused(
+            id,
+            "from_blob",
+            Session::from_blob(&ratchet_key, &ratchet_blob).map(|_| ()),
+        );
+        seen.refused(id, "identity", ratchet_alice.identity(&mut rng).map(|_| ()));
+        seen.refused(
+            id,
+            "generate",
+            ironcrypto::ratchet::SoftwareIdentity::generate(&mut rng).map(|_| ()),
+        );
+        seen.refused(
+            id,
+            "provision::offer",
+            provision::offer(&mut rng).map(|_| ()),
+        );
+    }
 
     // ---- The list is the ontology's ---------------------------------------
     let mut missing = Vec::new();

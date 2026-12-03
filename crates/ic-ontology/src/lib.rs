@@ -302,6 +302,7 @@ mod tests {
             "ic_mlkem::",
             "ic_mldsa::",
             "ic_hpke::",
+            "ic_ratchet::",
             "ic_lms::",
             "ic_xmss::",
             "ic_slhdsa::",
