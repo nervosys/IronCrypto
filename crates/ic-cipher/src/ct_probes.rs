@@ -1291,15 +1291,19 @@ mod x86 {
         counter: u32,
         data: &mut [u8; zmm::STRIDE],
     ) {
-        // Not dropped, so the probe holds the kernel and its constructor and
-        // not the wipe's loop, which is over a fixed sixteen words.
-        let start = ManuallyDrop::new(zmm::Start::new(key, nonce, counter));
+        // Built in place, as the library builds it. Not dropped, so the probe
+        // holds the kernel and its constructor and not the wipe's loop, which
+        // is over a fixed sixteen words: the state's 64 bytes stay in the
+        // probe's frame, where the library's callers wipe theirs on drop.
+        let mut start = ManuallyDrop::new(zmm::Start::zeroed());
+        start.fill(key, nonce, counter);
         // SAFETY: as the caller guarantees.
         unsafe { zmm::group(&start, data) }
     }
 
     /// Thirty-two ChaCha20 blocks from `counter`, xored into `data`: two
-    /// groups, so the kernel's loop runs its back edge once.
+    /// groups, so the step between groups (the counter by 16, the pointer by
+    /// 1024) is compiled in, around two copies of the block.
     ///
     /// # Safety
     ///
@@ -1311,7 +1315,8 @@ mod x86 {
         data: &mut [u8; 2 * zmm::STRIDE],
     ) {
         // As above.
-        let start = ManuallyDrop::new(zmm::Start::new(key, nonce, counter));
+        let mut start = ManuallyDrop::new(zmm::Start::zeroed());
+        start.fill(key, nonce, counter);
         // SAFETY: as the caller guarantees.
         unsafe { zmm::groups2(&start, data) }
     }

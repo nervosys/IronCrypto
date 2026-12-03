@@ -78,24 +78,31 @@ pub const STRIDE: usize = LANES * 64;
 pub struct Start([u32; 16]);
 
 impl Start {
-    /// The state for sixteen blocks from `counter`.
-    pub fn new(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> Start {
-        let mut s = Start([0u32; 16]);
-        s.0[..4].copy_from_slice(&super::SIGMA);
+    /// An all-zero state, to be filled in place by [`Start::fill`].
+    ///
+    /// The state is built where it will live, never returned by value once
+    /// it holds the key: a by-value return left a copy of the key words in a
+    /// stack temporary of the caller's frame, outside this type's wipe.
+    pub fn zeroed() -> Start {
+        Start([0u32; 16])
+    }
+
+    /// Write the state for sixteen blocks from `counter` into `self`.
+    pub fn fill(&mut self, key: &[u8; 32], nonce: &[u8; 12], counter: u32) {
+        self.0[..4].copy_from_slice(&super::SIGMA);
         for i in 0..8 {
-            s.0[4 + i] =
+            self.0[4 + i] =
                 u32::from_le_bytes([key[i * 4], key[i * 4 + 1], key[i * 4 + 2], key[i * 4 + 3]]);
         }
+        self.0[12] = counter;
         for i in 0..3 {
-            s.0[13 + i] = u32::from_le_bytes([
+            self.0[13 + i] = u32::from_le_bytes([
                 nonce[i * 4],
                 nonce[i * 4 + 1],
                 nonce[i * 4 + 2],
                 nonce[i * 4 + 3],
             ]);
         }
-        s.0[12] = counter;
-        s
     }
 }
 

@@ -282,7 +282,8 @@ fn xor_keystream(
     // Sixteen blocks at a time where the CPU has AVX-512F.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if backend == Backend::Zmm && data.len() > ZMM_TAIL_MIN {
-        let start = zmm::Start::new(k, n, counter);
+        let mut start = zmm::Start::zeroed();
+        start.fill(k, n, counter);
         let whole = data.len() / zmm::STRIDE * zmm::STRIDE;
         let (head, rest) = data.split_at_mut(whole);
         if whole > 0 {
@@ -960,7 +961,8 @@ impl ChaCha20Poly1305 {
         for (i, lane) in lanes.0.iter_mut().enumerate().skip(1) {
             *lane = base.wrapping_add(i as u32 - 1);
         }
-        let start = zmm::Start::new(&self.key, nonce, 0);
+        let mut start = zmm::Start::zeroed();
+        start.fill(&self.key, nonce, 0);
         let mut ks = Scratch::new([0u8; zmm::STRIDE]);
         // SAFETY: AVX-512F, as the caller guarantees; `ks` is one group.
         unsafe { zmm::scattered(&start, &lanes, &mut ks) };
