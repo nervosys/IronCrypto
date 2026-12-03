@@ -174,6 +174,93 @@ class Aarch64SymbolTests(unittest.TestCase):
         self.assertIn(a64, audit.TARGETS)
 
 
+class MachOTests(unittest.TestCase):
+    """The iOS targets' Mach-O assembly is read as the ELF targets' is: the
+    same findings, no fewer, from the compiler's other spelling."""
+
+    IOS = "aarch64-apple-ios"
+
+    @staticmethod
+    def macho(instruction="ret", overrides=None, extra=""):
+        """Every probe as Apple's assembler prints it: `_name`, CFI, no
+        `.type` or `.size`. `overrides` replaces chosen probes' bodies."""
+        overrides = overrides or {}
+        out = ["\t.section\t__TEXT,__text,regular,pure_instructions"]
+        for name in audit.SYMBOLS:
+            body = overrides.get(name, f"\t{instruction}")
+            out.append(f"\t.globl\t_{name}\n\t.p2align\t2\n_{name}:\n\t.cfi_startproc\n"
+                       f"{body}\n\t.cfi_endproc\n")
+        return "\n".join(out) + extra + "\n.subsections_via_symbols\n"
+
+    def test_a_clean_file_passes(self):
+        self.assertIn(self.IOS, audit.TARGETS)
+        self.assertIn("aarch64-apple-ios-sim", audit.TARGETS)
+        self.assertEqual(audit.inspect(audit.macho_to_elf(self.macho()), self.IOS), [])
+
+    def test_branches_are_found(self):
+        for instruction in ("b.ne LBB0_1", "cbz x0, LBB0_1", "tbnz w1, #0, Ltmp3",
+                            "bl _memcpy", "blr x8", "udiv x0, x1, x2"):
+            with self.subTest(instruction=instruction):
+                found = audit.inspect(audit.macho_to_elf(self.macho(instruction)), self.IOS)
+                self.assertEqual(len(found), len(audit.symbols_for(self.IOS)))
+        found = audit.inspect(audit.macho_to_elf(self.macho("bl _memcpy")), self.IOS)
+        self.assertIn("ct_reduce_q: bl memcpy", found)
+
+    def test_a_call_is_followed_into_a_rust_function(self):
+        helper = ("\t.p2align\t2\n__RNvCs0_4demo6helper:\n\t.cfi_startproc\n"
+                  "\tcbz\tx0, LBB9_2\nLBB9_2:\n\tret\n\t.cfi_endproc\n")
+        asm = self.macho(overrides={"ct_reduce_q": "\tbl\t__RNvCs0_4demo6helper\n\tret"},
+                         extra=helper)
+        self.assertEqual(audit.inspect(audit.macho_to_elf(asm), self.IOS),
+                         ["ct_reduce_q -> _RNvCs0_4demo6helper: cbz\tx0, .LBB9_2"])
+
+    def test_a_function_without_cfi_is_missing(self):
+        asm = self.macho().replace("_ct_reduce_q:\n\t.cfi_startproc", "_ct_reduce_q:")
+        # A required name is a function wherever its label appears, so with
+        # no `.size` its body never ends: refused either way.
+        with self.assertRaisesRegex(ValueError, "(missing probe bodies:|unterminated function) ct_reduce_q"):
+            audit.inspect(audit.macho_to_elf(asm), self.IOS)
+
+    def test_comments_are_comments(self):
+        asm = self.macho("mov\tx8, #16                 ; =0x10 bl _memcpy")
+        self.assertEqual(audit.inspect(audit.macho_to_elf(asm), self.IOS), [])
+
+    def test_the_reviewed_loop_is_excused_as_on_linux(self):
+        # SHA-256's block loop, ct_sha256_armv8_compress's one excused
+        # branch, with a linker hint between the compare and the branch (a
+        # label there, left in, would put the two in different blocks):
+        # excused once, and a second copy is one more than the ceiling.
+        loop = ("\tmov\tx8, #0\nLBB0_1:\n\tadd\tx8, x8, #64\n\tcmp\tx8, #256\n"
+                "Lloh0:\n\tadrp\tx9, lCPI0_0@PAGE\n\tb.ne\tLBB0_1\n")
+        probe = "ct_sha256_armv8_compress"
+        excused = collections.Counter()
+        asm = audit.macho_to_elf(self.macho(overrides={probe: loop + "\tret"}))
+        self.assertEqual(audit.inspect(asm, self.IOS, excused), [])
+        self.assertEqual(excused, {(probe, "counter loop"): 1})
+        self.assertEqual(audit.over_ceiling(self.IOS, excused), [])
+        twice = loop + loop.replace("LBB0_1", "LBB0_2") + "\tret"
+        excused = collections.Counter()
+        asm = audit.macho_to_elf(self.macho(overrides={probe: twice}))
+        self.assertEqual(audit.inspect(asm, self.IOS, excused), [])
+        self.assertEqual(len(audit.over_ceiling(self.IOS, excused)), 1)
+
+    def test_apple_builds_print_generic_neon_syntax(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(audit, "build_root", return_value=Path(directory)):
+            calls = []
+
+            def run(args, **_):
+                out = next(a for a in args if a.startswith("--emit=asm="))
+                Path(out.removeprefix("--emit=asm=")).write_text(self.macho(), encoding="utf-8")
+                calls.append(args)
+            with mock.patch.object(audit.subprocess, "run", side_effect=run):
+                asm = audit.build_probe(self.IOS)
+                self.assertIn("llvm-args=-aarch64-neon-syntax=generic", calls[-1])
+                self.assertIn("\t.type\tct_reduce_q,@function", asm)
+                audit.build_probe("aarch64-linux-android")
+                self.assertNotIn("llvm-args=-aarch64-neon-syntax=generic", calls[-1])
+
+
 class LiteralPoolTests(unittest.TestCase):
     """A Thumb jump over a constant pool is excused in the Ed25519 probes,
     and nothing that merely resembles one is."""

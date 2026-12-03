@@ -121,6 +121,11 @@ jobs:
           - thumbv7em-none-eabihf
           - riscv32imac-unknown-none-elf
           - aarch64-unknown-linux-gnu
+          # The phones, each read on its own (docs/PLATFORMS.md).
+          - aarch64-linux-android
+          - x86_64-linux-android
+          - aarch64-apple-ios
+          - aarch64-apple-ios-sim
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable

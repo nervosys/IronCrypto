@@ -100,10 +100,13 @@ jobs:
       - name: Install the cross-compilation targets
         shell: bash
         run: |
-          # aarch64-unknown-linux-gnu is check-ct.py's fifth target.
+          # aarch64-unknown-linux-gnu and the four phone targets are
+          # check-ct.py's; check.sh also builds the library for the phones.
           for target in thumbv7em-none-eabihf thumbv6m-none-eabi \
                         riscv32imac-unknown-none-elf wasm32-unknown-unknown \
-                        aarch64-unknown-linux-gnu; do
+                        aarch64-unknown-linux-gnu \
+                        aarch64-linux-android x86_64-linux-android \
+                        aarch64-apple-ios aarch64-apple-ios-sim; do
             rustup target add "$target"
           done
           # llvm-objdump, for check-ct.py's reading of Cortex-M0's multiply.

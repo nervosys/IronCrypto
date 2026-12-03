@@ -1,9 +1,11 @@
 # Compiled-code regression checks
 
-Run `python scripts/check-ct.py` from any directory. Install the five targets
+Run `python scripts/check-ct.py` from any directory. Install the nine targets
 with `rustup target add x86_64-unknown-linux-gnu thumbv6m-none-eabi
-thumbv7em-none-eabihf riscv32imac-unknown-none-elf aarch64-unknown-linux-gnu`
-first. A missing target is an
+thumbv7em-none-eabihf riscv32imac-unknown-none-elf aarch64-unknown-linux-gnu
+aarch64-linux-android x86_64-linux-android aarch64-apple-ios
+aarch64-apple-ios-sim` first; the last four are the phones (see "The phones",
+below). A missing target is an
 error. `--target <target>` checks one target. Python uses only its standard
 library; the isolated harness depends only on this repository's crates.
 
@@ -3204,3 +3206,99 @@ the ChaCha20 and Poly1305 probes are identical: `ct_poly1305_ifma`, both
 only `ct_chacha20_zmm_group` differs, which is perf-chacha's straight-line
 rewrite. `ct_poly1305_ifma` and `ct_chacha20_zmm_groups2` are new. 208
 probes, 0 failures.
+
+## The phones, 2026-12-03
+
+Four more targets gate: `aarch64-linux-android`, `x86_64-linux-android`,
+`aarch64-apple-ios` and `aarch64-apple-ios-sim` (docs/PLATFORMS.md). Each is
+compiled and read on its own. None is taken to match the linux-gnu target of
+its architecture, because their code differs:
+
+- **iOS.** Both iOS targets start from Apple cores. AES, SHA-2 and NEON are
+  in the baseline, and the simulator's baseline adds LSE, RDM, FP16 and
+  more. x18 is reserved. In the harness the AES and SHA-256 kernels are
+  inlined into their probes, where Android tail-calls them: the iOS
+  `ct_aes256_armv8_encrypt` is 221 instructions with fourteen `aese`, and
+  Android's is one `b`.
+- **x86-64 Android.** The baseline has SSE3, SSSE3, SSE4.1, SSE4.2 and
+  POPCNT, where `x86_64-unknown-linux-gnu`'s stops at SSE2.
+
+### Mach-O
+
+The iOS targets emit Mach-O assembly. `macho_to_elf` in `check-ct.py`
+changes only its spelling into the ELF shape the checker reads:
+
+- symbols lose the underscore Mach-O prefixes (`_ct_reduce_q`,
+  `__RNv...`);
+- the labels the file defines with an `L` or `l` prefix become `.L`;
+- `;` comments become `//`;
+- linker-optimisation-hint labels (`Lloh0:`) are dropped;
+- each function, a label followed by `.cfi_startproc`, gets the `.type` and
+  `.size` Mach-O lacks.
+
+The instructions are untouched. A probe without CFI ends up with no body
+and fails. Two labels that collide once their prefix is renamed are refused.
+
+LLVM prints Apple's NEON syntax (`add.2d v0, v1, v0`) on these targets,
+which `A64_KNOWN` would not recognise. So `build_probe` passes
+`-C llvm-args=-aarch64-neon-syntax=generic`, which changes the printing
+only. The compiler's own text stays in `probes/<target>.s`, and what is
+inspected is in `probes/<target>.elf.s`.
+
+`scripts/test-check-ct.py` has seven tests of this, in `MachOTests`:
+
+- a clean file passes;
+- six forbidden shapes are each found in every probe;
+- a `bl` into a Rust function is followed and its branch reported;
+- a function without CFI is refused;
+- a `;` comment is a comment;
+- the SHA-256 loop is excused once, with a hint label between the compare
+  and the branch, and a second copy goes over the ceiling;
+- the generic-syntax flag goes to Apple builds and only those.
+
+Three mutations of the normaliser each failed a test:
+
+- not stripping the underscore from a call;
+- not stripping the underscore from defined names;
+- keeping the hint labels.
+
+Renaming local labels is cosmetic to the control-flow graph, which takes any
+`name:` as a label, and no test fails without it.
+
+### Results, rustc 1.100.0
+
+| Target | Probes | Failures |
+| --- | --- | --- |
+| `aarch64-linux-android` | 68 | 0 |
+| `aarch64-apple-ios` | 68 | 0 |
+| `aarch64-apple-ios-sim` | 68 | 0 |
+| `x86_64-linux-android` | 226, 53 checked for cleared vector registers | 0 |
+
+No ceiling was raised. On the three aarch64 targets the excused branches
+are, per probe, exactly `AARCH64_EXCUSE_CEILINGS`, Ed448's, X448's and
+P-521's loops included. On x86-64 Android every probe is within
+`X86_EXCUSE_CEILINGS`.
+
+The three ARMv8 backend loops were read in `aarch64-apple-ios.elf.s`, since
+that code is compiled differently. They have the shapes recorded for
+linux-gnu under "The ARMv8 backends":
+
+- `ct_ghash_pmull_absorb8`: `mov w11, #384`, then `subs x11, x11, #128;
+  b.ne`.
+- `ct_sha256_armv8_compress`: `mov x8, #0`, then `add x8, x8, #64; cmp x8,
+  #256; b.ne`.
+- `ct_sha512_armv8_compress`: `mov w8, #256` and `subs x8, x8, #128; b.ne`
+  around the block, and inside it `mov w11, #4` and `subs x11, x11, #1;
+  b.ne`.
+
+### Not covered
+
+- **Timing on a phone.** As everywhere, the gate reads compiled code and
+  says nothing about how long an instruction takes on a given core.
+  `PSTATE.DIT` is set around the ARMv8 backends where the core has
+  FEAT_DIT: detected at run time on Android through `getauxval`, and on iOS
+  through `sysctl hw.optional.arm.FEAT_DIT`, both by `std`'s detection. A
+  `no_std` iOS build has no DIT, because the iOS baseline (apple-a7) does
+  not include it.
+- **The `armv7-linux-androideabi` and `i686-linux-android` ABIs.** Not
+  targets here.

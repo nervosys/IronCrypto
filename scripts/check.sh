@@ -120,8 +120,13 @@ step "approved-only build"
 
 step "compiled-code constant-time probes"
 # Fail if a required target is absent: a skipped probe is not verification.
-# Its five: rustup target add x86_64-unknown-linux-gnu thumbv6m-none-eabi
+# Its nine: rustup target add x86_64-unknown-linux-gnu thumbv6m-none-eabi
 # thumbv7em-none-eabihf riscv32imac-unknown-none-elf aarch64-unknown-linux-gnu
+# aarch64-linux-android x86_64-linux-android aarch64-apple-ios
+# aarch64-apple-ios-sim
+# The last four are the phones, each read on its own rather than taken to
+# match linux-gnu: their baselines differ, and so does the code
+# (docs/PLATFORMS.md).
 # The isolated harness uses LTO over the real library implementations.
 python scripts/test-check-ct.py
 python scripts/check-ct.py
@@ -155,6 +160,29 @@ if [ -n "$skipped" ]; then
     printf '\nno_std: built %d of 5. NOT CHECKED:%s\n' "$built" "$skipped"
     printf 'no_std: install with `rustup target add%s`\n' "$skipped"
 fi
+
+step "phones"
+# The library for iOS and Android, with std and without, and with the ARMv8
+# backends. Libraries are rlibs, so this needs no NDK and no Apple SDK, and the
+# targets are the ones check-ct.py above already requires. What runs on a
+# device is scripts/android-test.sh (an emulator or a phone over adb) and
+# scripts/ios-sim-test.sh (a Mac); neither runs here unattended, and
+# docs/PLATFORMS.md records what each has shown.
+for target in aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do
+    echo "-- $target"
+    cargo build --workspace --lib --target "$target"
+    # Clippy on the host never sees code under a target_os gate, and a lint
+    # can fire on one target's expansion of std's macros and not another's
+    # (ic-core's thread_local on Android, 2026-12-03).
+    cargo clippy --workspace --lib --target "$target" -- -D warnings
+    cargo build -p ironcrypto --no-default-features --target "$target"
+    case "$target" in
+        aarch64-*)
+            cargo build -p ic-cipher -p ic-hash --target "$target" \
+                --features ic-cipher/aarch64-crypto,ic-hash/aarch64-crypto
+            ;;
+    esac
+done
 
 step "aarch64 crypto extensions"
 # The ARM AES, PMULL GHASH and SHA-2 backends are off by default. A library
