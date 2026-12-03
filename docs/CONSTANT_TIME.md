@@ -2011,7 +2011,13 @@ cases.
   `NTT(s1)`, `NTT(s2)` and `y` across its attempts, 22 KiB more for
   ML-DSA-87; `bench/src/stack.rs` with the scrub set to 0 puts the deepest
   byte ML-DSA-87 writes below its caller at 45567 for sign and 53183 for
-  keygen (22847 and 30463 before), still inside 65536.
+  keygen (22847 and 30463 before), still inside 65536. Since 2026-12-03 the
+  independent SHAKE streams (`A`, ExpandS, ExpandMask) run four or eight at a
+  time through `ic-mldsa/src/lanes.rs`, whose states are a `KeccakX4` or
+  `KeccakX8`, wiped on drop. ExpandMask is decoded a block at a time, so no
+  lane holds a buffer of `y`'s bytes; the block buffer is wiped after each
+  block. The same measurement reads 51095 for sign and 58711 for keygen,
+  6.8 KiB inside 65536.
 - KMAC, `ic-mac/src/kmac.rs` (`STACK_SCRUB = 2048`), every build: `finalize`
   and `finalize_xof`. Its deepest dead frame measured 1.7 KiB.
 - Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,

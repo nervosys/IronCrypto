@@ -44,6 +44,7 @@
 #![warn(clippy::all)]
 
 pub mod encode;
+mod lanes;
 pub mod poly;
 pub mod rounding;
 pub mod sample;
