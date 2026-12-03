@@ -162,6 +162,150 @@ enum Keys {
     Armv8(aarch64::Keys),
 }
 
+/// The 512-bit VAES kernels' whole groups, ahead of the AES-NI kernels for
+/// the rest. Each function returns how many leading bytes of `data` it
+/// processed, a multiple of [`vaes::GROUP`], and zero if the CPU lacks
+/// AVX-512 and VAES or `data` is shorter than a group.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code)]
+pub(crate) mod vaes {
+    use super::x86::Keys;
+    use crate::modes_x86_asm as k;
+    use core::arch::x86_64::__m128i;
+    use ic_core::Zeroize;
+
+    /// Bytes per group: thirty-two blocks.
+    pub(crate) const GROUP: usize = 512;
+
+    /// Whether the 512-bit kernels can run here; detected once.
+    #[inline]
+    pub(crate) fn available() -> bool {
+        crate::gcm_x86::Wide512::detect().is_some()
+    }
+
+    fn ptr(rk: &[__m128i; 15]) -> *const u8 {
+        rk.as_ptr() as *const u8
+    }
+
+    /// SP 800-38A CTR, the whole block a big-endian counter, advanced past
+    /// the groups processed.
+    pub(crate) fn ctr_be(keys: &Keys, counter: &mut [u8; 16], data: &mut [u8]) -> usize {
+        if data.len() < GROUP || !available() {
+            return 0;
+        }
+        let (rk, rounds) = keys.enc_round_keys();
+        let total = data.len() / GROUP;
+        let mut done = 0;
+        while done < total {
+            // The kernel steps only the low 64 bits, so a call stops short of
+            // a carry out of them; a group that would carry is left to the
+            // caller's AES-NI path. The counter is public.
+            let low = u64::from_be_bytes(counter[8..].try_into().unwrap_or([0; 8]));
+            let room = ((u64::MAX - low) as u128 + 1) / 32;
+            let g = (total - done).min(room.min(usize::MAX as u128) as usize);
+            if g == 0 {
+                break;
+            }
+            let p = data[done * GROUP..].as_mut_ptr();
+            // SAFETY: `available()` holds; `p` has `g` whole groups after it;
+            // `counter` is 16 bytes and its low half does not carry within
+            // `32 * g` blocks; `rk` is this schedule's, with `rounds` rounds.
+            unsafe {
+                match rounds {
+                    10 => k::ctr_groups::<10, false>(p, g, counter.as_ptr(), ptr(rk)),
+                    12 => k::ctr_groups::<12, false>(p, g, counter.as_ptr(), ptr(rk)),
+                    _ => k::ctr_groups::<14, false>(p, g, counter.as_ptr(), ptr(rk)),
+                }
+            }
+            *counter = u128::from_be_bytes(*counter)
+                .wrapping_add(32 * g as u128)
+                .to_be_bytes();
+            done += g;
+        }
+        done * GROUP
+    }
+
+    /// AES-GCM-SIV's counter: the first 32 bits little-endian, wrapping.
+    pub(crate) fn ctr_le32(keys: &Keys, counter: &mut [u8; 16], data: &mut [u8]) -> usize {
+        if data.len() < GROUP || !available() {
+            return 0;
+        }
+        let (rk, rounds) = keys.enc_round_keys();
+        let g = data.len() / GROUP;
+        let p = data.as_mut_ptr();
+        // SAFETY: `available()` holds; `p` has `g` whole groups after it;
+        // `counter` is 16 bytes; `rk` is this schedule's.
+        unsafe {
+            match rounds {
+                10 => k::ctr_groups::<10, true>(p, g, counter.as_ptr(), ptr(rk)),
+                12 => k::ctr_groups::<12, true>(p, g, counter.as_ptr(), ptr(rk)),
+                _ => k::ctr_groups::<14, true>(p, g, counter.as_ptr(), ptr(rk)),
+            }
+        }
+        let n = u32::from_le_bytes([counter[0], counter[1], counter[2], counter[3]])
+            .wrapping_add(32 * g as u32);
+        counter[..4].copy_from_slice(&n.to_le_bytes());
+        g * GROUP
+    }
+
+    /// The tweaks of four thirty-two-block registers' worth, between the XORs.
+    #[repr(C, align(64))]
+    struct Scratch([u8; GROUP]);
+
+    /// XTS from the enciphered tweak, left as the next block's.
+    pub(crate) fn xts(keys: &Keys, tweak: &mut [u8; 16], data: &mut [u8], decrypt: bool) -> usize {
+        if data.len() < GROUP || !available() {
+            return 0;
+        }
+        let (rk, rounds) = if decrypt {
+            keys.dec_round_keys()
+        } else {
+            keys.enc_round_keys()
+        };
+        let g = data.len() / GROUP;
+        let p = data.as_mut_ptr();
+        let mut scratch = Scratch([0u8; GROUP]);
+        let s = scratch.0.as_mut_ptr();
+        let t = tweak.as_mut_ptr();
+        // SAFETY: `available()` holds; `p` has `g` whole groups after it;
+        // `scratch` is 512 bytes, `tweak` 16; `rk` is this schedule's, the
+        // inverse cipher's when decrypting.
+        unsafe {
+            match (rounds, decrypt) {
+                (10, false) => k::xts_groups::<10, false>(p, g, t, s, ptr(rk)),
+                (12, false) => k::xts_groups::<12, false>(p, g, t, s, ptr(rk)),
+                (_, false) => k::xts_groups::<14, false>(p, g, t, s, ptr(rk)),
+                (10, true) => k::xts_groups::<10, true>(p, g, t, s, ptr(rk)),
+                (12, true) => k::xts_groups::<12, true>(p, g, t, s, ptr(rk)),
+                (_, true) => k::xts_groups::<14, true>(p, g, t, s, ptr(rk)),
+            }
+        }
+        scratch.0.zeroize();
+        g * GROUP
+    }
+
+    /// CBC decryption from `chain`, left as the last ciphertext block.
+    pub(crate) fn cbc_decrypt(keys: &Keys, chain: &mut [u8; 16], data: &mut [u8]) -> usize {
+        if data.len() < GROUP || !available() {
+            return 0;
+        }
+        let (rk, rounds) = keys.dec_round_keys();
+        let g = data.len() / GROUP;
+        let p = data.as_mut_ptr();
+        let c = chain.as_mut_ptr();
+        // SAFETY: `available()` holds; `p` has `g` whole groups after it;
+        // `chain` is 16 bytes; `rk` is the inverse cipher's.
+        unsafe {
+            match rounds {
+                10 => k::cbc_decrypt_groups::<10>(p, g, c, ptr(rk)),
+                12 => k::cbc_decrypt_groups::<12>(p, g, c, ptr(rk)),
+                _ => k::cbc_decrypt_groups::<14>(p, g, c, ptr(rk)),
+            }
+        }
+        g * GROUP
+    }
+}
+
 fn xor_in(dst: &mut [u8], src: &[u8]) {
     for (d, s) in dst.iter_mut().zip(src.iter()) {
         *d ^= *s;
@@ -369,6 +513,20 @@ impl Keys {
             )
         ))]
         if let Keys::Aesni(k) = self {
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            // Short inputs, the common case for small messages, skip the
+            // check and the detection.
+            let data = if data.len() >= vaes::GROUP {
+                ensure!(
+                    data.len().is_multiple_of(BLOCK_LEN),
+                    InvalidLength,
+                    "cbc input must be block-aligned"
+                );
+                let done = vaes::cbc_decrypt(k, chain, data);
+                &mut data[done..]
+            } else {
+                data
+            };
             // SAFETY: this variant is only constructed after a feature check.
             return unsafe { x86::cbc_decrypt(k, chain, data) };
         }
@@ -461,6 +619,38 @@ impl Keys {
 
     /// XTS over whole blocks from the enciphered tweak `tweak`, which ends
     /// as the tweak of the next block; see `crate::xts`.
+    /// SP 800-38A CTR: the whole counter block big-endian.
+    fn ctr_be_xor(&self, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        let data = match self {
+            Keys::Aesni(k) if data.len() >= vaes::GROUP => {
+                let done = vaes::ctr_be(k, counter, data);
+                &mut data[done..]
+            }
+            _ => data,
+        };
+        self.ctr_xor_with(counter, data, |c| {
+            *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
+        })
+    }
+
+    /// AES-GCM-SIV's counter: the first 32 bits little-endian, wrapping.
+    #[cfg_attr(ic_approved_only, allow(dead_code))]
+    fn ctr_le32_xor(&self, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        let data = match self {
+            Keys::Aesni(k) if data.len() >= vaes::GROUP => {
+                let done = vaes::ctr_le32(k, counter, data);
+                &mut data[done..]
+            }
+            _ => data,
+        };
+        self.ctr_xor_with(counter, data, |c| {
+            let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]).wrapping_add(1);
+            c[..4].copy_from_slice(&n.to_le_bytes());
+        })
+    }
+
     fn xts_blocks(
         &self,
         tweak: &mut [u8; BLOCK_LEN],
@@ -476,6 +666,20 @@ impl Keys {
             )
         ))]
         if let Keys::Aesni(k) = self {
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            // Short inputs, the common case for small messages, skip the
+            // check and the detection.
+            let data = if data.len() >= vaes::GROUP {
+                ensure!(
+                    data.len().is_multiple_of(BLOCK_LEN),
+                    InvalidLength,
+                    "xts batch must be block-aligned"
+                );
+                let done = vaes::xts(k, tweak, data, decrypt);
+                &mut data[done..]
+            } else {
+                data
+            };
             // SAFETY: this variant is only constructed after a feature check.
             return unsafe {
                 if decrypt {
@@ -569,10 +773,7 @@ macro_rules! aes_variant {
                 counter: &mut [u8; BLOCK_LEN],
                 data: &mut [u8],
             ) -> Result<()> {
-                self.0.ctr_xor_with(counter, data, |c| {
-                    let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]).wrapping_add(1);
-                    c[..4].copy_from_slice(&n.to_le_bytes());
-                })
+                self.0.ctr_le32_xor(counter, data)
             }
 
             /// Force the portable backend, whatever the CPU supports.
@@ -642,9 +843,7 @@ macro_rules! aes_variant {
                 let counter: &mut [u8; BLOCK_LEN] = counter
                     .try_into()
                     .map_err(|_| ic_core::err!(InvalidLength, "ctr counter must be one block"))?;
-                self.0.ctr_xor_with(counter, data, |c| {
-                    *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
-                })
+                self.0.ctr_be_xor(counter, data)
             }
         }
 

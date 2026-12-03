@@ -40,8 +40,30 @@ impl Rng {
 
 /// The lengths each mode is checked at: everything to just past three
 /// eight-block batches, then a few longer ones.
+/// Every length to 400, then the edges of the 512-byte groups of the VAES
+/// kernels (256 for POLYVAL's): one group, one and a partial block, two
+/// groups and a tail of every kind, up to a length past 16 KiB.
 fn lengths() -> impl Iterator<Item = usize> {
-    (0..=400).chain([511, 512, 513, 1000, 2048 + 7, 4096])
+    (0..=400).chain([
+        511,
+        512,
+        513,
+        527,
+        528,
+        767,
+        768,
+        1000,
+        1023,
+        1024,
+        1025,
+        1535,
+        1536,
+        1551,
+        2048 + 7,
+        4096,
+        4096 + 496,
+        16384 + 33,
+    ])
 }
 
 /// A cipher that offers single blocks only: every batch, chain and counter
@@ -427,6 +449,19 @@ fn cbc_and_ctr_match_the_reference() {
         ctr_ref(&slow, &high, &mut want);
         crate::modes::ctr_xor(&fast, &high, &mut got).unwrap();
         assert_eq!(got, want, "ctr across a carry, {len} B");
+
+        // Carries out of the low 64 bits inside a later 512-byte group, and
+        // exactly on a group boundary: the VAES kernel steps only the low
+        // half, so these are where it hands over.
+        for before in [100u64, 64, 32, 31, 33] {
+            let mut iv = high;
+            iv[8..].copy_from_slice(&(0u64.wrapping_sub(before)).to_be_bytes());
+            let mut want = msg.clone();
+            let mut got = msg.clone();
+            ctr_ref(&slow, &iv, &mut want);
+            crate::modes::ctr_xor(&fast, &iv, &mut got).unwrap();
+            assert_eq!(got, want, "ctr carrying after {before} blocks, {len} B");
+        }
 
         if len % 16 == 0 {
             let mut want = msg.clone();

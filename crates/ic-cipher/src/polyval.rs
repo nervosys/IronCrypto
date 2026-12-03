@@ -151,8 +151,69 @@ const BATCH: usize = 32;
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 struct Clmul {
     /// `powers[i]` is `(mulX_GHASH(ByteReverse(H)))^(i+1)`, GCM's order.
+    /// Only `powers[0]` until an input of eight blocks arrives: AES-GCM-SIV
+    /// makes a new key for every message, and a short one never uses the
+    /// rest.
     powers: [[u8; BLOCK_LEN]; 8],
+    /// Whether `powers[1..]` has been computed.
+    high_powers: bool,
     acc: [u8; BLOCK_LEN],
+    /// The 512-bit kernel's tables, made on the first input long enough to
+    /// use them, on a CPU with AVX-512 and VPCLMULQDQ.
+    wide: Option<Wide>,
+}
+
+/// `modes_x86_asm::polyval_groups`'s multipliers: `twisted[i]` is the GHASH
+/// key's power `16 - i`, byte-reversed and twisted (`gcm_x86_asm::twist`),
+/// and `kara[i]` the XOR of its halves in both halves, as
+/// `gcm_x86::HashKey` holds AES-GCM's.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[repr(C, align(64))]
+struct Wide {
+    twisted: [[u8; BLOCK_LEN]; 16],
+    kara: [[u8; BLOCK_LEN]; 16],
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code)]
+impl Wide {
+    /// From the GHASH key `hg`, GCM's byte order: `compute_powers` in
+    /// `gcm_x86`, for sixteen powers.
+    #[target_feature(enable = "pclmulqdq,ssse3")]
+    fn new(hg: &[u8; BLOCK_LEN]) -> Self {
+        use core::arch::x86_64::*;
+        let swap = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        // SAFETY: `hg` is 16 bytes; the load is unaligned.
+        let hs = _mm_shuffle_epi8(
+            unsafe { _mm_loadu_si128(hg.as_ptr() as *const __m128i) },
+            swap,
+        );
+        let mut w = Wide {
+            twisted: [[0u8; BLOCK_LEN]; 16],
+            kara: [[0u8; BLOCK_LEN]; 16],
+        };
+        let mut p = hs;
+        for i in (0..16).rev() {
+            if i < 15 {
+                let (lo, mid, hi) = crate::clmul::product(p, hs);
+                p = crate::clmul::reduce(lo, mid, hi);
+            }
+            let t = crate::gcm_x86_asm::twist(p);
+            let k = _mm_xor_si128(t, _mm_shuffle_epi32::<0x4e>(t));
+            // SAFETY: each destination is 16 bytes; the stores are unaligned.
+            unsafe {
+                _mm_storeu_si128(w.twisted[i].as_mut_ptr() as *mut __m128i, t);
+                _mm_storeu_si128(w.kara[i].as_mut_ptr() as *mut __m128i, k);
+            }
+        }
+        w
+    }
+
+    fn wipe(&mut self) {
+        for p in self.twisted.iter_mut().chain(self.kara.iter_mut()) {
+            p.zeroize();
+        }
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
@@ -162,22 +223,56 @@ impl Clmul {
     fn new(hg: [u8; BLOCK_LEN]) -> Self {
         let mut powers = [[0u8; BLOCK_LEN]; 8];
         powers[0] = hg;
-        for i in 1..8 {
-            let mut p = powers[i - 1];
-            // SAFETY: only constructed after `has_ghash_clmul()` confirmed
-            // `pclmulqdq` and `ssse3`.
-            unsafe { crate::clmul::mul(&mut p, &hg) };
-            powers[i] = p;
-        }
         Self {
             powers,
+            high_powers: false,
             acc: [0u8; BLOCK_LEN],
+            wide: None,
         }
     }
 
-    fn update_padded(&mut self, data: &[u8]) {
+    /// `powers[1..]`, once.
+    fn high_powers(&mut self) {
+        if self.high_powers {
+            return;
+        }
+        for i in 1..8 {
+            let mut p = self.powers[i - 1];
+            // SAFETY: only constructed after `has_ghash_clmul()` confirmed
+            // `pclmulqdq` and `ssse3`.
+            unsafe { crate::clmul::mul(&mut p, &self.powers[0]) };
+            self.powers[i] = p;
+        }
+        self.high_powers = true;
+    }
+
+    fn update_padded(&mut self, mut data: &[u8]) {
+        // Groups of sixteen blocks on the 512-bit kernel, one reduction each.
+        if data.len() >= 256 && crate::aes::vaes::available() {
+            if self.wide.is_none() {
+                // SAFETY: as in `new`.
+                self.wide = Some(unsafe { Wide::new(&self.powers[0]) });
+            }
+            if let Some(w) = &self.wide {
+                let g = data.len() / 256;
+                // SAFETY: `available()` confirmed AVX-512F, AVX-512BW and
+                // VPCLMULQDQ; `data` has `g` groups of 256 bytes; `acc` is 16
+                // bytes and the tables 256 each.
+                unsafe {
+                    crate::modes_x86_asm::polyval_groups(
+                        data.as_ptr(),
+                        g,
+                        self.acc.as_mut_ptr(),
+                        w.twisted.as_ptr() as *const u8,
+                        w.kara.as_ptr() as *const u8,
+                    )
+                };
+                data = &data[g * 256..];
+            }
+        }
         let whole = data.len() - data.len() % (BLOCK_LEN * 8);
         if whole != 0 {
+            self.high_powers();
             // SAFETY: as in `new`; `whole` is a multiple of 128 bytes.
             unsafe { crate::clmul::polyval_absorb8(&mut self.acc, &self.powers, &data[..whole]) };
         }
@@ -198,9 +293,16 @@ impl Clmul {
         for p in self.powers.iter_mut() {
             p.zeroize();
         }
+        if let Some(w) = &mut self.wide {
+            w.wipe();
+        }
     }
 }
 
+// The carry-less state carries the 512-bit kernel's tables inline: AES-GCM-
+// SIV makes a `Polyval` per message, on the stack, and boxing them would put
+// an allocation on every message.
+#[allow(clippy::large_enum_variant)]
 enum Backend {
     /// GHASH under `mulX_GHASH(ByteReverse(H))`; its accumulator is the
     /// byte reversal of POLYVAL's.

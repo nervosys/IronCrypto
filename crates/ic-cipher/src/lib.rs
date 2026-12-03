@@ -125,6 +125,15 @@ mod gcm_x86_asm;
 pub mod gf;
 pub mod keywrap;
 pub mod modes;
+// CTR, XTS, CBC decryption and POLYVAL on 512-bit VAES and VPCLMULQDQ, in
+// assembly, behind the same detection as AES-GCM's 512-bit kernel.
+#[cfg(all(
+    target_arch = "x86_64",
+    any(feature = "std", all(feature = "ct-probes", not(ic_approved_only)))
+))]
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
+#[allow(unsafe_code)]
+mod modes_x86_asm;
 // Uses the IETF modes too, which approved-only builds leave out.
 #[cfg(all(test, not(ic_approved_only)))]
 mod mode_backend_tests;

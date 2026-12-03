@@ -109,6 +109,14 @@ impl Keys {
         (&self.enc, self.rounds)
     }
 
+    /// The equivalent inverse cipher's round keys and the round count, for
+    /// the 512-bit mode kernels in `modes_x86_asm`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    pub(crate) fn dec_round_keys(&self) -> (&[__m128i; 15], usize) {
+        (&self.dec, self.rounds)
+    }
+
     /// Encrypt one block in registers.
     ///
     /// # Safety
