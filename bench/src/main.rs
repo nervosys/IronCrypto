@@ -27,6 +27,7 @@ use std::time::Instant;
 mod ecdh;
 mod graviola;
 mod stack;
+mod vg;
 
 use aes::cipher::{BlockEncrypt, KeyInit as AesKeyInit};
 use aes_gcm::aead::AeadInPlace;
@@ -116,6 +117,12 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("graviola") {
         graviola::run();
+        return;
+    }
+    if let Some(which @ ("vg" | "vg-aead" | "vg-hash" | "vg-ec" | "vg-pq" | "vg-rsa" | "vg-kdf")) =
+        std::env::args().nth(1).as_deref()
+    {
+        vg::run(which);
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("ed448") {
