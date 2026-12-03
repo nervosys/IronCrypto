@@ -7,6 +7,30 @@ all of them.
 
 ### Changed
 
+- **`ic-ec`: X448 and Ed448 verification run on MULX/ADX where the CPU
+  has BMI2 and ADX.** `scripts/gen_adx_521_448.py` writes X448's ladder
+  step and Ed448's doubling and addition each as one straight-line `asm!`
+  block over a workspace of saturated 64-bit words, with a proof map per
+  block (`scripts/adx_521_448_proof_map/`); it simulates every
+  instruction, flags included, against the formulas modulo p before
+  writing. One field operation at a time the saturated form is no faster
+  than the portable field on a Zen 5 core (a square is slower); a whole
+  formula as one block is. Against integrate-vg2, six alternating rounds
+  of `vg-ec` on a shared Ryzen 9 9900X at 100 percent load: X448 agree
+  108 us median [100..177] against 152 [143..177], verified-garbage's time
+  over ours 1.13 against 0.82; Ed448 verify 182 us [158..236] against 216
+  [184..284], 0.97 against 0.82; Ed448 signing unchanged. The portable
+  paths remain for other CPUs and are what the existing probes read,
+  unchanged. Results are unchanged: tests hold the kernels' products and
+  squares to the portable field over every pairing of 300 operands, the
+  blocks to the portable formulas, the ladders and chains to the portable
+  ones, and an X448 step to the portable one from every combination of
+  carry-provoking words; RFC 7748 (the million-iteration check included),
+  RFC 8032 and the Wycheproof X448 vectors pass, and the `vg-ec`
+  cross-check against verified-garbage passes byte for byte. Six new
+  `ct_*_adx_*` probes; docs/CONSTANT_TIME.md has the section.
+
+
 - **`ic-mldsa`: the AVX2 NTT, inverse NTT and pointwise products are
   generated assembly with proof maps.** `scripts/gen_mldsa_avx2.py` writes
   them (`ic-mldsa/src/avx2_kernels.rs`) as six straight-line `asm!` blocks

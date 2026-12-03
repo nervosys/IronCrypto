@@ -32,6 +32,14 @@ use ic_hash::Shake256;
 mod basepoint_table;
 #[cfg(test)]
 mod rfc8032_vectors;
+// Verification's doubling and addition on MULX/ADCX/ADOX, each one block of
+// assembly, where the CPU has BMI2 and ADX; the gates are `crate::fe64`'s.
+#[cfg(all(
+    target_arch = "x86_64",
+    not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+))]
+#[allow(unsafe_code)]
+mod adx;
 
 /// Bytes in a public key, a seed and each half of a signature.
 const LEN: usize = 57;
@@ -327,6 +335,49 @@ impl Fe {
     /// p - 2 = 4 * ((p - 3) / 4) + 1.
     pub(crate) fn invert(&self) -> Fe {
         self.pow_p34().square_n(2).mul(self)
+    }
+
+    /// Seven words, any 448-bit value, as limbs: the form of the MULX/ADX
+    /// kernels (`crate::x448`'s, and verification's here) to this one's.
+    /// Each limb is below 2^56.
+    #[cfg_attr(
+        not(all(
+            target_arch = "x86_64",
+            not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+        )),
+        allow(dead_code)
+    )]
+    pub(crate) fn from_words(w: &[u64; 7]) -> Fe {
+        let mut l = [0u64; 8];
+        for (i, limb) in l.iter_mut().enumerate() {
+            let bit = 56 * i;
+            let (q, r) = (bit / 64, bit % 64);
+            let mut v = w[q] >> r;
+            if r > 8 {
+                v |= w[q + 1] << (64 - r);
+            }
+            *limb = v & MASK;
+        }
+        Fe(l)
+    }
+
+    /// The canonical value as seven words, for the MULX/ADX kernels.
+    #[cfg_attr(
+        not(all(
+            target_arch = "x86_64",
+            not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+        )),
+        allow(dead_code)
+    )]
+    pub(crate) fn to_words(self) -> [u64; 7] {
+        let b = self.to_bytes();
+        let mut w = [0u64; 7];
+        for (i, x) in w.iter_mut().enumerate() {
+            let mut t = [0u8; 8];
+            t.copy_from_slice(&b[8 * i..8 * i + 8]);
+            *x = u64::from_le_bytes(t);
+        }
+        w
     }
 
     /// The canonical encoding: 56 bytes, little-endian, below p.
@@ -741,9 +792,23 @@ fn odd_multiples(p: &Point) -> [Point; 8] {
     t
 }
 
-/// `[s]B + [k]P`, with one chain of doublings for both. Variable time: for
-/// verification, where all of `s`, `k` and `P` are public.
+/// `[s]B + [k]P`, with one chain of doublings for both, on the fastest form
+/// of the field this CPU runs: `adx`'s blocks take the same steps in the
+/// same order, and the tests hold the two to the same answers. Variable
+/// time: for verification, where all of `s`, `k` and `P` are public.
 fn double_mul_vartime(p: &Point, k: &[u8; LEN], s: &[u8; LEN]) -> Point {
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    if let Some(r) = adx::double_mul_vartime(p, k, s) {
+        return r;
+    }
+    double_mul_vartime_portable(p, k, s)
+}
+
+/// [`double_mul_vartime`] on the portable field.
+fn double_mul_vartime_portable(p: &Point, k: &[u8; LEN], s: &[u8; LEN]) -> Point {
     let (odd_p, odd_b) = (odd_multiples(p), odd_multiples(&Point::basepoint()));
     let (naf_k, naf_s) = (wnaf5(k), wnaf5(s));
     let add = |acc: &Point, table: &[Point; 8], digit: i8| {
@@ -1392,6 +1457,13 @@ pub mod probes {
     pub fn mul_add_of(k: &[u8; LEN], s: &[u8; LEN], r: &[u8; LEN]) -> [u8; LEN] {
         mul_add(k, s, r)
     }
+
+    /// Verification's doubling and addition on MULX/ADX.
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    pub use super::adx::probes as adx;
 }
 
 #[cfg(test)]

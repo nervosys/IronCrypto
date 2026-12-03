@@ -3205,3 +3205,45 @@ the ChaCha20 and Poly1305 probes are identical: `ct_poly1305_ifma`, both
 only `ct_chacha20_zmm_group` differs, which is perf-chacha's straight-line
 rewrite. `ct_poly1305_ifma` and `ct_chacha20_zmm_groups2` are new. 208
 probes, 0 failures.
+
+## X448 and Ed448 verification on MULX/ADX, 2026-12-03
+
+Where the CPU has BMI2 and ADX (`ic_core::cpu::has_bmi2_adx`, a property
+of the CPU, never of data), two loops run on seven saturated 64-bit words
+instead of the portable unsaturated field, each group operation one
+straight-line `asm!` block over a workspace. `scripts/gen_adx_521_448.py`
+writes the blocks (`ic-ec/src/x448/adx/kernels.rs`,
+`ic-ec/src/ed448/adx/kernels.rs`) and a proof map per block
+(`scripts/adx_521_448_proof_map/`). It simulates every instruction, carry
+and overflow flags included, refusing a read of an undefined flag or
+register and any access outside the workspace, against the formulas on
+integers modulo p, on extreme and random inputs, before it writes
+anything. Products are row by row on two carry chains (`adcx` for the low
+halves, `adox` for the high); no block branches, indexes by data, touches
+the stack or a vector register.
+
+- **X448** (`x448::ladder`): RFC 7748's 448 steps, each one block
+  (`x448_ladder_step`), the conditional swap a mask made behind a barrier
+  from the scalar bit. The loop is the portable ladder's; the inversion
+  and encoding after it are the portable field's. The workspace and the
+  two coordinates taken from it are cleared before return.
+- **Ed448 verification** (`double_mul_vartime`): the doubling and the
+  complete addition as blocks. Variable time by design, on public values.
+
+The portable paths stay, under new names (`ladder_portable`,
+`double_mul_vartime_portable`), for CPUs without the instructions and for
+the existing probes: `ct_x448_ladder` now calls `ladder_portable`, whose
+body is unchanged.
+
+Six new x86-64 probes: `ct_x448_adx_step`, `ct_x448_adx_ladder`,
+`ct_p448_adx_mul`, `ct_p448_adx_sqr`, `ct_ed448_adx_double`,
+`ct_ed448_adx_add`. All but the ladder are straight-line.
+`ct_x448_adx_ladder` has 5 counter loops (the 448 steps around the
+out-of-line step, the clearing of the workspace, the inversion's three
+chains) and one constant memset (the workspace zeroed at a constant offset
+from rsp). Read with rustc 1.100.0.
+
+What is left on the stack: the blocks write none. The out-of-line step
+saves the callee-saved registers the block clobbers, and the ladder can
+hold the previous scalar bit in one of them across the call, as the
+portable ladder's out-of-line step does.
