@@ -117,6 +117,15 @@ all of them.
   suites. Only the matched pairing, as for P-256 and P-384. RSA stays at 2048
   to 4096 bits, the range `ic_rsa` takes; RSA-8192 certificates are refused.
 
+- **A session ticketer in `ic-rustls`**, `ic_rustls::ticketer::Ticketer`, for
+  `ServerConfig::ticketer`. AES-256-GCM under keys drawn from
+  `ic_drbg::Rng::from_os()` and held in `Zeroizing`; nonces from
+  `ic_cipher::Sealer`, so none repeats under a key; the key's random name
+  leads each ticket and is its additional data. Keys rotate on a fixed
+  schedule (six hours by default, at most 84); the previous key opens tickets
+  for one more period, so no ticket is accepted more than twice the lifetime
+  after it was issued. Resumption is tested over TLS 1.3 and TLS 1.2.
+
 - **2026-11-30 and 2026-12-02 federal advisories in the ontology and security
   policy.** Recorded the 2026-12-02 NSA press release (Article 4662430) and
   the ONCD/NSA/CISA joint statement (Article 4662453), quoting only what they

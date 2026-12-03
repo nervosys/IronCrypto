@@ -252,7 +252,9 @@ does not implement the TLS or QUIC state machines -- rustls does -- but it does
 implement record and packet protection for TLS 1.2, TLS 1.3 and QUIC, and those
 are protocol surfaces. Framing bugs there produce records that round-trip
 against this crate and interoperate with nothing, or worse, so they are worth
-reporting.
+reporting. So is its session ticketer, `ic_rustls::ticketer::Ticketer`: a ticket
+another server could open, one accepted after its key should have expired, or
+a nonce repeated under one key is in scope.
 
 Out of scope, because they are not implemented rather than because they do not
 matter: certificate path validation, the TLS and QUIC state machines, key

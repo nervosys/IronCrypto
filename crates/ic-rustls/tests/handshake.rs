@@ -406,3 +406,58 @@ fn a_p521_certificate_authenticates_the_server() {
     };
     assert!(connect(client_config(Arc::new(without), &pki), server).is_err());
 }
+
+/// A server with this crate's ticketer and no session cache resumes from its
+/// own tickets, over TLS 1.3 and over TLS 1.2. A server holding other ticket
+/// keys cannot open them and falls back to a full handshake.
+#[test]
+fn sessions_resume_from_this_crates_tickets() {
+    use rustls::HandshakeKind;
+
+    let pki = pki(Leaf::P256);
+    let ticketing_server = || {
+        let mut config = server_config(ic_rustls::arc_provider(), &pki);
+        config.ticketer = ic_rustls::ticketer::Ticketer::new().unwrap();
+        config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+        Arc::new(config)
+    };
+    for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+        let server = ticketing_server();
+        let client = client_config_with(ic_rustls::arc_provider(), &pki, &[version]);
+
+        let (c, _) = connect(Arc::clone(&client), Arc::clone(&server)).unwrap();
+        assert_eq!(c.handshake_kind(), Some(HandshakeKind::Full));
+        let (c, _) = connect(Arc::clone(&client), Arc::clone(&server)).unwrap();
+        assert_eq!(
+            c.handshake_kind(),
+            Some(HandshakeKind::Resumed),
+            "{:?}: the ticket was not accepted",
+            version.version
+        );
+
+        let (c, _) = connect(client, ticketing_server()).unwrap();
+        assert_eq!(
+            c.handshake_kind(),
+            Some(HandshakeKind::Full),
+            "{:?}: another server's keys opened the ticket",
+            version.version
+        );
+    }
+}
+
+/// Resumption over a hybrid handshake: the resumed session runs the hybrid
+/// group again (psk_dhe_ke), so the ticket does not stand in for it.
+#[test]
+fn a_resumed_hybrid_session_runs_the_hybrid_group_again() {
+    use rustls::HandshakeKind;
+
+    let pki = pki(Leaf::P256);
+    let mut server = server_config(hybrid(), &pki);
+    server.ticketer = ic_rustls::ticketer::Ticketer::new().unwrap();
+    let server = Arc::new(server);
+    let client = client_config(hybrid(), &pki);
+    connect(Arc::clone(&client), Arc::clone(&server)).unwrap();
+    let (c, s) = connect(client, server).unwrap();
+    assert_eq!(c.handshake_kind(), Some(HandshakeKind::Resumed));
+    assert_eq!(negotiated(&c, &s), SECP384R1_MLKEM1024);
+}

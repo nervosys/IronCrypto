@@ -50,6 +50,7 @@
 //! | Signatures | ECDSA P-256/SHA-256, P-384/SHA-384 and P-521/SHA-512; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512. All verified and produced |
 //! | Key exchange | X25519, ECDH P-256, ECDH P-384 |
 //! | Hybrid key exchange | TLS 1.3 SecP384r1MLKEM1024, X25519MLKEM768 and SecP256r1MLKEM768 (RFC 10024), opt-in; see below |
+//! | Session tickets | AES-256-GCM, keys from the OS-seeded DRBG, rotated: [`ticketer::Ticketer`] |
 //! | Randomness | SP 800-90A HMAC\_DRBG, seeded from the OS |
 //! | QUIC | Packet and header protection for all three AEADs, RFC 9001 |
 //!
@@ -141,6 +142,7 @@ use rustls::{SignatureScheme, SupportedCipherSuite};
 
 pub mod random;
 pub mod suites;
+pub mod ticketer;
 
 /// The provider.
 ///
