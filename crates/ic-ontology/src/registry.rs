@@ -873,9 +873,11 @@ const RSA_SIG_P: [Param; 3] = [
         name: "modulus",
         unit: Unit::Bytes,
         min: 256,
-        max: 512,
+        max: 1024,
         recommended: 256,
-        note: "2048, 3072, or 4096 bits. Anything smaller is refused, not warned about.",
+        note: "2048 to 8192 bits. A key read from elsewhere may be any length in that range; \
+               a generated one is a multiple of 128 bits. Anything smaller is refused, not \
+               warned about, and so is anything larger.",
     },
     Param {
         name: "public-exponent",
@@ -889,7 +891,7 @@ const RSA_SIG_P: [Param; 3] = [
         name: "signature",
         unit: Unit::Bytes,
         min: 256,
-        max: 512,
+        max: 1024,
         recommended: 256,
         note: "Always exactly the modulus size.",
     },
@@ -916,7 +918,7 @@ const RSA_OAEP_P: [Param; 4] = [
         name: "ciphertext",
         unit: Unit::Bytes,
         min: 256,
-        max: 512,
+        max: 1024,
         recommended: 256,
         note: "Always exactly the modulus size.",
     },
@@ -924,11 +926,11 @@ const RSA_OAEP_P: [Param; 4] = [
         name: "message",
         unit: Unit::Bytes,
         min: 0,
-        max: 446,
+        max: 958,
         recommended: 32,
         note: "At most the modulus size minus twice the hash length minus 2: 190 bytes at 2048 \
-               bits with SHA-256, 446 at 4096. Transport a key, not a document. The label is \
-               optional, empty by default, and not secret.",
+               bits with SHA-256, 446 at 4096, 958 at 8192. Transport a key, not a document. \
+               The label is optional, empty by default, and not secret.",
     },
 ];
 

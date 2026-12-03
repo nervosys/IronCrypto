@@ -124,9 +124,10 @@
 //!   implementation: the prime search branches on candidate values. Generate
 //!   keys somewhere an attacker is not measuring. Signing and decryption are
 //!   constant time in the exponent.
-//! * **An RSA private key is about five kilobytes**, because every integer
-//!   inside is a fixed-capacity 4096-bit buffer. That is what keeps the crate
-//!   allocation free; box it on a small stack.
+//! * **An RSA private key is about four and a half kilobytes**, whatever its
+//!   size from 2048 to 8192 bits, because every integer inside is a
+//!   fixed-capacity buffer. That is what keeps the crate allocation free; box
+//!   it on a small stack.
 //! * **Post-quantum means every parameter set of ML-KEM and ML-DSA.**
 //!   ML-KEM-512, -768 and -1024 are each checked against NIST's ACVP vectors,
 //!   50 cases apiece, and ML-DSA-44, -65 and -87 against 55 apiece. All are
@@ -378,6 +379,58 @@ mod tests {
         assert_eq!(p("private-key"), Some(Ed25519::PRIVATE_KEY_LEN));
         assert_eq!(p("public-key"), Some(Ed25519::PUBLIC_KEY_LEN));
         assert_eq!(p("signature"), Some(Ed25519::SIGNATURE_LEN));
+    }
+
+    /// The RSA entries' size bounds are the ones `ic_rsa` enforces: the
+    /// modulus, signature and ciphertext from its smallest modulus to its
+    /// largest, and OAEP's longest message at that largest modulus with
+    /// SHA-256; and those edges are what a key is accepted and refused at.
+    #[test]
+    fn rsa_bounds_match_the_ontology() {
+        let (min, max) = (ic_rsa::MIN_MODULUS_BITS / 8, ic_rsa::MAX_MODULUS_BITS / 8);
+        for id in [
+            "rsa-pkcs1-sha256",
+            "rsa-pkcs1-sha384",
+            "rsa-pkcs1-sha512",
+            "rsa-pss-sha256",
+            "rsa-pss-sha384",
+            "rsa-pss-sha512",
+            "rsa-oaep-sha256",
+            "rsa-oaep-sha384",
+            "rsa-oaep-sha512",
+        ] {
+            let e = ic_ontology::get(id).unwrap();
+            let mut seen = 0;
+            for name in ["modulus", "signature", "ciphertext"] {
+                if let Some(p) = e.params.iter().find(|p| p.name == name) {
+                    assert_eq!((p.min as usize, p.max as usize), (min, max), "{id} {name}");
+                    seen += 1;
+                }
+            }
+            assert_eq!(seen, 2, "{id}: modulus, and a signature or a ciphertext");
+            if let Some(p) = e.params.iter().find(|p| p.name == "message") {
+                assert_eq!(
+                    p.max as usize,
+                    OaepSha256::max_message_len(max),
+                    "{id} message"
+                );
+            }
+        }
+        // An odd modulus of exactly `bits` bits.
+        let modulus = |bits: usize| {
+            let mut n = std::vec![0xffu8; bits.div_ceil(8)];
+            n[0] = (1u16 << ((bits - 1) % 8 + 1)).wrapping_sub(1) as u8;
+            n
+        };
+        for (bits, ok) in [
+            (min * 8, true),
+            (max * 8, true),
+            (min * 8 - 1, false),
+            (max * 8 + 1, false),
+        ] {
+            let key = RsaPublicKey::from_components(&modulus(bits), 65537);
+            assert_eq!(key.is_ok(), ok, "{bits} bits");
+        }
     }
 
     /// The `ID` constant each implementation carries must resolve in the
