@@ -42,6 +42,7 @@ struct Pki {
 #[derive(Clone, Copy, Debug)]
 enum Leaf {
     P256,
+    P384,
     P521,
 }
 
@@ -57,6 +58,19 @@ fn p256_key() -> ([u8; 32], [u8; 65]) {
         rng.fill(&mut sk).unwrap();
         let mut pk = [0u8; 65];
         if ic_ec::p256::EcdsaP256Sha256::public_key(&sk, &mut pk).is_ok() {
+            return (sk, pk);
+        }
+    }
+}
+
+/// A P-384 scalar and its public point.
+fn p384_key() -> ([u8; 48], [u8; 97]) {
+    let mut rng = rng();
+    loop {
+        let mut sk = [0u8; 48];
+        rng.fill(&mut sk).unwrap();
+        let mut pk = [0u8; 97];
+        if ic_ec::p384::EcdsaP384Sha384::public_key(&sk, &mut pk).is_ok() {
             return (sk, pk);
         }
     }
@@ -142,6 +156,13 @@ fn pki(leaf: Leaf) -> Pki {
             (
                 spki(ic_pkix::KeyAlgorithm::EcP256, &pk),
                 pkcs8(ic_pkix::KeyAlgorithm::EcP256, &sk, &pk),
+            )
+        }
+        Leaf::P384 => {
+            let (sk, pk) = p384_key();
+            (
+                spki(ic_pkix::KeyAlgorithm::EcP384, &pk),
+                pkcs8(ic_pkix::KeyAlgorithm::EcP384, &sk, &pk),
             )
         }
         Leaf::P521 => {
@@ -354,22 +375,166 @@ fn a_category_3_server_is_reached_and_a_category_5_client_can_refuse_it() {
     );
 }
 
-/// The hybrid-preferring provider falls back to a classical group against a
-/// classical peer; the hybrid-only one refuses that peer.
+/// The hybrid-preferring and compat providers reach a classical peer; the
+/// hybrid-only one and the default refuse that peer.
 #[test]
 fn only_the_hybrid_preferring_provider_falls_back_to_classical() {
     let pki = pki(Leaf::P256);
-    let classical = Arc::new(server_config(ic_rustls::arc_provider(), &pki));
+    let classical = Arc::new(server_config(ic_rustls::arc_compat_provider(), &pki));
 
     let (c, s) = connect(
         client_config(hybrid_preferred(), &pki),
         Arc::clone(&classical),
     )
     .unwrap();
-    let first_classical = u16::from(ic_rustls::default_kx_groups()[0].name());
+    let first_classical = u16::from(ic_rustls::classical_kx_groups()[0].name());
     assert_eq!(negotiated(&c, &s), first_classical);
+    let (c, s) = connect(
+        client_config(ic_rustls::arc_compat_provider(), &pki),
+        Arc::clone(&classical),
+    )
+    .unwrap();
+    assert_eq!(negotiated(&c, &s), first_classical);
+    assert_eq!(
+        ic_rustls::diagnostics::assess(&c).outcome,
+        ic_rustls::diagnostics::Outcome::NotQuantumSafe
+    );
 
-    assert!(connect(client_config(hybrid(), &pki), classical).is_err());
+    assert!(connect(client_config(hybrid(), &pki), Arc::clone(&classical)).is_err());
+    assert!(connect(client_config(ic_rustls::arc_provider(), &pki), classical).is_err());
+}
+
+/// The client-side default (owner amendment D5a) reaches a classical-only
+/// server, P-384 first, and TLS 1.2 as a last resort, and the diagnostics
+/// flag each as not quantum-safe; against a post-quantum server it reaches
+/// CNSA 2.0. A server built from the default provider refuses a
+/// classical-only client, on TLS 1.3 and on TLS 1.2.
+#[test]
+fn the_client_default_falls_back_flagged_and_the_server_default_does_not() {
+    use ic_rustls::diagnostics::{assess, Outcome};
+
+    let p384 = pki(Leaf::P384);
+    let client = || client_config(ic_rustls::arc_client_provider(), &p384);
+    let classical = Arc::new(server_config(ic_rustls::arc_compat_provider(), &p384));
+
+    let (c, s) = connect(client(), Arc::clone(&classical)).unwrap();
+    assert_eq!(
+        negotiated(&c, &s),
+        0x0018,
+        "P-384 is the first classical group"
+    );
+    assert_eq!(c.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_3));
+    let report = assess(&c);
+    assert_eq!(
+        report.outcome,
+        Outcome::NotQuantumSafe,
+        "{}",
+        report.to_json()
+    );
+    assert_eq!(report.quantum_safe(), Some(false));
+    assert!(report
+        .to_json()
+        .contains("\"outcome\":\"not-quantum-safe\""));
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.negotiated.contains("secp384r1")));
+
+    // TLS 1.2 only on the server: the client's last resort, ECDHE + AES-256-GCM.
+    let tls12 = Arc::new(
+        ServerConfig::builder_with_provider(ic_rustls::arc_compat_provider())
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![p384.leaf.clone()], p384.leaf_key.clone_key())
+            .unwrap(),
+    );
+    let (c, _s) = connect(client(), tls12).unwrap();
+    assert_eq!(c.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_2));
+    assert_eq!(
+        c.negotiated_cipher_suite().unwrap().suite(),
+        rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+    );
+    let report = assess(&c);
+    assert_eq!(report.outcome, Outcome::NotQuantumSafe);
+    // The protocol is its own finding, not only the suite's name.
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.why.contains("does not offer TLS 1.3")));
+
+    // Against the post-quantum default server: CNSA 2.0.
+    let pq = Arc::new(server_config(ic_rustls::arc_provider(), &p384));
+    let (c, s) = connect(client(), Arc::clone(&pq)).unwrap();
+    assert_eq!(negotiated(&c, &s), SECP384R1_MLKEM1024);
+    assert_eq!(assess(&c).outcome, Outcome::Cnsa2);
+
+    // The default server refuses a classical-only client, on either version.
+    for versions in [
+        &[&rustls::version::TLS13][..],
+        &[&rustls::version::TLS12][..],
+    ] {
+        let classical_client =
+            client_config_with(ic_rustls::arc_compat_provider(), &p384, versions);
+        assert!(connect(classical_client, Arc::clone(&pq)).is_err());
+    }
+}
+
+/// The default provider against itself reaches the CNSA 2.0 choice on
+/// key exchange and cipher suite, and the diagnostics say so; against a
+/// server with only X25519MLKEM768 and ChaCha20-Poly1305 it falls back, and
+/// the diagnostics say what, why, and what the peer can enable. A P-256
+/// certificate is accepted, and reported.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn the_default_provider_reaches_cnsa_and_reports_each_fallback() {
+    use ic_rustls::diagnostics::{assess, Outcome};
+
+    let p384 = pki(Leaf::P384);
+    let default = || ic_rustls::arc_provider();
+    let (c, s) = connect(
+        client_config(default(), &p384),
+        Arc::new(server_config(default(), &p384)),
+    )
+    .unwrap();
+    assert_eq!(negotiated(&c, &s), SECP384R1_MLKEM1024);
+    let report = assess(&c);
+    assert_eq!(report.outcome, Outcome::Cnsa2, "{}", report.to_json());
+    assert_eq!(report.peer_key, Some("p384"));
+    assert!(report.findings.is_empty());
+    // The server saw no client certificate, which is not a shortfall.
+    let server_report = assess(&s);
+    assert_eq!(server_report.outcome, Outcome::Cnsa2);
+    assert_eq!(server_report.peer_key, None);
+    assert!(report.to_json().contains("\"outcome\":\"cnsa-2.0\""));
+
+    // A server with only the category 3 hybrid and ChaCha20-Poly1305.
+    let mut narrow = ic_rustls::provider();
+    narrow.kx_groups = vec![ic_rustls::x25519_mlkem768::<MlKem768>()];
+    narrow
+        .cipher_suites
+        .retain(|s| s.suite() == rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256);
+    let p256 = pki(Leaf::P256);
+    let (c, s) = connect(
+        client_config(default(), &p256),
+        Arc::new(server_config(Arc::new(narrow), &p256)),
+    )
+    .unwrap();
+    assert_eq!(negotiated(&c, &s), X25519_MLKEM768);
+    let report = assess(&c);
+    assert_eq!(report.outcome, Outcome::PqFallback);
+    assert_eq!(report.findings.len(), 3, "{}", report.to_json());
+    let json = report.to_json();
+    for evidence in [
+        "\"outcome\":\"pq-fallback\"",
+        "X25519MLKEM768",
+        "did not offer SecP384r1MLKEM1024",
+        "The peer can enable SecP384r1MLKEM1024",
+        "TLS13_CHACHA20_POLY1305_SHA256",
+        "\"algorithm\":\"p256\"",
+    ] {
+        assert!(json.contains(evidence), "{evidence}: {json}");
+    }
 }
 
 /// A P-521 leaf authenticates the server with ecdsa_secp521r1_sha512
@@ -379,9 +544,9 @@ fn only_the_hybrid_preferring_provider_falls_back_to_classical() {
 #[test]
 fn a_p521_certificate_authenticates_the_server() {
     let pki = pki(Leaf::P521);
-    let server = Arc::new(server_config(ic_rustls::arc_provider(), &pki));
+    let server = Arc::new(server_config(ic_rustls::arc_compat_provider(), &pki));
     for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
-        let client = client_config_with(ic_rustls::arc_provider(), &pki, &[version]);
+        let client = client_config_with(ic_rustls::arc_compat_provider(), &pki, &[version]);
         let (c, _) = connect(client, Arc::clone(&server))
             .unwrap_or_else(|e| panic!("{:?}: {e}", version.version));
         assert_eq!(c.protocol_version(), Some(version.version));
@@ -390,7 +555,7 @@ fn a_p521_certificate_authenticates_the_server() {
     // The same client without 0x0603 among the handshake schemes. The chain
     // still verifies -- the root signs with P-256 -- so only the handshake
     // signature is left without a verifier.
-    let mut without = ic_rustls::provider();
+    let mut without = ic_rustls::compat_provider();
     let mapping: Vec<_> = ic_rustls::SUPPORTED_SIG_ALGS
         .mapping
         .iter()
@@ -417,14 +582,14 @@ fn sessions_resume_from_this_crates_tickets() {
 
     let pki = pki(Leaf::P256);
     let ticketing_server = || {
-        let mut config = server_config(ic_rustls::arc_provider(), &pki);
+        let mut config = server_config(ic_rustls::arc_compat_provider(), &pki);
         config.ticketer = ic_rustls::ticketer::Ticketer::new().unwrap();
         config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
         Arc::new(config)
     };
     for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
         let server = ticketing_server();
-        let client = client_config_with(ic_rustls::arc_provider(), &pki, &[version]);
+        let client = client_config_with(ic_rustls::arc_compat_provider(), &pki, &[version]);
 
         let (c, _) = connect(Arc::clone(&client), Arc::clone(&server)).unwrap();
         assert_eq!(c.handshake_kind(), Some(HandshakeKind::Full));

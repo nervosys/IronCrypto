@@ -29,6 +29,10 @@ ic-pkix = { workspace = true, features = ["std"] }
 # For `assumption_allowed`: an assumption disabled at run time is honoured by
 # every provider, inside FIPS mode or not. See the `agility` module.
 ic-fips = { workspace = true, features = ["std"] }
+# The default provider offers SecP384r1MLKEM1024 and X25519MLKEM768, so it
+# needs an ML-KEM of its own: this workspace's, which depends on nothing
+# outside it. The generic providers still take any `ic_core::traits` KEM.
+ic-mlkem = { workspace = true, features = ["std"] }
 
 # The one third-party dependency in this workspace, and the reason this crate
 # is separate from every other one. See the module documentation.
@@ -37,10 +41,7 @@ ic-fips = { workspace = true, features = ["std"] }
 # so this pulls in rustls and its three required crates and nothing further.
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12"] }
 
-# The hybrid groups take their ML-KEM through `ic_core::traits`, so the
-# provider itself names no KEM crate. The handshake tests need a real one.
 [dev-dependencies]
-ic-mlkem = { workspace = true, features = ["std"] }
 # The CNSA 2.0 provider's components are checked against the ontology's
 # profile.
 ic-ontology = { workspace = true, features = ["std"] }

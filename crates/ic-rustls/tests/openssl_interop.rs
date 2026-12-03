@@ -539,6 +539,24 @@ fn rustls_client_to_s_server(
     provider: Arc<CryptoProvider>,
     server_args: &[&str],
 ) -> (Result<ClientConnection, String>, String, String) {
+    rustls_client_to_s_server_with(
+        openssl,
+        pki,
+        client_config(provider, pki),
+        "-tls1_3",
+        server_args,
+    )
+}
+
+/// As [`rustls_client_to_s_server`], with the client configuration and the
+/// s_server protocol flag given.
+fn rustls_client_to_s_server_with(
+    openssl: &OpenSsl,
+    pki: &Pki,
+    config: Arc<ClientConfig>,
+    version: &str,
+    server_args: &[&str],
+) -> (Result<ClientConnection, String>, String, String) {
     let mut args = vec![
         "s_server",
         "-accept",
@@ -546,7 +564,7 @@ fn rustls_client_to_s_server(
         "-naccept",
         "1",
         "-rev",
-        "-tls1_3",
+        version,
         "-trace",
         "-cert",
         path_str(&pki.leaf_pem),
@@ -559,11 +577,8 @@ fn rustls_client_to_s_server(
         let port = server.accept_port()?;
         let tcp = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("connect: {e}"))?;
         loopback(&tcp);
-        let conn = ClientConnection::new(
-            client_config(provider, pki),
-            ServerName::try_from("localhost").unwrap(),
-        )
-        .map_err(|e| e.to_string())?;
+        let conn = ClientConnection::new(config, ServerName::try_from("localhost").unwrap())
+            .map_err(|e| e.to_string())?;
         let mut tls = StreamOwned::new(conn, tcp);
         tls.write_all(b"ping\n")
             .map_err(|e| format!("handshake or write: {e}"))?;
@@ -964,4 +979,311 @@ fn the_cnsa2_provider_interoperates_with_openssl_and_refuses_outsiders() {
         );
     }
     eprintln!("cnsa2: X25519MLKEM768, a P-256 chain, X25519 and AES-128 each refused");
+}
+
+/// The default provider against OpenSSL: CNSA 2.0 first, post-quantum
+/// fallback, never classical.
+///
+/// Against an OpenSSL that offers SecP384r1MLKEM1024 (0x11ED) beside
+/// X25519MLKEM768 it negotiates 0x11ED with TLS_AES_256_GCM_SHA384, as client
+/// and as server, and the diagnostics report `cnsa-2.0`. Against one that
+/// offers only X25519MLKEM768 it falls back to that, both ways, and the
+/// diagnostics report the fallback and recommend 0x11ED. Against an
+/// X25519-only peer it refuses, both ways; `compat_provider`, the named
+/// opt-out, reaches that peer and is reported `classical`.
+///
+/// As a server it follows the client's order, as rustls 0.23 does: an
+/// `s_client` that lists 0x11ED first gets it, and one that lists
+/// X25519MLKEM768 first gets that, and the diagnostics report the fallback.
+#[test]
+#[ignore = "needs OpenSSL 3.5 or later: set IC_OPENSSL or put openssl on PATH"]
+fn the_default_provider_prefers_cnsa_falls_back_to_a_hybrid_and_refuses_classical() {
+    use ic_rustls::diagnostics::{assess, Outcome};
+
+    let Some(openssl) = openssl() else { return };
+    let pki = openssl_pki(&openssl, "P-384", "sha384");
+    let both = ["-groups", "X25519MLKEM768:SecP384r1MLKEM1024"];
+    let fallback = ["-groups", "X25519MLKEM768"];
+    let classical = ["-groups", "X25519"];
+
+    // rustls client -> s_server offering both: 0x11ED.
+    let (result, out, err) =
+        rustls_client_to_s_server(&openssl, &pki, ic_rustls::arc_provider(), &both);
+    let conn = result.unwrap_or_else(|e| panic!("{}", report("default client", &e, &out, &err)));
+    assert_eq!(
+        u16::from(conn.negotiated_key_exchange_group().unwrap().name()),
+        0x11ed
+    );
+    assert_eq!(
+        conn.negotiated_cipher_suite().unwrap().suite(),
+        rustls::CipherSuite::TLS13_AES_256_GCM_SHA384
+    );
+    let diag = assess(&conn);
+    assert_eq!(diag.outcome, Outcome::Cnsa2, "{}", diag.to_json());
+    assert!(
+        err.contains("Peer Temp Key: SecP384r1MLKEM1024"),
+        "{}",
+        report(
+            "default client",
+            "s_server did not report 0x11ED",
+            &out,
+            &err
+        )
+    );
+    eprintln!("default: rustls client -> s_server [X25519MLKEM768:SecP384r1MLKEM1024]: SecP384r1MLKEM1024, TLS_AES_256_GCM_SHA384; {}", diag.to_json());
+
+    // s_client offering both, 0x11ED first -> rustls server: 0x11ED.
+    let server = Arc::new(server_config(ic_rustls::arc_provider(), &pki));
+    let cnsa_first = ["-groups", "SecP384r1MLKEM1024:X25519MLKEM768"];
+    let run = s_client_to_rustls_server(&openssl, &pki, Arc::clone(&server), &cnsa_first);
+    let (out, err) = (&run.out, &run.err);
+    let conn = run
+        .result
+        .unwrap_or_else(|e| panic!("{}", report("default server", &e, out, err)));
+    assert_eq!(
+        u16::from(conn.negotiated_key_exchange_group().unwrap().name()),
+        0x11ed
+    );
+    for evidence in [
+        "Negotiated TLS1.3 group: SecP384r1MLKEM1024",
+        "TLS_AES_256_GCM_SHA384",
+        "Verify return code: 0 (ok)",
+        "pong",
+    ] {
+        assert!(
+            out.contains(evidence),
+            "{}",
+            report(
+                "default server",
+                &format!("s_client did not print {evidence:?}"),
+                out,
+                err
+            )
+        );
+    }
+    assert_eq!(assess(&conn).outcome, Outcome::Cnsa2);
+    eprintln!("default: s_client [SecP384r1MLKEM1024:X25519MLKEM768] -> rustls server: SecP384r1MLKEM1024");
+
+    // The same two groups, X25519MLKEM768 first: the server follows the
+    // client's order, and says it fell back.
+    let run = s_client_to_rustls_server(&openssl, &pki, Arc::clone(&server), &both);
+    let (out, err) = (&run.out, &run.err);
+    let conn = run
+        .result
+        .unwrap_or_else(|e| panic!("{}", report("default server", &e, out, err)));
+    assert_eq!(
+        u16::from(conn.negotiated_key_exchange_group().unwrap().name()),
+        0x11ec
+    );
+    assert_eq!(assess(&conn).outcome, Outcome::PqFallback);
+    eprintln!("default: s_client [X25519MLKEM768:SecP384r1MLKEM1024] -> rustls server: X25519MLKEM768 (client's order), reported pq-fallback");
+
+    // rustls client -> s_server offering only X25519MLKEM768: the fallback.
+    let (result, out, err) =
+        rustls_client_to_s_server(&openssl, &pki, ic_rustls::arc_provider(), &fallback);
+    let conn = result.unwrap_or_else(|e| panic!("{}", report("default client", &e, &out, &err)));
+    assert_eq!(
+        u16::from(conn.negotiated_key_exchange_group().unwrap().name()),
+        0x11ec
+    );
+    let diag = assess(&conn);
+    assert_eq!(diag.outcome, Outcome::PqFallback);
+    let json = diag.to_json();
+    assert!(json.contains("did not offer SecP384r1MLKEM1024"), "{json}");
+    assert!(
+        json.contains("The peer can enable SecP384r1MLKEM1024"),
+        "{json}"
+    );
+    assert!(
+        err.contains("Peer Temp Key: X25519MLKEM768"),
+        "{}",
+        report(
+            "default client",
+            "s_server did not report X25519MLKEM768",
+            &out,
+            &err
+        )
+    );
+    eprintln!("default: rustls client -> s_server [X25519MLKEM768]: X25519MLKEM768; {json}");
+
+    // s_client offering only X25519MLKEM768 -> rustls server: the fallback.
+    let run = s_client_to_rustls_server(&openssl, &pki, Arc::clone(&server), &fallback);
+    let (out, err) = (&run.out, &run.err);
+    let conn = run
+        .result
+        .unwrap_or_else(|e| panic!("{}", report("default server", &e, out, err)));
+    assert_eq!(
+        u16::from(conn.negotiated_key_exchange_group().unwrap().name()),
+        0x11ec
+    );
+    assert!(
+        out.contains("Negotiated TLS1.3 group: X25519MLKEM768"),
+        "{}",
+        report("default server", "group", out, err)
+    );
+    assert_eq!(assess(&conn).outcome, Outcome::PqFallback);
+    eprintln!("default: s_client [X25519MLKEM768] -> rustls server: X25519MLKEM768");
+
+    // X25519 alone: refused both ways.
+    let (result, out, err) =
+        rustls_client_to_s_server(&openssl, &pki, ic_rustls::arc_provider(), &classical);
+    assert!(
+        result.is_err(),
+        "{}",
+        report(
+            "default client",
+            "negotiated with an X25519-only server",
+            &out,
+            &err
+        )
+    );
+    let run = s_client_to_rustls_server(&openssl, &pki, Arc::clone(&server), &classical);
+    assert!(
+        run.result.is_err(),
+        "{}",
+        report(
+            "default server",
+            "accepted an X25519-only client",
+            &run.out,
+            &run.err
+        )
+    );
+    eprintln!("default: an X25519-only s_server and an X25519-only s_client each refused");
+
+    // The opt-out reaches that peer, and says it is classical.
+    let (result, out, err) =
+        rustls_client_to_s_server(&openssl, &pki, ic_rustls::arc_compat_provider(), &classical);
+    let conn = result.unwrap_or_else(|e| panic!("{}", report("compat client", &e, &out, &err)));
+    assert_eq!(
+        u16::from(conn.negotiated_key_exchange_group().unwrap().name()),
+        0x001d
+    );
+    assert_eq!(assess(&conn).outcome, Outcome::NotQuantumSafe);
+    eprintln!("compat: rustls client -> s_server [X25519]: x25519, reported not-quantum-safe");
+}
+
+/// The client-side default against classical-only OpenSSL servers (owner
+/// amendment D5a): it connects, prefers TLS 1.3 and P-384, falls back to
+/// TLS 1.2 with ECDHE and AES-256-GCM only for a TLS 1.2-only server, and
+/// reports each connection `not-quantum-safe`. Against a server that offers
+/// 0x11ED it still reaches CNSA 2.0. A server built from the default
+/// provider refuses a classical-only `s_client`.
+#[test]
+#[ignore = "needs OpenSSL 3.5 or later: set IC_OPENSSL or put openssl on PATH"]
+fn the_client_default_reaches_a_classical_server_flagged_and_servers_stay_pq_only() {
+    use ic_rustls::diagnostics::{assess, Outcome};
+
+    let Some(openssl) = openssl() else { return };
+    let pki = openssl_pki(&openssl, "P-384", "sha384");
+    let client = || {
+        let mut roots = RootCertStore::empty();
+        roots.add(pki.root.clone()).unwrap();
+        Arc::new(
+            ClientConfig::builder_with_provider(ic_rustls::arc_client_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    };
+
+    // A server with 0x11ED: CNSA 2.0, as with the default provider.
+    let (result, out, err) = rustls_client_to_s_server_with(
+        &openssl,
+        &pki,
+        client(),
+        "-tls1_3",
+        &["-groups", "X25519MLKEM768:SecP384r1MLKEM1024:X25519"],
+    );
+    let conn = result.unwrap_or_else(|e| panic!("{}", report("client default", &e, &out, &err)));
+    assert_eq!(assess(&conn).outcome, Outcome::Cnsa2);
+    eprintln!("client default: s_server [X25519MLKEM768:SecP384r1MLKEM1024:X25519]: SecP384r1MLKEM1024, cnsa-2.0");
+
+    // Classical groups only, TLS 1.3: P-384 is the client's first classical
+    // choice, X25519 the next.
+    for (groups, want, name) in [
+        ("P-384:X25519:P-256", 0x0018u16, "secp384r1"),
+        ("X25519", 0x001d, "x25519"),
+    ] {
+        let (result, out, err) = rustls_client_to_s_server_with(
+            &openssl,
+            &pki,
+            client(),
+            "-tls1_3",
+            &["-groups", groups],
+        );
+        let conn =
+            result.unwrap_or_else(|e| panic!("{}", report("client default", &e, &out, &err)));
+        assert_eq!(
+            conn.protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+        assert_eq!(
+            u16::from(conn.negotiated_key_exchange_group().unwrap().name()),
+            want
+        );
+        let diag = assess(&conn);
+        assert_eq!(diag.outcome, Outcome::NotQuantumSafe, "{}", diag.to_json());
+        assert_eq!(diag.quantum_safe(), Some(false));
+        let json = diag.to_json();
+        for evidence in [
+            "\"outcome\":\"not-quantum-safe\"",
+            "\"quantumSafe\":false",
+            "Not quantum-safe",
+            "offered none",
+            "The peer can enable SecP384r1MLKEM1024",
+        ] {
+            assert!(json.contains(evidence), "{evidence}: {json}");
+        }
+        eprintln!("client default: s_server -tls1_3 [{groups}]: {name}; {json}");
+    }
+
+    // TLS 1.2 only: the last resort, ECDHE with AES-256-GCM.
+    let (result, out, err) =
+        rustls_client_to_s_server_with(&openssl, &pki, client(), "-tls1_2", &[]);
+    let conn = result.unwrap_or_else(|e| panic!("{}", report("client default", &e, &out, &err)));
+    assert_eq!(
+        conn.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_2)
+    );
+    assert_eq!(
+        conn.negotiated_cipher_suite().unwrap().suite(),
+        rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+    );
+    let diag = assess(&conn);
+    assert_eq!(diag.outcome, Outcome::NotQuantumSafe);
+    let json = diag.to_json();
+    assert!(json.contains("does not offer TLS 1.3"), "{json}");
+    eprintln!("client default: s_server -tls1_2: TLSv1_2, ECDHE-ECDSA-AES256-GCM-SHA384; {json}");
+
+    // The strict default as a client still refuses that server.
+    let (result, out, err) = rustls_client_to_s_server(
+        &openssl,
+        &pki,
+        ic_rustls::arc_provider(),
+        &["-groups", "X25519"],
+    );
+    assert!(
+        result.is_err(),
+        "{}",
+        report("default client", "connected classically", &out, &err)
+    );
+
+    // Servers stay post-quantum only: a classical-only s_client is refused.
+    let server = Arc::new(server_config(ic_rustls::arc_provider(), &pki));
+    for groups in ["P-384:X25519:P-256", "X25519"] {
+        let run =
+            s_client_to_rustls_server(&openssl, &pki, Arc::clone(&server), &["-groups", groups]);
+        assert!(
+            run.result.is_err(),
+            "{}",
+            report(
+                "default server",
+                "accepted a classical-only client",
+                &run.out,
+                &run.err
+            )
+        );
+    }
+    eprintln!("default server: classical-only s_client [P-384:X25519:P-256] and [X25519] refused");
 }
