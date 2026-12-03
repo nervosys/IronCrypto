@@ -50,3 +50,5 @@ ic-ontology = { workspace = true }
 # repository, and the library must not depend on their presence.
 [dev-dependencies]
 ic-vectors = { workspace = true }
+# Wycheproof's files are JSON; this workspace's own parser reads them.
+ic-json = { workspace = true }
