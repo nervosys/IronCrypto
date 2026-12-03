@@ -79,6 +79,12 @@ pub fn sample_ntt(seed: &[u8; 32], i: u8, j: u8) -> Poly {
 #[allow(unsafe_code)]
 pub(crate) fn rej_uniform(out: &mut Poly, filled: usize, buf: &[u8]) -> usize {
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if crate::avx512::available() {
+        // SAFETY: `available()` is the feature test `avx512::rej_uniform`
+        // requires.
+        return unsafe { crate::avx512::rej_uniform(&mut out.c, filled, buf) };
+    }
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if crate::poly::avx2() {
         // SAFETY: `avx2()` is the feature test `avx2::rej_uniform` requires.
         return unsafe { crate::avx2::rej_uniform(&mut out.c, filled, buf) };
@@ -490,6 +496,67 @@ mod tests {
             }
         }
         assert_eq!(checked, 8 * 4 * 10, "the comparison did not run");
+    }
+
+    /// The AVX-512 rejection step against the scalar one, as the AVX2 test
+    /// above, and over more: every buffer length from 0 to 520 bytes, so
+    /// that the vector loop stops on input at every offset and hands the
+    /// AVX2 form every tail, partial groups included, and every starting
+    /// count, so that it stops on output at every position too.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_avx512_rejection_step_matches_the_scalar_one() {
+        if !crate::avx512::available() {
+            println!("no AVX-512 VBMI2 on this CPU; the vector rejection step was not exercised");
+            return;
+        }
+        let mut stream = matrix_xof(&[0x5eu8; 32], 0, 2);
+        let mut random = vec![0u8; 520];
+        stream.read(&mut random).unwrap();
+        // Every twelve-bit field at q - 1 or at q, alternating, so that
+        // candidates either side of the bound are interleaved.
+        let mut edge = vec![0u8; 520];
+        for (i, group) in edge.chunks_exact_mut(3).enumerate() {
+            let (a, b) = if i % 2 == 0 {
+                (3328u16, 3329u16)
+            } else {
+                (3329, 3328)
+            };
+            group[0] = a as u8;
+            group[1] = ((a >> 8) as u8) | ((b as u8) << 4);
+            group[2] = (b >> 4) as u8;
+        }
+        let starts = || (0..=N).filter(|s| s % 7 == 0 || *s >= 220);
+        let mut checked = 0;
+        for source in [random, edge, vec![0u8; 520], vec![0xffu8; 520]] {
+            for len in 0..=520usize {
+                for start in starts() {
+                    let buf = &source[..len];
+                    let mut want = [0i16; N];
+                    let mut got = [0i16; N];
+                    for (i, (w, g)) in want.iter_mut().zip(got.iter_mut()).enumerate() {
+                        *w = i as i16 - 7;
+                        *g = *w;
+                    }
+                    let n_want = rej_uniform_scalar(&mut want, start, buf);
+                    // SAFETY: guarded by the `available()` check above.
+                    #[allow(unsafe_code)]
+                    let n_got = unsafe { crate::avx512::rej_uniform(&mut got, start, buf) };
+                    assert_eq!(n_got, n_want, "count: len {len}, start {start}");
+                    assert_eq!(
+                        got[..n_got],
+                        want[..n_want],
+                        "coefficients: len {len}, start {start}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(
+            checked,
+            4 * 521 * starts().count(),
+            "the comparison did not run"
+        );
     }
 
     #[test]

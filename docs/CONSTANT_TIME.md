@@ -1948,7 +1948,8 @@ a zeroing instruction is not a branch.
 
 Hardening, best effort. `ic_core::stack_scrub::<N>()` (`crates/ic-core/src/zeroize.rs`)
 is an `#[inline(never)]` function. It declares an `N`-byte buffer, zeroes it
-with volatile 16-byte stores and a compiler fence, and returns. Called from a
+(one `rep stosb` on x86-64 since 2026-12-03, below; volatile 16-byte stores
+elsewhere), fences, and returns. Called from a
 function `C` after a deeper call chain below `C` has returned, it overwrites
 the `N` bytes directly below `C`'s stack pointer, where those callees' dead
 frames lie. It is `sodium_stackzero` in Rust.
@@ -2156,13 +2157,24 @@ size: the same binary's SHA3-256 time over 64 bytes ranged from 224 to 402
 nanoseconds across rounds, because another workload shared the machine. The
 per-call timings above are the figures to use.
 
+`rep stosb` on x86-64, 2026-12-03. The wipe is one string store in an `asm!`
+block: opaque to the optimiser, which must assume it writes the range it is
+given, so it is no more removable than the volatile stores, and with the
+fast-string microcode it writes whole cache lines. A 16 KiB scrub took 66 ns
+against 316 to 342 ns for the 16-byte volatile stores, best of nine runs of
+20 000 calls each on the Zen 5 part, in the same build minutes apart. Its
+timing depends on the length and the buffer's alignment, which are fixed by
+the call site. The other targets keep the volatile stores.
+
 ### Checks
 
-- `ic-core`: `raw_wipe_zeroes_exactly_its_range` (every length from 0 to 19
+- `ic-core`: `raw_wipe_zeroes_exactly_its_range` (every length from 0 to 19,
+  then lengths around 64, 4096, 16 KiB and 32 KiB, each at two alignments,
   inside a guarded buffer) and `stack_scrub_returns_at_several_sizes`.
   Mutation: the tail volatile store deleted fails the first test, restored.
   A plain store in its place passes in a debug build, so the test catches a
-  deleted store, not a store that is not volatile.
+  deleted store, not a store that is not volatile. On x86-64, `rep stosb`
+  given one byte fewer, or started one byte late, fails it; both restored.
 - The harness above is scratch and is not in the repository; its tables are
   the evidence.
 
@@ -2646,6 +2658,16 @@ of the scope it guards.
 | ML-KEM, AVX2 and portable | polynomial coefficients | `scheme::mcdt_and_wipe` | once per operation |
 | ML-DSA key generation and signing | polynomial coefficients | `keygen`, `keygen_inner`, `sign_mu_core` | once per operation |
 
+Public data takes neither. ML-KEM's AVX-512 rejection sampler
+(`avx512::rej_uniform`, merged 2026-12-03 with perf-mlkem) reads SHAKE128
+output from the public seed `rho`, and none of its instructions is on
+Intel's list. It runs inside the ML-KEM operations, which clear on the way
+out, and the ML-KEM residue test exercises it on a CPU that selects it, in
+the default and `x86-64-v4` builds. Run alone through `residue_after`,
+`sample_ntt` left words only in registers 0..4, and none in `zmm16`..`zmm31`
+or `k1`..`k7`; whatever is left there was derived from `rho`. The stack scrub's
+`rep stosb` writes no vector register.
+
 What IronProof's results say about these registers (IronProof
 `docs/RESULTS.md`, read 2026-12-03). Its hygiene obligation is that the
 stack pointer and the callee-saved registers come back; caller-saved
@@ -2675,8 +2697,11 @@ nothing behind. Kernel by kernel:
 
 Every clear here is in a wrapper outside the probed kernels. The ct-audit
 harness was compiled before and after this change for x86-64 (187 probes)
-and aarch64 (65): no probe's compiled body changed, so no IronProof result
-is made stale by it.
+and aarch64 (65), and again after merging the AES-NI modes, the AES key
+schedule on `AESENCLAST`, the GHASH power tree and the ML-KEM AVX-512
+sampler (206 `ct_` symbols on x86-64, 65 on aarch64, against the merged
+branch without these clears): no probe's compiled body changed, so no
+IronProof result is made stale by it.
 
 How it is checked: `ic_core::vregs::residue_after` runs a function from one
 asm block that zeroes the sixteen `ymm` registers with `vzeroall` (and with

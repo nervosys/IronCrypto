@@ -910,6 +910,9 @@ mod tests {
                 .unwrap();
             put(&data, &[]);
         }
+        // OCB3, POLYVAL and AES-GCM-SIV are compiled out of FIPS approved
+        // mode (`--cfg ic_approved_only`).
+        #[cfg(not(ic_approved_only))]
         extern "sysv64" fn ocb(_: *mut ()) {
             let mut data = [0x5au8; 160];
             let mut tag = [0u8; 16];
@@ -921,11 +924,13 @@ mod tests {
         }
         // POLYVAL alone: in AES-GCM-SIV the counter-mode pass after it
         // clears the registers too, which would hide a missing clear here.
+        #[cfg(not(ic_approved_only))]
         extern "sysv64" fn polyval(_: *mut ()) {
             let mut p = crate::polyval::Polyval::new([0x6du8; 16]);
             p.update_padded(&[0x5au8; 200]);
             put(&p.finish(), &[]);
         }
+        #[cfg(not(ic_approved_only))]
         extern "sysv64" fn gcm_siv(_: *mut ()) {
             let mut data = [0x5au8; 160];
             let mut tag = [0u8; 16];
@@ -938,7 +943,8 @@ mod tests {
         let mut left = std::vec::Vec::new();
         // Reserved before the probe, so that no allocation happens inside it.
         OBJECT.with(|o| o.borrow_mut().reserve(4096));
-        for (name, run) in [
+        #[allow(unused_mut)]
+        let mut operations = std::vec![
             (
                 "aes-256 key setup",
                 key_setup as extern "sysv64" fn(*mut ()),
@@ -950,10 +956,14 @@ mod tests {
             ("cbc_mac_blocks", cbc_mac),
             ("ctr_xor", ctr),
             ("xts", xts),
-            ("ocb3 seal", ocb),
+        ];
+        #[cfg(not(ic_approved_only))]
+        operations.extend([
+            ("ocb3 seal", ocb as extern "sysv64" fn(*mut ())),
             ("polyval", polyval),
             ("gcm-siv seal", gcm_siv),
-        ] {
+        ]);
+        for (name, run) in operations {
             let before = ic_core::mcdt::taken();
             let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
                 return;

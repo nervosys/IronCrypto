@@ -34,7 +34,9 @@ all of them.
   was seen to leave key bytes and coefficients in. Tests read the registers
   straight after each operation returns, in default and `x86-64-v4` builds. Per-block
   AES, SHA-2, HMAC and KMAC are not cleared (`docs/CONSTANT_TIME.md`, "Vector
-  registers after the remaining kernels").
+  registers after the remaining kernels"). ML-KEM's AVX-512 rejection
+  sampler reads only public data and takes neither a guard nor a clear of
+  its own.
 
 - **Faster X25519 key generation, ECDSA verification, P-521 and Ed448
   signing**, measured against pyca/verified-garbage with `bench/`'s `vg-ec`
