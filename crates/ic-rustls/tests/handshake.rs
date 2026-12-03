@@ -8,7 +8,8 @@
 //!
 //! Agreement with itself is all a handshake test can show. It cannot catch an
 //! order that is wrong on both sides alike; the order tests in `hybrid_kx`
-//! exist for that.
+//! exist for that, and `openssl_interop.rs` runs the same handshakes against
+//! OpenSSL.
 //!
 //! The certificates are issued here, with `ic_pkix`, by a throwaway P-256 root
 //! whose key lives for one test run.
