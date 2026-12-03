@@ -105,9 +105,8 @@
 //!   but their TLS codepoints are still TBD in draft-ietf-tls-composite-mldsa-00,
 //!   and a guessed codepoint interoperates with nothing, so they are not
 //!   offered either.
-//! - **RSA above 4096 bits.** `ic_rsa` takes moduli of 2048 to 4096 bits, so a
-//!   chain with an RSA-8192 key fails here where verified-garbage's provider
-//!   accepts it.
+//! - **RSA above 8192 bits.** `ic_rsa` takes moduli of 2048 to 8192 bits, so
+//!   a chain with a larger key fails here.
 //! - **RSA below 2048 bits.** Refused, deliberately, when verifying and when
 //!   loading a key to sign with. See `crate::verify`.
 //! - **The mismatched ECDSA pairings.** A P-256 key signed with SHA-384, or

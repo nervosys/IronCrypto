@@ -44,8 +44,9 @@
 //!
 //! # RSA sizes
 //!
-//! `ic_rsa` takes moduli of 2048 to 4096 bits. A chain with a larger key, such
-//! as RSA-8192, fails here where verified-garbage's provider accepts it.
+//! `ic_rsa` takes moduli of 2048 to 8192 bits, any length in that range, so
+//! an RSA-8192 chain verifies here as it does with verified-garbage's
+//! provider. Anything larger is refused, as is anything below 2048 bits.
 //!
 //! RSA is not bound to particular curves that way, so all six of its
 //! combinations are offered.
@@ -315,7 +316,7 @@ mod tests {
         let mut modulus = alloc::vec![0u8; public.size()];
         public.modulus_bytes(&mut modulus).unwrap();
 
-        let mut der = alloc::vec![0u8; 1024];
+        let mut der = alloc::vec![0u8; public.size() + 64];
         let n = ic_pkix::write_rsa_public_key(&modulus, public.exponent(), &mut der).unwrap();
         der.truncate(n);
         der
@@ -458,6 +459,42 @@ mod tests {
         assert!(RSA_PKCS1_SHA256
             .verify_signature(&der[..n], b"anything", &[0u8; 128])
             .is_err());
+    }
+
+    /// An RSA-8192 key, the largest `ic_rsa` takes: PKCS#1 v1.5 and PSS
+    /// signatures under two hashes each verify through the adapter, from the key's DER `RSAPublicKey` as a
+    /// certificate carries it, and refuses another message. Generated here,
+    /// so release builds only; `ironcrypto/tests/wycheproof_rsa_wide.rs`
+    /// holds the same verification to Wycheproof's 8192-bit cases.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; runs under --release")]
+    fn an_8192_bit_key_verifies_through_the_adapter() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0x82u8; 32], b"rustls-8192").unwrap();
+        let key = ic_rsa::generate(8192, &mut rng).unwrap();
+        let spki = rsa_spki_body(&key);
+        let message = b"an 8192-bit CertificateVerify";
+        let mut sig = alloc::vec![0u8; 1024];
+        for (name, alg) in [
+            ("rsa-pkcs1-sha256", &RSA_PKCS1_SHA256),
+            ("rsa-pkcs1-sha512", &RSA_PKCS1_SHA512),
+            ("rsa-pss-sha256", &RSA_PSS_SHA256),
+            ("rsa-pss-sha384", &RSA_PSS_SHA384),
+        ] {
+            match alg.scheme {
+                RsaScheme::Pkcs1Sha256 => ic_rsa::Pkcs1Sha256::sign(&key, message, &mut sig),
+                RsaScheme::Pkcs1Sha512 => ic_rsa::Pkcs1Sha512::sign(&key, message, &mut sig),
+                RsaScheme::PssSha256 => ic_rsa::PssSha256::sign(&key, message, &mut rng, &mut sig),
+                RsaScheme::PssSha384 => ic_rsa::PssSha384::sign(&key, message, &mut rng, &mut sig),
+                _ => unreachable!(),
+            }
+            .unwrap_or_else(|e| panic!("{name}: signing failed: {e}"));
+            alg.verify_signature(&spki, message, &sig)
+                .unwrap_or_else(|_| panic!("{name}: an 8192-bit signature did not verify"));
+            assert!(
+                alg.verify_signature(&spki, b"another", &sig).is_err(),
+                "{name}"
+            );
+        }
     }
 
     /// Hostile public keys and signatures must return, not panic.

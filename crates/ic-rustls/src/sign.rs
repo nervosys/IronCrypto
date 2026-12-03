@@ -415,8 +415,8 @@ const RSA_SCHEMES: &[SignatureScheme] = &[
 
 /// An RSA key that has been parsed and is ready to sign.
 ///
-/// The key is behind an `Arc` because `ic_rsa::RsaPrivateKey` is sized for a
-/// 4096-bit modulus whether or not the key is one, and `choose_scheme` may be
+/// The key is behind an `Arc` because `ic_rsa::RsaPrivateKey` is several
+/// kilobytes whatever the size of its modulus, and `choose_scheme` may be
 /// called more than once. Sharing it beats copying several kilobytes per
 /// signature.
 struct RsaSigningKey {
