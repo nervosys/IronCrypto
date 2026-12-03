@@ -34,19 +34,25 @@ mod aesni {
     /// The per-key table of powers, opaque to the harness.
     pub struct GcmKey(pub(crate) HashKey);
 
-    /// The round keys into registers, and the inverse cipher's through
-    /// `AESIMC`. Read inlined into the probes: returning the keys would copy
-    /// them out with a call to `memcpy`.
+    /// The round keys into `Keys`, and the inverse cipher's through
+    /// `AESIMC`, with the schedule they came from. Read inlined into the
+    /// probes: returning the keys would copy them out with a call to
+    /// `memcpy`. The schedule is returned, not dropped here, so that its
+    /// wipe, which ends in a compiler fence, comes after the kernel: before
+    /// it, the fence made the compiler read the round count back from
+    /// `Keys`, which the assembly kernels need in memory, and the probes
+    /// kept all three round counts' code and the branches between them.
     ///
     /// # Safety
     ///
     /// The CPU must have AES-NI.
     #[target_feature(enable = "aes")]
     #[inline]
-    unsafe fn load(round_keys: &[u8; 240]) -> Keys {
+    unsafe fn load(round_keys: &[u8; 240]) -> (Schedule, Keys) {
         let sched = Schedule::from_aes256_round_keys(round_keys);
         // SAFETY: as the caller guarantees.
-        unsafe { Keys::load(&sched) }
+        let keys = unsafe { Keys::load(&sched) };
+        (sched, keys)
     }
 
     /// One block encrypted under an AES-256 key.
@@ -58,7 +64,7 @@ mod aesni {
     pub unsafe fn aes256_aesni_encrypt(round_keys: &[u8; 240], block: &mut [u8; 16]) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             // The length is the block's, so this cannot fail.
             let _ = aes::encrypt_block(&keys, block);
         }
@@ -73,7 +79,7 @@ mod aesni {
     pub unsafe fn aes256_aesni_decrypt(round_keys: &[u8; 240], block: &mut [u8; 16]) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let _ = aes::decrypt_block(&keys, block);
         }
     }
@@ -87,7 +93,7 @@ mod aesni {
     pub unsafe fn aes256_aesni_encrypt8(round_keys: &[u8; 240], data: &mut [u8; 128]) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let _ = aes::encrypt_blocks(&keys, data);
         }
     }
@@ -105,7 +111,7 @@ mod aesni {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             aes::ctr32_xor(&keys, counter, data);
         }
     }
@@ -119,7 +125,7 @@ mod aesni {
     pub unsafe fn aes256_aesni_decrypt8(round_keys: &[u8; 240], data: &mut [u8; 128]) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let _ = aes::decrypt_blocks(&keys, data);
         }
     }
@@ -137,7 +143,7 @@ mod aesni {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let _ = aes::cbc_decrypt(&keys, chain, data);
         }
     }
@@ -155,7 +161,7 @@ mod aesni {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let _ = aes::cbc_encrypt(&keys, chain, data);
         }
     }
@@ -173,7 +179,7 @@ mod aesni {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let _ = aes::cbc_mac(&keys, chain, data);
         }
     }
@@ -192,10 +198,8 @@ mod aesni {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
-            aes::ctr_xor_with(&keys, counter, data, |c| {
-                *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
-            });
+            let (_sched, keys) = load(round_keys);
+            aes::ctr_be_xor(&keys, counter, data);
         }
     }
 
@@ -213,7 +217,7 @@ mod aesni {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let _ = aes::xts_blocks::<false>(&keys, tweak, data);
         }
     }
@@ -231,7 +235,7 @@ mod aesni {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let _ = aes::xts_blocks::<true>(&keys, tweak, data);
         }
     }
@@ -252,7 +256,7 @@ mod aesni {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let mut n = 0u64;
             let _ = aes::ocb_blocks::<false>(&keys, offset, checksum, &mut n, l, data);
         }
@@ -273,7 +277,7 @@ mod aesni {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             let mut n = 0u64;
             let _ = aes::ocb_blocks::<true>(&keys, offset, checksum, &mut n, l, data);
         }
@@ -323,7 +327,7 @@ mod aesni {
     ) -> [u8; 16] {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             gcm_x86::probe_short(&keys, &hk.0, j0, aad, data, true)
         }
     }
@@ -343,7 +347,7 @@ mod aesni {
     ) -> [u8; 16] {
         // SAFETY: as the caller guarantees.
         unsafe {
-            let keys = load(round_keys);
+            let (_sched, keys) = load(round_keys);
             gcm_x86::probe_short(&keys, &hk.0, j0, aad, data, false)
         }
     }
@@ -520,24 +524,24 @@ mod aesni_probe_tests {
         let (dec, _) = keys.dec_round_keys();
         let plain: [u8; 1024] = core::array::from_fn(|i| (i as u8).wrapping_mul(97) ^ 0x3c);
         let iv: [u8; 16] = core::array::from_fn(|i| 0xe0 + i as u8);
-
         let be = |c: &mut [u8; 16]| *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
         let le = |c: &mut [u8; 16]| {
             let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]).wrapping_add(1);
             c[..4].copy_from_slice(&n.to_le_bytes());
         };
+
         let (mut a, mut b) = (plain, plain);
         // SAFETY: `available()` found AVX-512F, AVX-512BW, VAES and
         // VPCLMULQDQ, and `setup` AES-NI (here and below).
         unsafe { aes256_vaes512_ctr(&mut a, enc, &iv) };
         // SAFETY: as above.
-        unsafe { x86::ctr_xor_with(&keys, &mut iv.clone(), &mut b, be) };
+        unsafe { x86::ctr_be_xor(&keys, &mut iv.clone(), &mut b) };
         assert_eq!(a, b, "ctr");
         let (mut a, mut b) = (plain, plain);
         // SAFETY: as above.
         unsafe { aes256_vaes512_ctr_le32(&mut a, enc, &iv) };
         // SAFETY: as above.
-        unsafe { x86::ctr_xor_with(&keys, &mut iv.clone(), &mut b, le) };
+        unsafe { x86::ctr_le32_xor(&keys, &mut iv.clone(), &mut b) };
         assert_eq!(a, b, "le32 ctr");
 
         let (mut a, mut b) = (plain, plain);

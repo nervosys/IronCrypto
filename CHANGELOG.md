@@ -181,6 +181,22 @@ all of them.
 
 ### Fixed
 
+- **`ic-cipher`: the AES-NI kernels no longer leave copies of secrets on
+  the stack.** Written with intrinsics, AES-256's fifteen round keys and
+  eight blocks did not fit in sixteen registers, and the compiled kernels
+  kept copies of round keys, and XTS's tweaks, OCB's offsets and OCB's
+  plaintext, in their stack frames and left them there; IronProof found a
+  copy of round key 0 in `ct_aes256_aesni_ctr8`'s frame. On x86-64 every
+  AES-NI kernel (single and batched blocks, CBC, CBC-MAC, the three counter
+  forms, XTS, OCB3) is now legacy-SSE inline assembly that reads each round
+  key from the caller's `Keys`, which is wiped on drop, and touches no stack;
+  the counter modes' zeroized tail buffer is the only stack they use. They
+  need only SSE2 and AES-NI, and were run under QEMU on Westmere. `Keys`'
+  wipe is one volatile store per round key. OCB refuses a block number that
+  would wrap. AES-GCM's own AES-NI path and the key expansion are intrinsics
+  still, and still store to the stack (`docs/CONSTANT_TIME.md`, "AES-NI
+  kernels without stack copies"). 32-bit x86 is unchanged.
+
 - **`ic_mldsa` signed under semi-expanded private keys whose `s1` or `s2`
   was out of range.** An encoding above `2 * eta` decodes to a coefficient
   outside [-eta, eta], which no key generation produces; `sign` and

@@ -2778,7 +2778,7 @@ of the scope it guards.
 | ChaCha20-Poly1305's scattered group on AVX-512 (the group ends in `vzeroall`; the XOR of its keystream is compiled Rust) | nothing found; cleared all the same, as `xor_keystream` is | `ChaCha20Poly1305::scattered` | once per message that is not whole kilobytes |
 | Poly1305 `finalize`, as an `x86-64-v4` build compiles it | accumulator limbs | `finalize` | once per message |
 | AES-NI `encrypt_blocks`, `ctr32_xor` | round keys, blocks | the dispatcher in `aes.rs` | once per call |
-| AES-NI mode kernels: `decrypt_blocks`, `cbc_encrypt`, `cbc_decrypt`, `cbc_mac` (CMAC, CCM, SIV), `ctr_xor_with`, `xts_blocks`, `ocb_blocks` | round keys, blocks, tweaks, offsets, the checksum | each one's dispatcher in `aes.rs` | once per call |
+| AES-NI mode kernels: `decrypt_blocks`, `cbc_encrypt`, `cbc_decrypt`, `cbc_mac` (CMAC, CCM, SIV), `ctr_be_xor` and `ctr_le32_xor` (`ctr_xor_with` on 32-bit x86), `xts_blocks`, `ocb_blocks` | round keys, blocks, tweaks, offsets, the checksum | each one's dispatcher in `aes.rs` | once per call |
 | 512-bit VAES mode kernels (`modes_x86_asm`, merged 2026-12-03): CTR on both counters, XTS, CBC decryption | round keys, blocks, tweaks; each kernel also ends in `vzeroall` | the AES-NI dispatcher's `Wipe` in `aes.rs` (`cbc_decrypt_blocks`, `xts_blocks`), or one in the VAES arm of `ctr_be_xor` and `ctr_le32_xor`, each covering the AES-NI kernel on the rest too | once per call |
 | POLYVAL on `VPCLMULQDQ`, 512-bit (`polyval_groups`) | powers of H, the accumulator; the powers and tables are first computed, lazily, inside the same scope | `polyval::Clmul::update_padded` | once per call |
 | POLYVAL on `PCLMULQDQ` (AES-GCM-SIV) | powers of the secret key H, the accumulator | `polyval::Clmul::new` and `update_padded`; `Polyval::finish`, which moves the powers by value (found in the `x86-64-v4` build) | once per key, per call, per message |
@@ -3164,3 +3164,178 @@ the ChaCha20 and Poly1305 probes are identical: `ct_poly1305_ifma`, both
 only `ct_chacha20_zmm_group` differs, which is perf-chacha's straight-line
 rewrite. `ct_poly1305_ifma` and `ct_chacha20_zmm_groups2` are new. 208
 probes, 0 failures.
+
+## AES-NI kernels without stack copies, 2026-12-03
+
+IronProof re-ran `ct_aes256_aesni_ctr8` against 21645b6. It proved the
+probe constant time, the registers clean and the memory accesses in
+bounds, and found the compiled intrinsics keeping copies of round keys in
+the stack frame and leaving them there when the frame was released:
+2672274 had added a store of round key 0, `movaps %xmm9, 592(%rsp)`,
+never read back, in a 616-byte frame. AES-256 has fifteen round keys, and
+eight blocks in flight take eight more registers, more than the sixteen
+`xmm` registers there are, so LLVM keeps copies.
+
+### Survey
+
+Every AES-NI kernel was read in two release builds at 03ee310: the probe
+harness (`x86_64-unknown-linux-gnu`, AES-256), and the library on its own
+(`cargo rustc -p ic-cipher --release -- --emit asm -C codegen-units=1`),
+where the kernels are compiled once for every key size.
+
+In the probes, frames of 600 to 856 bytes, with 90 to 120 vector stores
+to the stack each. A model of the stack that tracks each eight-byte slot
+from the prologue to the return, and counts a slot written with anything
+but zero and not overwritten with zero, found these left behind:
+
+| Probe | Frame | Slots left nonzero, before | After |
+|---|---|---|---|
+| `ct_aes256_aesni_encrypt` | 648 | 6 | 1 |
+| `ct_aes256_aesni_decrypt` | 600 | 0 | 1 |
+| `ct_aes256_aesni_encrypt8` | 680 | 10 | 1 |
+| `ct_aes256_aesni_decrypt8` | 664 | 8 | 1 |
+| `ct_aes256_aesni_ctr8` | 616 | 0 | 1 |
+| `ct_aes256_aesni_ctr128_8` | 632 | 4 | 1 |
+| `ct_aes256_aesni_cbc_decrypt8` | 840 | 30 | 1 |
+| `ct_aes256_aesni_cbc_encrypt4` | 776 | 22 | 1 |
+| `ct_aes256_aesni_cbc_mac4` | 728 | 16 | 1 |
+| `ct_aes256_aesni_xts8_encrypt` | 856 | 32 | 1 |
+| `ct_aes256_aesni_xts8_decrypt` | 856 | 32 | 1 |
+| `ct_aes256_aesni_ocb8_encrypt` | 840 | 30 | 1 |
+| `ct_aes256_aesni_ocb8_decrypt` | 728 | 16 | 1 |
+
+`ct_aes256_aesni_ctr8`'s 0 is this toolchain's: the slot IronProof named
+is overwritten by `Keys`' wipe in this build, and its copy of round key 0
+was not. The one slot left after the change is the round count, 14,
+written beside the keys: public.
+
+In the library, where the round count is a run-time value:
+
+| Function | Frame | What it left on the stack |
+|---|---|---|
+| `xts_blocks` | 80 and 64 | round key 0, tweaks |
+| `ocb_blocks`, encrypting | 248 | round key 0, offsets, plaintext (12 vector stores) |
+| `ocb_blocks`, decrypting | 136 | round key 0, offsets |
+| `ctr32_xor` | 312 | `xmm12`..`xmm15`, the last round key among them, saved around the call to `zeroize` in the tail; the counters (public); the keystream buffer (zeroized) |
+| `ctr_xor_with` | 264 and 200 | as `ctr32_xor` |
+| `cbc_decrypt` | 72 | ciphertext only: public |
+| `encrypt_blocks`, `decrypt_blocks`, `cbc_encrypt`, `cbc_mac`, the single blocks | none | the rolled round loop read each key from `Keys` |
+
+### The kernels in assembly
+
+`aes/x86_asm.rs` replaces every AES-NI kernel on x86-64 with inline
+assembly that reads each round key from the `Keys` it is given,
+`aesenc xmm0, xmmword ptr [rk + 16 * r]` or `movdqa xmm8, [rk + 16 * r]`
+for a group of eight: memory the caller owns and `Keys` wipes on drop.
+Nothing is copied, and no kernel touches the stack (`options(nostack)`).
+Eight blocks are in `xmm0`..`xmm7`, the round key of the moment in
+`xmm8`, and what the mode carries in `xmm9`..`xmm11`; each block declares
+those registers clobbered and zeroes them with `pxor` before it ends.
+Every instruction is legacy SSE in the integer domain, SSE2 and AES-NI
+only: the kernels must run on CPUs without AVX. AES-192's and AES-256's
+extra rounds are assembled in or out with `.if` on the round count, a
+const parameter, and the entry points match on `Keys`' round count.
+
+Two things had no registers left. XTS and OCB need each block's tweak or
+offset before the rounds and after: each is parked in the block's own
+place in the caller's buffer once the block is loaded, and read back
+after the rounds, when the output overwrites it. And the counter modes'
+short tail goes through a 128-byte buffer on the stack, as before, which
+holds keystream and is zeroized.
+
+Each loop is its own `asm!` block, over groups of eight blocks and then
+over single blocks, a `dec`/`jnz` back edge on a count computed from the
+length; a block is entered only with a count of at least one, by a Rust
+`if`. Where the length is a constant, as in the probes, the `if` folds
+away and the loop is a counter loop over a count set by an immediate,
+which `scripts/check-ct.py` excuses, once per probe, by name. What a mode
+carries from the groups to the single blocks goes through the caller's
+memory, where it ends anyway. OCB's `L_i` is indexed by the trailing zeros
+of the block number, public, as before; a block number that would wrap
+is now refused.
+
+32-bit x86 keeps the intrinsics: it has eight `xmm` registers, and the
+kernels there are unchanged.
+
+### Two changes the probes needed
+
+`Keys`' drop wrote each array with one volatile store. While the keys
+lived in registers that was straight-line stores; once the kernels read
+them from memory, it became a zeroed copy on the stack and a call to
+`memcpy`, which the audit refuses. It is now one volatile store per round
+key, written out, thirty stores.
+
+The probes dropped the `Schedule` they built the `Keys` from before
+calling the kernel. Its wipe ends in a compiler fence, after which the
+compiler read the round count back from `Keys` and kept all three round
+counts' code and the branches between them. The probes' loader now
+returns the schedule with the keys, so it is dropped after the kernel.
+`ct_gcm_short_seal` and `ct_gcm_short_open` use the same loader and
+change with it; their slots left nonzero went from 23 and 25 to 3 and 7,
+from AES-GCM's own intrinsics, below.
+
+### Checks
+
+- Every AES-NI kernel in the library build after the change: no vector
+  store to the stack. The counter modes keep a frame of 152 to 168 bytes,
+  the zeroized tail buffer.
+- `scripts/check-ct.py`: 226 x86-64 probes, 0 failures; each of the
+  eleven looping AES-NI probes excuses one counter loop.
+- Differential tests against the portable cipher, at every key size:
+  ECB, CBC encryption, MAC and decryption, XTS and OCB both ways from 0 to
+  19 blocks (OCB from block numbers 0, 5, 62 and 2^40 - 3); the counter
+  modes at every length from 0 to 305 bytes and at 519 and 640, from
+  counters 3, 8, 11 and 2^30 blocks before a wrap, with the counter left
+  behind checked. Release builds on Windows, Linux, `x86-64-v4` and
+  `ic_no_avx512 ic_no_vaes`; 32-bit x86 (`i686-pc-windows-msvc`, intrinsics).
+- Under QEMU, on Westmere (AES-NI, no AVX) and Nehalem (no AES-NI): every
+  `ic-cipher` test passes, so the kernels use nothing past SSE2 and AES-NI,
+  and the dispatch does not reach them without AES-NI.
+- The vector residue tests pass on Windows and in Linux release,
+  `x86-64-v4` and `ic_no_avx512 ic_no_vaes` builds.
+- Breaks, each run against the finished kernels and each a test failure
+  (`aes::x86`'s two differential tests, the mode tests, the FIPS 197 and
+  SP 800-38A vectors and the self-tests): AES-256's rounds 13 and 14
+  assembled out of the eight-block rounds (9 tests fail); the single
+  block's round 9 reading round key 8 (17); the 128-bit counter's carry
+  dropped (2); the 32-bit counter not byte-swapped (1); bytes 4 to 8 of
+  the little-endian counter's block dropped (3); XTS's doubling on the
+  wrong dwords (2); OCB's checksum taken on the wrong side (2); CBC
+  decryption's chain not carried between groups (2), or between single
+  blocks (2); the single blocks started at the first group (3); XTS's
+  tweak not carried from the groups to the single blocks (2); OCB's single
+  blocks started from the block number the groups started at (1); CBC
+  encryption's store assembled out (4); the counter tail restarting at
+  the first block (6); `Keys`' wipe missing round key 14 (1,
+  `dropping_the_keys_wipes_them`). A first form of the OCB break, the
+  block number declared an input of the groups' block though the
+  assembly writes it, passed: the compiler reused the register, which
+  held the advanced count anyway. It was undefined behaviour, not a
+  test, and was replaced.
+
+### What still spills
+
+AES-GCM's AES-NI path (`gcm_x86`) is intrinsics, not touched here, and
+still stores to the stack during its rounds: `finish` (40 vector stores),
+`compute_powers` (a 1048-byte frame, 81 stores) and `run_narrow` (22). So
+does the key expansion, `aes::x86::expand` (44). Both run under a vector
+register clear, which does not reach the stack.
+
+### Speed
+
+`vg-modes` and `graviola-gcm`, built with `--cfg ic_no_avx512 --cfg
+ic_no_vaes` so that every mode runs on these kernels and AES-GCM on
+AES-NI, 03ee310 against this change, the two binaries alternated over
+five rounds. The machine was shared: other work held the 24 logical
+processors at 57 to 100% throughout, and the spreads are wide (CBC
+decryption at 1 MiB, before: 6803 to 14000 MiB/s). Every row's ranges
+overlap but one, AES-128-XTS encryption at 1 MiB, 7241 [6659..8474]
+before and 8809 [8583..9082] after. The rest is parity within the noise.
+The medians lean the new way for CTR (AES-128 at 16 KiB, 9252 to 11512;
+AES-256 at 1 KiB, 6467 to 7969), OCB3 (AES-128 seal at 16 KiB, 9258 to
+11608), AES-256 CBC encryption and CMAC, and the old way for AES-256-XTS
+encryption at 1 MiB (7500 to 5509, ranges 3178..8398 and 4191..8883) and
+AES-128-CBC decryption at 1 KiB (10905 to 7682, 6088..12799 and
+6239..14406); none of these clears its spread. AES-GCM on AES-NI, whose
+bulk runs in `gcm_x86` and not in these kernels, measured 6761 and 6727 MiB/s at 4 MiB, 5196
+and 5167 at 1 KiB, 1350 and 1314 at 64 bytes: parity.

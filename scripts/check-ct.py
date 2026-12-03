@@ -501,6 +501,23 @@ X86_EXCUSE_CEILINGS = {
     "ct_keccak_x4_permute_avx512vl": {"counter loop": 1},
     "ct_gcm_vaes256_seal": {"counter loop": 1},
     "ct_gcm_vaes256_open": {"counter loop": 1},
+    # The AES-NI kernels, assembly since 2026-12-03 (aes/x86_asm.rs): the
+    # `dec`/`jnz` back edge over the public count of groups of eight blocks
+    # (or, for CBC's serial chains, of blocks), set by an immediate, the
+    # counter written nowhere else. The single blocks' loop and both guards
+    # are Rust `if`s on the length, which the probes' constant lengths fold
+    # away; the one-block probes have no loop.
+    "ct_aes256_aesni_encrypt8": {"counter loop": 1},
+    "ct_aes256_aesni_decrypt8": {"counter loop": 1},
+    "ct_aes256_aesni_ctr8": {"counter loop": 1},
+    "ct_aes256_aesni_ctr128_8": {"counter loop": 1},
+    "ct_aes256_aesni_cbc_decrypt8": {"counter loop": 1},
+    "ct_aes256_aesni_cbc_encrypt4": {"counter loop": 1},
+    "ct_aes256_aesni_cbc_mac4": {"counter loop": 1},
+    "ct_aes256_aesni_xts8_encrypt": {"counter loop": 1},
+    "ct_aes256_aesni_xts8_decrypt": {"counter loop": 1},
+    "ct_aes256_aesni_ocb8_encrypt": {"counter loop": 1},
+    "ct_aes256_aesni_ocb8_decrypt": {"counter loop": 1},
     # The 512-bit mode kernels (modes_x86_asm): each loop's `dec`/`jnz` back
     # edge over the public group count, the counter written nowhere else.
     "ct_aes256_vaes512_ctr": {"counter loop": 1},

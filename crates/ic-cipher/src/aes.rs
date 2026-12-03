@@ -601,31 +601,15 @@ impl Keys {
         Ok(())
     }
 
-    /// Counter mode with `next` as the increment; see `x86::ctr_xor_with`.
-    /// Elsewhere the counter blocks go through `encrypt_blocks` eight at a
-    /// time, which on the portable backend is the bitsliced path.
+    /// Counter mode with `next` as the increment, off AES-NI: the counter
+    /// blocks go through `encrypt_blocks` eight at a time, which on the
+    /// portable backend is the bitsliced path.
     fn ctr_xor_with(
         &self,
         counter: &mut [u8; BLOCK_LEN],
         data: &mut [u8],
         next: impl Fn(&mut [u8; BLOCK_LEN]),
     ) -> Result<()> {
-        #[cfg(any(
-            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
-            all(
-                any(target_arch = "x86", target_arch = "x86_64"),
-                not(feature = "std"),
-                target_feature = "aes"
-            )
-        ))]
-        if let Keys::Aesni(k) = self {
-            // Round keys and blocks left in the vector registers are
-            // cleared after the kernel, on every way out (`ic_core::vregs`).
-            let _wipe = ic_core::vregs::Wipe::new();
-            // SAFETY: this variant is only constructed after a feature check.
-            unsafe { x86::ctr_xor_with(k, counter, data, next) };
-            return Ok(());
-        }
         const BATCH: usize = 8;
         let mut keystream = [0u8; BLOCK_LEN * BATCH];
         let mut result = Ok(());
@@ -649,44 +633,64 @@ impl Keys {
 
     /// SP 800-38A CTR: the whole counter block big-endian.
     fn ctr_be_xor(&self, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
-        fn next(c: &mut [u8; BLOCK_LEN]) {
-            *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
-        }
-        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
         if let Keys::Aesni(k) = self {
-            if data.len() >= vaes::GROUP {
-                // Round keys, counters and keystream left in the vector
-                // registers by either kernel are cleared after both, on
-                // every way out (`ic_core::vregs`).
-                let _wipe = ic_core::vregs::Wipe::new();
+            // Round keys, counters and keystream left in the vector
+            // registers by either kernel are cleared after both, on every
+            // way out (`ic_core::vregs`).
+            let _wipe = ic_core::vregs::Wipe::new();
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            let data = if data.len() >= vaes::GROUP {
                 let done = vaes::ctr_be(k, counter, data);
-                // SAFETY: this variant is only constructed after a feature check.
-                unsafe { x86::ctr_xor_with(k, counter, &mut data[done..], next) };
-                return Ok(());
-            }
+                &mut data[done..]
+            } else {
+                data
+            };
+            // SAFETY: this variant is only constructed after a feature check.
+            unsafe { x86::ctr_be_xor(k, counter, data) };
+            return Ok(());
         }
-        self.ctr_xor_with(counter, data, next)
+        self.ctr_xor_with(counter, data, |c| {
+            *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
+        })
     }
 
     /// AES-GCM-SIV's counter: the first 32 bits little-endian, wrapping.
     #[cfg_attr(ic_approved_only, allow(dead_code))]
     fn ctr_le32_xor(&self, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
-        fn next(c: &mut [u8; BLOCK_LEN]) {
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
+        if let Keys::Aesni(k) = self {
+            // As in `ctr_be_xor`.
+            let _wipe = ic_core::vregs::Wipe::new();
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            let data = if data.len() >= vaes::GROUP {
+                let done = vaes::ctr_le32(k, counter, data);
+                &mut data[done..]
+            } else {
+                data
+            };
+            // SAFETY: this variant is only constructed after a feature check.
+            unsafe { x86::ctr_le32_xor(k, counter, data) };
+            return Ok(());
+        }
+        self.ctr_xor_with(counter, data, |c| {
             let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]).wrapping_add(1);
             c[..4].copy_from_slice(&n.to_le_bytes());
-        }
-        #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        if let Keys::Aesni(k) = self {
-            if data.len() >= vaes::GROUP {
-                // As in `ctr_be_xor`.
-                let _wipe = ic_core::vregs::Wipe::new();
-                let done = vaes::ctr_le32(k, counter, data);
-                // SAFETY: this variant is only constructed after a feature check.
-                unsafe { x86::ctr_xor_with(k, counter, &mut data[done..], next) };
-                return Ok(());
-            }
-        }
-        self.ctr_xor_with(counter, data, next)
+        })
     }
 
     /// XTS over whole blocks from the enciphered tweak `tweak`, which ends
