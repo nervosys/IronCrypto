@@ -281,7 +281,7 @@ macro_rules! hmac_alias {
 
         impl SelfTest for Hmac<$digest> {
             fn self_test() -> Result<()> {
-                let mut key = [0u8; 20];
+                let mut key = [0u8; $kat_key.len() / 2];
                 ic_core::codec::hex_decode($kat_key.as_bytes(), &mut key)?;
                 let tag = <Self as Mac>::mac(&key, $kat_msg)?;
                 let mut want = [0u8; $taglen];
@@ -307,11 +307,11 @@ const KAT_KEY: &str = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
 // * SHA-224 is RFC 4231 test case 1 as well.
 // * SHA-512/256 and the SHA-3 tags are the corresponding NIST HMAC sample
 //   values for the same input.
-// * SHA-512/224 has no RFC or NIST sample value for this input; its tag is
-//   OpenSSL 3.5.9's (`python -I -c "import hmac; ..."`), an implementation
-//   sharing nothing with this one, and the whole of Project Wycheproof's
-//   `hmac_sha512_224_test.json` is run against it in `ironcrypto`'s tests.
-//   Recorded in docs/FIPS.md.
+// * SHA-512/224 is not over that input: its key, message and tag are Project
+//   Wycheproof's `hmac_sha512_224_test.json` (C2SP/wycheproof 12fd3aaf33eb,
+//   pinned by SHA-256 in scripts/gen_wycheproof_vectors.py), tcId 4, a valid
+//   case with the full 28-byte tag. The whole file is also run in
+//   `ironcrypto`'s tests. Recorded in docs/FIPS.md.
 hmac_alias!(
     HmacSha224,
     ic_hash::Sha224,
@@ -372,9 +372,9 @@ hmac_alias!(
     "hmac-sha2-512-224",
     "HMAC-SHA-512/224",
     28,
-    KAT_KEY,
-    b"Hi There",
-    "b244ba01307c0e7a8ccaad13b1067a4cf6b961fe0c6a20bda3d92039"
+    "2297d78cc45faf9b885b36ac80205cc08e1b730f264f23f4edbbb406",
+    &[0x32, 0x9f],
+    "ed41089eb265e7b3c265c13426cefd0b934dfd05b3a8b0cd6962539e"
 );
 hmac_alias!(
     HmacSha512_256,
