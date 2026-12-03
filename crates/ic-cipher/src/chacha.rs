@@ -117,6 +117,9 @@ pub(crate) mod poly64;
 pub(crate) mod poly_avx2;
 #[cfg(all(target_arch = "x86_64", any(feature = "std", feature = "ct-probes")))]
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
+pub(crate) mod poly_ifma;
+#[cfg(all(target_arch = "x86_64", any(feature = "std", feature = "ct-probes")))]
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
 pub(crate) mod zmm;
 // The guard the short path holds its keystream and Poly1305 key in, so that
 // the wipe is their `Drop` and cannot be skipped by a return.
@@ -156,6 +159,45 @@ fn avx2() -> bool {
 fn zmm_available() -> bool {
     // `--cfg ic_no_avx512` reports this false, for measuring the AVX2 paths.
     !cfg!(ic_no_avx512) && cached_detect!("avx512f")
+}
+
+/// Whether this CPU has AVX-512F and AVX-512 IFMA, which the eight-lane
+/// Poly1305 needs.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+fn ifma() -> bool {
+    // `--cfg ic_no_avx512` reports this false, for measuring the AVX2 paths.
+    !cfg!(ic_no_avx512) && cached_detect!("avx512f", "avx512ifma")
+}
+
+/// Which kernels may absorb the bulk of a Poly1305 input. `update` takes the
+/// fastest this CPU has; the tests name each, so that a CPU with IFMA still
+/// checks the AVX2 path against the serial one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PolyPath {
+    /// Four blocks at a time in scalar code, then one at a time.
+    Scalar,
+    /// The four-lane AVX2 path, then the scalar one.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    Avx2,
+    /// The eight-lane IFMA path, then AVX2 and scalar.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    Ifma,
+}
+
+impl PolyPath {
+    /// The fastest path this CPU has.
+    fn best() -> PolyPath {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        {
+            if ifma() {
+                return PolyPath::Ifma;
+            }
+            if avx2() {
+                return PolyPath::Avx2;
+            }
+        }
+        PolyPath::Scalar
+    }
 }
 
 /// Which keystream kernel runs the bulk of a message.
@@ -239,19 +281,33 @@ fn xor_keystream(
 
     // Sixteen blocks at a time where the CPU has AVX-512F.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    if backend == Backend::Zmm && data.len() >= zmm::STRIDE {
-        let mut start = zmm::Start::new(k, n, counter);
-        let mut groups = data.chunks_exact_mut(zmm::STRIDE);
-        for group in &mut groups {
-            if let Ok(group) = <&mut [u8; zmm::STRIDE]>::try_from(group) {
-                // SAFETY: `Backend::Zmm` is chosen only where
-                // `zmm_available()` confirmed AVX-512F.
-                unsafe { zmm::group(&start, group) };
-            }
-            counter = counter.wrapping_add(zmm::LANES as u32);
-            start.set_counter(counter);
+    if backend == Backend::Zmm && data.len() > ZMM_TAIL_MIN {
+        let start = zmm::Start::new(k, n, counter);
+        let whole = data.len() / zmm::STRIDE * zmm::STRIDE;
+        let (head, rest) = data.split_at_mut(whole);
+        if whole > 0 {
+            // SAFETY: `Backend::Zmm` is chosen only where `zmm_available()`
+            // confirmed AVX-512F, and `head` is a nonzero whole number of
+            // groups.
+            unsafe { zmm::groups(&start, counter, head) };
+            counter = counter.wrapping_add((whole / 64) as u32);
         }
-        data = groups.into_remainder();
+        // A tail of more than two blocks as one more group, through a
+        // scratch buffer, rather than on AVX2: one sixteen-block group costs
+        // less than two of the AVX2 kernel's pairs, whose rounds are one
+        // dependent chain. The blocks past the message are computed and not
+        // used; their counters may wrap, which is harmless because the check
+        // above has bounded every block that is used.
+        if rest.len() > ZMM_TAIL_MIN {
+            let mut ks = Scratch::new([0u8; zmm::STRIDE]);
+            // SAFETY: as above; `ks` is one group.
+            unsafe { zmm::groups(&start, counter, &mut ks[..]) };
+            for (d, k) in rest.iter_mut().zip(ks.iter()) {
+                *d ^= k;
+            }
+            return Ok(());
+        }
+        data = rest;
     }
 
     // Eight at a time on AVX2: the whole message there, the tail here.
@@ -297,6 +353,11 @@ fn xor_keystream(
     block.zeroize();
     Ok(())
 }
+
+/// The longest tail [`xor_keystream`] leaves to the AVX2 kernels on the
+/// AVX-512 backend; a longer one is computed as a whole sixteen-block group.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+const ZMM_TAIL_MIN: usize = 128;
 
 /// The tail of [`xor_keystream`] on AVX2, under eight blocks: four blocks at
 /// a time, then two. Out of line, so that the bulk path around it compiles as
@@ -402,6 +463,75 @@ impl Poly1305 {
         self.acc = reduce(mul_unreduced(self.acc, self.r, five_times(self.r)));
     }
 
+    /// `update`, with the bulk of `data` on `path`.
+    fn update_on(&mut self, mut data: &[u8], path: PolyPath) {
+        if data.is_empty() {
+            return;
+        }
+        if self.buffered > 0 {
+            let take = core::cmp::min(16 - self.buffered, data.len());
+            self.buf[self.buffered..self.buffered + take].copy_from_slice(&data[..take]);
+            self.buffered += take;
+            data = &data[take..];
+            if self.buffered < 16 {
+                return;
+            }
+            let block = self.buf;
+            self.absorb_block(&block);
+            self.buffered = 0;
+        }
+        let _ = path;
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if path == PolyPath::Ifma && data.len() >= POLY_IFMA_MIN {
+            let whole = data.len() & !(poly_ifma::STRIDE - 1);
+            // The kernel multiplies by powers of `r` with `vpmadd52luq` and
+            // `vpmadd52huq`, on Intel's MCDT list, so it runs under the
+            // mitigation (`ic_core::mcdt`). It ends in `vzeroall`, but the
+            // compiled Rust around it (the table's conversions, the lane
+            // sums' carry) may hold limbs in vector registers, so they are
+            // cleared after it (`ic_core::vregs`). `_wipe` is declared
+            // first, so dropped last. At most one of this and the AVX2
+            // branch runs per call: what this leaves is under 128 bytes.
+            let _wipe = ic_core::vregs::Wipe::new();
+            let _mcdt = ic_core::mcdt::Guard::enter();
+            // SAFETY: `PolyPath::Ifma` is chosen only where `ifma()`
+            // confirmed AVX-512F and IFMA; `whole` is a nonzero multiple of
+            // 128.
+            let d = unsafe { poly_ifma::absorb(&self.acc, &self.r, &self.powers, &data[..whole]) };
+            self.acc = reduce(d);
+            data = &data[whole..];
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if path != PolyPath::Scalar && data.len() >= POLY_AVX2_MIN && avx2() {
+            let whole = data.len() & !63;
+            // The kernel multiplies by powers of `r` with `vpmuludq`, which
+            // is on Intel's MCDT list, so it runs under the mitigation
+            // (`ic_core::mcdt`); and it leaves those powers and the
+            // accumulator in vector registers, so they are cleared after it
+            // (`ic_core::vregs`). `_wipe` is declared first, so dropped last.
+            let _wipe = ic_core::vregs::Wipe::new();
+            let _mcdt = ic_core::mcdt::Guard::enter();
+            // SAFETY: `avx2()` confirmed AVX2; `whole` is a nonzero multiple
+            // of 64.
+            let d = unsafe { poly_avx2::absorb(&self.acc, &self.r, &self.powers, &data[..whole]) };
+            self.acc = reduce(d);
+            data = &data[whole..];
+        }
+        while data.len() >= 64 {
+            self.absorb4(&data[..64]);
+            data = &data[64..];
+        }
+        let mut chunks = data.chunks_exact(16);
+        for block in &mut chunks {
+            self.absorb_block(block);
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            self.buf[..rest.len()].copy_from_slice(rest);
+        }
+        self.buffered = rest.len();
+    }
+
     /// Absorb four whole blocks with four independent products.
     ///
     /// Correct for the same reason the one-at-a-time path is; see `powers`.
@@ -446,6 +576,14 @@ impl Poly1305 {
 /// saves.
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 const POLY_AVX2_MIN: usize = 128;
+
+/// The shortest input `update` hands to the IFMA Poly1305, which takes whole
+/// 128-byte groups. Below it the AVX2 path is as fast: the IFMA path's
+/// `r^5`..`r^8` and its final multiplication are a fixed cost.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+const POLY_IFMA_MIN: usize = 256;
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+const _: () = assert!(POLY_IFMA_MIN >= 2 * poly_ifma::STRIDE);
 
 /// `[5*r1, 5*r2, 5*r3, 5*r4]`, the companion the reduction folds in.
 fn five_times(r: [u32; 5]) -> [u32; 4] {
@@ -556,46 +694,8 @@ impl Mac for Poly1305 {
         })
     }
 
-    fn update(&mut self, mut data: &[u8]) {
-        if self.buffered > 0 {
-            let take = core::cmp::min(16 - self.buffered, data.len());
-            self.buf[self.buffered..self.buffered + take].copy_from_slice(&data[..take]);
-            self.buffered += take;
-            data = &data[take..];
-            if self.buffered < 16 {
-                return;
-            }
-            let block = self.buf;
-            self.absorb_block(&block);
-            self.buffered = 0;
-        }
-        #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        if data.len() >= POLY_AVX2_MIN && avx2() {
-            let whole = data.len() & !63;
-            // The kernel multiplies by powers of `r` with `vpmuludq`, which
-            // is on Intel's MCDT list, so it runs under the mitigation
-            // (`ic_core::mcdt`); and it leaves those powers and the
-            // accumulator in vector registers, so they are cleared after it
-            // (`ic_core::vregs`). `_wipe` is declared first, so dropped last.
-            let _wipe = ic_core::vregs::Wipe::new();
-            let _mcdt = ic_core::mcdt::Guard::enter();
-            // SAFETY: `avx2()` confirmed AVX2; `whole` is a nonzero multiple
-            // of 64.
-            let d = unsafe { poly_avx2::absorb(&self.acc, &self.r, &self.powers, &data[..whole]) };
-            self.acc = reduce(d);
-            data = &data[whole..];
-        }
-        while data.len() >= 64 {
-            self.absorb4(&data[..64]);
-            data = &data[64..];
-        }
-        let mut chunks = data.chunks_exact(16);
-        for block in &mut chunks {
-            self.absorb_block(block);
-        }
-        let rest = chunks.remainder();
-        self.buf[..rest.len()].copy_from_slice(rest);
-        self.buffered = rest.len();
+    fn update(&mut self, data: &[u8]) {
+        self.update_on(data, PolyPath::best());
     }
 
     fn finalize(mut self) -> [u8; 16] {
@@ -811,6 +911,97 @@ impl ChaCha20Poly1305 {
     }
 }
 
+impl ChaCha20Poly1305 {
+    /// Seal or open a message that is not a whole number of kilobytes on the
+    /// AVX-512 backend: the Poly1305 key (block 0) and the message's last
+    /// blocks -- what is left after its whole sixteen-block groups -- in one
+    /// group of the sixteen-block kernel, its lanes at those counters; the
+    /// whole groups as usual. Otherwise the key would be one block by the
+    /// one-block function and the last blocks a group or AVX2 kernel of their
+    /// own: about the cost of a group each. Past 960 bytes the last blocks
+    /// are sixteen and one lane is short; that one is the one-block
+    /// function's.
+    ///
+    /// Opening checks the tag over the ciphertext before the keystream
+    /// touches it, as the other paths do.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline(never)]
+    unsafe fn scattered(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &mut [u8; 16],
+        seal: bool,
+    ) -> Result<()> {
+        let len = in_out.len();
+        // As `xor_keystream` refuses: the message's blocks from counter 1
+        // must not run past the last counter.
+        ensure!(
+            (len as u64).div_ceil(64) < 1 << 32,
+            CounterExhausted,
+            "chacha20 block counter"
+        );
+        // The sixteen-block group ends in `vzeroall`, but the XOR of its
+        // keystream into the message is compiled Rust, which the compiler
+        // vectorises; cleared on every way out (`ic_core::vregs`). No
+        // listed multiply runs here, so no MCDT guard; Poly1305 takes its
+        // own in `update`.
+        let _wipe = ic_core::vregs::Wipe::new();
+        let whole = len / zmm::STRIDE * zmm::STRIDE;
+        let rest = len - whole;
+        // The counter of the first block after the whole groups.
+        let base = 1u32.wrapping_add((whole / 64) as u32);
+        let mut lanes = zmm::LaneOffsets([0; 16]);
+        for (i, lane) in lanes.0.iter_mut().enumerate().skip(1) {
+            *lane = base.wrapping_add(i as u32 - 1);
+        }
+        let start = zmm::Start::new(&self.key, nonce, 0);
+        let mut ks = Scratch::new([0u8; zmm::STRIDE]);
+        // SAFETY: AVX-512F, as the caller guarantees; `ks` is one group.
+        unsafe { zmm::scattered(&start, &lanes, &mut ks) };
+        let mut poly_key = Scratch::new([0u8; 32]);
+        poly_key.copy_from_slice(&ks[..32]);
+
+        let apply = |buf: &mut [u8]| {
+            let (body, tail) = buf.split_at_mut(whole);
+            if whole > 0 {
+                // SAFETY: AVX-512F, as the caller guarantees; `body` is a
+                // nonzero whole number of groups.
+                unsafe { zmm::groups(&start, 1, body) };
+            }
+            let (near, far) = tail.split_at_mut(rest.min(zmm::STRIDE - 64));
+            for (d, k) in near.iter_mut().zip(&ks[64..]) {
+                *d ^= k;
+            }
+            if !far.is_empty() {
+                let mut block = Scratch::new([0u8; 64]);
+                chacha20_block(&self.key, base.wrapping_add(15), nonce, &mut block);
+                for (d, k) in far.iter_mut().zip(block.iter()) {
+                    *d ^= k;
+                }
+            }
+        };
+        if seal {
+            apply(in_out);
+            *tag = tag_under(&poly_key, aad, in_out)?;
+            return Ok(());
+        }
+        let expected = tag_under(&poly_key, aad, in_out)?;
+        if !ic_core::ct::verify(&expected, tag) {
+            in_out.zeroize();
+            return Err(ic_core::err!(AuthenticationFailed, "chacha20-poly1305"));
+        }
+        apply(in_out);
+        // `ks`, `poly_key` and `start` are wiped as they drop.
+        Ok(())
+    }
+}
+
 /// The longest message [`ChaCha20Poly1305`] seals and opens by its short
 /// path: three blocks, so that with the Poly1305 key's block it is one call
 /// of the two-block kernel on two pairs.
@@ -883,6 +1074,18 @@ impl Aead for ChaCha20Poly1305 {
             tag.copy_from_slice(&t);
             return Ok(());
         }
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if !in_out.len().is_multiple_of(zmm::STRIDE) && best_backend() == Backend::Zmm {
+            let n: &[u8; 12] = nonce
+                .try_into()
+                .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 nonce"))?;
+            let mut t = [0u8; 16];
+            // SAFETY: `Backend::Zmm` is chosen only where `zmm_available()`
+            // confirmed AVX-512F.
+            unsafe { self.scattered(n, aad, in_out, &mut t, true)? };
+            tag.copy_from_slice(&t);
+            return Ok(());
+        }
         // Block 0 is reserved for the Poly1305 key, so data starts at block 1.
         chacha20_xor(&self.key, nonce, 1, in_out)?;
         let t = self.tag(nonce, aad, in_out)?;
@@ -902,6 +1105,17 @@ impl Aead for ChaCha20Poly1305 {
             t.copy_from_slice(tag);
             // SAFETY: `avx2()` confirmed AVX2.
             return unsafe { self.short(n, aad, in_out, &mut t, false) };
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if !in_out.len().is_multiple_of(zmm::STRIDE) && best_backend() == Backend::Zmm {
+            let n: &[u8; 12] = nonce
+                .try_into()
+                .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 nonce"))?;
+            let mut t = [0u8; 16];
+            t.copy_from_slice(tag);
+            // SAFETY: `Backend::Zmm` is chosen only where `zmm_available()`
+            // confirmed AVX-512F.
+            return unsafe { self.scattered(n, aad, in_out, &mut t, false) };
         }
         let expected = self.tag(nonce, aad, in_out)?;
         if !ic_core::ct::verify(&expected, tag) {
@@ -1099,14 +1313,21 @@ mod tests {
     // that no vector's pointer or length passes through a vector register.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     std::thread_local! {
-        static OUT: core::cell::RefCell<[u8; 1024]> = const { core::cell::RefCell::new([0; 1024]) };
+        static OUT: core::cell::RefCell<[u8; 4096]> = const { core::cell::RefCell::new([0; 4096]) };
     }
 
-    /// The AVX2 keystream, the AVX2 Poly1305 and both AEAD paths leave
-    /// nothing in the vector registers but their outputs (`ic_core::vregs`),
-    /// read by one asm block straight after each returns. Lengths: 1000
-    /// bytes takes the eight-block kernel, its tail and the vector Poly1305;
-    /// 100 takes the AEAD's short path.
+    /// The vector keystreams, both vector Poly1305s and every AEAD path
+    /// leave nothing in the vector registers but their outputs
+    /// (`ic_core::vregs`), read by one asm block straight after each
+    /// returns. Lengths: 1000 bytes takes the widest keystream, its tail and
+    /// the fastest Poly1305 (on an AVX-512 CPU, the AEAD's scattered group
+    /// and the IFMA Poly1305); 100 takes the AEAD's short path; 2048, whole
+    /// sixteen-block groups. The AVX2 and IFMA Poly1305s are also run by
+    /// name, so a CPU with IFMA still checks the AVX2 one.
+    ///
+    /// Each vector Poly1305 runs under Intel's MCDT mitigation, counted in
+    /// debug builds: exactly one guard per `update` that reaches a vector
+    /// kernel, none for one that does not, and one per AEAD message.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     #[test]
     fn the_vector_paths_leave_no_vector_residue() {
@@ -1143,18 +1364,107 @@ mod tests {
         extern "sysv64" fn seal_short(_: *mut ()) {
             seal(100)
         }
+        extern "sysv64" fn seal_groups(_: *mut ()) {
+            let c = ChaCha20Poly1305::new(&[7u8; 32]).unwrap();
+            let mut data = [0x5au8; 2048];
+            let mut tag = [0u8; 16];
+            c.seal_detached(&[3u8; 12], b"aad", &mut data, &mut tag)
+                .unwrap();
+            OUT.with(|o| {
+                let mut o = o.borrow_mut();
+                o[..2048].copy_from_slice(&data);
+                o[2048..2064].copy_from_slice(&tag);
+            });
+        }
+        // Sealing ends in Poly1305's `finalize`, whose clear would hide what
+        // the keystream left; opening ends in the keystream.
+        extern "sysv64" fn open_long(_: *mut ()) {
+            let c = ChaCha20Poly1305::new(&[7u8; 32]).unwrap();
+            let mut data = [0x5au8; 1000];
+            let mut tag = [0u8; 16];
+            c.seal_detached(&[3u8; 12], b"aad", &mut data, &mut tag)
+                .unwrap();
+            let ct = data;
+            c.open_detached(&[3u8; 12], b"aad", &mut data, &tag)
+                .unwrap();
+            OUT.with(|o| {
+                let mut o = o.borrow_mut();
+                o[..1000].copy_from_slice(&data);
+                o[1000..2000].copy_from_slice(&ct);
+                o[2000..2016].copy_from_slice(&tag);
+            });
+        }
+        fn poly_on(path: PolyPath) {
+            let mut m = Poly1305::new(&[9u8; 32]).unwrap();
+            m.update_on(&[0x5au8; 1000], path);
+            let tag = m.finalize();
+            OUT.with(|o| o.borrow_mut()[..16].copy_from_slice(&tag));
+        }
+        extern "sysv64" fn poly_avx2(_: *mut ()) {
+            poly_on(PolyPath::Avx2)
+        }
+        extern "sysv64" fn poly_ifma(_: *mut ()) {
+            poly_on(PolyPath::Ifma)
+        }
+        // `update` alone, read before `finalize`'s own clear could hide
+        // what the kernel's wrapper left. The `Poly1305` is built outside
+        // the window and passed in, because in an `x86-64-v4` build the
+        // compiler vectorises the key's powers in `new` and leaves them in
+        // registers until `finalize` clears them. Its output is its state,
+        // in memory, so nothing is allowed in a register. 1024 bytes, which
+        // either kernel takes whole, for the same reason: the portable tail
+        // code is vectorised too.
+        fn update_on(m: *mut (), path: PolyPath) {
+            // SAFETY: `update_runs` passes a live, exclusive `Poly1305`.
+            let m = unsafe { &mut *(m as *mut Poly1305) };
+            m.update_on(&[0x5au8; 1024], path);
+            OUT.with(|o| o.borrow_mut().fill(0));
+        }
+        extern "sysv64" fn update_avx2(m: *mut ()) {
+            update_on(m, PolyPath::Avx2)
+        }
+        extern "sysv64" fn update_ifma(m: *mut ()) {
+            update_on(m, PolyPath::Ifma)
+        }
         // Every path is read before the test fails, so that a failure lists
         // all of them.
         let mut left = std::vec::Vec::new();
-        for (name, run) in [
+        let mut runs = std::vec![
             ("keystream", keystream as extern "sysv64" fn(*mut ())),
             ("poly1305", poly),
+            ("poly1305 avx2", poly_avx2),
             ("seal 1000", seal_long),
             ("seal 100", seal_short),
-        ] {
+            ("seal 2048", seal_groups),
+            ("open 1000", open_long),
+        ];
+        if ifma() {
+            runs.push(("poly1305 ifma", poly_ifma));
+        } else {
+            println!("no IFMA; the IFMA Poly1305 was not exercised");
+        }
+        for (name, run) in runs {
             let Some(stray) = stray_after(run) else {
                 return;
             };
+            if !stray.is_empty() {
+                left.push(std::format!("{name} left in vector registers: {stray:x?}"));
+            }
+        }
+        let mut update_runs = std::vec![(
+            "poly1305 avx2, update",
+            update_avx2 as extern "sysv64" fn(*mut ())
+        )];
+        if ifma() {
+            update_runs.push(("poly1305 ifma, update", update_ifma));
+        }
+        for (name, run) in update_runs {
+            let mut m = Poly1305::new(&[9u8; 32]).unwrap();
+            let Some(regs) = ic_core::vregs::residue_after(run, (&mut m as *mut Poly1305).cast())
+            else {
+                return;
+            };
+            let stray = ic_core::vregs::stray_words(&regs, &[]);
             if !stray.is_empty() {
                 left.push(std::format!("{name} left in vector registers: {stray:x?}"));
             }
@@ -1167,14 +1477,57 @@ mod tests {
 "
             )
         );
-        // The vector Poly1305 multiplies with `vpmuludq`, on Intel's MCDT
-        // list, so it takes the mitigation (counted in debug builds).
+        // The AVX2 Poly1305 multiplies with `vpmuludq` and the IFMA one with
+        // `vpmadd52luq`/`vpmadd52huq`, all on Intel's MCDT list, so each
+        // takes the mitigation, counted in debug builds.
         if cfg!(debug_assertions) {
-            let before = ic_core::mcdt::taken();
-            let mut m = <Poly1305 as Mac>::new(&[9u8; 32]).unwrap();
-            m.update(&[0x5au8; 1000]);
-            let _ = m.finalize();
-            assert!(ic_core::mcdt::taken() > before);
+            let guards = |f: &dyn Fn()| {
+                let before = ic_core::mcdt::taken();
+                f();
+                ic_core::mcdt::taken() - before
+            };
+            let mac = |len: usize, path: PolyPath| {
+                let mut m = Poly1305::new(&[9u8; 32]).unwrap();
+                m.update_on(&[0x5au8; 3000][..len], path);
+                let _ = m.finalize();
+            };
+            let seal = |len: usize| {
+                let c = ChaCha20Poly1305::new(&[7u8; 32]).unwrap();
+                let mut data = [0x5au8; 3000];
+                let mut tag = [0u8; 16];
+                c.seal_detached(&[3u8; 12], b"aad", &mut data[..len], &mut tag)
+                    .unwrap();
+            };
+            assert_eq!(guards(&|| mac(1000, PolyPath::Avx2)), 1, "avx2, 1000 B");
+            assert_eq!(guards(&|| mac(100, PolyPath::Avx2)), 0, "avx2, 100 B");
+            assert_eq!(guards(&|| mac(1000, PolyPath::Scalar)), 0, "scalar");
+            if ifma() {
+                assert_eq!(guards(&|| mac(1000, PolyPath::Ifma)), 1, "ifma, 1000 B");
+                // Two whole groups and the AVX2 kernel's range below: one
+                // guard, IFMA's; what it leaves is too short for AVX2.
+                assert_eq!(guards(&|| mac(2047, PolyPath::Ifma)), 1, "ifma, 2047 B");
+                // Below the IFMA minimum the AVX2 kernel takes it.
+                assert_eq!(guards(&|| mac(200, PolyPath::Ifma)), 1, "ifma path, 200 B");
+            }
+            // Through `update`, two calls that reach a kernel and one that
+            // does not.
+            assert_eq!(
+                guards(&|| {
+                    let mut m = <Poly1305 as Mac>::new(&[9u8; 32]).unwrap();
+                    m.update(&[0x5au8; 1000]);
+                    m.update(&[0x5au8; 40]);
+                    m.update(&[0x5au8; 300]);
+                    let _ = m.finalize();
+                }),
+                2,
+                "update"
+            );
+            // One vector Poly1305 run per AEAD message from 128 bytes up:
+            // the ciphertext; the AAD, padding and lengths are too short.
+            for len in [1000usize, 2048, 2100] {
+                assert_eq!(guards(&|| seal(len)), 1, "seal, {len} B");
+            }
+            assert_eq!(guards(&|| seal(100)), 0, "seal, 100 B");
         }
     }
 
@@ -1464,6 +1817,33 @@ mod tests {
         tag[15] ^= 0x80;
         assert!(c.open_detached(&[2u8; 12], b"", &mut buf, &tag).is_err());
         assert_eq!(buf, vec![0u8; 6]);
+
+        // Each path: short, the AVX-512 backend's scattered group (with and
+        // without whole groups, and with its sixteenth block), and whole
+        // kilobytes. A flipped ciphertext byte or tag bit is refused and the
+        // buffer wiped; the untouched message opens.
+        for len in [6usize, 300, 1000, 1500, 2048] {
+            for flip in [None, Some(0usize), Some(len - 1), Some(len)] {
+                let msg: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+                let mut buf = msg.clone();
+                let mut tag = [0u8; 16];
+                c.seal_detached(&[2u8; 12], b"ad", &mut buf, &mut tag)
+                    .unwrap();
+                match flip {
+                    Some(i) if i < len => buf[i] ^= 1,
+                    Some(_) => tag[0] ^= 1,
+                    None => {}
+                }
+                let opened = c.open_detached(&[2u8; 12], b"ad", &mut buf, &tag);
+                if flip.is_none() {
+                    assert!(opened.is_ok(), "{len} bytes did not open");
+                    assert_eq!(buf, msg, "{len} bytes did not round-trip");
+                } else {
+                    assert!(opened.is_err(), "{len} bytes, flip {flip:?}, opened");
+                    assert!(buf.iter().all(|&b| b == 0), "{len} bytes not wiped");
+                }
+            }
+        }
     }
 
     /// The four-at-a-time Poly1305 must agree with the one-at-a-time path.
@@ -1568,6 +1948,289 @@ mod tests {
         assert_eq!(checked, 20, "the comparison did not run");
     }
 
+    /// The path the AVX2 test checks: AVX2 where the CPU has it, named so
+    /// that a CPU with IFMA, whose `update` would take that instead, still
+    /// runs it.
+    fn avx2_path() -> PolyPath {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if avx2() {
+            return PolyPath::Avx2;
+        }
+        PolyPath::Scalar
+    }
+
+    /// Poly1305 of `data` under `key`, its bulk on `path`.
+    fn mac_on(key: &[u8; 32], data: &[u8], path: PolyPath) -> [u8; 16] {
+        let mut m = Poly1305::new(key).unwrap();
+        m.update_on(data, path);
+        m.finalize()
+    }
+
+    /// The one-block-at-a-time reference: `absorb_block` only.
+    fn mac_serial(key: &[u8; 32], data: &[u8]) -> [u8; 16] {
+        let mut m = Poly1305::new(key).unwrap();
+        for chunk in data.chunks(16) {
+            m.absorb_block(chunk);
+        }
+        m.finalize()
+    }
+
+    /// splitmix64, for test inputs.
+    struct Mix(u64);
+    impl Mix {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        fn bytes(&mut self, out: &mut [u8]) {
+            for b in out {
+                *b = self.next() as u8;
+            }
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// The IFMA Poly1305 must agree with the one-block-at-a-time path.
+    ///
+    /// Random keys, messages and lengths, every length to 1100 under a few
+    /// keys, and the inputs where a carry dropped or a limb held too narrow
+    /// would show: the largest clamped `r`, all-`0xff` messages, `r = 0`.
+    /// Each input is also split, the first part absorbed by the scalar path,
+    /// so the IFMA path starts from an arbitrary accumulator.
+    #[test]
+    fn the_ifma_poly1305_agrees_with_the_serial_one() {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        let path = if ifma() {
+            PolyPath::Ifma
+        } else {
+            println!("no AVX-512 IFMA on this CPU; the IFMA path was not exercised");
+            return;
+        };
+        #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+        let path = PolyPath::Scalar;
+
+        let mut rng = Mix(0x1f2e_3d4c_5b6a_7988);
+        let mut largest = [0xffu8; 32];
+        largest[..16].copy_from_slice(&[
+            0xff, 0xff, 0xff, 0x0f, 0xfc, 0xff, 0xff, 0x0f, 0xfc, 0xff, 0xff, 0x0f, 0xfc, 0xff,
+            0xff, 0x0f,
+        ]);
+        let mut zero_r = [0u8; 32];
+        rng.bytes(&mut zero_r[16..]);
+        let mut keys = vec![largest, [0xffu8; 32], zero_r];
+        for _ in 0..3 {
+            let mut k = [0u8; 32];
+            rng.bytes(&mut k);
+            keys.push(k);
+        }
+        let ones = vec![0xffu8; 20_000];
+        let mut random = vec![0u8; 20_000];
+        rng.bytes(&mut random);
+        let zeros = vec![0u8; 20_000];
+
+        let mut checked = 0usize;
+        // Every length to 1100, three sources, six keys.
+        for key in &keys {
+            for source in [&ones, &random, &zeros] {
+                for len in 0..=1100 {
+                    let data = &source[..len];
+                    assert_eq!(
+                        mac_on(key, data, path),
+                        mac_serial(key, data),
+                        "{len} bytes under key {key:02x?}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        // Random keys, lengths and splits.
+        for i in 0..3000 {
+            let mut key = [0u8; 32];
+            rng.bytes(&mut key);
+            let source = match i % 3 {
+                0 => &ones,
+                1 => &random,
+                _ => &zeros,
+            };
+            let len = if i % 4 == 0 {
+                rng.below(20_000)
+            } else {
+                rng.below(2_000)
+            };
+            let start = rng.below(source.len() - len + 1);
+            let data = &source[start..start + len];
+            let want = mac_serial(&key, data);
+            assert_eq!(mac_on(&key, data, path), want, "{len} bytes, case {i}");
+            let split = rng.below(len + 1);
+            let mut m = Poly1305::new(&key).unwrap();
+            m.update_on(&data[..split], PolyPath::Scalar);
+            m.update_on(&data[split..], path);
+            assert_eq!(m.finalize(), want, "{len} bytes split at {split}, case {i}");
+            checked += 2;
+        }
+        assert_eq!(
+            checked,
+            6 * 3 * 1101 + 2 * 3000,
+            "the comparison did not run"
+        );
+    }
+
+    /// The IFMA path from an accumulator at the largest limbs the scalar
+    /// code leaves (`reduce`: limb 1 below `2^26 + 2^15`, the others below
+    /// `2^26`), and from random ones, against the serial path from the same
+    /// accumulator.
+    #[test]
+    fn the_ifma_poly1305_takes_any_accumulator() {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        {
+            if !ifma() {
+                println!("no AVX-512 IFMA on this CPU; the IFMA path was not exercised");
+                return;
+            }
+            let mut rng = Mix(0x0bad_cafe_f00d_d00d);
+            let top = [
+                (1 << 26) - 1,
+                (1 << 26) + (1 << 15) - 1,
+                (1 << 26) - 1,
+                (1 << 26) - 1,
+                (1 << 26) - 1,
+            ];
+            let mut checked = 0;
+            for i in 0..2000 {
+                let mut key = [0u8; 32];
+                rng.bytes(&mut key);
+                let acc: [u32; 5] = if i % 2 == 0 {
+                    top
+                } else {
+                    core::array::from_fn(|j| (rng.next() % (top[j] as u64 + 1)) as u32)
+                };
+                let groups = 2 + rng.below(11);
+                let mut data = vec![0xffu8; groups * 128];
+                if i % 4 >= 2 {
+                    rng.bytes(&mut data);
+                }
+                let mut want = Poly1305::new(&key).unwrap();
+                want.acc = acc;
+                for block in data.chunks(16) {
+                    want.absorb_block(block);
+                }
+                let mut got = Poly1305::new(&key).unwrap();
+                got.acc = acc;
+                // SAFETY: `ifma()` confirmed AVX-512F and IFMA; `data` is a
+                // nonzero whole number of 128-byte groups.
+                got.acc =
+                    reduce(unsafe { poly_ifma::absorb(&got.acc, &got.r, &got.powers, &data) });
+                assert_eq!(got.finalize(), want.finalize(), "case {i}, {groups} groups");
+                checked += 1;
+            }
+            assert_eq!(checked, 2000, "the comparison did not run");
+        }
+    }
+
+    /// With `r = 1` and `s = 0` the tag is the sum of the blocks (each with its
+    /// `2^128` bit) reduced modulo `p = 2^130 - 5`, so messages can be chosen
+    /// whose sum lands at and around multiples of `p`: where the IFMA path's
+    /// lane sums and their carry back to radix `2^26`, and then the final
+    /// reduction, meet their edge cases.
+    #[test]
+    fn the_ifma_poly1305_reduces_at_and_around_multiples_of_p() {
+        // 192-bit little-endian words, enough for sums of up to 32 blocks.
+        type Big = [u64; 3];
+        fn add(a: Big, b: Big) -> Big {
+            let (x0, c0) = a[0].overflowing_add(b[0]);
+            let (x1, c1) = a[1].overflowing_add(b[1]);
+            let (x1, c2) = x1.overflowing_add(c0 as u64);
+            [x0, x1, a[2] + b[2] + c1 as u64 + c2 as u64]
+        }
+        fn sub(a: Big, b: Big) -> Big {
+            let (x0, b0) = a[0].overflowing_sub(b[0]);
+            let (x1, b1) = a[1].overflowing_sub(b[1]);
+            let (x1, b2) = x1.overflowing_sub(b0 as u64);
+            [x0, x1, a[2] - b[2] - b1 as u64 - b2 as u64]
+        }
+        fn less(a: Big, b: Big) -> bool {
+            (a[2], a[1], a[0]) < (b[2], b[1], b[0])
+        }
+        let p: Big = [u64::MAX - 4, u64::MAX, 3];
+        let block_max: Big = [u64::MAX, u64::MAX, 0];
+        let one: Big = [1, 0, 0];
+        let mut key = [0u8; 32];
+        key[0] = 1;
+
+        let mut checked = 0;
+        for blocks in [16usize, 17, 24, 31] {
+            // Sums of `blocks` blocks lie in [blocks * 2^128, blocks * 2^129).
+            let floor: Big = [0, 0, blocks as u64];
+            for k in 1u64..16 {
+                let mut kp: Big = [0; 3];
+                for _ in 0..k {
+                    kp = add(kp, p);
+                }
+                for delta in -3i64..=3 {
+                    let mut target = kp;
+                    for _ in 0..delta.unsigned_abs() {
+                        target = if delta < 0 {
+                            sub(target, one)
+                        } else {
+                            add(target, one)
+                        };
+                    }
+                    if less(target, floor) {
+                        continue;
+                    }
+                    // Hand out what lies above the floor, a block's worth at a time.
+                    let mut rest = sub(target, floor);
+                    let mut data = Vec::with_capacity(blocks * 16);
+                    for _ in 0..blocks {
+                        let v = if less(rest, block_max) {
+                            rest
+                        } else {
+                            block_max
+                        };
+                        rest = sub(rest, v);
+                        data.extend_from_slice(&v[0].to_le_bytes());
+                        data.extend_from_slice(&v[1].to_le_bytes());
+                    }
+                    if rest != [0; 3] {
+                        continue;
+                    }
+                    let want = mac_serial(&key, &data);
+                    // The tag is the sum mod p, mod 2^128: delta mod p.
+                    let expect = if delta >= 0 {
+                        delta as u128
+                    } else {
+                        // p + delta, mod 2^128: 2^130 - 5 + delta = -5 + delta mod 2^128.
+                        (delta - 5) as i128 as u128
+                    };
+                    assert_eq!(u128::from_le_bytes(want), expect, "serial: {k}p {delta:+}");
+                    assert_eq!(
+                        Poly1305::mac(&key, &data).unwrap(),
+                        want,
+                        "{blocks} blocks, {k}p {delta:+}"
+                    );
+                    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+                    for path in [PolyPath::Avx2, PolyPath::Ifma] {
+                        if (path == PolyPath::Ifma && !ifma()) || !avx2() {
+                            continue;
+                        }
+                        assert_eq!(
+                            mac_on(&key, &data, path),
+                            want,
+                            "{path:?}, {blocks} blocks, {k}p {delta:+}"
+                        );
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 100, "only {checked} sums were checked");
+    }
+
     /// The AVX2 Poly1305 must agree with the one-block-at-a-time path.
     ///
     /// `update` hands it every whole 64-byte group of an input of 128 bytes
@@ -1609,7 +2272,7 @@ mod tests {
                 for &len in &lengths {
                     let data = &source[..len];
                     let want = serial(key, data);
-                    assert_eq!(Poly1305::mac(key, data).unwrap(), want, "{len} bytes");
+                    assert_eq!(mac_on(key, data, avx2_path()), want, "{len} bytes");
                     // Split so that a buffered partial block, a vector run
                     // and a scalar tail all occur in one tag.
                     for split in [1usize, 15, 17, 64, 129] {
@@ -1617,8 +2280,8 @@ mod tests {
                             continue;
                         }
                         let mut m = Poly1305::new(key).unwrap();
-                        m.update(&data[..split]);
-                        m.update(&data[split..]);
+                        m.update_on(&data[..split], avx2_path());
+                        m.update_on(&data[split..], avx2_path());
                         assert_eq!(m.finalize(), want, "{len} bytes split at {split}");
                     }
                     checked += 1;
@@ -1658,8 +2321,20 @@ mod tests {
         let source: Vec<u8> = (0..70_000u32)
             .map(|i| (i.wrapping_mul(0x2545_f491) >> 7) as u8)
             .collect();
-        let mut lengths: Vec<usize> = (0..=600).collect();
-        lengths.extend([1024, 16_383, 16_384, 16_385, 32_768 + 1000, 69_000]);
+        // Every length to 1100 reaches each split of the AVX-512 backend's
+        // scattered group: last blocks from one to sixteen, the sixteenth
+        // (past 960 bytes) by the one-block function, and none at 1024.
+        let mut lengths: Vec<usize> = (0..=1100).collect();
+        lengths.extend([
+            2047,
+            2048 + 961,
+            4096 + 5,
+            16_383,
+            16_384,
+            16_385,
+            32_768 + 1000,
+            69_000,
+        ]);
         for aad in [&b""[..], &b"0123456789abcdefXYZ"[..]] {
             for &len in &lengths {
                 let pt = &source[1..1 + len];
