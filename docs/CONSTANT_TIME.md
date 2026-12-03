@@ -2007,7 +2007,11 @@ cases.
   (`sign` and `sign_prehash`), `sign_mu`, and `keygen` after its consistency
   check.
   65536 is the next power of two above ML-DSA-87's sign, 37.5 KiB, and
-  covers all three parameter sets.
+  covers all three parameter sets. Since 2026-12-02 signing with `std` holds
+  `NTT(s1)`, `NTT(s2)` and `y` across its attempts, 22 KiB more for
+  ML-DSA-87; `bench/src/stack.rs` with the scrub set to 0 puts the deepest
+  byte ML-DSA-87 writes below its caller at 45567 for sign and 53183 for
+  keygen (22847 and 30463 before), still inside 65536.
 - KMAC, `ic-mac/src/kmac.rs` (`STACK_SCRUB = 2048`), every build: `finalize`
   and `finalize_xof`. Its deepest dead frame measured 1.7 KiB.
 - Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,
