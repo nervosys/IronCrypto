@@ -187,30 +187,22 @@ pub unsafe fn compress(h: &mut [u64; 8], w: &mut [u64; 80], block: &[u8]) {
     // One round, on `w[$i]`. The working variables rotate by renaming, which
     // costs nothing; an explicit eight-fold unroll was measured on the scalar
     // path and changed nothing in either direction.
-    //
-    // What did pay is the order of the additions, which is the chain. As
-    // written in FIPS 180-4, `t1` adds `hh`, `ch`, `K` and `W` after `s1`, and
-    // the next `e` adds `d` after that: five additions between `s1(e)` and the
-    // next `e`. `hh + K + W` does not depend on `e`, so it is summed first, and
-    // the next `e` is `(d + ch + hh + K + W) + s1`: one addition after `s1`.
-    // `ch` and `maj` take their three-operation forms, and `maj`'s `a ^ b` is
-    // the next round's `b ^ c`, which the compiler shares. Measured against
-    // the previous form in one process, alternating, minimum of 40 batches of
-    // 50 000 blocks, six runs: 155-162 ns a block before, 138-150 after.
     macro_rules! round {
         ($i:expr) => {{
-            let pre = hh.wrapping_add(K512[$i]).wrapping_add(w[$i]);
             let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
-            let ch = ((f ^ g) & e) ^ g;
-            let u = ch.wrapping_add(pre);
-            let t1 = s1.wrapping_add(u);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K512[$i])
+                .wrapping_add(w[$i]);
             let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
-            let maj = ((a ^ b) & (b ^ c)) ^ b;
+            let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
             hh = g;
             g = f;
             f = e;
-            e = d.wrapping_add(u).wrapping_add(s1);
+            e = d.wrapping_add(t1);
             d = c;
             c = b;
             b = a;
