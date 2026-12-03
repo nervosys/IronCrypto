@@ -111,6 +111,10 @@ impl Guard {
 
 #[cfg(all(debug_assertions, feature = "std"))]
 std::thread_local! {
+    // Already `const`. On a target without native thread-locals (Android),
+    // std expands this into its OS-key form, and clippy 1.100's
+    // missing_const_for_thread_local fires on that expansion anyway.
+    #[allow(clippy::missing_const_for_thread_local)]
     static TAKEN: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
