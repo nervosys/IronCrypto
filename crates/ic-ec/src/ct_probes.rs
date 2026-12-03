@@ -88,6 +88,10 @@ pub fn ed25519_reduce_wide(x: &[u8; 64]) -> [u8; 32] {
 #[cfg(not(ic_approved_only))]
 pub use crate::ed448::probes as ed448;
 
+/// X448's ladder, on Ed448's field.
+#[cfg(not(ic_approved_only))]
+pub use crate::x448::probes as x448;
+
 /// `(a * b + c) mod L`, which is `S = k * s + r` in Ed25519 signing.
 #[cfg(not(ic_approved_only))]
 #[inline(always)]

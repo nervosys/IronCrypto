@@ -149,7 +149,109 @@ impl Fe {
         Fe::ZERO.sub(self)
     }
 
+    /// `self * b`, by Karatsuba over the halves at `phi = 2^224`.
+    ///
+    /// With `a = a0 + a1 phi`, `b = b0 + b1 phi` and `phi^2 = phi + 1` (mod p),
+    /// `a b = (a0 b0 + a1 b1) + ((a0 + a1)(b0 + b1) - a0 b0) phi`: three
+    /// products of four limbs, 48 limb products where the schoolbook takes 64.
+    /// See [`Fe::karatsuba`] for the rest.
     pub(crate) fn mul(&self, b: &Fe) -> Fe {
+        let (a, b) = (&self.0, &b.0);
+        let a0 = [a[0], a[1], a[2], a[3]];
+        let a1 = [a[4], a[5], a[6], a[7]];
+        let b0 = [b[0], b[1], b[2], b[3]];
+        let b1 = [b[4], b[5], b[6], b[7]];
+        let sa = [a0[0] + a1[0], a0[1] + a1[1], a0[2] + a1[2], a0[3] + a1[3]];
+        let sb = [b0[0] + b1[0], b0[1] + b1[1], b0[2] + b1[2], b0[3] + b1[3]];
+        Fe::karatsuba(&mul4(&a0, &b0), &mul4(&a1, &b1), &mul4(&sa, &sb))
+    }
+
+    /// `self * self`: [`Fe::mul`]'s three products as squares, each cross
+    /// product computed once and doubled, 30 limb products.
+    pub(crate) fn square(&self) -> Fe {
+        let a = &self.0;
+        let a0 = [a[0], a[1], a[2], a[3]];
+        let a1 = [a[4], a[5], a[6], a[7]];
+        let sa = [a0[0] + a1[0], a0[1] + a1[1], a0[2] + a1[2], a0[3] + a1[3]];
+        Fe::karatsuba(&square4(&a0), &square4(&a1), &square4(&sa))
+    }
+
+    /// The product from its three halves' products: `p = a0 b0`, `q = a1 b1`,
+    /// `s = (a0 + a1)(b0 + b1)`, each seven columns at radix 2^56.
+    ///
+    /// Columns 4 to 6 of each are its high half, at `phi`. Since `phi^2 =
+    /// phi + 1`, the low four limbs of the product are `p_lo + q_lo + (s_hi -
+    /// p_hi)` and the high four `q_hi + s_hi + (s_lo - p_lo)`, column by column.
+    /// Every limb is below 2^57, so every term of `s`'s columns is at least
+    /// the matching term of `p`'s and neither difference goes below zero; a
+    /// column of `s` is below 4 * 2^58 * 2^58 = 2^118, so each sum is below
+    /// 2^120. The two halves are then carried as two chains side by side:
+    /// what leaves limb 3 enters limb 4, and what leaves limb 7, at 2^448 =
+    /// 2^224 + 1, enters limbs 4 and 0. Both carries are below 2^64, and
+    /// what they leave on limbs 1 and 5 is below 2^10, so every limb ends
+    /// below 2^57.
+    #[inline(always)]
+    fn karatsuba(p: &[u128; 7], q: &[u128; 7], s: &[u128; 7]) -> Fe {
+        let lo = [
+            p[0] + q[0] + (s[4] - p[4]),
+            p[1] + q[1] + (s[5] - p[5]),
+            p[2] + q[2] + (s[6] - p[6]),
+            p[3] + q[3],
+        ];
+        let hi = [
+            q[4] + s[4] + (s[0] - p[0]),
+            q[5] + s[5] + (s[1] - p[1]),
+            q[6] + s[6] + (s[2] - p[2]),
+            s[3] - p[3],
+        ];
+        let mask = u128::from(MASK);
+        let mut c = [0u64; 8];
+        let (mut c0, mut c1) = (0u128, 0u128);
+        for k in 0..4 {
+            c0 += lo[k];
+            c1 += hi[k];
+            c[k] = (c0 & mask) as u64;
+            c[k + 4] = (c1 & mask) as u64;
+            c0 >>= 56;
+            c1 >>= 56;
+        }
+        let (c0, c1) = (c0 as u64, c1 as u64);
+        let t4 = c[4] + c0 + c1;
+        c[4] = t4 & MASK;
+        c[5] += t4 >> 56;
+        let t0 = c[0] + c1;
+        c[0] = t0 & MASK;
+        c[1] += t0 >> 56;
+        Fe(c)
+    }
+
+    /// `self * k` for a constant `k` below 2^32, such as X448's `a24`: one
+    /// limb product each instead of a full multiplication. Each limb product
+    /// is below 2^89; the carry out of the top is folded at 2^0 and 2^224.
+    pub(crate) fn mul_small(&self, k: u32) -> Fe {
+        let mask = u128::from(MASK);
+        let mut c = [0u64; 8];
+        let mut acc = 0u128;
+        for (i, x) in self.0.iter().enumerate() {
+            acc += u128::from(*x) * u128::from(k);
+            c[i] = (acc & mask) as u64;
+            acc >>= 56;
+        }
+        // acc is below 2^34: 2^448 = 2^224 + 1.
+        let top = acc as u64;
+        let t4 = c[4] + top;
+        c[4] = t4 & MASK;
+        c[5] += t4 >> 56;
+        let t0 = c[0] + top;
+        c[0] = t0 & MASK;
+        c[1] += t0 >> 56;
+        Fe(c)
+    }
+
+    /// The schoolbook product the Karatsuba one replaced, kept as the tests'
+    /// reference.
+    #[cfg(test)]
+    pub(crate) fn mul_schoolbook(&self, b: &Fe) -> Fe {
         let (a, b) = (&self.0, &b.0);
         let mut c = [0u128; 15];
         for i in 0..8 {
@@ -160,24 +262,9 @@ impl Fe {
         Fe::reduce_wide(c)
     }
 
-    /// `self * self`, with each cross product computed once and doubled:
-    /// 36 limb products where `mul` takes 64. Each column holds what `mul`'s
-    /// would, so the bounds `reduce_wide` relies on are the same.
-    pub(crate) fn square(&self) -> Fe {
-        let a = &self.0;
-        let mut c = [0u128; 15];
-        for i in 0..8 {
-            c[2 * i] += u128::from(a[i]) * u128::from(a[i]);
-            // Below 2^58: the doubling happens before the product, in 64 bits.
-            let twice = a[i] << 1;
-            for j in i + 1..8 {
-                c[i + j] += u128::from(twice) * u128::from(a[j]);
-            }
-        }
-        Fe::reduce_wide(c)
-    }
-
-    /// The 15 columns of a product, each below 2^117, reduced to limbs.
+    /// The 15 columns of a schoolbook product, each below 2^117, reduced to
+    /// limbs. Test-only, with [`Fe::mul_schoolbook`].
+    #[cfg(test)]
     fn reduce_wide(mut c: [u128; 15]) -> Fe {
         // 2^448 = 2^224 + 1: limb k >= 8 goes to limbs k - 4 and k - 8. From
         // the top down, so that what lands on limbs 8 to 10 is folded again.
@@ -307,6 +394,38 @@ impl Fe {
         }
         Fe(l)
     }
+}
+
+/// The seven columns of a product of four limbs, each limb below 2^58.
+#[inline(always)]
+fn mul4(a: &[u64; 4], b: &[u64; 4]) -> [u128; 7] {
+    let w = |x: u64, y: u64| u128::from(x) * u128::from(y);
+    [
+        w(a[0], b[0]),
+        w(a[0], b[1]) + w(a[1], b[0]),
+        w(a[0], b[2]) + w(a[1], b[1]) + w(a[2], b[0]),
+        w(a[0], b[3]) + w(a[1], b[2]) + w(a[2], b[1]) + w(a[3], b[0]),
+        w(a[1], b[3]) + w(a[2], b[2]) + w(a[3], b[1]),
+        w(a[2], b[3]) + w(a[3], b[2]),
+        w(a[3], b[3]),
+    ]
+}
+
+/// [`mul4`] of `a` by itself, each cross product once, doubled before the
+/// product (a limb below 2^58 doubled is below 2^59, still in 64 bits).
+#[inline(always)]
+fn square4(a: &[u64; 4]) -> [u128; 7] {
+    let w = |x: u64, y: u64| u128::from(x) * u128::from(y);
+    let d = [a[0] << 1, a[1] << 1, a[2] << 1];
+    [
+        w(a[0], a[0]),
+        w(d[0], a[1]),
+        w(d[0], a[2]) + w(a[1], a[1]),
+        w(d[0], a[3]) + w(d[1], a[2]),
+        w(d[1], a[3]) + w(a[2], a[2]),
+        w(d[2], a[3]),
+        w(a[3], a[3]),
+    ]
 }
 
 /// A point in projective coordinates, x = X/Z and y = Y/Z.
@@ -1451,6 +1570,65 @@ mod tests {
             assert_eq!(x.square().to_bytes(), x.mul(x).to_bytes());
             // And the result is again within the bound.
             assert!(x.square().0.iter().all(|l| *l <= top));
+        }
+    }
+
+    /// The Karatsuba product and square against the schoolbook product they
+    /// replaced, in every pairing of edge operands and random ones at the
+    /// limb bound, and `mul_small` against a full product by its constant.
+    #[test]
+    fn karatsuba_agrees_with_the_schoolbook_product() {
+        let top = (1u64 << 57) - 1;
+        let mut cases = vec![
+            Fe::ZERO,
+            Fe::ONE,
+            Fe(P),
+            Fe([MASK - 1, MASK, MASK, MASK, MASK - 1, MASK, MASK, MASK]),
+            Fe([top; 8]),
+            Fe([MASK; 8]),
+            Fe([1 << 56; 8]),
+            // 2^224 and 2^224 - 1, the halves' boundary.
+            Fe([0, 0, 0, 0, 1, 0, 0, 0]),
+            Fe([MASK, MASK, MASK, MASK, 0, 0, 0, 0]),
+            // Each half at the bound alone.
+            Fe([top, top, top, top, 0, 0, 0, 0]),
+            Fe([0, 0, 0, 0, top, top, top, top]),
+        ];
+        for i in 0..8 {
+            let mut l = [0u64; 8];
+            l[i] = top;
+            cases.push(Fe(l));
+        }
+        let mut state = 0x6a09_e667_f3bc_c908u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..300 {
+            let mut l = [0u64; 8];
+            for x in l.iter_mut() {
+                *x = next() & top;
+            }
+            cases.push(Fe(l));
+        }
+        let within = |x: &Fe| x.0.iter().all(|l| *l <= top);
+        for a in &cases {
+            for b in &cases {
+                let got = a.mul(b);
+                assert_eq!(got.to_bytes(), a.mul_schoolbook(b).to_bytes());
+                assert!(within(&got));
+            }
+            let sq = a.square();
+            assert_eq!(sq.to_bytes(), a.mul_schoolbook(a).to_bytes());
+            assert!(within(&sq));
+            for k in [0u32, 1, 2, 39081, u32::MAX] {
+                let got = a.mul_small(k);
+                let want = a.mul_schoolbook(&Fe([u64::from(k), 0, 0, 0, 0, 0, 0, 0]));
+                assert_eq!(got.to_bytes(), want.to_bytes());
+                assert!(within(&got));
+            }
         }
     }
 

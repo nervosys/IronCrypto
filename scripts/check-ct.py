@@ -56,7 +56,7 @@ ED448 = tuple(
         "signed_digits", "add_affine", "double", "mul_scalar", "reduce",
         "mul_add",
     )
-)
+) + ("ct_x448_ladder",)
 SYMBOLS += ED448
 # The x86-64 Curve25519 backends: the MULX/ADX field, X25519's ladder step and
 # signing's group operations on it, and the AVX-512 IFMA four-lane forms.
@@ -275,27 +275,28 @@ EXCUSE_CEILINGS = {
 # ceiling fails. Counted per probe, following calls. Read on 2026-10-13,
 # rustc 1.99.0.
 X86_EXCUSE_CEILINGS = {
-    # Ed448 (docs/CONSTANT_TIME.md, "Ed448"). Every loop here runs a count
-    # fixed in the source: the 8 x 8 limb products of a field multiplication
-    # (one loop, the rows; the columns are unrolled), the squarings between
-    # an inversion's multiplications (`square_n`, called with constants, its
-    # loop around a call to `square`), the eight entries of a table read, the
-    # 113 carries of the recoding, the 15 x 15 words of `mul_add`, and the
-    # 114 windows of `mul_scalar` (its window out of line) and the 15
-    # additions building its table. `reduce` folds at 2^446 in straight-line
-    # code and loops only over the bytes it loads (114, or 120 in `mul_add`,
-    # which also loads k, s and r, 56 bytes each, each loop closed by a `jmp`
-    # back). The jumps enter or leave those loops. `reduce` and `mul_add`
-    # re-read on 2026-12-03, rustc 1.100.0.
-    "ct_ed448_fe_mul": {"counter loop": 1},
-    "ct_ed448_fe_invert": {"counter loop": 16},
+    # Ed448 and X448 (docs/CONSTANT_TIME.md, "Ed448", and "The Karatsuba
+    # field, 2026-12-03"). Every loop here runs a count fixed in the source.
+    # The field's product and square are straight-line, so a probe that
+    # only multiplies (the group operations) is not named and may not loop.
+    # What loops: the three long squaring chains of an inversion (48, 96 and
+    # 223, `square_n` called with constants, its loop around a call to
+    # `square`), the eight entries of a table read, the 113 carries of the
+    # recoding, the 15 x 15 words of `mul_add`, `mul_scalar`'s 114 windows
+    # (its window out of line) and the 15 additions building its table, and
+    # X448's 448 ladder steps (`addq $-1, %r12; jb` around a call to the
+    # out-of-line step) with its inversion's three chains. `reduce` folds at
+    # 2^446 in straight-line code and loops only over the bytes it loads
+    # (114, or 120 in `mul_add`, which also loads k, s and r, 56 bytes each,
+    # each loop closed by a `jmp` back). The jumps enter or leave those
+    # loops. Re-read on 2026-12-03, rustc 1.100.0.
+    "ct_ed448_fe_invert": {"counter loop": 3},
     "ct_ed448_select": {"counter loop": 1},
     "ct_ed448_signed_digits": {"counter loop": 1, "unconditional jump": 1},
-    "ct_ed448_add_affine": {"counter loop": 10},
-    "ct_ed448_double": {"counter loop": 3},
-    "ct_ed448_mul_scalar": {"counter loop": 14},
+    "ct_ed448_mul_scalar": {"counter loop": 2},
     "ct_ed448_reduce": {"counter loop": 1},
     "ct_ed448_mul_add": {"counter loop": 5, "unconditional jump": 3},
+    "ct_x448_ladder": {"counter loop": 4},
     # P-521's field product on words: the nine rows of the 9 x 9 schoolbook
     # product, `incq %rdi; cmpq $9, %rdi; jne`, rdi zeroed before the loop
     # and written nowhere else; the columns and the Mersenne fold are
@@ -449,16 +450,15 @@ X86_EXCUSE_CEILINGS = {
 # ceiling fails. Counted per probe, following calls.
 # Read on 2026-10-14, rustc 1.99.0.
 AARCH64_EXCUSE_CEILINGS = {
-    # Ed448: the loops of X86_EXCUSE_CEILINGS', as they compile here.
-    "ct_ed448_fe_mul": {"counter loop": 1},
-    "ct_ed448_fe_invert": {"counter loop": 16},
+    # Ed448 and X448: the loops of X86_EXCUSE_CEILINGS', as they compile
+    # here. Re-read on 2026-12-03, rustc 1.100.0.
+    "ct_ed448_fe_invert": {"counter loop": 3},
     "ct_ed448_select": {"counter loop": 1},
     "ct_ed448_signed_digits": {"counter loop": 1},
-    "ct_ed448_add_affine": {"counter loop": 10},
-    "ct_ed448_double": {"counter loop": 3},
-    "ct_ed448_mul_scalar": {"counter loop": 14},
+    "ct_ed448_mul_scalar": {"counter loop": 2},
     "ct_ed448_reduce": {"counter loop": 1},
     "ct_ed448_mul_add": {"counter loop": 5},
+    "ct_x448_ladder": {"counter loop": 4},
     # The loop over the three groups of eight blocks: `subs x11, x11, #128;
     # b.ne` on the remaining length, x11 set to 384 before it.
     "ct_ghash_pmull_absorb8": {"counter loop": 1},

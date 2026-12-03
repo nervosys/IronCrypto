@@ -2141,6 +2141,7 @@ on both and on neither 32-bit target.
 | `ct_ed448_mul_scalar` | the windowed multiplication: the basepoint's without `std` |
 | `ct_ed448_reduce` | `x mod L` of the 114-byte hash: the nonce r |
 | `ct_ed448_mul_add` | `(k s + r) mod L`: S |
+| `ct_x448_ladder` | X448's ladder on the secret scalar, and its inversion (added 2026-12-03) |
 
 The precomputed basepoint table's multiplication, signing's path with `std`,
 is not one probe: its windows live in `OnceLock` statics, which the `no_std`
@@ -2240,6 +2241,33 @@ same gate first reported then: the nine rows of the 9 x 9 product,
 `incq %rdi; cmpq $9, %rdi; jne`, rdi zeroed before it and written nowhere
 else. It is named in `X86_EXCUSE_CEILINGS` with a ceiling of 1;
 `ct_p521_fp_square_words` and both divsteps inversions have none.
+
+### The Karatsuba field, 2026-12-03
+
+The product and square became Karatsuba over the halves at `phi = 2^224`:
+with `phi^2 = phi + 1` mod p, `a b = (a0 b0 + a1 b1) + ((a0 + a1)(b0 + b1)
+- a0 b0) phi`, three products of four limbs (48 limb products, 30 for the
+square) where the schoolbook took 64 (36), and the reduction is two carry
+chains side by side instead of two passes over 128-bit limbs. Both are
+straight-line: the field multiplication's row loop, and with it every
+counter loop the group operations had, is gone. `ct_ed448_fe_mul`,
+`ct_ed448_add_affine` and `ct_ed448_double` are no longer named in the
+ceilings, so a loop in them now fails the gate; `ct_ed448_fe_invert` keeps
+its three squaring chains and `ct_ed448_mul_scalar` its two loops. X448's
+multiplication by `a24` became one limb product per limb (`mul_small`).
+
+X448's ladder joins as `ct_x448_ladder`, on both 64-bit targets. Its 448
+steps first compiled with the counter on the stack, which the counter rule
+cannot follow; the step is now `#[inline(never)]` and the loop holds its
+counter in r12 (`addq $-1, %r12; jb`) around the call, and in x22 on
+aarch64 (`sub x22, x22, #1; cmn x22, #1; b.ne`).
+The rest is the inversion's three chains. Ceiling 4 counter loops on both.
+
+The ceilings above for `ct_ed448_reduce` through `ct_ed448_mul_add`, read
+again with rustc 1.100.0: `fe_invert` 3, `select` 1, `signed_digits` 1
+and 1 jump on x86-64, `mul_scalar` 2, `reduce` 1, `mul_add` 5 and 3 jumps
+on x86-64, `ct_x448_ladder` 4; `fe_mul`, `fe_square`, `fe_to_bytes`,
+`add_affine` and `double` none.
 
 ### Why not the 32-bit targets
 
