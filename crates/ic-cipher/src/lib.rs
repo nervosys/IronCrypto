@@ -125,6 +125,9 @@ mod gcm_x86_asm;
 pub mod gf;
 pub mod keywrap;
 pub mod modes;
+// Uses the IETF modes too, which approved-only builds leave out.
+#[cfg(all(test, not(ic_approved_only)))]
+mod mode_backend_tests;
 // AES-OCB3 (RFC 7253): an IETF mode, not an approved one.
 #[cfg(not(ic_approved_only))]
 pub mod ocb3;
