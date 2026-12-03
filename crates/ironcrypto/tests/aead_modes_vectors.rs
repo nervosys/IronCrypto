@@ -84,11 +84,15 @@ fn aes_ccm_matches_sp800_38c_rfc3610_and_wycheproof() {
                 &ct,
                 &tag,
             ),
-            // AES-192 has no CCM type here.
-            n => {
-                count(&mut tally, format!("{}-bit key: no such type", n * 8));
-                continue;
-            }
+            24 => run_aead(
+                &cipher::Aes192Ccm::new(&key).unwrap(),
+                &nonce,
+                &aad,
+                &pt,
+                &ct,
+                &tag,
+            ),
+            n => panic!("{}: a {n}-byte key", source(case)),
         };
         let defined = (7..=13).contains(&nonce.len())
             && (4..=16).contains(&tag.len())
@@ -125,11 +129,12 @@ fn aes_ccm_matches_sp800_38c_rfc3610_and_wycheproof() {
     println!("{tally:#?}");
     // RFC 3610 (24) and SP 800-38C C.1 to C.3 (3), plus Wycheproof's.
     assert_eq!(file.cases.len(), 24 + 3 + 552);
-    // Every valid case under a 128- or 256-bit key matches in both directions.
-    assert_eq!(tally["valid accepted"], 297);
-    assert_eq!(tally["invalid refused"], 54);
-    assert_eq!(tally["refused by rule"], 44);
-    assert_eq!(tally["192-bit key: no such type"], 184);
+    // Every valid case matches in both directions; AES-192's 184 Wycheproof
+    // cases are 135 valid, 27 invalid and 22 of a shape SP 800-38C does not
+    // define, counted from the file.
+    assert_eq!(tally["valid accepted"], 297 + 135);
+    assert_eq!(tally["invalid refused"], 54 + 27);
+    assert_eq!(tally["refused by rule"], 44 + 22);
 }
 
 #[cfg(not(ic_approved_only))]
@@ -170,11 +175,9 @@ fn aes_siv_matches_rfc5297_and_wycheproof() {
         }
         let (seal, open) = match key.len() {
             32 => run!(cipher::AesSiv256),
+            48 => run!(cipher::AesSiv384),
             64 => run!(cipher::AesSiv512),
-            n => {
-                count(&mut tally, format!("{}-bit key: no such type", n * 8));
-                continue;
-            }
+            n => panic!("{}: a {n}-byte key", source(case)),
         };
         match case["result"].as_str() {
             "valid" => {
@@ -194,9 +197,10 @@ fn aes_siv_matches_rfc5297_and_wycheproof() {
     println!("{tally:#?}");
     // RFC 5297 A.1 is the first case; Wycheproof's 442 follow.
     assert_eq!(file.cases.len(), 1 + 442);
-    assert_eq!(tally["valid accepted"], 1 + 40 + 39);
-    assert_eq!(tally["invalid refused"], 108 * 2);
-    assert_eq!(tally["384-bit key: no such type"], 39 + 108);
+    // 1 + 39 valid under a 256-bit key, 39 under 384 and 40 under 512;
+    // 108 invalid under each.
+    assert_eq!(tally["valid accepted"], 1 + 40 + 39 + 39);
+    assert_eq!(tally["invalid refused"], 108 * 3);
 }
 
 #[cfg(not(ic_approved_only))]

@@ -689,17 +689,26 @@ static AEADS: &[Target] = &[
     ("aes-128-ccm", |rng| {
         hammer_aead(rng, &cipher::Aes128Ccm::new(&[0x55u8; 16]).unwrap(), 12)
     }),
+    ("aes-192-ccm", |rng| {
+        hammer_aead(rng, &cipher::Aes192Ccm::new(&[0x55u8; 24]).unwrap(), 12)
+    }),
     ("aes-256-ccm", |rng| {
         hammer_aead(rng, &cipher::Aes256Ccm::new(&[0x55u8; 32]).unwrap(), 12)
     }),
     ("aes-siv-256", |rng| {
         hammer_aead(rng, &cipher::AesSiv256::new(&[0x66u8; 32]).unwrap(), 12)
     }),
+    ("aes-siv-384", |rng| {
+        hammer_aead(rng, &cipher::AesSiv384::new(&[0x66u8; 48]).unwrap(), 12)
+    }),
     ("aes-siv-512", |rng| {
         hammer_aead(rng, &cipher::AesSiv512::new(&[0x66u8; 64]).unwrap(), 12)
     }),
     ("aes-128-ocb3", |rng| {
         hammer_aead(rng, &cipher::Aes128Ocb3::new(&[0x77u8; 16]).unwrap(), 12)
+    }),
+    ("aes-192-ocb3", |rng| {
+        hammer_aead(rng, &cipher::Aes192Ocb3::new(&[0x77u8; 24]).unwrap(), 12)
     }),
     ("aes-256-ocb3", |rng| {
         hammer_aead(rng, &cipher::Aes256Ocb3::new(&[0x77u8; 32]).unwrap(), 12)
@@ -779,7 +788,10 @@ fn hammer_parameterised<A: Aead>(rng: &mut Rng, aead: &A) {
 fn parameterised_aeads_refuse_every_shape_the_standard_does_not_define() {
     let mut rng = Rng::new(0x7777);
     hammer_parameterised(&mut rng, &cipher::Aes128Ccm::new(&[0x55u8; 16]).unwrap());
+    hammer_parameterised(&mut rng, &cipher::Aes192Ccm::new(&[0x55u8; 24]).unwrap());
     hammer_parameterised(&mut rng, &cipher::Aes256Ccm::new(&[0x55u8; 32]).unwrap());
+    hammer_parameterised(&mut rng, &cipher::AesSiv384::new(&[0x66u8; 48]).unwrap());
+    hammer_parameterised(&mut rng, &cipher::Aes192Ocb3::new(&[0x77u8; 24]).unwrap());
     hammer_parameterised(&mut rng, &cipher::AesSiv256::new(&[0x66u8; 32]).unwrap());
     hammer_parameterised(&mut rng, &cipher::AesSiv512::new(&[0x66u8; 64]).unwrap());
     hammer_parameterised(&mut rng, &cipher::Aes128Ocb3::new(&[0x77u8; 16]).unwrap());

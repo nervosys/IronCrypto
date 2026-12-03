@@ -17,9 +17,9 @@
 //! # Key sizes
 //!
 //! RFC 5297 splits the key in two: the first half keys CMAC, the second keys
-//! CTR. A 256-bit key is therefore two AES-128 keys ([`AesSiv256`]) and a
-//! 512-bit key two AES-256 keys ([`AesSiv512`]). The 384-bit form, over
-//! AES-192, is not provided.
+//! CTR. A 256-bit key is therefore two AES-128 keys ([`AesSiv256`]), a
+//! 384-bit key two AES-192 keys ([`AesSiv384`]), and a 512-bit key two
+//! AES-256 keys ([`AesSiv512`]).
 //!
 //! # Two interfaces
 //!
@@ -48,7 +48,7 @@
 //! is checked against the same SP 800-38B vectors and the two are equal on
 //! every RFC 5297 intermediate value this module's tests compare.
 
-use crate::aes::{Aes128, Aes256, BLOCK_LEN};
+use crate::aes::{Aes128, Aes192, Aes256, BLOCK_LEN};
 use crate::modes::ctr_xor;
 use ic_core::traits::{Aead, Algorithm, BlockCipher, SelfTest};
 use ic_core::{ensure, Result, Zeroize};
@@ -404,6 +404,20 @@ siv!(
     b"112233445566778899aabbccddee",
     b"85632d07c6e8f37f950acd320a2ecc9340c02b9690c4dc04daef7f6afe5c",
     "RFC 5297 appendix A.1"
+);
+
+siv!(
+    AesSiv384,
+    Aes192,
+    48,
+    24,
+    "aes-siv-384",
+    "AES-SIV-384",
+    b"ca9db62214c3afab385b9086f1cb90d17195d495ef47642dbad06f4e7d0bab136c77885029ad442b30c34c8b5290e7d0",
+    b"d4dbfdce11f1147e29dd062ea3bbbd17",
+    b"ded5a13d759903ecd36cb238527776c6",
+    b"a4e08bdd8ab8cbef46e0fdb8a7ca1097a8f963e45e554a5882496270f9fd6de8",
+    "Project Wycheproof aes_siv_cmac_test.json tcId 155 (RFC 5297 has no 384-bit example)"
 );
 
 siv!(

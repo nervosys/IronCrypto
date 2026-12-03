@@ -209,6 +209,9 @@ macro_rules! ml_dsa {
         pub const SECRET_KEY_LEN: usize = SEED_LEN + SEED_LEN + 64 + L * S_LEN + K * S_LEN + K * T0_LEN;
         /// Encoded signature length.
         pub const SIGNATURE_LEN: usize = C_TILDE_LEN + L * Z_LEN + OMEGA + K;
+        /// Length of the message representative `mu` that [`sign_mu`] and
+        /// [`verify_mu`] take, in bytes (FIPS 204 Algorithm 7 line 6).
+        pub const MU_LEN: usize = 64;
 
         /// Where `s1`, `s2` and `t0` start in an encoded signing key.
         const SK_S1_AT: usize = 128;
@@ -309,6 +312,78 @@ macro_rules! ml_dsa {
                 p.ntt();
             }
             out
+        }
+
+        #[cfg(test)]
+        mod external_mu {
+            use super::*;
+
+            /// `mu` and `sign_mu` together are `sign`, byte for byte, and
+            /// `verify_mu` agrees with `verify`. The ACVP and Wycheproof
+            /// external-mu vectors check the values; this checks the
+            /// equivalence the split depends on, for this parameter set.
+            #[test]
+            fn mu_then_sign_mu_is_sign() {
+                let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                assert!(keygen(&[0x6d; 32], &mut pk, &mut sk));
+                let mut m = [0u8; MU_LEN];
+                assert!(mu(&pk, b"message", b"ctx", &mut m));
+                for rnd in [[0u8; 32], [0x5a; 32]] {
+                    let (mut whole, mut split) = ([0u8; SIGNATURE_LEN], [0u8; SIGNATURE_LEN]);
+                    assert!(sign(&sk, b"message", b"ctx", &rnd, &mut whole));
+                    assert!(sign_mu(&sk, &m, &rnd, &mut split));
+                    assert_eq!(whole, split);
+                    assert!(verify_mu(&pk, &m, &split));
+                    assert!(verify(&pk, b"message", b"ctx", &split));
+                }
+                let mut other = m;
+                other[63] ^= 1;
+                let mut sig = [0u8; SIGNATURE_LEN];
+                assert!(sign_mu(&sk, &m, &[0u8; 32], &mut sig));
+                assert!(!verify_mu(&pk, &other, &sig), "mu is bound");
+                // The context limit holds for mu as for sign.
+                assert!(!mu(&pk, b"message", &[0u8; 256], &mut m));
+            }
+        }
+
+        #[cfg(test)]
+        mod key_range {
+            use super::*;
+
+            /// A semi-expanded key whose `s1` or `s2` holds an encoding above
+            /// `2 * eta` is refused by every signer, and one at `2 * eta`
+            /// (the coefficient `-eta`, in range) is not.
+            ///
+            /// Wycheproof's `InvalidPrivateKey` cases check the refusal with
+            /// real keys; this checks the boundary, which they do not pin, at
+            /// the first coefficient of `s1` and of `s2` and at the last of
+            /// `s2`, so that a scan that stopped short of the end would fail.
+            #[test]
+            fn out_of_range_secrets_are_refused_at_the_boundary() {
+                let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                assert!(keygen(&[0x2b; 32], &mut pk, &mut sk));
+                let mask = ((1u16 << ETA_BITS) - 1) as u8;
+                let m = [0u8; MU_LEN];
+                // The last coefficient is the top ETA_BITS of the last byte.
+                let last = (SK_T0_AT - 1, 8 - ETA_BITS);
+                for (at, shift) in [(SK_S1_AT, 0), (SK_S2_AT, 0), last] {
+                    for (raw, accepted) in [(2 * ETA, true), (2 * ETA + 1, false)] {
+                        let mut bad = sk;
+                        bad[at] = (bad[at] & !(mask << shift)) | ((raw as u8) << shift);
+                        let mut sig = [0u8; SIGNATURE_LEN];
+                        assert_eq!(
+                            sign(&bad, b"message", b"", &[0u8; 32], &mut sig),
+                            accepted,
+                            "sign, byte {at}, encoding {raw}"
+                        );
+                        assert_eq!(
+                            sign_mu(&bad, &m, &[0u8; 32], &mut sig),
+                            accepted,
+                            "sign_mu, byte {at}, encoding {raw}"
+                        );
+                    }
+                }
+            }
         }
 
         #[cfg(test)]
@@ -577,6 +652,32 @@ macro_rules! ml_dsa {
             out.tr.copy_from_slice(&sk[64..128]);
         }
 
+        /// Whether every coefficient of `s1` and `s2` in `sk` lies in
+        /// [-eta, eta].
+        ///
+        /// FIPS 204's `skDecode` (Algorithm 25) maps every field to
+        /// `eta - x`, so an encoding above `2 * eta` decodes to a
+        /// coefficient outside the range key generation produces. Such a key
+        /// came from no ML-DSA key generation, and Wycheproof expects it to
+        /// be refused (`InvalidPrivateKey`). A key from a seed never fails
+        /// this.
+        ///
+        /// No branch depends on a coefficient: the sign bits of
+        /// `2 * eta - x` are collected and only the total is tested, and a
+        /// refusal says only that the key is malformed.
+        fn secrets_in_range(sk: &[u8; SECRET_KEY_LEN]) -> bool {
+            let mut over = 0i32;
+            let mut p = Poly::ZERO;
+            for chunk in sk[SK_S1_AT..SK_T0_AT].chunks(S_LEN) {
+                simple_bit_unpack(chunk, ETA_BITS, &mut p);
+                for &x in p.c.iter() {
+                    over |= 2 * ETA - x;
+                }
+            }
+            p.zeroize();
+            over >= 0
+        }
+
         /// `NTT(s1[i])`, decoded from `sk` where it is used.
         fn s1_hat(sk: &[u8; SECRET_KEY_LEN], i: usize) -> Poly {
             let mut p = Poly::ZERO;
@@ -648,7 +749,8 @@ macro_rules! ml_dsa {
         /// Sign `message` under `sk`, with `rnd` supplying the hedging randomness.
         ///
         /// Pass zeros for the deterministic variant. Returns `false` only if the
-        /// context is too long or the retry cap is reached; the latter means a bug or a
+        /// context is too long, `s1` or `s2` in `sk` has a coefficient outside
+        /// [-eta, eta], or the retry cap is reached; the last means a bug or a
         /// malformed key rather than bad luck.
         #[must_use = "a false return means no signature was produced"]
         pub fn sign(
@@ -736,12 +838,72 @@ macro_rules! ml_dsa {
             let mut k = SigningKey::EMPTY;
             sk_decode_into(sk, &mut k);
 
-            let mut mu = [0u8; 64];
+            let mut mu = [0u8; MU_LEN];
             let framed = Framed::new(&k.tr, &prefix, ctx, parts);
             h(framed.as_slice(), &mut mu);
+            sign_mu_core(sk, &k, &mu, rnd, sig)
+        }
 
+        /// Sign a precomputed message representative `mu` (external mu).
+        ///
+        /// FIPS 204 Algorithm 7, ML-DSA.Sign_internal, from line 7 on: `mu` is
+        /// line 6's `H(tr || M', 64)`, computed by whoever holds the message,
+        /// which need not be the module holding `sk`. FIPS 204 section 6.2
+        /// permits that split, and NIST's ACVP tests it as `externalMu`. Use
+        /// [`mu`] to compute it for a pure signature; the signature then
+        /// verifies with [`verify`] over the message, or [`verify_mu`] over
+        /// the same `mu`.
+        ///
+        /// Nothing here can check that `mu` was formed from this key's `tr`
+        /// and a framed message: a signer handed a `mu` signs it. Pass zeros
+        /// as `rnd` for the deterministic variant. Returns `false` only if
+        /// the module is in its error state, `s1` or `s2` in `sk` has a
+        /// coefficient outside [-eta, eta], or the retry cap is reached.
+        #[must_use = "a false return means no signature was produced"]
+        pub fn sign_mu(
+            sk: &[u8; SECRET_KEY_LEN],
+            mu: &[u8; MU_LEN],
+            rnd: &[u8; 32],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
+            let ok = sign_mu_inner(sk, mu, rnd, sig);
+            #[cfg(feature = "std")]
+            ic_core::stack_scrub::<{ crate::scheme::STACK_SCRUB }>();
+            ok
+        }
+
+        /// [`sign_mu`] without the scrub, out of line for the same reason
+        /// as [`sign_framed_inner`].
+        #[inline(never)]
+        fn sign_mu_inner(
+            sk: &[u8; SECRET_KEY_LEN],
+            mu: &[u8; MU_LEN],
+            rnd: &[u8; 32],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
+            if ic_core::module::in_error_state() {
+                return false;
+            }
+            let mut k = SigningKey::EMPTY;
+            sk_decode_into(sk, &mut k);
+            sign_mu_core(sk, &k, mu, rnd, sig)
+        }
+
+        /// Algorithm 7 from line 7: everything after `mu`. Shared by the
+        /// framed signers and [`sign_mu`], so that they cannot differ in
+        /// anything but how `mu` was formed.
+        fn sign_mu_core(
+            sk: &[u8; SECRET_KEY_LEN],
+            k: &SigningKey,
+            mu: &[u8; MU_LEN],
+            rnd: &[u8; 32],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
+            if !secrets_in_range(sk) {
+                return false;
+            }
             let mut rho_prime = [0u8; 64];
-            h(&[&k.key, rnd, &mu], &mut rho_prime);
+            h(&[&k.key, rnd, mu], &mut rho_prime);
 
             let mut w1_packed = [0u8; K * W1_LEN];
             let mut c_tilde = [0u8; C_TILDE_LEN];
@@ -781,7 +943,7 @@ macro_rules! ml_dsa {
                     simple_bit_pack(&w1, w1_bits(GAMMA2), chunk);
                 }
 
-                h(&[&mu, &w1_packed], &mut c_tilde);
+                h(&[mu, &w1_packed], &mut c_tilde);
                 let mut c = sample_in_ball(&c_tilde, TAU);
                 c.ntt();
 
@@ -1040,7 +1202,66 @@ macro_rules! ml_dsa {
             if !ok {
                 return false;
             }
+            let mut tr = [0u8; 64];
+            h(&[&pk[..]], &mut tr);
+            let mut mu = [0u8; MU_LEN];
+            let framed = Framed::new(&tr, &prefix, ctx, parts);
+            h(framed.as_slice(), &mut mu);
+            verify_mu_core(pk, &mu, sig)
+        }
 
+        /// Verify `sig` over a precomputed message representative `mu`
+        /// (external mu): FIPS 204 Algorithm 8, ML-DSA.Verify_internal, with
+        /// line 7's `mu` supplied. The counterpart of [`sign_mu`]; for a pure
+        /// signature, [`mu`] computes it from the message.
+        #[must_use = "this is the result of a cryptographic verification; discarding it accepts everything"]
+        pub fn verify_mu(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            mu: &[u8; MU_LEN],
+            sig: &[u8; SIGNATURE_LEN],
+        ) -> bool {
+            if ic_core::module::in_error_state() {
+                return false;
+            }
+            verify_mu_core(pk, mu, sig)
+        }
+
+        /// The message representative of a pure signature, FIPS 204
+        /// Algorithm 7 line 6 with Algorithm 2's framing:
+        /// `mu = H(H(pk, 64) || 0 || |ctx| || ctx || message, 64)`.
+        ///
+        /// What a caller holding the message computes and hands to
+        /// [`sign_mu`] or [`verify_mu`]. Returns `false`, with `out`
+        /// untouched, if the module is in its error state or the context is
+        /// longer than 255 bytes.
+        #[must_use = "a false return means no mu was computed"]
+        pub fn mu(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            message: &[u8],
+            ctx: &[u8],
+            out: &mut [u8; MU_LEN],
+        ) -> bool {
+            if ic_core::module::in_error_state() {
+                return false;
+            }
+            let (prefix, ok) = message_prefix(DOMAIN_PURE, ctx);
+            if !ok {
+                return false;
+            }
+            let mut tr = [0u8; 64];
+            h(&[&pk[..]], &mut tr);
+            let framed = Framed::new(&tr, &prefix, ctx, &[message]);
+            h(framed.as_slice(), out);
+            true
+        }
+
+        /// Algorithm 8 from line 1 with `mu` given: the framed verifiers and
+        /// [`verify_mu`] share it.
+        fn verify_mu_core(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            mu: &[u8; MU_LEN],
+            sig: &[u8; SIGNATURE_LEN],
+        ) -> bool {
             let mut rho = [0u8; 32];
             rho.copy_from_slice(&pk[..32]);
 
@@ -1067,12 +1288,6 @@ macro_rules! ml_dsa {
                 }
             }
 
-            let mut tr = [0u8; 64];
-            h(&[&pk[..]], &mut tr);
-            let mut mu = [0u8; 64];
-            let framed = Framed::new(&tr, &prefix, ctx, parts);
-            h(framed.as_slice(), &mut mu);
-
             let mut c = sample_in_ball(&c_tilde, TAU);
             c.ntt();
 
@@ -1098,7 +1313,7 @@ macro_rules! ml_dsa {
             }
 
             let mut expected = [0u8; C_TILDE_LEN];
-            h(&[&mu, &w1_packed], &mut expected);
+            h(&[mu, &w1_packed], &mut expected);
 
             // The comparison is over a public digest, but constant time costs nothing
             // here and removes the question.

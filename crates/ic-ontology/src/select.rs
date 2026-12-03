@@ -384,6 +384,11 @@ excluded_reasons! {
     Md5 => "md5",
     Blowfish => "blowfish",
     Des => "des",
+    Rc4 => "rc4",
+    Rc2 => "rc2",
+    Idea => "idea",
+    Cast5 => "cast5",
+    Seed => "seed",
 }
 
 /// Rank the available candidates for an intent.

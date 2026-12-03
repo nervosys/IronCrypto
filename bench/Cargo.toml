@@ -33,6 +33,12 @@ curve25519-dalek = "4"
 p256 = { version = "0.13", features = ["ecdh"] }
 rand_core = "0.6"
 graviola = "0.4.1"
+# pyca/verified-garbage at one commit, not its crates.io 0.1.0, which is older.
+# `cpu-features-env` lets `VG_CPU_FEATURES` restrict the paths it takes, to
+# pair its runs with IronCrypto's `--cfg ic_no_avx512` build. See `src/vg.rs`.
+verified-garbage = { git = "https://github.com/pyca/verified-garbage", rev = "95c56cc0871502c5b66c8e059011310ad003b368", features = ["cpu-features-env"] }
+# The same commit's feature detection, only to print which paths it took.
+verified-garbage-cpu = { git = "https://github.com/pyca/verified-garbage", rev = "95c56cc0871502c5b66c8e059011310ad003b368" }
 
 # There is no feature for the software path. RustCrypto's `aes` 0.8 selects it
 # with a cfg flag instead:
@@ -50,3 +56,10 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ic_no_avx512)", "cfg(ic_no
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# verified-garbage's assembly is naked functions, whose machine code is the
+# same at every optimisation level (its README, "naked functions"). This only
+# shortens the build; it does not change what is measured.
+[profile.release.package.verified-garbage-asm-x86_64]
+opt-level = 0
+codegen-units = 16

@@ -50,7 +50,7 @@
 //! 0 to 63 only on messages far beyond this module's reach; the table is sized
 //! for it regardless.
 
-use crate::aes::{Aes128, Aes256, BLOCK_LEN};
+use crate::aes::{Aes128, Aes192, Aes256, BLOCK_LEN};
 use crate::siv::dbl;
 use ic_core::traits::{Aead, Algorithm, BlockCipher, SelfTest};
 use ic_core::{ensure, Result, Zeroize};
@@ -511,6 +511,14 @@ ocb3!(
     "aes-128-ocb3",
     "AES-128-OCB3",
     b"67e944d23256c5e0b6c61fa22fdf1ea2"
+);
+ocb3!(
+    Aes192Ocb3,
+    Aes192,
+    24,
+    "aes-192-ocb3",
+    "AES-192-OCB3",
+    b"f673f2c3e7174aae7bae986ca9f29e17"
 );
 ocb3!(
     Aes256Ocb3,

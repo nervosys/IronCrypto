@@ -231,6 +231,77 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Read a published file kept byte for byte under `testvectors/sources/`.
+///
+/// `relative` is the path below that directory. `None` if it is not there;
+/// the caller decides whether that is a skip or a failure. Bytes, not text,
+/// so the caller can hash exactly what the publisher served.
+pub fn read_source(relative: &str) -> Option<Vec<u8>> {
+    std::fs::read(vectors_dir().join("sources").join(relative)).ok()
+}
+
+/// One item of a NIST CAVP response (`.rsp`) file, in file order.
+///
+/// The format is NIST's: `#` comment lines; bracketed headers such as
+/// `[Keylen = 128]`, `[ENCRYPT]` or `[Alen = 0, Plen = 0, Nlen = 7]`; and
+/// records of `name = value` lines separated by blank lines. A line without
+/// `=`, such as GCM's `FAIL`, is a field with an empty value.
+///
+/// No meaning is given to any name here. A header stays in force until the
+/// file changes it, and which fields a record carries -- and whether a record
+/// of shared values such as RSA's `n = ...` stands before the cases -- differs
+/// between algorithms, so the test reading the file keeps that state itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RspItem {
+    /// A bracketed header. `[ENCRYPT]` is `("ENCRYPT", "")`, and a header of
+    /// several comma-separated assignments is one item for each.
+    Header(String, String),
+    /// A record: its fields by name, values as written (hex is not decoded).
+    Record(BTreeMap<String, String>),
+}
+
+/// Parse a CAVP response file. See [`RspItem`].
+///
+/// Line ends may be CRLF, as NIST serves them, or LF.
+pub fn parse_rsp(text: &str) -> Vec<RspItem> {
+    fn assignment(s: &str) -> (String, String) {
+        match s.split_once('=') {
+            Some((k, v)) => (k.trim().to_string(), v.trim().to_string()),
+            None => (s.trim().to_string(), String::new()),
+        }
+    }
+    let mut items = Vec::new();
+    let mut record = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if !record.is_empty() {
+                items.push(RspItem::Record(std::mem::take(&mut record)));
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some(inner) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            if !record.is_empty() {
+                items.push(RspItem::Record(std::mem::take(&mut record)));
+            }
+            for part in inner.split(',') {
+                let (k, v) = assignment(part);
+                items.push(RspItem::Header(k, v));
+            }
+            continue;
+        }
+        let (k, v) = assignment(line);
+        record.insert(k, v);
+    }
+    if !record.is_empty() {
+        items.push(RspItem::Record(record));
+    }
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +314,31 @@ mod tests {
         assert_eq!(unhex("").unwrap(), Vec::<u8>::new());
         assert!(unhex("0").is_none(), "odd length");
         assert!(unhex("zz").is_none(), "not hex");
+    }
+
+    #[test]
+    fn rsp_parsing_keeps_headers_records_and_bare_fields_in_order() {
+        let text = "# CAVS 14.0\r\n\r\n[Keylen = 128]\r\n[ENCRYPT]\r\n\
+                    [Alen = 0, Plen = 2]\r\n\r\nCount = 0\r\nKey = 00ff\r\nCT = \r\n\
+                    FAIL\r\n\r\nResult = F (3 - MAC changed)\r\n";
+        let items = parse_rsp(text);
+        let h = |k: &str, v: &str| RspItem::Header(k.into(), v.into());
+        assert_eq!(items[0], h("Keylen", "128"));
+        assert_eq!(items[1], h("ENCRYPT", ""));
+        assert_eq!(items[2], h("Alen", "0"));
+        assert_eq!(items[3], h("Plen", "2"));
+        let RspItem::Record(r) = &items[4] else {
+            panic!("not a record")
+        };
+        assert_eq!(r["Count"], "0");
+        assert_eq!(hex_field(r, "Key"), vec![0x00, 0xff]);
+        assert_eq!(hex_field(r, "CT"), Vec::<u8>::new());
+        assert_eq!(r["FAIL"], "");
+        let RspItem::Record(r) = &items[5] else {
+            panic!("not a record")
+        };
+        assert_eq!(r["Result"], "F (3 - MAC changed)");
+        assert_eq!(items.len(), 6);
     }
 
     #[test]
