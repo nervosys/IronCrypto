@@ -322,17 +322,20 @@ hazard rather than a present one.
 
 These four documents bear on this library and the rest of the IronSecurity stack.
 Quotations are taken from the documents' text; where a site refused automated
-retrieval, the text was taken from a search engine's crawl, as noted.
+retrieval, the text was taken from a search engine's crawl or from a copy the
+owner supplied, as noted.
 
 1. **NSA press release, 2026-12-02:** *NSA Advises Immediate Transition to
    Post-Quantum Cryptography to Protect National Security Systems*
    ([Article 4662430](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/);
    text from a search engine's crawl).
 2. **NSA Cybersecurity Advisory, 2026-12-01:** *Immediate Actions to Push Toward
-   Post-Quantum* ([PDF](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF)).
-   **Not yet read here**: the site refuses automated retrieval. Nothing below is
-   attributed to it.
-   <!-- TODO(advisory-csa): map its actions once the PDF is supplied. -->
+   Post-Quantum* ([PDF](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF)),
+   marked "PP-26- 4956 | December 2026 Ver 1.0". The site refuses automated
+   retrieval, so the owner supplied the PDF on 2026-12-03; its SHA-256 is
+   `5a77407358a0a585ac3821895e3aeba12503cc3f55a0ee152f4c0d1ebbce786a`. It is
+   not kept in this repository. Its actions are mapped
+   [below](#the-advisorys-six-actions-and-what-this-library-provides).
 3. **ONCD, NSA and CISA joint statement, 2026-12-02:** *Joint Statement from
    ONCD, NSA, and CISA on Recent Advances in Cryptographic and Cybersecurity
    Capabilities* ([Article 4662453](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/);
@@ -401,6 +404,89 @@ client's order, so only the SecP384r1MLKEM1024-only provider holds a server to
 category 5. No provider offers ML-KEM alone, and none signs or verifies with
 ML-DSA alone (draft-ietf-tls-mldsa): both would rest authentication or key
 establishment on lattices alone, against `no-lattice-alone`.
+
+### The advisory's six actions, and what this library provides
+
+The Cybersecurity Advisory orders six actions "to emphasize quick wins with the
+broadest reach first". Each heading is quoted below, with the bullets that bear
+on a library, quoted with footnote and reference markers left out. Its
+appendix lists the CNSA 2.0 algorithms (AES-256, ML-KEM-1024, ML-DSA-87,
+SHA-384 or SHA-512, and LMS and XMSS for signing firmware and software) and,
+as an interim, the CNSA 1.0 ones.
+
+1. *"Inventory where cryptography is currently used"*. **Operator**, with the
+   library describing itself. It asks to "Record which algorithms each system
+   uses for key establishment, signatures, and certificates, particularly
+   checking for algorithms not approved in CNSA 2.0 or CNSA 1.0 (e.g., DSA,
+   elliptic curves other than P-384 or P-521 for ECDH or ECDSA, EdDSA,
+   deprecated Diffie-Hellman groups, pairing-based cryptography)."
+   `ic ontology list --json` lists every algorithm this library knows, with its
+   class, approval and implementation status, and `ic sbom` gives its
+   components. `ic profile cnsa-2.0` (MCP `crypto_profile`) prints
+   `ic_ontology::profile::CNSA_2_0`, which says what is in the suite and, in
+   its exclusions, what is not. An inventory of a system using this library
+   would flag what it implements outside those lists: Ed25519 and Ed448
+   (EdDSA), X25519 and X448, ECDSA and ECDH on P-256, secp256k1 and the
+   Brainpool curves, and ffdhe2048, below CNSA 1.0's 3072-bit minimum. DSA is
+   refused, not implemented, and nothing here is pairing-based.
+2. *"Move TLS services to TLS 1.3 with approved crypto profiles"*. **Both.**
+   It asks to upgrade TLS servers "to use TLS 1.3", including "Enabling PQC
+   settings where available; otherwise configure to the strongest approved
+   classical options", "If needing a hybrid key exchange, configure according
+   to IETF RFC 10024 specifications", and "Removing all weaker elliptic-curve
+   and deprecated DH options (e.g., IKE groups 22-24) from cipher suite and
+   key exchange preferences." `ic_rustls::post_quantum_provider` is TLS 1.3
+   only, with SecP384r1MLKEM1024 (RFC 10024) as its sole key exchange group,
+   so no weaker curve is offered for key exchange. It keeps the TLS 1.3 suites
+   `TLS13_AES_128_GCM_SHA256` and, outside `ic_approved_only`,
+   `TLS13_CHACHA20_POLY1305_SHA256` beside `TLS13_AES_256_GCM_SHA384`, and
+   the default list of signature verification algorithms, which includes
+   P-256, Ed25519 and RSA: narrowing those to the suite's is the operator's
+   configuration (the `CryptoProvider` fields are public), not something this
+   crate does for them. `provider()`, the classical default, offers X25519 and
+   P-256 before P-384, which the action asks to remove. Configuring servers,
+   validating the configuration and documenting the change are the
+   operator's.
+3. *"Stand up PQC Certificate Authorities and roots of trust"*. **Operator**,
+   with the library supplying parts. It asks to "Verify the use of RSA 3K or
+   P-384 as the base size for roots when updating infrastructure", with the
+   footnote "2K may be required for legacy support in certain instances."
+   `ic_pkix::cert` issues X.509 certificates signed with ECDSA P-384 and
+   SHA-384 or with ML-DSA-87 (RFC 9881). **It cannot issue an RSA-signed
+   certificate**: `ic_rsa::generate` makes 3072- and 4096-bit keys and
+   `ic_rsa` signs with them, but `ic_pkix::cert::SignatureAlgorithm` has no RSA
+   variant. Running a CA, and a root's key custody, belong to IronPKI and
+   IronKeys and to the operator.
+4. *"Replace or reconfigure certificates, PKI, and code signing"*. **Both.**
+   It asks to "Replace or reissue certificates that rely on deprecated
+   algorithms with approved algorithms and PQC algorithms as new hardware
+   allows" and to "Re-sign software, firmware, and update packages using the
+   new algorithms." This library signs with ML-DSA-87 (`ic_mldsa`), ECDSA
+   P-384 (`ic_ec::p384`) and SLH-DSA (`ic_slhdsa`), and `ic_sig` verifies any
+   of them over an X.509 public key. It verifies LMS (`ic-lms`) and XMSS
+   (`ic-xmss`) signatures but **does not create them**: stateful signing
+   needs state management that belongs in hardware. Its composite signatures
+   pair ML-DSA only with Ed25519 or Ed448, which are EdDSA and outside both
+   CNSA suites; **there is no ML-DSA-87 + ECDSA P-384 composite**, so under
+   `--fips --post-quantum` `ic recommend` names ML-DSA-87 with the rule to
+   pair it with ECDSA P-384, and the pairing is the caller's. Re-signing
+   packages and tracking certificate owners are the operator's.
+5. *"Update and upgrade software and firmware to enable PQC"*. **Both.** It
+   asks: "After upgrading, configure the product to exclusively use the
+   approved cryptography profile. Do not leave non-PQC defaults in place."
+   This library's defaults are classical where interoperability needs them:
+   `ic_rustls::provider()` negotiates classical groups, and only
+   `post_quantum_provider` and `hybrid_provider` refuse a peer without a
+   hybrid group; an application has to choose one of them. `ic recommend
+   --post-quantum` and `ic profile cnsa-2.0` give the post-quantum answer,
+   and `--cfg ic_approved_only` builds only the FIPS-approved algorithms, a
+   different set from CNSA 2.0's. Updating products is the operator's.
+6. *"Triage non-upgradable systems and add live detection for residual weak
+   cryptography"*. **Operator.** Mitigation plans, isolation and live traffic
+   detection are deployment measures. For its interim, "update to use CNSA
+   1.0 algorithms", this library implements ECDH and ECDSA on P-384, SHA-384,
+   RSA at 3072 and 4096 bits, and finite-field Diffie-Hellman over ffdhe3072
+   and larger (RFC 7919 groups, where CNSA 1.0 cites RFC 3526).
 
 ### Evidence about the post-quantum code
 

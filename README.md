@@ -190,6 +190,107 @@ submission and the 0.4.0 publication.
 
 The [source repository](https://github.com/nervosys/IronCrypto) is public.
 
+## Advisories and assessments (0.5.0)
+
+Between 2026-11-30 and 2026-12-02 four government documents, a research
+result and an expert assessment bore on this library, and several 0.5.0
+changes respond to them. [SECURITY.md](SECURITY.md) quotes each one and maps
+it, recommendation by recommendation; this is the summary. Nothing here
+claims that any of these documents endorses IronCrypto, or that IronCrypto
+complies with any of them. **IronCrypto is not CMVP validated.**
+
+**Government advisories** ([SECURITY.md](SECURITY.md#government-advisories-2026-11-30-to-2026-12-02)):
+
+1. **NSA press release, 2026-12-02:** *NSA Advises Immediate Transition to
+   Post-Quantum Cryptography to Protect National Security Systems*
+   ([Article 4662430](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/)).
+2. **NSA Cybersecurity Advisory, 2026-12-01:** *Immediate Actions to Push Toward
+   Post-Quantum* ([PDF](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF)).
+   The site refuses automated retrieval; the owner supplied the PDF on
+   2026-12-03, SHA-256
+   `5a77407358a0a585ac3821895e3aeba12503cc3f55a0ee152f4c0d1ebbce786a`.
+3. **ONCD, NSA and CISA joint statement, 2026-12-02:** *Joint Statement from
+   ONCD, NSA, and CISA on Recent Advances in Cryptographic and Cybersecurity
+   Capabilities* ([Article 4662453](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/)).
+4. **CISA alert, 2026-11-30:** *Defending Against Malicious Use of Agentic
+   Offensive Frameworks* ([alert](https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks)).
+
+**Research result and assessment** ([SECURITY.md](SECURITY.md#research-results-and-expert-assessments-2026-11-30)):
+
+1. **Anthropic, *Galactic quasi-polynomial quantum algorithms for integral and
+   module lattices*, November 2026**, with its Lean 4 formalization, pinned at
+   anthropics/formal-math commit 487d559
+   ([`lattices/`](https://github.com/anthropics/formal-math/tree/487d55985d80f85f6b749248c513ec43eae38336/lattices),
+   [PDF](https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf)).
+2. **Cryptography Incident Review Group, *Initial Assessment of Anthropic's
+   Findings on Lattice Cryptography*, 2026-11-30**
+   ([statement](https://cirg.org/statements/1/),
+   [archived](https://web.archive.org/web/20261130231515/https://cirg.org/statements/1/)).
+
+### How IronCrypto addresses each
+
+| Document | What it asks, as it bears on a library | What IronCrypto does |
+|---|---|---|
+| NSA press release | That NSS owners and operators "prioritize implementation of Commercial National Security Algorithm Suite 2.0 (CNSA 2.0), identify quantum-vulnerable cryptographic dependencies and establish modernization plans"; among its actions, to "Prioritize quantum-resistant firmware signatures" and "Ensure systems support cryptographic agility". | `ic_ontology::profile::CNSA_2_0` lists the suite's algorithms: ML-KEM-1024, ML-DSA-87, AES-256, SHA-384 or SHA-512, LMS and XMSS, all implemented here (LMS and XMSS for verification only). `ic-lms` and, new in 0.5.0, `ic-xmss` verify the stateful hash-based signatures of SP 800-208; neither creates them. `ic sbom`, `ic ontology assumptions` and `ic ontology controls` describe every algorithm the library implements and the assumptions it rests on; inventorying a deployment is the deployer's work. Not CMVP validated, so not the "appropriately validated" product the release also asks for. ([mapping](SECURITY.md#the-press-releases-actions-and-what-this-library-provides)) |
+| NSA Cybersecurity Advisory | Six actions. Those that bear on a library: "Inventory where cryptography is currently used", flagging "elliptic curves other than P-384 or P-521 for ECDH or ECDSA, EdDSA"; TLS 1.3 with "Enabling PQC settings where available", a hybrid "according to IETF RFC 10024 specifications", and "Removing all weaker elliptic-curve and deprecated DH options"; "RSA 3K or P-384 as the base size for roots"; "Re-sign software, firmware, and update packages using the new algorithms"; and "configure the product to exclusively use the approved cryptography profile. Do not leave non-PQC defaults in place." | `ic ontology list --json`, `ic sbom` and `ic profile cnsa-2.0` describe what the library implements and what CNSA 2.0 excludes. `ic_rustls::post_quantum_provider` is TLS 1.3 with SecP384r1MLKEM1024 as its only group; narrowing its suites to AES-256-GCM and its signature schemes is the operator's configuration, and the classical default `provider()` still offers X25519 and P-256. `ic_pkix::cert` issues certificates under ECDSA P-384 or ML-DSA-87, not under RSA. ML-DSA-87, ECDSA P-384 and SLH-DSA sign; LMS and XMSS only verify. **Gaps:** no RSA-signed certificate issuance, no LMS or XMSS signing, and no ML-DSA-87 + ECDSA P-384 composite (the composites pair ML-DSA with EdDSA). Inventory, server configuration, CAs, re-signing and live detection are the operator's. ([mapping](SECURITY.md#the-advisorys-six-actions-and-what-this-library-provides)) |
+| ONCD/NSA/CISA joint statement | Its assessment is that "recent SI advances do not present an immediate and widespread threat to that cryptography"; it calls on industry and government "to expeditiously upgrade our digital infrastructure". | Recorded in `Assumption::findings()` on `rsa`, `ec-discrete-log`, `ff-discrete-log`, `module-lwe` and `module-sis`, each with `reaches_implemented_parameters: false`. What the library offers toward that upgrade is in the CIRG row below. |
+| CISA alert | Nothing about cryptography. Its measures, such as "Implement effective patch management", "Use principles of least privilege" and "Segment networks", are for whoever runs services. | Those measures belong to operators, not to a library. The project's own practices bear on the same risks without being CISA requirements: no third-party dependencies (`scripts/no-third-party.sh`), RustSec advisory floors (`scripts/advisories.sh`), legacy primitives refused under policy, and authentication building blocks (OPAQUE, Argon2id, Ed25519, ECDSA and ML-DSA). ([mapping](SECURITY.md#the-cisa-alert), [what belongs to the rest of the stack](SECURITY.md#what-belongs-to-the-rest-of-the-stack)) |
+| Anthropic's lattice paper | A result, not a request. Its authors state the algorithms are not practical for ML-KEM's and ML-DSA's parameter sets, whose ring degree is 256; the formalization proves its statements from degree 2^29 or 2^30. | Recorded, with its bounds and sources, in `Assumption::findings()` on `module-lwe` and `module-sis`, with `reaches_implemented_parameters: false`. Nothing implemented here is broken by it. |
+| CIRG assessment | "We recommend continuing the transition to post-quantum cryptography." "We recommend that those adopting the current NIST standards choose the highest security level each application can support." "We also encourage hybrids that combine schemes based on different mathematical foundations", "and we recommend designing agile systems so that individual schemes can be replaced quickly if the need arises." | **Hybrids:** `ic recommend --post-quantum` answers key agreement with MLKEM1024-P384 (`ic_hpke::mlkem1024_p384`), with X-Wing (`ic_hpke::xwing`) as the alternative, and signing with the ML-DSA-87 + Ed448 composite, with SLH-DSA as the alternative that rests on no lattice; under `--fips`, where neither hybrid is approved, it names the lattice scheme with the rule to pair it with a P-384 curve scheme. Every ML-KEM and ML-DSA entry carries the critical constraint `deploy-post-quantum-in-a-hybrid`, and the rule `no-lattice-alone` ("Never deploy ML-KEM or ML-DSA alone.") is in `ic rules`. `ic-rustls` offers RFC 10024's hybrid groups and no ML-KEM-only group. **Highest level:** post-quantum answers are at category 5, and ML-KEM-512 and -768, X-Wing, ML-DSA-44 and -65 and their composites carry `prefer-the-highest-security-level` (serious). **Agility:** `ic_fips::disable_assumption` refuses everything resting on one hardness assumption at run time, hybrids included, and `Policy::without` and `ic recommend --without` carry that into selection. ([mapping](SECURITY.md#research-results-and-expert-assessments-2026-11-30)) |
+
+### Beyond the advisories: built for agents
+
+These documents ask a library for post-quantum algorithms, hybrids, the
+highest security level, agility and a way to inventory what it uses.
+IronCrypto also gives the agent writing the calling code the means to choose
+and use them correctly, and refuses what it should not do:
+
+- **An ontology with constraints and severities.** `ic ontology show <id>
+  --json` gives an algorithm's exact parameter bounds and its rules, each
+  `critical`, `serious` or `advisory`.
+- **Recommendations with reasons.** `ic recommend <intent> --json` returns the
+  choice, the reasoning, the rejected alternatives with reasons and the Rust
+  path, and says `unavailable` rather than substituting.
+- **A linter.** `ic lint`, and `crypto_lint` over MCP, name the rule a line of
+  code breaks.
+- **Rules sent on connect.** `ic_ontology::RULES`, printed by `ic rules`, is in
+  the MCP server's instructions when a client connects, and a test checks that
+  every rule is there.
+- **Nonces chosen for the caller.** `ic_cipher::Sealer` draws each nonce and
+  `Opener` refuses replays. MCP's `crypto_seal` draws the nonce when it is
+  omitted and refuses one passed in unless `protocol_nonce` is set.
+- **Structured errors.** Every `ic_core::ErrorKind` has a stable id
+  (`ErrorKind::id`), and `ic_ontology::errors` gives each one its meaning, the
+  recovery, and whether a retry or different inputs could succeed.
+- **Refusals, not silence.** RC4, RC2, IDEA, CAST5, SEED, DSA and P-192 are in
+  the ontology as excluded, with reasons; none is implemented.
+- **Self-tests that latch.** `ic_fips::initialize` runs the pre-operational
+  self-tests (`TEST_COUNT` 129, known-answer and pairwise-consistency tests),
+  and a failure latches the module in an error state that refuses service.
+- **A compiled-code constant-time gate.** `scripts/check-ct.py` inspects the
+  compiled probes on x86-64, aarch64, thumbv6m, thumbv7em and riscv32imac, and
+  `scripts/check.sh` fails if a required target is absent.
+- **Machine-checked kernels, through IronProof.** Functional proofs of many of
+  the x86-64 `asm!` kernels, for every input inside each kernel's documented
+  contract, solved by SMT solvers over a CPU-tested model of the instructions,
+  not proof-checked and not of every kernel. Where a proved block is tied to
+  the Rust that calls it, that tie is our reading of the call sites. The list,
+  with what is not proved, is in
+  [docs/GRAVIOLA.md](docs/GRAVIOLA.md#the-x86-64-assembly-through-ironproof).
+- **Zero third-party dependencies**, enforced by `scripts/no-third-party.sh`.
+- **Published vectors.** NIST CAVP and Project Wycheproof files are kept
+  byte-exact under `testvectors/sources/`, their SHA-256 checked by the tests,
+  with provenance in [docs/FIPS.md](docs/FIPS.md).
+
+### Notifications
+
+The release procedure ([docs/RELEASING.md](docs/RELEASING.md)) treats each
+published version as an export, to be covered by a notification to BIS and the
+NSA under 15 CFR §742.15(b) before it is published.
+[docs/EXPORT.md](docs/EXPORT.md) has the notification text and its export
+considerations, and the [notification record](docs/export/notification.md)
+records, release by release, what the maintainer reported.
+
 ## Use
 
 ```rust
