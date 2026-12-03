@@ -2,12 +2,15 @@
 //!
 //! # What is and is not reimplemented here
 //!
-//! Only the *round function* is accelerated. Key expansion stays in
+//! Only the *round function* is accelerated, and the S-box the key schedule
+//! applies. Key expansion stays in
 //! [`portable::Schedule`][super::portable::Schedule], and this backend loads
-//! its output into SIMD registers. Expansion happens once per key and is not on
-//! the hot path, so a second implementation of it would buy nothing and risk a
-//! divergence — particularly for AES-192, whose SIMD key schedule is the
-//! fiddliest part of a typical AES-NI implementation.
+//! its output into SIMD registers. A second implementation of the expansion
+//! would risk a divergence — particularly for AES-192, whose SIMD key schedule
+//! is the fiddliest part of a typical AES-NI implementation. But expansion is
+//! not free when a key is used once: the portable, algebraic S-box was nearly
+//! all of setting up an AES-GCM key. So the recurrence stays there and only
+//! `SubWord` comes from here, through `AESENCLAST` ([`sub_word`]).
 //!
 //! Decryption uses the equivalent inverse cipher: the encryption round keys are
 //! passed through `AESIMC` and reversed at construction, which is what lets
@@ -68,6 +71,38 @@ impl Drop for Keys {
         }
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
+}
+
+/// `SubWord`: the AES S-box on each byte of `w`, by the hardware.
+///
+/// `AESENCLAST` is `ShiftRows`, then `SubBytes`, then the round-key XOR. With
+/// `w` in all four columns, `ShiftRows` moves each byte into a column holding
+/// the same bytes, so it changes nothing, and the round key here is zero. What
+/// is left is `SubBytes`, whose first column is `SubWord(w)`. One instruction
+/// with data-independent latency, and no table.
+///
+/// # Safety
+///
+/// The CPU must have AES-NI.
+#[target_feature(enable = "aes")]
+#[inline]
+pub(crate) unsafe fn sub_word(w: u32) -> u32 {
+    let x = _mm_set1_epi32(w as i32);
+    let y = _mm_aesenclast_si128(x, _mm_setzero_si128());
+    _mm_cvtsi128_si32(y) as u32
+}
+
+/// [`Schedule::expand`], with [`sub_word`] as its S-box.
+///
+/// # Safety
+///
+/// The CPU must have AES-NI.
+// Unused in the `ct-probes` build without `std`, which selects no backend.
+#[cfg_attr(not(any(feature = "std", target_feature = "aes")), allow(dead_code))]
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn expand(key: &[u8]) -> Result<Schedule> {
+    // SAFETY: this function's own contract is `sub_word`'s.
+    Schedule::expand_with(key, |w| unsafe { sub_word(w) })
 }
 
 impl Keys {
