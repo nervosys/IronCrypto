@@ -1626,6 +1626,145 @@ mod x86_aesni {
     }
 
     /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_decrypt8(round_keys: &[u8; 240], data: &mut [u8; 128]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_decrypt8(round_keys, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_cbc_decrypt8(
+        round_keys: &[u8; 240],
+        chain: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_cbc_decrypt8(round_keys, chain, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_cbc_encrypt4(
+        round_keys: &[u8; 240],
+        chain: &mut [u8; 16],
+        data: &mut [u8; 64],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_cbc_encrypt4(round_keys, chain, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_cbc_mac4(
+        round_keys: &[u8; 240],
+        chain: &mut [u8; 16],
+        data: &[u8; 64],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_cbc_mac4(round_keys, chain, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_ctr128_8(
+        round_keys: &[u8; 240],
+        counter: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_ctr128_8(round_keys, counter, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_xts8_encrypt(
+        round_keys: &[u8; 240],
+        tweak: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_xts8_encrypt(round_keys, tweak, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_xts8_decrypt(
+        round_keys: &[u8; 240],
+        tweak: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_xts8_decrypt(round_keys, tweak, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_ocb8_encrypt(
+        round_keys: &[u8; 240],
+        offset: &mut [u8; 16],
+        checksum: &mut [u8; 16],
+        l: &[[u8; 16]; 64],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_ocb8_encrypt(round_keys, offset, checksum, l, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_ocb8_decrypt(
+        round_keys: &[u8; 240],
+        offset: &mut [u8; 16],
+        checksum: &mut [u8; 16],
+        l: &[[u8; 16]; 64],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_ocb8_decrypt(round_keys, offset, checksum, l, data) }
+    }
+
+    /// # Safety
+    /// Requires PCLMULQDQ and SSSE3.
+    #[no_mangle]
+    pub unsafe fn ct_polyval_clmul_absorb8(
+        acc: &mut [u8; 16],
+        powers: &[[u8; 16]; 8],
+        blocks: &[u8; 384],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires PCLMULQDQ and SSSE3.
+        unsafe { p::polyval_clmul_absorb8(acc, powers, blocks) }
+    }
+
+    /// # Safety
+    /// Requires PCLMULQDQ and SSSE3.
+    #[no_mangle]
+    pub unsafe fn ct_polyval_clmul_mul(acc: &mut [u8; 16], block: &[u8; 16], h: &[u8; 16]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires PCLMULQDQ and SSSE3.
+        unsafe { p::polyval_clmul_mul(acc, block, h) }
+    }
+
+    /// # Safety
     /// Requires AES-NI, PCLMULQDQ and SSSE3.
     #[no_mangle]
     pub unsafe fn ct_gcm_short_seal(
