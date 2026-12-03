@@ -28,11 +28,11 @@
 //!
 //! As in `gcm_x86`: the AVX-512 intrinsics were stabilised in Rust 1.89 and
 //! this workspace promises 1.87, which cannot even name a `zmm` register as an
-//! operand. So the run over a message's groups is one self-contained `asm!`
-//! block that names `zmm0`..`zmm15` itself, declares all of them clobbered,
-//! and passes everything through memory, in a function that is never inlined.
-//! The twenty rounds are unrolled in the text; the one branch is the loop over
-//! groups, whose count is the message length.
+//! operand. So each group is one self-contained `asm!` block that names
+//! `zmm0`..`zmm15` itself, declares all of them clobbered, and passes
+//! everything through memory, inlined into a function that is never inlined.
+//! The twenty rounds are unrolled in the text and the block has no branch;
+//! the loop over a message's groups is Rust's, around it.
 //!
 //! # Trusting it
 //!
@@ -46,8 +46,9 @@
 //!
 //! Adds, xors, fixed rotations, broadcasts and fixed shuffles; no branch on a
 //! value and no data-dependent address. The loop over groups runs once per
-//! kilobyte of message, which is public. `ct_chacha20_zmm_group` in
-//! `scripts/ct-audit` holds the compiled function to that.
+//! kilobyte of message, which is public. `ct_chacha20_zmm_group` (one block)
+//! and `ct_chacha20_zmm_groups2` (the loop twice) in `scripts/ct-audit` hold
+//! the compiled code to that.
 //!
 //! # Safety
 //!
@@ -114,7 +115,7 @@ static LANE_OFFSETS: LaneOffsets =
     LaneOffsets([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
 /// Two parked registers, and the group's counter for the broadcasts: on the
-/// stack of [`groups`], and wiped by its assembly before it returns.
+/// stack of [`run`], and wiped by each [`block`] before it ends.
 #[repr(C, align(64))]
 struct Scratch([u8; 192]);
 
@@ -440,66 +441,81 @@ pub unsafe fn scattered(start: &Start, lanes: &LaneOffsets, data: &mut [u8; STRI
 
 /// [`groups`], with lane `i` of each group at `counter + offsets.0[i]`.
 ///
-/// The trip count is the message's: `data.len() / STRIDE`, a run-time value.
-/// Whatever is not a whole group is left to the caller; nothing here sees a
-/// partial one.
+/// The loop over groups is here, in Rust, and runs [`block`] once per
+/// group: its count is the message's, `data.len() / STRIDE`, which is
+/// public. Whatever is not a whole group is left to the caller; nothing
+/// here sees a partial one.
 ///
 /// # Safety
 ///
 /// As [`groups`].
 #[inline(never)]
 unsafe fn run(start: &Start, counter: u32, offsets: &LaneOffsets, data: &mut [u8]) {
-    let n = data.len() / STRIDE;
-    debug_assert!(n >= 1 && data.len() == n * STRIDE);
-    // SAFETY: as the caller guarantees; `data` is `n` whole groups.
-    unsafe { kernel(start, counter, offsets, data.as_mut_ptr(), n) }
+    debug_assert!(data.len().is_multiple_of(STRIDE));
+    // One scratch buffer for every group. Uninitialised: each block writes
+    // every byte of it before it reads one, and zeroes it before it ends.
+    let mut scratch = core::mem::MaybeUninit::<Scratch>::uninit();
+    let k = scratch.as_mut_ptr() as *mut u8;
+    for (i, chunk) in data.chunks_exact_mut(STRIDE).enumerate() {
+        let c = counter.wrapping_add((i * LANES) as u32);
+        // SAFETY: AVX-512F, as the caller guarantees; `chunk` is one whole
+        // group and `k` the 64-byte aligned 192-byte scratch.
+        unsafe { block(start, c, offsets, chunk.as_mut_ptr(), k) }
+    }
 }
 
-/// The assembly of [`run`]: `n` groups at `p`. Inlined, so that a probe that
-/// passes a constant `n` has that constant reach the block.
+/// One group: XOR the 1 KiB at `p` with sixteen blocks of keystream under
+/// `start`'s key and nonce, block `i` of the group (bytes `64 i` to
+/// `64 i + 63` at `p`) with the block whose counter is
+/// `counter + offsets.0[i]` (a 32-bit wrapping add). The offsets select
+/// counters only; where each block goes in the data is fixed. The block is
+/// straight-line: no branch, no loop, so a proof of it covers every message
+/// length, which [`run`]'s loop composes from it.
 ///
 /// # Safety
 ///
-/// The CPU must support AVX-512F, `n` must be at least one, and `p` valid
-/// for reads and writes of `n * STRIDE` bytes.
+/// - The CPU must support AVX-512F.
+/// - `p` must be valid for reads and writes of [`STRIDE`] bytes; it needs no
+///   alignment.
+/// - `offsets` is read through its pointer, one 64-byte aligned load. It may
+///   hold any sixteen `u32`s: they are counters, not addresses, so no value
+///   is out of range. They must be public, as every caller's are: the
+///   consecutive case is exactly `0, 1, ..., 15` ([`groups`]), and the AEAD's
+///   scattered group is `0, b, b + 1, ..., b + 14` with `counter` 0, `b` from
+///   the message length. Lanes whose counters repeat produce the same
+///   keystream; the callers use distinct ones.
+/// - `k` must point to 192 writable bytes, 64-byte aligned, not overlapping
+///   `p`'s group, `start` or `offsets`. The block writes it before reading it
+///   and leaves it zeroed.
 #[inline(always)]
-unsafe fn kernel(start: &Start, counter: u32, offsets: &LaneOffsets, p: *mut u8, n: usize) {
-    // Uninitialised but for the counter: the assembly writes every other
-    // byte before it reads one.
-    let mut scratch = core::mem::MaybeUninit::<Scratch>::uninit();
-    // SAFETY: the caller has established AVX-512F, and that `p` is `n >= 1`
-    // whole groups: the loop reads and writes 1 KiB at `p` a step, unaligned,
-    // `n` steps. The other addresses are `start` (64 bytes), `offsets` and
-    // `scratch`, the last two 64-byte aligned as the aligned moves need,
-    // plus constants below their sizes. The block uses `zmm0`..`zmm15` only
-    // and declares all sixteen clobbered (an `xmm` clobber covers the whole
+unsafe fn block(start: &Start, counter: u32, offsets: &LaneOffsets, p: *mut u8, k: *mut u8) {
+    // SAFETY: the caller has established AVX-512F, that `p` is one group,
+    // read and written unaligned, and that `k` is the scratch. The other
+    // addresses are `start` (64 bytes) and `offsets`, 64-byte aligned, plus
+    // constants below their sizes. The block uses `zmm0`..`zmm15` only and
+    // declares all sixteen clobbered (an `xmm` clobber covers the whole
     // register), so on Windows the callee-saved `xmm6`..`xmm15` are saved by
-    // this function's prologue. It ends with `vzeroall`, which clears every
-    // register it used, and then overwrites the scratch with zeros, so no
-    // keystream or counter is left behind in either. It pushes nothing. The
-    // loop's `add`/`dec` write the flags, which are declared clobbered by
-    // leaving out `preserves_flags`. `zmm16`..`zmm31` and the mask registers
-    // are not used, and the callers ([`run`] and the probes) are never
-    // inlined, so no caller value can be live in them across it.
+    // the enclosing function's prologue. It ends with `vzeroall`, which
+    // clears every register it used, and then overwrites the scratch with
+    // zeros, so no keystream or counter is left behind in either. It pushes
+    // nothing and has no branch; it writes no flags, but they are declared
+    // clobbered all the same by leaving out `preserves_flags`.
+    // `zmm16`..`zmm31` and the mask registers are not used, and the
+    // enclosing functions ([`run`] and the probes) are never inlined, so no
+    // caller value can be live in them across it.
     unsafe {
         asm!(
             "mov dword ptr [{k} + 128], {c:e}",
-            "2:",
             one_group!(),
-            "add dword ptr [{k} + 128], 16",
-            "add {p}, 1024",
-            "dec {n}",
-            "jnz 2b",
             "vzeroall",
             "vmovdqa64 zmmword ptr [{k}], zmm0",
             "vmovdqa64 zmmword ptr [{k} + 64], zmm0",
             "vmovdqa64 zmmword ptr [{k} + 128], zmm0",
             s = in(reg) start.0.as_ptr(),
             o = in(reg) offsets.0.as_ptr(),
-            k = in(reg) scratch.as_mut_ptr() as *mut u8,
+            k = in(reg) k,
             c = in(reg) counter,
-            p = inout(reg) p => _,
-            n = inout(reg) n => _,
+            p = in(reg) p,
             out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
             out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
             out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
@@ -510,7 +526,7 @@ unsafe fn kernel(start: &Start, counter: u32, offsets: &LaneOffsets, p: *mut u8,
 }
 
 /// XOR one group of `data` with the keystream for the sixteen blocks
-/// `start` describes: the kernel once, its trip count the constant 1.
+/// `start` describes: [`block`] once.
 ///
 /// # Safety
 ///
@@ -518,13 +534,24 @@ unsafe fn kernel(start: &Start, counter: u32, offsets: &LaneOffsets, p: *mut u8,
 #[cfg(feature = "ct-probes")]
 #[inline(always)]
 pub unsafe fn group(start: &Start, data: &mut [u8; STRIDE]) {
-    // SAFETY: as the caller guarantees; `data` is one group.
-    unsafe { kernel(start, start.0[12], &LANE_OFFSETS, data.as_mut_ptr(), 1) }
+    let mut scratch = core::mem::MaybeUninit::<Scratch>::uninit();
+    // SAFETY: as the caller guarantees; `data` is one group and `scratch`
+    // the block's.
+    unsafe {
+        block(
+            start,
+            start.0[12],
+            &LANE_OFFSETS,
+            data.as_mut_ptr(),
+            scratch.as_mut_ptr() as *mut u8,
+        )
+    }
 }
 
 /// XOR two groups of `data` with the keystream for the thirty-two blocks
-/// from `start`'s counter: the loop's back edge, the pointer's advance and
-/// the counter's step between groups, which one group never runs.
+/// from `start`'s counter: [`run`]'s loop, twice -- the counter's step and
+/// the pointer's advance between groups, in the compiled Rust around two
+/// [`block`]s.
 ///
 /// # Safety
 ///
@@ -532,6 +559,11 @@ pub unsafe fn group(start: &Start, data: &mut [u8; STRIDE]) {
 #[cfg(feature = "ct-probes")]
 #[inline(always)]
 pub unsafe fn groups2(start: &Start, data: &mut [u8; 2 * STRIDE]) {
-    // SAFETY: as the caller guarantees; `data` is two groups.
-    unsafe { kernel(start, start.0[12], &LANE_OFFSETS, data.as_mut_ptr(), 2) }
+    let mut scratch = core::mem::MaybeUninit::<Scratch>::uninit();
+    let k = scratch.as_mut_ptr() as *mut u8;
+    for (i, chunk) in data.chunks_exact_mut(STRIDE).enumerate() {
+        let c = start.0[12].wrapping_add((i * LANES) as u32);
+        // SAFETY: as the caller guarantees; `chunk` is one group.
+        unsafe { block(start, c, &LANE_OFFSETS, chunk.as_mut_ptr(), k) }
+    }
 }

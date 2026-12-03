@@ -108,8 +108,8 @@ X86_ONLY = (
     # accumulators, at each prime width (1024, 1536, 2048 bits).
     "ct_rsa_select32_2048", "ct_rsa_select32_avx2_1024", "ct_rsa_select32_avx2_1536",
     "ct_rsa_select32_avx2_2048",
-    # ChaCha20's sixteen-block AVX-512 keystream, over one group and over two
-    # (the second runs the loop's back edge), Poly1305's four-lane AVX2 step
+    # ChaCha20's sixteen-block AVX-512 keystream, one straight-line group and
+    # the Rust loop over two of them, Poly1305's four-lane AVX2 step
     # and final lane folding, under the key's r and s, and its
     # eight-lane AVX-512 IFMA run over four groups.
     "ct_chacha20_zmm_group", "ct_chacha20_zmm_groups2", "ct_poly1305_avx2_step",
@@ -406,13 +406,12 @@ X86_EXCUSE_CEILINGS = {
     # Keccak-f[1600] on eight states: the `dec`/`jnz` back edge over the twelve
     # passes of two rounds, the counter written nowhere else in the loop.
     "ct_keccak_x8_permute": {"counter loop": 1},
-    # ChaCha20's sixteen-block AVX-512 kernel: the `dec`/`jnz` back edge over
-    # the message's groups (one and two in the probes, each a constant), the
-    # counter written nowhere else in the loop. Poly1305's eight-lane IFMA run: the same over its
-    # groups after the first (three of the probe's four); never fewer than
-    # one, so no branch skips the loop.
-    "ct_chacha20_zmm_group": {"counter loop": 1},
-    "ct_chacha20_zmm_groups2": {"counter loop": 1},
+    # Poly1305's eight-lane IFMA run: the `dec`/`jnz` back edge over its
+    # groups after the first (three of the probe's four), the counter written
+    # nowhere else in the loop; never fewer than one, so no branch skips the
+    # loop. (ChaCha20's sixteen-block AVX-512 group is straight-line and
+    # needs no excuse; its loop over groups is Rust's, unrolled in the
+    # two-group probe.)
     "ct_poly1305_ifma": {"counter loop": 1},
     # BLAKE3 on eight chunks: the `dec`/`jnz` back edge over the sixteen blocks
     # of a chunk, the counter written nowhere else in the loop.

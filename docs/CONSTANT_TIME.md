@@ -2414,3 +2414,21 @@ between the pointer's advance and the `dec`, fails both probes on that
 `je`; restored, both pass.
 
 Probe count: one more on x86-64, 189.
+
+## ChaCha20's AVX-512 group straight-line again, 2026-12-03
+
+The keystream kernel is again one `asm!` block per group, with no branch:
+the twenty rounds, the transposes in registers, the XOR into the data,
+`vzeroall` and the wipe of its 192-byte scratch. The loop over a message's
+groups is Rust's, around it, and steps the counter by 16 and the pointer
+by 1024; its count is the message length, which is public. So a proof of
+the one block covers every length, as the proof of the earlier block did.
+Measured against the loop inside the block, under the same load, the
+straight-line form is within the spread at 1 KiB and above.
+
+`ct_chacha20_zmm_group` is that block alone. In `ct_chacha20_zmm_groups2`
+the compiler unrolls the two-group loop into two copies of the block, the
+second's pointer `leaq 1024(%rcx)` and its counter word `addl $16` on the
+first's, so the probe holds the step between groups without a branch.
+Neither needs an excuse now; their "counter loop" ceilings are removed.
+Both pass, and both are in `X86_WIPED`.
