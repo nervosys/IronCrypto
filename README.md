@@ -268,9 +268,18 @@ configuration in the process.
 | Hash | SHA-256, SHA-384 |
 | MAC | HMAC-SHA256, HMAC-SHA384 |
 | KDF | HKDF, as rustls's `HkdfUsingHmac` over the above |
-| Signatures | ECDSA P-256/SHA-256 and P-384/SHA-384; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512 — all verified and produced |
+| Signatures | ECDSA P-256/SHA-256, P-384/SHA-384 and P-521/SHA-512; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512, 2048 to 4096 bits — all verified and produced |
 | Key exchange | X25519, ECDH P-256, ECDH P-384 |
+| Hybrid key exchange (opt-in, TLS 1.3) | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768 (RFC 10024), category 5 first |
+| Session tickets | AES-256-GCM ticketer, keys from the OS-seeded DRBG, rotated (`ic_rustls::ticketer::Ticketer`) |
 | Randomness | SP 800-90A HMAC\_DRBG, OS-seeded |
+
+The hybrid groups are opt-in. `post_quantum_provider` offers only
+SecP384r1MLKEM1024; `hybrid_provider` adds the two ML-KEM-768 hybrids for
+peers that implement nothing else; `hybrid_preferred_provider` puts all three
+ahead of the classical groups. Each takes the ML-KEM implementation as a type
+parameter, `ic_mlkem::MlKem1024` and `ic_mlkem::MlKem768`. ML-KEM alone is
+not offered, nor ML-DSA in TLS: either would rest on lattices alone.
 
 HKDF is rustls's own extract-and-expand over IronCrypto's HMAC rather than a
 second HKDF written for the occasion — HKDF is a construction, HMAC is the
@@ -362,12 +371,12 @@ leaving the stronger claim to stand for all of them.
 | XOFs | SHAKE128, SHAKE256 |
 | MACs | HMAC (SHA-2 and SHA-3), CMAC-AES-128/192/256, KMAC128/256, Poly1305 |
 | Block ciphers | AES-128/192/256 |
-| Modes | CBC, CTR, PKCS#7, AES Key Wrap (KW and KWP) |
-| AEADs | AES-128/192/256-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM-SIV |
+| Modes | CBC, CTR, PKCS#7, AES Key Wrap (KW and KWP), AES-128/256-XTS for storage (SP 800-38E, IEEE 1619) |
+| AEADs | AES-128/192/256-GCM, AES-128/192/256-CCM, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM-SIV, AES-SIV-256/384/512 (RFC 5297), AES-128/192/256-OCB3 (RFC 7253) |
 | Post-quantum | ML-KEM-512, -768 and -1024 (FIPS 203), ML-DSA-44, -65 and -87 (FIPS 204), each ACVP-checked. SLH-DSA (FIPS 205), all twelve parameter sets, pure and pre-hash, ACVP-checked. Composite ML-DSA with Ed25519 or Ed448 (draft-ietf-lamps-pq-composite-sigs-19), checked against the draft's vectors |
 | KDFs | HKDF, PBKDF2, SP 800-108 counter mode, scrypt, Argon2id/i/d at versions 1.3 and 1.0, with PHC strings for password storage, caller-provided memory, and lanes on threads -- what the `argon2` crate offers; bcrypt and yescrypt verification, and `ic_kdf::password` to verify any of these and move it to Argon2id |
 | DRBGs | HMAC_DRBG, CTR_DRBG, plus an OS-seeded auto-reseeding `Rng` |
-| Curves | P-256, P-384, and P-521 (ECDSA with RFC 6979 nonces, ECDH), X25519, Ed25519, Ed448 |
+| Curves | P-256, P-384, and P-521 (ECDSA with RFC 6979 nonces, ECDH), secp256k1 and brainpoolP256r1, P384r1 and P512r1 (ECDSA, ECDH), X25519, X448, Ed25519, Ed448 |
 | Secret sharing | Shamir over GF(2^8), k of n, for backing up a key; constant time, in the AES field |
 | Passphrase sealing | a secret at rest under a passphrase, `ic_kdf::passphrase`: Argon2id and XChaCha20-Poly1305 in one versioned container whose header is authenticated, with a floor and a ceiling on the parameters; opens containers libsodium and the Argon2 reference code sealed |
 | Oblivious PRFs | OPRF, VOPRF and POPRF (RFC 9497) over P-256 with SHA-256, and hashing to P-256 (RFC 9380) |
@@ -413,6 +422,13 @@ The ontology registers algorithms this library does **not** provide, marked
   signatures as legacy use. NIST has announced that it will withdraw SHA-1
   entirely by the end of 2030. A library begun now does not need it for the
   years that remain.
+- **RC4, RC2, IDEA, CAST5, SEED, DSA and P-192** — `excluded`, and not
+  planned. Other libraries offer them; this one answers a request for one with
+  the reason it refuses. RC4's keystream is biased (RFC 7465 bans it from
+  TLS); RC2, IDEA and CAST5 have 64-bit blocks, as Triple DES does; SEED is
+  sound but adds nothing AES does not, with no hardware support and no NIST
+  approval; FIPS 186-5 removed DSA; and P-192 gives 80-bit security, below
+  SP 800-131A's 112.
 - **Blowfish, the Salsa20/8 core and HChaCha20** — `excluded` as primitives
   of their own. Each is implemented only inside something else: Blowfish in
   bcrypt verification, Salsa20/8 in scrypt and yescrypt, HChaCha20 in

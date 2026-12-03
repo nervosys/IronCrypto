@@ -318,6 +318,18 @@ hmac_alias!(
     one_shot = ic_hash::hmac_sha256_one_shot,
     finish = ic_hash::hmac_sha256_finish
 );
+impl Hmac<ic_hash::Sha256> {
+    /// PBKDF2's iterations after the first under this key: `rounds` times,
+    /// `U = HMAC(key, U)` and `acc ^= U`, on SHA-NI, or `false`, having
+    /// changed nothing, where the CPU has none. Not API: `ic_kdf::pbkdf2`
+    /// calls it. See `ic_hash::pbkdf2_hmac_sha256_iterate`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn pbkdf2_iterate(&self, u: &mut [u8; 32], acc: &mut [u8; 32], rounds: u32) -> bool {
+        ic_hash::pbkdf2_hmac_sha256_iterate(&self.inner, &self.outer, u, acc, rounds)
+    }
+}
+
 hmac_alias!(
     HmacSha384,
     ic_hash::Sha384,

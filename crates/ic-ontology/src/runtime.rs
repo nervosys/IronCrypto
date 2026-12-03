@@ -148,7 +148,11 @@ pub fn capabilities() -> impl Iterator<Item = Capability> {
                    CryptoProvider by the ic-rustls crate, for TLS 1.3 and TLS 1.2. That crate is \
                    the one here that depends on anything outside the workspace, because a rustls \
                    provider must depend on rustls. It also signs, with ECDSA, RSA and Ed25519 \
-                   private keys given as DER, so it can present a certificate.",
+                   private keys given as DER, so it can present a certificate, and issues \
+                   AES-256-GCM session tickets under rotating keys. Opt-in providers \
+                   add RFC 10024's TLS 1.3 hybrid groups, SecP384r1MLKEM1024 first and then \
+                   X25519MLKEM768 and SecP256r1MLKEM768 for peers with nothing else; ML-KEM is \
+                   never offered alone.",
         },
         Capability {
             id: "key-encoding",

@@ -320,6 +320,148 @@ pub trait BlockCipher: Algorithm {
         }
         Ok(())
     }
+
+    /// Decrypt a whole number of blocks in place.
+    ///
+    /// The default loops over [`decrypt_block`][Self::decrypt_block]; AES
+    /// overrides it with its backend's interleaved path, for the modes whose
+    /// decryption is parallel (CBC, XTS, OCB).
+    ///
+    /// Returns [`crate::ErrorKind::InvalidLength`] if `data` is not a whole
+    /// number of blocks.
+    fn decrypt_blocks(&self, data: &mut [u8]) -> Result<()> {
+        if !data.len().is_multiple_of(Self::BLOCK_LEN) {
+            return Err(crate::err!(InvalidLength, "batch must be block-aligned"));
+        }
+        for block in data.chunks_mut(Self::BLOCK_LEN) {
+            self.decrypt_block(block)?;
+        }
+        Ok(())
+    }
+
+    /// CBC-encrypt a whole number of blocks in place: each block is XORed
+    /// with `chain` and enciphered, and the result becomes the next `chain`.
+    /// On return `chain`, one block long, holds the last ciphertext block.
+    ///
+    /// CBC encryption is one chain through the cipher and cannot be
+    /// parallelised; a backend overrides this to keep the chaining value out
+    /// of memory between blocks. The default loops over
+    /// [`encrypt_block`][Self::encrypt_block].
+    ///
+    /// Returns [`crate::ErrorKind::InvalidLength`] if `chain` is not one block
+    /// or `data` is not a whole number of blocks.
+    fn cbc_encrypt_blocks(&self, chain: &mut [u8], data: &mut [u8]) -> Result<()> {
+        if chain.len() != Self::BLOCK_LEN || !data.len().is_multiple_of(Self::BLOCK_LEN) {
+            return Err(crate::err!(InvalidLength, "cbc chain or batch length"));
+        }
+        for block in data.chunks_mut(Self::BLOCK_LEN) {
+            for (b, c) in block.iter_mut().zip(chain.iter()) {
+                *b ^= *c;
+            }
+            self.encrypt_block(block)?;
+            chain.copy_from_slice(block);
+        }
+        Ok(())
+    }
+
+    /// CBC-decrypt a whole number of blocks in place: each block is
+    /// deciphered and XORed with `chain`, and its ciphertext becomes the next
+    /// `chain`. On return `chain` holds the last ciphertext block.
+    ///
+    /// Unlike encryption this is parallel, since every block needs only its
+    /// own ciphertext and the one before; a backend overrides it to decrypt
+    /// several at once. The default loops over
+    /// [`decrypt_block`][Self::decrypt_block].
+    ///
+    /// Returns [`crate::ErrorKind::InvalidLength`] if `chain` is not one block
+    /// or `data` is not a whole number of blocks, or the block is wider than
+    /// 64 bytes.
+    fn cbc_decrypt_blocks(&self, chain: &mut [u8], data: &mut [u8]) -> Result<()> {
+        const MAX: usize = 64;
+        let n = Self::BLOCK_LEN;
+        if chain.len() != n || n > MAX || !data.len().is_multiple_of(n) {
+            return Err(crate::err!(InvalidLength, "cbc chain or batch length"));
+        }
+        let mut saved = [0u8; MAX];
+        let mut result = Ok(());
+        for block in data.chunks_mut(n) {
+            saved[..n].copy_from_slice(block);
+            if let Err(e) = self.decrypt_block(block) {
+                result = Err(e);
+                break;
+            }
+            for (b, c) in block.iter_mut().zip(chain.iter()) {
+                *b ^= *c;
+            }
+            chain.copy_from_slice(&saved[..n]);
+        }
+        crate::Zeroize::zeroize(&mut saved[..]);
+        result
+    }
+
+    /// Absorb a whole number of blocks into a CBC-MAC chaining value: for
+    /// each block, `chain = E(chain ^ block)`. CMAC, CCM's MAC and SIV's S2V
+    /// are built on this. Serial, as [`cbc_encrypt_blocks`][Self::cbc_encrypt_blocks] is.
+    ///
+    /// Returns [`crate::ErrorKind::InvalidLength`] if `chain` is not one block
+    /// or `data` is not a whole number of blocks.
+    fn cbc_mac_blocks(&self, chain: &mut [u8], data: &[u8]) -> Result<()> {
+        if chain.len() != Self::BLOCK_LEN || !data.len().is_multiple_of(Self::BLOCK_LEN) {
+            return Err(crate::err!(InvalidLength, "cbc-mac chain or batch length"));
+        }
+        for block in data.chunks(Self::BLOCK_LEN) {
+            for (c, b) in chain.iter_mut().zip(block.iter()) {
+                *c ^= *b;
+            }
+            self.encrypt_block(chain)?;
+        }
+        Ok(())
+    }
+
+    /// XOR `data` with the counter-mode keystream that starts at `counter`,
+    /// a whole block read as one big-endian integer and incremented by one,
+    /// modulo `2^(8 * BLOCK_LEN)`, per block (SP 800-38A section 6.5 and
+    /// Appendix B.1). `data` may end in a partial block. On return `counter`
+    /// is the first block not used.
+    ///
+    /// The default encrypts the counter blocks in batches through
+    /// [`encrypt_blocks`][Self::encrypt_blocks]; a backend overrides it to
+    /// keep the keystream in registers.
+    ///
+    /// Returns [`crate::ErrorKind::InvalidLength`] if `counter` is not one
+    /// block, or the block is wider than 256 bytes.
+    fn ctr_xor(&self, counter: &mut [u8], data: &mut [u8]) -> Result<()> {
+        const SCRATCH: usize = 256;
+        let n = Self::BLOCK_LEN;
+        if counter.len() != n || n == 0 || n > SCRATCH {
+            return Err(crate::err!(InvalidLength, "ctr counter length"));
+        }
+        let per_batch = SCRATCH / n;
+        let mut keystream = [0u8; SCRATCH];
+        let mut result = Ok(());
+        for chunk in data.chunks_mut(n * per_batch) {
+            let blocks = chunk.len().div_ceil(n);
+            for ks in keystream[..blocks * n].chunks_exact_mut(n) {
+                ks.copy_from_slice(counter);
+                for byte in counter.iter_mut().rev() {
+                    let (v, carry) = byte.overflowing_add(1);
+                    *byte = v;
+                    if !carry {
+                        break;
+                    }
+                }
+            }
+            if let Err(e) = self.encrypt_blocks(&mut keystream[..blocks * n]) {
+                result = Err(e);
+                break;
+            }
+            for (d, k) in chunk.iter_mut().zip(keystream.iter()) {
+                *d ^= *k;
+            }
+        }
+        crate::Zeroize::zeroize(&mut keystream[..]);
+        result
+    }
 }
 
 /// An authenticated cipher with associated data.
@@ -406,6 +548,37 @@ pub trait MlKem1024: Algorithm {
     fn decapsulate(
         decapsulation_key: &[u8; 3168],
         ciphertext: &[u8; 1568],
+        shared_secret: &mut [u8; 32],
+    ) -> Result<()>;
+}
+
+/// The FIPS 203 ML-KEM-768 operations used by protocol adapters.
+///
+/// The same shape as [`MlKem1024`], at ML-KEM-768's sizes. Adapters take it
+/// only to pair ML-KEM-768 with a classical exchange, as the TLS hybrids of
+/// RFC 10024 do: this library never deploys ML-KEM alone.
+pub trait MlKem768: Algorithm {
+    /// Generate a fresh encapsulation key and its secret decapsulation key.
+    fn keygen(
+        rng: &mut dyn RandomSource,
+        encapsulation_key: &mut [u8; 1184],
+        decapsulation_key: &mut [u8; 2400],
+    ) -> Result<()>;
+
+    /// Check the encapsulation key as in FIPS 203 §7.2, then produce a
+    /// ciphertext and shared secret with fresh randomness.
+    fn encapsulate(
+        rng: &mut dyn RandomSource,
+        encapsulation_key: &[u8; 1184],
+        ciphertext: &mut [u8; 1088],
+        shared_secret: &mut [u8; 32],
+    ) -> Result<()>;
+
+    /// Recover the shared secret. Use FIPS 203 implicit rejection whenever
+    /// ciphertext verification fails, returning the resulting secret.
+    fn decapsulate(
+        decapsulation_key: &[u8; 2400],
+        ciphertext: &[u8; 1088],
         shared_secret: &mut [u8; 32],
     ) -> Result<()>;
 }

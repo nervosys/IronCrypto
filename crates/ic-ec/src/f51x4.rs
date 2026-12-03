@@ -287,7 +287,18 @@ impl Ifma {
     /// X25519's ladder, `scalar * u`, four lanes at a time: the
     /// `x25519::ladder_in` step with its three rounds of multiplications
     /// done four at once.
+    ///
+    /// Runs under Intel's MCDT mitigation (`ic_core::mcdt`): the kernels'
+    /// `vpmadd52luq`, `vpmadd52huq` and `vpmullq` are on Intel's list. The
+    /// kernels end with `vzeroupper`, which leaves the low 128 bits of
+    /// `xmm0`..`xmm15` holding limbs of the ladder's state, so the vector
+    /// registers are cleared once the ladder is done (`ic_core::vregs`).
+    /// Both are here, in the wrapper, and not in the kernels, which IronProof
+    /// has proved.
     pub fn x25519_ladder(self, scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
+        // Declared first, so dropped last, on every way out.
+        let _wipe = ic_core::vregs::Wipe::new();
+        let _mcdt = ic_core::mcdt::Guard::enter();
         // SAFETY: the token exists only where `get` found the features.
         unsafe { x25519_impl(scalar, u) }
     }

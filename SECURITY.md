@@ -211,6 +211,30 @@ multiplication, exponentiation and CRT private operation.
 Loop counters with fixed trip counts, and overflow checks that never fire on
 valid values, were set aside as not secret-dependent.
 
+**Intel's MXCSR configuration dependent timing (MCDT) is mitigated around
+the operations that run the affected instructions on secrets, and the vector
+registers are cleared after the SIMD kernels; neither is proved.** On some
+Intel processors a few vector integer multiplies (`PMULUDQ`, `PMULLW`,
+`VPMADD52LUQ` and others) can take a cycle longer for particular data values
+unless MXCSR holds `0x1FBF` (Intel, "MXCSR Configuration Dependent Timing").
+A survey of the compiled code found them on secrets in the AVX-512 IFMA
+kernels (X25519, Ed25519, P-256, P-384, RSA), Poly1305 and Argon2 on AVX2,
+ML-KEM in both its AVX2 and its compiler-vectorised portable form, the
+compiler's digit split of Ed25519's secret scalar, and ML-DSA when built for
+`x86-64-v3` or later; and not in AES, GHASH, ChaCha20, SHA-2, SHA-3 or
+BLAKE3. Those operations run under `ic_core::mcdt::Guard`, which applies
+Intel's save, load, restore sequence in the Rust wrappers, not in the kernels
+IronProof has proved. It has not run on an affected Intel processor, and no
+timing difference was measured. The same operations, the AVX2 ChaCha20 and
+AES-NI bulk kernels clear `xmm0`..`xmm15`, and on AVX-512 CPUs
+`zmm16`..`zmm31` and `k1`..`k7` too, when done (`ic_core::vregs`), and tests
+read the registers after each to check, in default and `x86-64-v4` builds; compiled code still moves keys
+through vector registers outside the kernels, and per-block AES, SHA-2,
+HMAC and KMAC are not cleared.
+[CONSTANT_TIME.md](docs/CONSTANT_TIME.md), "MXCSR configuration dependent
+timing" and "Vector registers after the remaining kernels", has the survey,
+the placement, the checks and the limits.
+
 **The cryptographic crates have no third-party dependencies.** The rustls
 adapter depends on rustls and six crates beneath it, as detailed below.
 CI checks the compiled dependency graph with `cargo tree` and rejects additions
@@ -252,7 +276,9 @@ does not implement the TLS or QUIC state machines -- rustls does -- but it does
 implement record and packet protection for TLS 1.2, TLS 1.3 and QUIC, and those
 are protocol surfaces. Framing bugs there produce records that round-trip
 against this crate and interoperate with nothing, or worse, so they are worth
-reporting.
+reporting. So is its session ticketer, `ic_rustls::ticketer::Ticketer`: a ticket
+another server could open, one accepted after its key should have expired, or
+a nonce repeated under one key is in scope.
 
 Out of scope, because they are not implemented rather than because they do not
 matter: certificate path validation, the TLS and QUIC state machines, key
@@ -366,7 +392,15 @@ below. Each is quoted, with this library's bearing on it.
 For TLS, `ic-rustls` offers an opt-in provider whose only key exchange group is
 SecP384r1MLKEM1024 ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)).
 It requires TLS 1.3 and refuses peers that offer only classical groups. This is
-this project's response, not a requirement the press release states.
+this project's response, not a requirement the press release states. Two more
+opt-in providers add RFC 10024's category-3 hybrids, X25519MLKEM768 and
+SecP256r1MLKEM768, for peers that implement nothing else: `hybrid_provider`
+requires a hybrid group, and `hybrid_preferred_provider` falls back to classical
+ones. Both offer SecP384r1MLKEM1024 first. A rustls server picks in the
+client's order, so only the SecP384r1MLKEM1024-only provider holds a server to
+category 5. No provider offers ML-KEM alone, and none signs or verifies with
+ML-DSA alone (draft-ietf-tls-mldsa): both would rest authentication or key
+establishment on lattices alone, against `no-lattice-alone`.
 
 ### Evidence about the post-quantum code
 
@@ -418,6 +452,63 @@ same risks:
   (IronKeys), and certificate and trust-anchor lifecycle management (IronPKI).
 - The CISA alert's operational measures, which belong to whoever runs the
   services.
+
+## Research results and expert assessments (2026-11-30)
+
+1. **Anthropic, *Galactic quasi-polynomial quantum algorithms for integral and
+   module lattices*, November 2026**, with its Lean 4 formalization, pinned at
+   anthropics/formal-math commit 487d559
+   ([`lattices/`](https://github.com/anthropics/formal-math/tree/487d55985d80f85f6b749248c513ec43eae38336/lattices),
+   [PDF](https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf),
+   SHA-256 `7b71950d47bea41760b3e32908c7f90f470074d2d8e289c5daec01c139559b22`).
+   The proofs were checked in a manual CI run at that commit (GitHub Actions
+   run 46534464019).
+2. **Cryptography Incident Review Group, *Initial Assessment of Anthropic's
+   Findings on Lattice Cryptography*, 2026-11-30**
+   ([statement](https://cirg.org/statements/1/),
+   [archived](https://web.archive.org/web/20261130231515/https://cirg.org/statements/1/)).
+
+The paper's algorithm solves random search Module-LWE of polylogarithmic rank
+in time quasi-polynomial in the ring degree. The formalization proves its
+statements on ML-KEM- and ML-DSA-like keys from degree 2^29 or 2^30; the paper
+names no threshold, and its authors state the algorithms are not practical for
+ML-KEM's and ML-DSA's parameter sets, whose degree is 256. CIRG reports that
+"Anthropic said it found no improvement in classical (non-quantum) attacks";
+separate, recent classical attacks on structured lattices that are slightly
+subexponential exist (the paper, pp. 52 and 78-79; CIRG's footnote 1). Both are
+recorded, with the exact bounds and sources, in `Assumption::findings()` on
+`module-lwe` and `module-sis`, with `reaches_implemented_parameters: false`.
+
+CIRG's recommendations, quoted, with this library's bearing on each:
+
+- *"We recommend continuing the transition to post-quantum cryptography."*
+  `ic recommend --post-quantum` answers key agreement and signing with
+  post-quantum hybrids, and under `--fips` names the lattice scheme with the
+  rule to pair it with a P-384 curve scheme.
+- *"We recommend that those adopting the current NIST standards choose the
+  highest security level each application can support."* Post-quantum answers
+  are at category 5, and the lower ML-KEM and ML-DSA sets carry
+  `prefer-the-highest-security-level` (serious). CIRG's footnote 3 gives the
+  reason: the speed-up grows with the ring degree, and the standards add
+  security by rank at degree 256.
+- *"We also encourage hybrids that combine schemes based on different
+  mathematical foundations"*. `MLKEM1024-P384` and X-Wing pair ML-KEM with an
+  elliptic curve, and the ML-DSA + EdDSA composites pair ML-DSA with one;
+  SLH-DSA rests on hash functions alone. No lattice-plus-lattice pairing is
+  offered.
+- *"and we recommend designing agile systems so that individual schemes can be
+  replaced quickly if the need arises."* `ic_fips::disable_assumption` refuses
+  everything resting on an assumption at run time, hybrids included, and
+  `Policy::without` and `ic recommend --without` carry that into selection
+  (`crates/ironcrypto/tests/assumption_agility.rs`;
+  `recommend_without_excludes_an_assumption_family` in `ic-cli`;
+  `exclusion_tests` in `crates/ic-ontology/src/select.rs`). With both lattice
+  assumptions disabled, signing falls back to SLH-DSA, but no post-quantum key
+  agreement remains: every post-quantum KEM here is ML-KEM.
+- *"we strongly recommend that NIST and other bodies prioritize standardizing
+  additional public-key cryptosystems based on diverse designs"*, and *"we urge
+  frontier AI labs to work with the cryptographic community"*: addressed to
+  standards bodies and AI labs, not to a library.
 
 ## Supported versions
 

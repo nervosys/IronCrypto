@@ -37,6 +37,22 @@ const fn if_built(text: &'static str) -> &'static str {
 // Shared constraints
 // ---------------------------------------------------------------------------
 
+/// A 64-bit block: Triple DES, and the legacy ciphers refused beside it.
+const SWEET32: Constraint = Constraint {
+    id: "sweet32",
+    requirement: "Do not use; migrate to AES.",
+    consequence: "The 64-bit block allows practical collision attacks on long sessions.",
+    severity: Severity::Critical,
+};
+
+/// P-192, for signatures or key agreement.
+const P192_TOO_SMALL: Constraint = Constraint {
+    id: "curve-below-112-bits",
+    requirement: "Do not use; use P-256 or a larger curve.",
+    consequence: "Its 80-bit security is below the 112 bits SP 800-131A requires.",
+    severity: Severity::Critical,
+};
+
 const UNIQUE_NONCE: Constraint = Constraint {
     id: "unique-nonce-per-key",
     requirement: "Never reuse a (key, nonce) pair.",
@@ -673,10 +689,13 @@ const PREFER_CATEGORY_5_COMPOSITE: Constraint = Constraint {
     id: "prefer-the-highest-security-level",
     requirement: "Use the ML-DSA-87 + Ed448 composite wherever the application can carry \
                   its size and time, and say why where it cannot.",
-    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
-                  degrees of 2^29 and above. It does not reach FIPS 204's degree of 256, but \
-                  CIRG expects it to improve and recommends the highest level each \
-                  application can support, which leaves the most margin if it does.",
+    consequence: "A 2026 quantum algorithm solves random search Module-LWE of polylogarithmic \
+                  rank in time quasi-polynomial in the ring degree. The bound is asymptotic, \
+                  and its formal statements on ML-KEM- and ML-DSA-like keys are proved to hold \
+                  from degree 2^29 or 2^30. It does not reach FIPS 204's degree of 256, but \
+                  CIRG expects it to be improved and recommends the highest level each \
+                  application can support: the speed-up grows with the degree, and the \
+                  standards add security by rank.",
     severity: Severity::Serious,
 };
 
@@ -1333,7 +1352,7 @@ const CCM_P: [Param; 3] = [
         min: 16,
         max: 32,
         recommended: 32,
-        note: "16 or 32 bytes.",
+        note: "16, 24 or 32 bytes.",
     },
     Param {
         name: "nonce",
@@ -1396,6 +1415,19 @@ const SIV_512_P: [Param; 3] = [
     SIV_256_P[2],
 ];
 
+const SIV_384_P: [Param; 3] = [
+    Param {
+        name: "key",
+        unit: Unit::Bytes,
+        min: 48,
+        max: 48,
+        recommended: 48,
+        note: "Two AES-192 keys back to back: the CMAC key, then the CTR key.",
+    },
+    SIV_256_P[1],
+    SIV_256_P[2],
+];
+
 const OCB3_P: [Param; 3] = [
     Param {
         name: "key",
@@ -1403,7 +1435,7 @@ const OCB3_P: [Param; 3] = [
         min: 16,
         max: 32,
         recommended: 32,
-        note: "16 or 32 bytes.",
+        note: "16, 24 or 32 bytes.",
     },
     Param {
         name: "nonce",
@@ -1548,10 +1580,13 @@ const PREFER_CATEGORY_5_DSA: Constraint = Constraint {
     id: "prefer-the-highest-security-level",
     requirement: "Use ML-DSA-87 wherever the application can carry its size and time, and \
                   say why where it cannot.",
-    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
-                  degrees of 2^29 and above. It does not reach FIPS 204's degree of 256, but \
-                  CIRG expects it to improve and recommends the highest level each \
-                  application can support, which leaves the most margin if it does.",
+    consequence: "A 2026 quantum algorithm solves random search Module-LWE of polylogarithmic \
+                  rank in time quasi-polynomial in the ring degree. The bound is asymptotic, \
+                  and its formal statements on ML-KEM- and ML-DSA-like keys are proved to hold \
+                  from degree 2^29 or 2^30. It does not reach FIPS 204's degree of 256, but \
+                  CIRG expects it to be improved and recommends the highest level each \
+                  application can support: the speed-up grows with the degree, and the \
+                  standards add security by rank.",
     severity: Severity::Serious,
 };
 
@@ -1747,10 +1782,13 @@ const PREFER_CATEGORY_5_KEM: Constraint = Constraint {
     id: "prefer-the-highest-security-level",
     requirement: "Use ML-KEM-1024 wherever the application can carry its size and time, \
                   and say why where it cannot.",
-    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
-                  degrees of 2^29 and above. It does not reach FIPS 203's degree of 256, but \
-                  CIRG expects it to improve and recommends the highest level each \
-                  application can support, which leaves the most margin if it does.",
+    consequence: "A 2026 quantum algorithm solves random search Module-LWE of polylogarithmic \
+                  rank in time quasi-polynomial in the ring degree. The bound is asymptotic, \
+                  and its formal statements on ML-KEM- and ML-DSA-like keys are proved to hold \
+                  from degree 2^29 or 2^30. It does not reach FIPS 203's degree of 256, but \
+                  CIRG expects it to be improved and recommends the highest level each \
+                  application can support: the speed-up grows with the degree, and the \
+                  standards add security by rank.",
     severity: Severity::Serious,
 };
 
@@ -1759,10 +1797,13 @@ const PREFER_CATEGORY_5_XWING: Constraint = Constraint {
     requirement: "X-Wing's lattice half is ML-KEM-768. Where the application can carry \
                   category 5, use MLKEM1024-P384, ML-KEM-1024 with ECDH on P-384 under one \
                   combiner.",
-    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
-                  degrees of 2^29 and above. It does not reach FIPS 203's degree of 256, but \
-                  CIRG expects it to improve and recommends the highest level each \
-                  application can support, which leaves the most margin if it does.",
+    consequence: "A 2026 quantum algorithm solves random search Module-LWE of polylogarithmic \
+                  rank in time quasi-polynomial in the ring degree. The bound is asymptotic, \
+                  and its formal statements on ML-KEM- and ML-DSA-like keys are proved to hold \
+                  from degree 2^29 or 2^30. It does not reach FIPS 203's degree of 256, but \
+                  CIRG expects it to be improved and recommends the highest level each \
+                  application can support: the speed-up grows with the degree, and the \
+                  standards add security by rank.",
     severity: Severity::Serious,
 };
 
@@ -4389,6 +4430,32 @@ pub static REGISTRY: &[Entry] = &[
         notes: "See aes-256-ccm. The key size every CCM deployment in the field uses.",
     },
     Entry {
+        id: "aes-192-ccm",
+        name: "AES-192-CCM",
+        aliases: &["aes192ccm"],
+        summary: "AES-CCM at the 192-bit key size.",
+        class: Class::Aead,
+        family: "AES-CCM",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(192),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38C"],
+        params: &CCM_P,
+        constraints: &[UNIQUE_NONCE, NONCE_COUNTER, CCM_OFFLINE],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-192" },
+            Edge { relation: Relation::SupersededBy, target: "aes-192-gcm" },
+        ],
+        performance: Performance::Slow,
+        rust_path: "ic_cipher::Aes192Ccm",
+        example: "let c = ic_cipher::Aes192Ccm::new(key)?;",
+        notes: "See aes-256-ccm. SP 800-38C defines CCM over any approved 128-bit block \
+                cipher, AES-192 included; RFC 3610 and SP 800-38C's examples use AES-128 \
+                only. Checked against every AES-192 record of NIST CAVP's CCM files and \
+                Wycheproof's 192-bit CCM cases.",
+    },
+    Entry {
         id: "aes-siv-512",
         name: "AES-SIV-512",
         aliases: &["aes-siv", "siv"],
@@ -4420,8 +4487,8 @@ pub static REGISTRY: &[Entry] = &[
         performance: Performance::Slow,
         rust_path: if_built("ic_cipher::AesSiv512"),
         example: if_built("let c = ic_cipher::AesSiv512::new(key)?; // 64 bytes: CMAC key then CTR key\nc.seal_ads(&[header, nonce], &mut buf, &mut tag)?;"),
-        notes: "RFC 5297. The key is two AES keys, so 512 bits is AES-256 and 256 bits is \
-                AES-128; the 384-bit form is not provided. seal_ads takes RFC 5297's vector of \
+        notes: "RFC 5297. The key is two AES keys, so 512 bits is AES-256, 384 bits AES-192 \
+                and 256 bits AES-128. seal_ads takes RFC 5297's vector of \
                 associated-data strings, up to 126, with the nonce as the last one; the Aead \
                 trait takes [aad, nonce]. Deterministic mode, with no nonce at all, is seal_ads \
                 with the one string. The tag is the synthetic IV and sits in front of the \
@@ -4463,6 +4530,43 @@ pub static REGISTRY: &[Entry] = &[
         rust_path: if_built("ic_cipher::AesSiv256"),
         example: if_built("let c = ic_cipher::AesSiv256::new(key)?; // 32 bytes\nc.seal_ads(&[header], &mut buf, &mut tag)?;"),
         notes: "See aes-siv-512. RFC 5297's own examples use this size.",
+    },
+    Entry {
+        id: "aes-siv-384",
+        name: "AES-SIV-384",
+        aliases: &[],
+        summary: "AES-SIV with a 384-bit key: two AES-192 keys.",
+        class: Class::Aead,
+        family: "AES-SIV",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication],
+        strength: Strength { classical: 192, quantum: 96 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 5297", "SP 800-38B"],
+        params: &SIV_384_P,
+        constraints: &[
+            NONCE_MISUSE_RESISTANT,
+            Constraint {
+                id: "equal-plaintexts-are-visible",
+                requirement: "Accept that two identical messages under the same key, associated \
+                              data and nonce produce identical ciphertexts.",
+                consequence: "Encryption is deterministic by design. That is the trade for \
+                              misuse resistance, and it does leak equality.",
+                severity: Severity::Advisory,
+            },
+            SIV_TWO_PASS,
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-192" },
+            Edge { relation: Relation::BuiltOn, target: "cmac-aes-192" },
+            Edge { relation: Relation::SupersededBy, target: "aes-siv-512" },
+        ],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_cipher::AesSiv384"),
+        example: if_built("let c = ic_cipher::AesSiv384::new(key)?; // 48 bytes\nc.seal_ads(&[header], &mut buf, &mut tag)?;"),
+        notes: "See aes-siv-512. RFC 5297 sections 2.2 and 2.6 take a 384-bit key, and \
+                section 6.2 registers AEAD_AES_SIV_CMAC_384; the RFC prints no example at \
+                this size. Checked against Wycheproof's 384-bit SIV-CMAC cases.",
     },
     Entry {
         id: "aes-256-ocb3",
@@ -4511,6 +4615,31 @@ pub static REGISTRY: &[Entry] = &[
         rust_path: if_built("ic_cipher::Aes128Ocb3"),
         example: if_built("let c = ic_cipher::Aes128Ocb3::new(key)?;"),
         notes: "See aes-256-ocb3.",
+    },
+    Entry {
+        id: "aes-192-ocb3",
+        name: "AES-192-OCB3",
+        aliases: &[],
+        summary: "AES-OCB3 at the 192-bit key size.",
+        class: Class::Aead,
+        family: "AES-OCB",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(192),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 7253"],
+        params: &OCB3_P,
+        constraints: &[UNIQUE_NONCE, NONCE_COUNTER],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-192" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-ocb3" },
+        ],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_cipher::Aes192Ocb3"),
+        example: if_built("let c = ic_cipher::Aes192Ocb3::new(key)?;"),
+        notes: "See aes-256-ocb3. RFC 7253 section 3.1 defines AEAD_AES_192_OCB_TAGLEN128, \
+                96 and 64; appendix A's iterated check covers AES-192 at all three tag \
+                lengths, and the self-test is its 128-bit-tag output.",
     },
     Entry {
         id: "aes-256-xts",
@@ -5180,7 +5309,7 @@ assert!(ic_mldsa::sign::keygen(&seed, &mut pk, &mut sk));
 let mut sig = [0u8; ic_mldsa::sign::SIGNATURE_LEN];
 assert!(ic_mldsa::sign::sign(&sk, msg, ctx, &rnd, &mut sig));
 assert!(ic_mldsa::sign::verify(&pk, msg, ctx, &sig));",
-        notes: "Checked against NIST's published ACVP vectors: 25 key generation cases and 30 signature generation cases for ML-DSA-65, every case in the parameter set rather than a selection. The signing cases cover both paths — 15 deterministic and 15 hedged, the hedged ones using the randomness the vector specifies rather than zeros — so the two differ in the file as they do in the code. ML-DSA-44 and ML-DSA-87 share this code and are checked against their own vectors. Verification refuses non-canonical hint blocks, so one signature has one encoding.",
+        notes: "Checked against NIST's published ACVP vectors: 25 key generation cases and 30 signature generation cases for ML-DSA-65, every case in the parameter set rather than a selection. The signing cases cover both paths — 15 deterministic and 15 hedged, the hedged ones using the randomness the vector specifies rather than zeros — so the two differ in the file as they do in the code. ML-DSA-44 and ML-DSA-87 share this code and are checked against their own vectors. Verification refuses non-canonical hint blocks, so one signature has one encoding. External mu, FIPS 204 Algorithm 7 line 6 and Algorithm 8 line 7: `sign_mu` and `verify_mu` take the 64-byte mu in place of the message, and `mu` forms it from a public key, message and context. `sign_mu` signs whatever 64 bytes it is given, so whoever computes mu must bind it to this key's `tr`. Checked against ACVP's internal-interface `externalMu` groups and Wycheproof's mu-only cases.",
     },
     Entry {
         id: "ml-dsa-44",
@@ -5209,7 +5338,7 @@ assert!(ic_mldsa::sign44::keygen(&seed, &mut pk, &mut sk));
 let mut sig = [0u8; ic_mldsa::sign44::SIGNATURE_LEN];
 assert!(ic_mldsa::sign44::sign(&sk, msg, ctx, &rnd, &mut sig));
 assert!(ic_mldsa::sign44::verify(&pk, msg, ctx, &sig));",
-        notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-44 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The smallest keys and signatures, at category 2. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately.",
+        notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-44 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The smallest keys and signatures, at category 2. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately. External mu as for ML-DSA-65.",
     },
     Entry {
         id: "ml-dsa-87",
@@ -5238,7 +5367,7 @@ assert!(ic_mldsa::sign87::keygen(&seed, &mut pk, &mut sk));
 let mut sig = [0u8; ic_mldsa::sign87::SIGNATURE_LEN];
 assert!(ic_mldsa::sign87::sign(&sk, msg, ctx, &rnd, &mut sig));
 assert!(ic_mldsa::sign87::verify(&pk, msg, ctx, &sig));",
-        notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-87 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The largest, at category 5, for a policy that asks for it. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately.",
+        notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-87 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The largest, at category 5, for a policy that asks for it. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately. External mu as for ML-DSA-65.",
     },
     Entry {
         id: "hss-lms",
@@ -5580,17 +5709,209 @@ assert!(ic_mldsa::sign87::verify(&pk, msg, ctx, &sig));",
         status: ImplStatus::Excluded,
         standards: &["SP 800-67"],
         params: &NO_PARAMS,
-        constraints: &[Constraint {
-            id: "sweet32",
-            requirement: "Do not use; migrate to AES.",
-            consequence: "The 64-bit block allows practical collision attacks on long sessions.",
-            severity: Severity::Critical,
-        }],
+        constraints: &[SWEET32],
         edges: &[Edge { relation: Relation::SupersededBy, target: "aes-256" }],
         performance: Performance::Slow,
         rust_path: "",
         example: "",
         notes: "Disallowed by SP 800-131A since 2024. Not implemented, and not planned.",
+    },    // -- Legacy algorithms refused by policy ---------------------------------
+    //
+    // Offered by some other libraries, verified-garbage among them, and
+    // deliberately absent here. Listed so that `recommend` and
+    // `ontology show` answer a request for one with a refusal and a reason
+    // rather than "unknown", which a caller reads as not-written-yet.
+    Entry {
+        id: "rc4",
+        name: "RC4",
+        aliases: &["arc4", "arcfour"],
+        summary: "Broken stream cipher, listed so that a request for it resolves to a refusal.",
+        class: Class::CipherMode,
+        family: "RC4",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength { classical: 0, quantum: 0 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 7465"],
+        params: &NO_PARAMS,
+        constraints: &[Constraint {
+            id: "rc4-keystream-biases",
+            requirement: "Do not use; use an AEAD such as AES-GCM or ChaCha20-Poly1305.",
+            consequence: "Biases in its keystream recover plaintext that is encrypted many \
+                          times, as cookies and passwords are in TLS.",
+            severity: Severity::Critical,
+        }, AEAD_NOT_RAW],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "chacha20-poly1305" }],
+        performance: Performance::Fast,
+        rust_path: "",
+        example: "",
+        notes: "RFC 7465 prohibits it in TLS. It is unauthenticated as well as broken. Not \
+                implemented, and not planned.",
+    },
+    Entry {
+        id: "rc2",
+        name: "RC2",
+        aliases: &["arc2"],
+        summary: "Legacy 64-bit block cipher, listed so that a request for it resolves to a \
+                  refusal.",
+        class: Class::BlockCipher,
+        family: "RC2",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength { classical: 64, quantum: 32 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 2268"],
+        params: &NO_PARAMS,
+        constraints: &[SWEET32],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "aes-256" }],
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Never approved by NIST, and met today mostly in old PKCS#12 files, often \
+                with 40-bit keys. A 64-bit block, and its key can be cut to an effective \
+                length far below its size. Not implemented, and not planned.",
+    },
+    Entry {
+        id: "idea",
+        name: "IDEA",
+        aliases: &[],
+        summary: "Legacy 64-bit block cipher, listed so that a request for it resolves to a \
+                  refusal.",
+        class: Class::BlockCipher,
+        family: "IDEA",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength { classical: 64, quantum: 32 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 3058"],
+        params: &NO_PARAMS,
+        constraints: &[SWEET32],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "aes-256" }],
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Never approved by NIST. A 64-bit block, and classes of weak keys. Not \
+                implemented, and not planned.",
+    },
+    Entry {
+        id: "cast5",
+        name: "CAST5 (CAST-128)",
+        aliases: &["cast-128", "cast128"],
+        summary: "Legacy 64-bit block cipher, listed so that a request for it resolves to a \
+                  refusal.",
+        class: Class::BlockCipher,
+        family: "CAST",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength { classical: 64, quantum: 32 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 2144"],
+        params: &NO_PARAMS,
+        constraints: &[SWEET32],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "aes-256" }],
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Never approved by NIST; met today in old OpenPGP data. A 64-bit block. Not \
+                implemented, and not planned.",
+    },
+    Entry {
+        id: "seed",
+        name: "SEED",
+        aliases: &["seed-128"],
+        summary: "A regional 128-bit block cipher, listed so that a request for it resolves \
+                  to a refusal.",
+        class: Class::BlockCipher,
+        family: "SEED",
+        purposes: &[Purpose::Confidentiality],
+        strength: Strength::symmetric(128),
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["RFC 4269"],
+        params: &NO_PARAMS,
+        constraints: &[],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "aes-128" }],
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Not broken: excluded because AES does everything it does, with hardware \
+                support and NIST approval, and a second 128-bit cipher here would be code \
+                to keep constant-time for no gain. Its S-boxes are tables indexed by \
+                key-dependent values in its usual form. Not implemented, and not planned.",
+    },
+    Entry {
+        id: "dsa",
+        name: "DSA",
+        aliases: &["dss"],
+        summary: "Finite-field signatures removed from FIPS 186-5, listed so that a request \
+                  for them resolves to a refusal.",
+        class: Class::Signature,
+        family: "DSA",
+        purposes: &[Purpose::Authentication, Purpose::NonRepudiation],
+        strength: Strength { classical: 112, quantum: 0 },
+        fips: FipsStatus::Disallowed,
+        status: ImplStatus::Excluded,
+        standards: &["FIPS 186-5"],
+        params: &NO_PARAMS,
+        constraints: &[Constraint {
+            id: "dsa-removed",
+            requirement: "Do not use for new signatures; use ECDSA, EdDSA or ML-DSA.",
+            consequence: "FIPS 186-5 no longer approves DSA for generating signatures, and a \
+                          repeated or biased per-signature nonce gives away the private key.",
+            severity: Severity::Critical,
+        }],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "ecdsa-p256-sha256" }],
+        performance: Performance::Slow,
+        rust_path: "",
+        example: "",
+        notes: "FIPS 186-5 removed DSA; it permits verifying signatures made before. The \
+                strength given is that of the smallest parameters FIPS 186-4 still allowed \
+                for new signatures, L = 2048. Not implemented, and not planned: there is no \
+                parameter or key generation, signing or verification.",
+    },
+    Entry {
+        id: "ecdsa-p192",
+        name: "ECDSA over P-192",
+        aliases: &["p-192", "p192", "secp192r1", "prime192v1", "ecdsa-p192-sha256"],
+        summary: "ECDSA on an 80-bit-strength curve, listed so that a request for it \
+                  resolves to a refusal.",
+        class: Class::Signature,
+        family: "ECDSA",
+        purposes: &[Purpose::Authentication, Purpose::NonRepudiation],
+        strength: Strength { classical: 80, quantum: 0 },
+        fips: FipsStatus::Disallowed,
+        status: ImplStatus::Excluded,
+        standards: &["SEC 2 v2.0"],
+        params: &NO_PARAMS,
+        constraints: &[P192_TOO_SMALL],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "ecdsa-p256-sha256" }],
+        performance: Performance::Fast,
+        rust_path: "",
+        example: "",
+        notes: "A 192-bit group order gives 80 bits of security in SP 800-57's table, below \
+                the 112 that SP 800-131A requires. Not implemented, and not planned; P-256 \
+                is the smallest NIST curve here.",
+    },
+    Entry {
+        id: "ecdh-p192",
+        name: "ECDH over P-192",
+        aliases: &["ecdh-secp192r1"],
+        summary: "ECDH on an 80-bit-strength curve, listed so that a request for it resolves \
+                  to a refusal.",
+        class: Class::KeyAgreement,
+        family: "ECDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 80, quantum: 0 },
+        fips: FipsStatus::Disallowed,
+        status: ImplStatus::Excluded,
+        standards: &["SEC 2 v2.0"],
+        params: &NO_PARAMS,
+        constraints: &[P192_TOO_SMALL],
+        edges: &[Edge { relation: Relation::SupersededBy, target: "ecdh-p256" }],
+        performance: Performance::Fast,
+        rust_path: "",
+        example: "",
+        notes: "See ecdsa-p192. Not implemented, and not planned.",
     },
 ];
 
@@ -5739,6 +6060,34 @@ mod tests {
             assert_eq!(e.fips, FipsStatus::Disallowed, "{id}");
             assert_eq!(e.status, ImplStatus::Excluded, "{id}");
             assert_eq!(e.strength.classical, 0, "{id}");
+        }
+    }
+
+    /// The legacy algorithms other libraries offer and this one refuses each
+    /// resolve, by id and by a common alias, to an `Excluded` entry with no
+    /// code behind it and a reason. Without the entry, `recommend` and
+    /// `ontology show` answered "unknown", which reads as not written yet.
+    #[test]
+    fn legacy_algorithms_resolve_to_a_refusal() {
+        for (id, alias) in [
+            ("rc4", "arcfour"),
+            ("rc2", "arc2"),
+            ("idea", "idea"),
+            ("cast5", "cast-128"),
+            ("seed", "seed-128"),
+            ("blowfish", "blowfish"),
+            ("3des", "tdea"),
+            ("dsa", "dss"),
+            ("ecdsa-p192", "secp192r1"),
+            ("ecdh-p192", "ecdh-secp192r1"),
+            ("md5", "md5"),
+            ("sha-1", "sha1"),
+        ] {
+            let e = crate::query::get(alias).unwrap_or_else(|| panic!("{alias} is unknown"));
+            assert_eq!(e.id, id, "{alias}");
+            assert_eq!(e.status, ImplStatus::Excluded, "{id}");
+            assert!(e.rust_path.is_empty() && !e.notes.is_empty(), "{id}");
+            assert!(!e.fips.permitted_in_approved_mode(), "{id}");
         }
     }
 

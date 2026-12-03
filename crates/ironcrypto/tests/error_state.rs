@@ -137,10 +137,13 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     let siv_512 = cipher::AesSiv512::new(&key64).unwrap();
     let ocb128 = cipher::Aes128Ocb3::new(&key32[..16]).unwrap();
     let ocb256 = cipher::Aes256Ocb3::new(&key32).unwrap();
+    let ccm192 = cipher::Aes192Ccm::new(&key32[..24]).unwrap();
+    let siv_384 = cipher::AesSiv384::new(&key64[..48]).unwrap();
+    let ocb192 = cipher::Aes192Ocb3::new(&key32[..24]).unwrap();
     let xts128 = cipher::Aes128Xts::new(&key64[..32]).unwrap();
     let xts256 = cipher::Aes256Xts::new(&key64).unwrap();
-    let mut modes_sealed = [[0u8; 16]; 6];
-    let mut modes_tags = [[0u8; 16]; 6];
+    let mut modes_sealed = [[0u8; 16]; 9];
+    let mut modes_tags = [[0u8; 16]; 9];
     macro_rules! seal_before {
         ($i:literal, $made:expr) => {
             $made
@@ -154,6 +157,9 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     seal_before!(3, siv_512);
     seal_before!(4, ocb128);
     seal_before!(5, ocb256);
+    seal_before!(6, ccm192);
+    seal_before!(7, siv_384);
+    seal_before!(8, ocb192);
 
     let mut hmac_drbg256 = drbg::HmacDrbgSha256::instantiate(&[1u8; 48], &[2u8; 16], b"").unwrap();
     let mut hmac_drbg512 = drbg::HmacDrbgSha512::instantiate(&[1u8; 48], &[2u8; 16], b"").unwrap();
@@ -282,7 +288,12 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             let mut signature = Box::new([0u8; m::SIGNATURE_LEN]);
             assert!(m::sign(&sk, message, b"", &[0u8; 32], &mut signature));
             assert!(m::verify(&pk, message, b"", &signature));
-            (pk, sk, signature)
+            let mut mu = [0u8; m::MU_LEN];
+            assert!(m::mu(&pk, message, b"", &mut mu));
+            assert!(m::verify_mu(&pk, &mu, &signature));
+            let mut mu_signature = Box::new([0u8; m::SIGNATURE_LEN]);
+            assert!(m::sign_mu(&sk, &mu, &[0u8; 32], &mut mu_signature));
+            (pk, sk, signature, mu)
         }};
     }
     let dsa44 = ml_dsa!(sign44);
@@ -544,6 +555,9 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     newer_aead!("aes-siv-512", cipher::AesSiv512, siv_512, 3, &key64);
     newer_aead!("aes-128-ocb3", cipher::Aes128Ocb3, ocb128, 4, &key32[..16]);
     newer_aead!("aes-256-ocb3", cipher::Aes256Ocb3, ocb256, 5, &key32);
+    newer_aead!("aes-192-ccm", cipher::Aes192Ccm, ccm192, 6, &key32[..24]);
+    newer_aead!("aes-siv-384", cipher::AesSiv384, siv_384, 7, &key64[..48]);
+    newer_aead!("aes-192-ocb3", cipher::Aes192Ocb3, ocb192, 8, &key32[..24]);
     // SIV also opens and seals over a vector of strings, not only [aad, nonce].
     {
         let mut data = [0u8; 16];
@@ -1311,7 +1325,7 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     macro_rules! ml_dsa_refuses {
         ($id:literal, $set:ident, $made:expr) => {{
             use mldsa::$set as m;
-            let (pk, sk, signature) = &$made;
+            let (pk, sk, signature, mu) = &$made;
             let mut new_pk = Box::new([0u8; m::PUBLIC_KEY_LEN]);
             let mut new_sk = Box::new([0u8; m::SECRET_KEY_LEN]);
             seen.refused_bool(
@@ -1332,6 +1346,16 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
                 "sign_deterministic",
                 m::sign_deterministic(sk, message, b"", &mut new_sig),
             );
+            let mut new_mu = [0u8; m::MU_LEN];
+            seen.refused_bool($id, "mu", m::mu(pk, message, b"", &mut new_mu));
+            assert!(new_mu.iter().all(|b| *b == 0), "{}: no mu computed", $id);
+            seen.refused_bool($id, "sign_mu", m::sign_mu(sk, mu, &[0u8; 32], &mut new_sig));
+            assert!(
+                new_sig.iter().all(|b| *b == 0),
+                "{}: nothing signed from mu",
+                $id
+            );
+            seen.refused_bool($id, "verify_mu", m::verify_mu(pk, mu, signature));
         }};
     }
     ml_dsa_refuses!("ml-dsa-44", sign44, dsa44);

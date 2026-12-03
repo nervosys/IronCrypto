@@ -62,14 +62,12 @@ pub fn tweak_from_sector(sector: u64) -> [u8; BLOCK_LEN] {
 
 /// Multiply by alpha (the polynomial `x`) in GF(2^128), in the little-endian
 /// bit order IEEE 1619 uses: bytes are least significant first and within a
-/// byte the low bit is the lower power. The bit shifted out of the top byte
-/// folds back as `0x87`, branch-free.
-fn mul_alpha(t: &mut [u8; BLOCK_LEN]) {
-    let carry = t[BLOCK_LEN - 1] >> 7;
-    for i in (1..BLOCK_LEN).rev() {
-        t[i] = (t[i] << 1) | (t[i - 1] >> 7);
-    }
-    t[0] = (t[0] << 1) ^ (0x87 & carry.wrapping_neg());
+/// byte the low bit is the lower power, so the block is one little-endian
+/// 128-bit integer. The bit shifted out of the top folds back as `0x87`,
+/// branch-free.
+pub(crate) fn mul_alpha(t: &mut [u8; BLOCK_LEN]) {
+    let v = u128::from_le_bytes(*t);
+    *t = ((v << 1) ^ (0u128.wrapping_sub(v >> 127) & 0x87)).to_le_bytes();
 }
 
 fn xor16(a: &mut [u8], b: &[u8; BLOCK_LEN]) {
@@ -78,11 +76,19 @@ fn xor16(a: &mut [u8], b: &[u8; BLOCK_LEN]) {
     }
 }
 
-/// How many blocks go through the cipher together on the encrypt side.
-const BATCH: usize = 8;
+/// A cipher that runs XTS over whole blocks itself: AES, which on AES-NI
+/// makes the tweaks in registers and keeps eight blocks in flight, in both
+/// directions (`aes::x86::xts_blocks`), and elsewhere batches them through
+/// its block calls.
+pub(crate) trait XtsCipher: BlockCipher {
+    /// XTS over `data`, whole blocks, from the enciphered tweak `tweak`, which
+    /// is left as the tweak of the block after the last.
+    fn xts_blocks(&self, tweak: &mut [u8; BLOCK_LEN], data: &mut [u8], decrypt: bool)
+        -> Result<()>;
+}
 
 /// One data unit, in place, in either direction.
-fn crypt<C: BlockCipher>(
+pub(crate) fn crypt<C: XtsCipher>(
     data_key: &C,
     tweak_key: &C,
     tweak: &[u8],
@@ -111,29 +117,11 @@ fn crypt<C: BlockCipher>(
     // one are handled together by ciphertext stealing.
     let plain = if rest == 0 { full } else { full - 1 };
 
-    let mut tweaks = [[0u8; BLOCK_LEN]; BATCH];
-    for chunk in data[..plain * BLOCK_LEN].chunks_mut(BLOCK_LEN * BATCH) {
-        let n = chunk.len() / BLOCK_LEN;
-        for tw in tweaks.iter_mut().take(n) {
-            *tw = t;
-            mul_alpha(&mut t);
-        }
-        for (block, tw) in chunk.chunks_mut(BLOCK_LEN).zip(tweaks.iter()) {
-            xor16(block, tw);
-        }
-        if decrypt {
-            for block in chunk.chunks_mut(BLOCK_LEN) {
-                data_key.decrypt_block(block)?;
-            }
-        } else {
-            data_key.encrypt_blocks(chunk)?;
-        }
-        for (block, tw) in chunk.chunks_mut(BLOCK_LEN).zip(tweaks.iter()) {
-            xor16(block, tw);
-        }
-    }
-    for tw in tweaks.iter_mut() {
-        tw.zeroize();
+    // Every block has its own tweak and none depends on another block, so
+    // both directions are parallel; the cipher runs the whole blocks.
+    if let Err(e) = data_key.xts_blocks(&mut t, &mut data[..plain * BLOCK_LEN], decrypt) {
+        t.zeroize();
+        return Err(e);
     }
 
     if rest != 0 {

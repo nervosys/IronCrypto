@@ -7,6 +7,74 @@ all of them.
 
 ### Changed
 
+- **Intel's MCDT mitigation around the operations that need it.**
+  `ic_core::mcdt::Guard` saves MXCSR, loads `0x1FBF` and fences on entry, and
+  fences and restores the saved value on drop, on every way out, unless the
+  CPU enumerates `MCDT_NO` or MXCSR already holds `0x1FBF`. It is held by
+  X25519 and Ed25519 on AVX-512 IFMA, every Ed25519 basepoint multiplication,
+  the P-256/P-384 IFMA multiplications, RSA's IFMA exponentiations, Poly1305
+  on AVX2, each Argon2 segment, every ML-KEM key generation, encapsulation and
+  decapsulation, and ML-DSA key generation and signing: the code a survey of
+  the compiled crates found running instructions on Intel's list on secrets
+  (`docs/CONSTANT_TIME.md`, "MXCSR configuration dependent timing"). Not run
+  on an affected Intel processor; no timing difference was measured.
+
+- **Vector registers cleared after more kernels.** `ic_core::vregs::Wipe`
+  zeroes `xmm0`..`xmm15` (`vzeroall` with AVX) when dropped, after the X25519
+  IFMA ladder (whose proved kernels end with `vzeroupper` and kept limbs in
+  the low halves), Ed25519's basepoint multiplication, RSA's public IFMA
+  exponentiation, ChaCha20 on AVX2, ChaCha20-Poly1305's short path, Poly1305
+  on AVX2 and its `finalize`, AES-NI's batch, CTR, CBC, CBC-MAC, XTS and
+  OCB3 kernels, POLYVAL on `PCLMULQDQ`, AES key setup and AES-GCM's
+  H-power table (whose own by-value moves still leave the key's bytes; see
+  `docs/CONSTANT_TIME.md`), the X25519 public key through the
+  Ed25519 basepoint table, Argon2,
+  ML-KEM and ML-DSA; on AVX-512 CPUs it also zeroes `zmm16`..`zmm31` and
+  `k1`..`k7`, which `vzeroall` does not reach and which an `x86-64-v4` build
+  was seen to leave key bytes and coefficients in. Tests read the registers
+  straight after each operation returns, in default and `x86-64-v4` builds. Per-block
+  AES, SHA-2, HMAC and KMAC are not cleared (`docs/CONSTANT_TIME.md`, "Vector
+  registers after the remaining kernels"). ML-KEM's AVX-512 rejection
+  sampler reads only public data and takes neither a guard nor a clear of
+  its own.
+
+- **Faster ChaCha20-Poly1305 on AVX-512**, measured against
+  pyca/verified-garbage with `bench/`'s `vg-chacha` rows on a loaded
+  machine, so the figures are indicative, not controlled:
+  - Poly1305 runs eight lanes of radix 2^44 on AVX-512 IFMA from 256 bytes
+    up: about 2.8-2.9x faster alone from 16 KiB. It runs under the MCDT
+    guard, with a register clear, as the AVX2 path does. It has no
+    IronProof result.
+  - ChaCha20's sixteen-block AVX-512 group keeps its transposes in
+    registers, and takes per-lane counters. The AEAD computes its Poly1305
+    key and a message's last blocks in one group. The group is one
+    straight-line asm block, with the loop over groups in Rust. IronProof's
+    result is for the earlier block; its re-proof is pending.
+  - An empty Poly1305 `update` returns at once.
+  - Sealing is about 1.5-1.7x faster from 1 KiB up, and about 2x at 256 B.
+
+- **Faster X25519 key generation, ECDSA verification, P-521 and Ed448
+  signing**, measured against pyca/verified-garbage with `bench/`'s `vg-ec`
+  rows on a loaded machine, so the figures are indicative, not controlled:
+  - X25519 public keys, under `std`, come from the Ed25519 basepoint table's
+    constant-time scan mapped to `u = (1 + y) / (1 - y)` instead of the
+    ladder: about 3.3x faster. `no_std` keeps the ladder, and the self-test
+    now also runs RFC 7748's shared secret so the ladder stays covered.
+  - P-256 and P-384 ECDSA verification run on the AVX-512 IFMA lane kernels
+    where the CPU has them, keeping Q's multiples Jacobian; an exceptional
+    case leaves Z = 0 and falls back to the exact chain. P-384 verify is
+    clearly faster; P-256's gain is inside the noise. P-384's IFMA addition
+    kernels, which verification now uses as ECDH and signing already did,
+    have no IronProof result.
+  - P-521's field reduces by its Mersenne prime instead of generic
+    Montgomery arithmetic, both P-521 rings invert by Bernstein-Yang
+    divsteps (1550, above the 1506 their Theorem 11.2 requires at 521
+    bits), and the generator table has 32 entries a window, scanned in
+    constant time: key generation and signing about 2.2-2.7x faster, ECDH
+    and verification about 1.8-2x.
+  - Ed448 reduces scalars mod L by three folds at 2^446 and one masked
+    subtraction instead of bit by bit: signing about 1.5x faster.
+
 - **Arm data-independent timing is held around the ARMv8 kernels.**
   `ic_core::dit::Guard` sets `PSTATE.DIT` on a core that implements FEAT_DIT
   around each AES, PMULL GHASH and SHA-2 kernel call, and on drop clears it
@@ -18,8 +86,13 @@ all of them.
   result of 2026-11-30 ("Galactic Quasi-Polynomial Quantum Algorithms for
   Integral and Module Lattices") and the CIRG statement on it, which
   recommends the highest security level each application can support. The
-  algorithms need ring degrees of 2^29 and above and do not reach ML-KEM's or
-  ML-DSA's degree of 256; nothing implemented here is broken. Signing under
+  paper's general Module-LWE theorem names no threshold; its formalization
+  proves its statements on ML-KEM- and ML-DSA-like keys from ring degree 2^29
+  (key recovery) or 2^30 (message recovery, ML-DSA `s1`), where the paper says
+  "for all sufficiently large n". Its authors state the algorithms are not
+  practical for ML-KEM's or ML-DSA's parameter sets, whose degree is 256;
+  nothing implemented here is broken. The findings cite formal-math commit
+  487d559 and CIRG's statement with an archived copy. Signing under
   `--post-quantum` gets the ML-DSA-87 + Ed448 composite; under
   `--fips --post-quantum`, ML-KEM-1024 with ECDH P-384 and ML-DSA-87 with
   ECDSA P-384. Key agreement under `--post-quantum` is MLKEM1024-P384, the category 5 hybrid, with
@@ -67,8 +140,65 @@ all of them.
   entries. Every wipe of data that still exists is kept; the copies that
   needed wiping are gone. Outputs are unchanged, against the BLAKE3 team's
   vectors in all three modes.
+- **`ic-hash`: BLAKE2s and BLAKE2b are faster**, BLAKE2s about 2x and
+  BLAKE2b about 1.4x on 4 MiB, and 1.3-1.4x on 64-byte messages (an
+  interleaved A/B on a Ryzen 9 9900X at full load from other jobs). The
+  rounds are written out with SIGMA's message indices as constants; looped
+  through the table, the compiler had loaded and bounds-checked each index
+  and kept the state on the stack. Outputs are unchanged, against RFC 7693's
+  vectors and self-tests.
+- **`ic-kdf`: Argon2 with more than one lane starts its threads once a
+  run**, and they meet at a barrier after each slice, where every slice had
+  started its own; the threads also fold in the final block and wipe their
+  own lanes. On a loaded machine, where starting a thread took about 10 ms,
+  64 MiB, t=3, p=4 went from 1.4-1.9 s to 0.2-0.4 s. Each segment sits
+  behind its own lock, which no thread ever waits on; nothing new is
+  unsafe. Outputs are unchanged, against RFC 9106's and libargon2's vectors.
+- **`ic-kdf`: PBKDF2-HMAC-SHA256 is about 1.3x faster on SHA-NI** (600 000
+  iterations: 51-52 ms from 62-76, a loaded Ryzen 9 9900X). Each iteration
+  runs the HMAC's end from the two keyed chaining values on a block built
+  once, instead of cloning both keyed states, buffering, padding and wiping
+  the clones. Outputs are unchanged, against Wycheproof's PBKDF2 cases and a
+  new property test against RFC 8018 transcribed from HMAC.
+
+### Fixed
+
+- **`ic_mldsa` signed under semi-expanded private keys whose `s1` or `s2`
+  was out of range.** An encoding above `2 * eta` decodes to a coefficient
+  outside [-eta, eta], which no key generation produces; `sign` and
+  `sign_mu` signed under such keys, and the signatures verified. Wycheproof's
+  six `InvalidPrivateKey` cases found it. Signing now checks every
+  coefficient first, without branching on any of them, and returns `false`.
+  Only direct callers of `ic_mldsa` could reach it: `ic_sig`'s signer refuses
+  an ML-DSA key without its seed.
 
 ### Added
+
+- **ML-DSA external mu.** `sign_mu`, `verify_mu`, `mu` and `MU_LEN` for
+  ML-DSA-44, -65 and -87: FIPS 204 section 6.2's split, where whoever holds
+  the message computes `mu` and the module holding the key signs it. The
+  framed signers and `sign_mu` share one core. Checked against NIST ACVP's
+  internal/external-mu cases (180 signatures, 90 verifications) and every
+  Wycheproof mu value. Like every other ML-DSA entry point, all three refuse
+  in the error state.
+
+- **AES-192 for CCM, SIV and OCB3**: `Aes192Ccm` (approved), `AesSiv384` and
+  `Aes192Ocb3` (not approved), each with a CAST from its source (CAVP VNT192,
+  Wycheproof SIV tcId 155, RFC 7253's iterated check). TEST_COUNT 123,
+  approved-only 79.
+
+- **Broader conformance tests, read from the files as published.** NIST
+  CAVP AES ECB/CBC (KAT, MMT and Monte Carlo), GCM, CCM, CMAC and RSA
+  SigVer (PKCS#1 v1.5 and PSS); Wycheproof ML-DSA verify and sign, seeded and
+  semi-expanded. Every file is byte-exact under `testvectors/sources/`, its
+  SHA-256 checked by the tests, its provenance in `docs/FIPS.md`.
+
+- **Refusals for legacy algorithms**: RC4, RC2, IDEA, CAST5, SEED, DSA and
+  P-192 (ECDSA and ECDH) are in the ontology as excluded, with reasons, so
+  `ic ontology show rc4` answers with a refusal rather than nothing.
+
+- **`bench/` compares against pyca/verified-garbage** (pinned commit), after
+  checking that both libraries produce identical output for each row.
 
 - **XMSS and XMSS^MT signature verification, in a new crate `ic-xmss`.**
   `ic_xmss::verify` and `ic_xmss::verify_mt` check RFC 8391 signatures under
@@ -96,6 +226,49 @@ all of them.
   `ic_rustls::post_quantum_provider::<ic_mlkem::MlKem1024>()` to require
   SecP384r1MLKEM1024 as specified by RFC 10024. The provider offers TLS 1.3
   suites and a single hybrid group. Peers need a shared group to connect.
+
+- **X25519MLKEM768 and SecP256r1MLKEM768 in `ic-rustls`**, RFC 10024's other
+  two hybrid groups (codepoints 0x11EC and 0x11EB), for peers that implement
+  only those. Opt-in through `ic_rustls::hybrid_provider` (hybrid groups
+  only, TLS 1.3) and `ic_rustls::hybrid_preferred_provider` (hybrid groups,
+  then the classical ones); both list SecP384r1MLKEM1024 first, so category 3
+  never displaces category 5 in what this crate offers. The ML-KEM-768 half
+  comes from the application through the new `ic_core::traits::MlKem768`,
+  which `ic_mlkem::MlKem768` implements. X25519MLKEM768 puts ML-KEM first in
+  both shares and in the secret, the NIST-curve groups put the curve first;
+  RFC 10024 has no test vectors, so unit tests check each group's order
+  against the RFC's text with test-double KEMs, and swapping either order
+  fails them. Handshake tests run each group, client and server both
+  `ic-rustls`, with the real ML-KEM. Pure MLKEM768 and MLKEM1024 groups are
+  deliberately not offered: `no-lattice-alone`.
+
+- **`ic-rustls` interoperates with OpenSSL 3.5.9 on all three RFC 10024
+  groups**, the independent check the self-handshake tests cannot be. The new
+  `tests/openssl_interop.rs`, ignored by default, finds OpenSSL 3.5 or later
+  through `IC_OPENSSL` or `PATH` and runs each group both ways: this crate's
+  client against `openssl s_server`, and `openssl s_client` against its
+  server, on loopback, with certificates OpenSSL issues at run time. Both
+  sides must report the group, OpenSSL's trace must show RFC 10024's share
+  sizes, and data must cross both ways. It also has an OpenSSL P-521 server
+  sign with `ecdsa_secp521r1_sha512` to this crate's client, and `s_client`
+  resume from a `Ticketer` ticket over SecP384r1MLKEM1024 ("Reused").
+  Putting X25519MLKEM768's curve first fails it in both directions, where
+  the self-handshake tests still pass. Run it with
+  `cargo test -p ic-rustls --test openssl_interop -- --ignored`.
+
+- **ECDSA P-521 with SHA-512 in `ic-rustls`**, signed and verified
+  (`ecdsa_secp521r1_sha512`, 0x0603), in TLS 1.3 and in the TLS 1.2 ECDSA
+  suites. Only the matched pairing, as for P-256 and P-384. RSA stays at 2048
+  to 4096 bits, the range `ic_rsa` takes; RSA-8192 certificates are refused.
+
+- **A session ticketer in `ic-rustls`**, `ic_rustls::ticketer::Ticketer`, for
+  `ServerConfig::ticketer`. AES-256-GCM under keys drawn from
+  `ic_drbg::Rng::from_os()` and held in `Zeroizing`; nonces from
+  `ic_cipher::Sealer`, so none repeats under a key; the key's random name
+  leads each ticket and is its additional data. Keys rotate on a fixed
+  schedule (six hours by default, at most 84); the previous key opens tickets
+  for one more period, so no ticket is accepted more than twice the lifetime
+  after it was issued. Resumption is tested over TLS 1.3 and TLS 1.2.
 
 - **2026-11-30 and 2026-12-02 federal advisories in the ontology and security
   policy.** Recorded the 2026-12-02 NSA press release (Article 4662430) and

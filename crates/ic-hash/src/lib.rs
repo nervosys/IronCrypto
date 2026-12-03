@@ -52,7 +52,7 @@ pub use blake3::{Blake3, Blake3Reader};
 pub use sha2::{Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256};
 // HMAC-SHA256 in one pass on SHA-NI, for `ic_mac`. Not API.
 #[doc(hidden)]
-pub use sha2::{hmac_sha256_finish, hmac_sha256_one_shot};
+pub use sha2::{hmac_sha256_finish, hmac_sha256_one_shot, pbkdf2_hmac_sha256_iterate};
 pub use sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake128, Shake256, XofReader};
 // Four SHAKE or SHA3-256 streams in step, for ML-KEM. Not API: hidden, and free
 // to change in any release.

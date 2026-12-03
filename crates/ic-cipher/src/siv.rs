@@ -17,9 +17,9 @@
 //! # Key sizes
 //!
 //! RFC 5297 splits the key in two: the first half keys CMAC, the second keys
-//! CTR. A 256-bit key is therefore two AES-128 keys ([`AesSiv256`]) and a
-//! 512-bit key two AES-256 keys ([`AesSiv512`]). The 384-bit form, over
-//! AES-192, is not provided.
+//! CTR. A 256-bit key is therefore two AES-128 keys ([`AesSiv256`]), a
+//! 384-bit key two AES-192 keys ([`AesSiv384`]), and a 512-bit key two
+//! AES-256 keys ([`AesSiv512`]).
 //!
 //! # Two interfaces
 //!
@@ -48,7 +48,7 @@
 //! is checked against the same SP 800-38B vectors and the two are equal on
 //! every RFC 5297 intermediate value this module's tests compare.
 
-use crate::aes::{Aes128, Aes256, BLOCK_LEN};
+use crate::aes::{Aes128, Aes192, Aes256, BLOCK_LEN};
 use crate::modes::ctr_xor;
 use ic_core::traits::{Aead, Algorithm, BlockCipher, SelfTest};
 use ic_core::{ensure, Result, Zeroize};
@@ -106,6 +106,13 @@ impl<'a, C: BlockCipher> Cmac<'a, C> {
                 self.cipher.encrypt_block(&mut self.x)?;
                 self.filled = 0;
             }
+            // Every whole block but the last goes to the cipher's CBC-MAC
+            // chain in one call.
+            if self.filled == 0 && data.len() > BLOCK_LEN {
+                let run = (data.len() - 1) / BLOCK_LEN * BLOCK_LEN;
+                self.cipher.cbc_mac_blocks(&mut self.x, &data[..run])?;
+                data = &data[run..];
+            }
             let take = (BLOCK_LEN - self.filled).min(data.len());
             self.buf[self.filled..self.filled + take].copy_from_slice(&data[..take]);
             self.filled += take;
@@ -147,6 +154,9 @@ struct MacKey<C: BlockCipher> {
     cipher: C,
     k1: [u8; BLOCK_LEN],
     k2: [u8; BLOCK_LEN],
+    /// `CMAC(K, 0^128)`, where every S2V starts: a function of the key alone,
+    /// so taken once here rather than once a message.
+    zero_mac: [u8; BLOCK_LEN],
 }
 
 impl<C: BlockCipher> MacKey<C> {
@@ -159,7 +169,14 @@ impl<C: BlockCipher> MacKey<C> {
         let mut k2 = k1;
         dbl(&mut k2);
         l.zeroize();
-        Ok(Self { cipher, k1, k2 })
+        let mut key = Self {
+            cipher,
+            k1,
+            k2,
+            zero_mac: [0u8; BLOCK_LEN],
+        };
+        key.zero_mac = key.mac(&[0u8; BLOCK_LEN])?;
+        Ok(key)
     }
 
     fn cmac(&self) -> Cmac<'_, C> {
@@ -176,7 +193,7 @@ impl<C: BlockCipher> MacKey<C> {
     /// S2V (RFC 5297 section 2.4) over the associated-data strings and the
     /// plaintext, which is the last string.
     fn s2v(&self, ads: &[&[u8]], plaintext: &[u8]) -> Result<[u8; BLOCK_LEN]> {
-        let mut d = self.mac(&[0u8; BLOCK_LEN])?;
+        let mut d = self.zero_mac;
         for ad in ads {
             dbl(&mut d);
             let mut m = self.mac(ad)?;
@@ -219,6 +236,7 @@ impl<C: BlockCipher> Drop for MacKey<C> {
     fn drop(&mut self) {
         self.k1.zeroize();
         self.k2.zeroize();
+        self.zero_mac.zeroize();
     }
 }
 
@@ -404,6 +422,20 @@ siv!(
     b"112233445566778899aabbccddee",
     b"85632d07c6e8f37f950acd320a2ecc9340c02b9690c4dc04daef7f6afe5c",
     "RFC 5297 appendix A.1"
+);
+
+siv!(
+    AesSiv384,
+    Aes192,
+    48,
+    24,
+    "aes-siv-384",
+    "AES-SIV-384",
+    b"ca9db62214c3afab385b9086f1cb90d17195d495ef47642dbad06f4e7d0bab136c77885029ad442b30c34c8b5290e7d0",
+    b"d4dbfdce11f1147e29dd062ea3bbbd17",
+    b"ded5a13d759903ecd36cb238527776c6",
+    b"a4e08bdd8ab8cbef46e0fdb8a7ca1097a8f963e45e554a5882496270f9fd6de8",
+    "Project Wycheproof aes_siv_cmac_test.json tcId 155 (RFC 5297 has no 384-bit example)"
 );
 
 siv!(

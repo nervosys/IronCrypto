@@ -121,7 +121,7 @@ fn main() {
     }
     if let Some(
         which @ ("vg" | "vg-aead" | "vg-hash" | "vg-ec" | "vg-pq" | "vg-rsa" | "vg-kdf"
-        | "vg-chacha"),
+        | "vg-modes" | "vg-chacha"),
     ) = std::env::args().nth(1).as_deref()
     {
         vg::run(which);

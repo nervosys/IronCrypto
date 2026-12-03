@@ -153,10 +153,21 @@ where
             }
             self.absorb_buffered();
         }
-        while data.len() > BLOCK_LEN {
-            let (block, rest) = data.split_at(BLOCK_LEN);
-            let _ = self.absorb(block);
-            data = rest;
+        // Every whole block but the last, which `finalize` treats
+        // differently, through the cipher's CBC-MAC chain in one call: the
+        // chain is serial, but the chaining value stays in a register where
+        // the backend can keep it there. A failure poisons the accumulator,
+        // as in `absorb_buffered`.
+        if data.len() > BLOCK_LEN {
+            let run = (data.len() - 1) / BLOCK_LEN * BLOCK_LEN;
+            if self
+                .cipher
+                .cbc_mac_blocks(&mut self.acc, &data[..run])
+                .is_err()
+            {
+                self.acc = [0xFFu8; BLOCK_LEN];
+            }
+            data = &data[run..];
         }
         self.buf[..data.len()].copy_from_slice(data);
         self.buffered = data.len();
@@ -284,6 +295,62 @@ mod tests {
                 CmacAes128::mac(&key, &data).unwrap(),
                 "split at {split}"
             );
+        }
+    }
+
+    /// SP 800-38B section 6.2, one block at a time on the portable AES
+    /// backend.
+    fn reference(key: &[u8], data: &[u8]) -> [u8; 16] {
+        let c = Aes256::new_portable(key).unwrap();
+        let enc = |b: [u8; 16]| {
+            let mut o = b;
+            c.encrypt_block(&mut o).unwrap();
+            o
+        };
+        let x16 = |a: [u8; 16], b: &[u8]| -> [u8; 16] { core::array::from_fn(|i| a[i] ^ b[i]) };
+        let mut k1 = enc([0u8; 16]);
+        dbl(&mut k1);
+        let mut k2 = k1;
+        dbl(&mut k2);
+        let n = data.len().div_ceil(16).max(1);
+        let mut x = [0u8; 16];
+        for block in data.chunks(16).take(n - 1) {
+            x = enc(x16(x, block));
+        }
+        let tail = &data[(n - 1) * 16..];
+        let mut last = [0u8; 16];
+        last[..tail.len()].copy_from_slice(tail);
+        let last = if tail.len() == 16 {
+            x16(last, &k1)
+        } else {
+            last[tail.len()] = 0x80;
+            x16(last, &k2)
+        };
+        enc(x16(x, &last))
+    }
+
+    /// Runs of whole blocks now go through the cipher's CBC-MAC chain, the
+    /// AES-NI kernel on this CPU: every length to a few hundred blocks, fed
+    /// whole and in two pieces, against the one-block-at-a-time reference.
+    #[test]
+    fn long_messages_match_the_portable_reference() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        };
+        for len in (0..=600).chain([4096, 4097, 65_536 + 5]) {
+            let key: Vec<u8> = (0..32).map(|_| next()).collect();
+            let data: Vec<u8> = (0..len).map(|_| next()).collect();
+            let want = reference(&key, &data);
+            assert_eq!(CmacAes256::mac(&key, &data).unwrap(), want, "{len} B");
+            let split = len / 3;
+            let mut m = CmacAes256::new(&key).unwrap();
+            m.update(&data[..split]);
+            m.update(&data[split..]);
+            assert_eq!(m.finalize(), want, "{len} B split at {split}");
         }
     }
 

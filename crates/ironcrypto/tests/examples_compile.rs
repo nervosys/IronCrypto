@@ -1254,6 +1254,9 @@ c.seal_detached(nonce, aad, &mut buf, &mut tag)?; // nonce 7..=13 bytes, tag 4..
     let key: &[u8] = &[0x35u8; 16];
     let _c = cipher::Aes128Ccm::new(key)?;
     check_example("aes-128-ccm", "let c = ic_cipher::Aes128Ccm::new(key)?;");
+    let key: &[u8] = &[0x35u8; 24];
+    let _c = cipher::Aes192Ccm::new(key)?;
+    check_example("aes-192-ccm", "let c = ic_cipher::Aes192Ccm::new(key)?;");
 
     let header: &[u8] = b"header";
     let key: &[u8] = &[0x36u8; 64];
@@ -1272,6 +1275,14 @@ c.seal_ads(&[header, nonce], &mut buf, &mut tag)?;",
         "let c = ic_cipher::AesSiv256::new(key)?; // 32 bytes
 c.seal_ads(&[header], &mut buf, &mut tag)?;",
     );
+    let key: &[u8] = &[0x36u8; 48];
+    let c = cipher::AesSiv384::new(key)?; // 48 bytes
+    c.seal_ads(&[header], &mut buf, &mut tag)?;
+    check_example(
+        "aes-siv-384",
+        "let c = ic_cipher::AesSiv384::new(key)?; // 48 bytes
+c.seal_ads(&[header], &mut buf, &mut tag)?;",
+    );
 
     let key: &[u8] = &[0x37u8; 32];
     let c = cipher::Aes256Ocb3::new(key)?;
@@ -1284,6 +1295,9 @@ c.seal_detached(nonce, aad, &mut buf, &mut tag)?; // nonce 1..=15 bytes",
     let key: &[u8] = &[0x37u8; 16];
     let _c = cipher::Aes128Ocb3::new(key)?;
     check_example("aes-128-ocb3", "let c = ic_cipher::Aes128Ocb3::new(key)?;");
+    let key: &[u8] = &[0x37u8; 24];
+    let _c = cipher::Aes192Ocb3::new(key)?;
+    check_example("aes-192-ocb3", "let c = ic_cipher::Aes192Ocb3::new(key)?;");
 
     // Two keys that differ, which XTS insists on.
     let mut xts_key = [0x38u8; 64];

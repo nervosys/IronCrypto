@@ -41,9 +41,155 @@
 
 crate::scheme::ml_kem!(MlKem768, "ML-KEM-768.", 3, 2, 2, 10, 4);
 
+impl ic_core::traits::Algorithm for MlKem768 {
+    const ID: &'static str = "ml-kem-768";
+    const NAME: &'static str = "ML-KEM-768";
+}
+
+// For protocol adapters that pair ML-KEM-768 with a classical exchange, such
+// as `ic-rustls`'s RFC 10024 hybrids, without depending on this crate.
+impl ic_core::traits::MlKem768 for MlKem768 {
+    fn keygen(
+        rng: &mut dyn ic_core::traits::RandomSource,
+        ek: &mut [u8; ENCAPS_KEY_LEN],
+        dk: &mut [u8; DECAPS_KEY_LEN],
+    ) -> ic_core::Result<()> {
+        Self::keygen(rng, ek, dk)
+    }
+
+    fn encapsulate(
+        rng: &mut dyn ic_core::traits::RandomSource,
+        ek: &[u8; ENCAPS_KEY_LEN],
+        ct: &mut [u8; CIPHERTEXT_LEN],
+        shared: &mut [u8; SHARED_SECRET_LEN],
+    ) -> ic_core::Result<()> {
+        Self::encapsulate(rng, ek, ct, shared)
+    }
+
+    fn decapsulate(
+        dk: &[u8; DECAPS_KEY_LEN],
+        ct: &[u8; CIPHERTEXT_LEN],
+        shared: &mut [u8; SHARED_SECRET_LEN],
+    ) -> ic_core::Result<()> {
+        Self::decapsulate(dk, ct, shared)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Key generation, encapsulation and decapsulation leave nothing in the
+    /// vector registers but their outputs (`ic_core::vregs`), read by one asm
+    /// block straight after each returns; and each takes Intel's MCDT
+    /// mitigation (counted in debug builds), on whichever arithmetic this CPU
+    /// runs.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn operations_leave_no_vector_residue() {
+        use core::cell::RefCell;
+        struct Io {
+            ek: [u8; ENCAPS_KEY_LEN],
+            dk: [u8; DECAPS_KEY_LEN],
+            ct: [u8; CIPHERTEXT_LEN],
+            sent: [u8; 32],
+            received: [u8; 32],
+        }
+        std::thread_local! {
+            static IO: RefCell<Io> = const { RefCell::new(Io {
+                ek: [0; ENCAPS_KEY_LEN],
+                dk: [0; DECAPS_KEY_LEN],
+                ct: [0; CIPHERTEXT_LEN],
+                sent: [0; 32],
+                received: [0; 32],
+            }) };
+        }
+        extern "sysv64" fn keygen(_: *mut ()) {
+            IO.with(|io| {
+                let io = &mut *io.borrow_mut();
+                MlKem768::keygen_deterministic(&[1; 32], &[2; 32], &mut io.ek, &mut io.dk).unwrap();
+            });
+        }
+        extern "sysv64" fn encapsulate(_: *mut ()) {
+            IO.with(|io| {
+                let io = &mut *io.borrow_mut();
+                MlKem768::encapsulate_deterministic(&[3; 32], &io.ek, &mut io.ct, &mut io.sent)
+                    .unwrap();
+            });
+        }
+        extern "sysv64" fn decapsulate(_: *mut ()) {
+            IO.with(|io| {
+                let io = &mut *io.borrow_mut();
+                MlKem768::decapsulate(&io.dk, &io.ct, &mut io.received).unwrap();
+            });
+        }
+        // Every operation is read before the test fails, so that a failure
+        // lists all of them.
+        let mut left = std::vec::Vec::new();
+        for (name, run) in [
+            ("keygen", keygen as extern "sysv64" fn(*mut ())),
+            ("encapsulate", encapsulate),
+            ("decapsulate", decapsulate),
+        ] {
+            let before = ic_core::mcdt::taken();
+            let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+                return;
+            };
+            let taken = ic_core::mcdt::taken() - before;
+            IO.with(|io| {
+                let io = io.borrow();
+                let stray = ic_core::vregs::stray_words(
+                    &regs,
+                    &[&io.ek, &io.dk, &io.ct, &io.sent, &io.received],
+                );
+                if !stray.is_empty() {
+                    left.push(std::format!("{name} left in vector registers: {stray:x?}"));
+                }
+            });
+            if cfg!(debug_assertions) {
+                assert!(taken > 0, "{name} took no MCDT guard");
+            }
+        }
+        assert!(
+            left.is_empty(),
+            "{}",
+            left.join(
+                "
+"
+            )
+        );
+        IO.with(|io| {
+            let io = io.borrow();
+            assert_eq!(io.sent, io.received);
+        });
+    }
+
+    /// The adapter trait reaches the same operations: keys and secrets agree
+    /// through it, a tampered ciphertext is implicitly rejected rather than
+    /// refused, and an encapsulation key that fails FIPS 203 §7.2's modulus
+    /// check is refused before any ciphertext is made.
+    #[test]
+    fn the_adapter_trait_agrees_and_checks_the_key() {
+        use ic_core::traits::MlKem768 as Adapter;
+        let mut r = rng(b"mlkem-adapter");
+        let mut ek = [0u8; ENCAPS_KEY_LEN];
+        let mut dk = [0u8; DECAPS_KEY_LEN];
+        <MlKem768 as Adapter>::keygen(&mut r, &mut ek, &mut dk).unwrap();
+        let mut ct = [0u8; CIPHERTEXT_LEN];
+        let (mut sent, mut received) = ([0u8; 32], [0u8; 32]);
+        <MlKem768 as Adapter>::encapsulate(&mut r, &ek, &mut ct, &mut sent).unwrap();
+        <MlKem768 as Adapter>::decapsulate(&dk, &ct, &mut received).unwrap();
+        assert_eq!(sent, received);
+        ct[3] ^= 1;
+        <MlKem768 as Adapter>::decapsulate(&dk, &ct, &mut received).unwrap();
+        assert_ne!(sent, received);
+
+        // The first coefficient set to 0xfff, above q = 3329.
+        let mut bad = ek;
+        bad[0] = 0xff;
+        bad[1] |= 0x0f;
+        assert!(<MlKem768 as Adapter>::encapsulate(&mut r, &bad, &mut ct, &mut sent).is_err());
+    }
 
     fn rng(label: &[u8]) -> ic_drbg::Rng {
         ic_drbg::Rng::from_entropy(&[0x5au8; 32], label).unwrap()

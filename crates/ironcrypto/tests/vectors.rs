@@ -446,3 +446,80 @@ ml_dsa_acvp!(
 fn a_missing_vector_file_skips_rather_than_failing() {
     assert!(VectorFile::load_or_report("no-such-algorithm-exists").is_none());
 }
+
+/// ACVP ML-DSA's internal-interface groups, all three parameter sets:
+/// `testvectors/ml-dsa-mu.json`, from `scripts/gen_mldsa_mu_vectors.py`.
+///
+/// `sign-mu` and `verify-mu` are the `externalMu` groups: the case gives
+/// `mu`, and `sign_mu` must reproduce the signature and `verify_mu` give the
+/// verdict. `sign-internal` and `verify-internal` give M' instead, the input to
+/// ML-DSA.Sign_internal; the test forms `mu = H(H(pk, 64) || M', 64)` as FIPS
+/// 204 Algorithm 7 lines 1 and 6 do and goes through the same two functions.
+/// Every signature made is verified, and the ACVP pure-message cases above
+/// reach the same core through `sign`, so `mu`'s framing is held to them too.
+#[test]
+fn ml_dsa_internal_interface_and_external_mu_vectors() {
+    let file = VectorFile::load_or_report("ml-dsa-mu")
+        .expect("testvectors/ml-dsa-mu.json is bundled and must be present");
+    let mut tally: std::collections::BTreeMap<String, usize> = Default::default();
+    for case in &file.cases {
+        let at = &case["source"];
+        let pk = hex_field(case, "pk");
+        let mu: [u8; 64] = match optional_hex_field(case, "mu") {
+            Some(m) => m.try_into().unwrap(),
+            None => {
+                let mut tr = [0u8; 64];
+                ironcrypto::hash::Shake256::xof(&pk, &mut tr).unwrap();
+                let mut input = tr.to_vec();
+                input.extend(hex_field(case, "message"));
+                let mut m = [0u8; 64];
+                ironcrypto::hash::Shake256::xof(&input, &mut m).unwrap();
+                m
+            }
+        };
+        let signature = hex_field(case, "signature");
+        let kind = case["kind"].as_str();
+        macro_rules! run {
+            ($m:ident) => {{
+                let pk: &[u8; mldsa::$m::PUBLIC_KEY_LEN] = pk[..].try_into().unwrap();
+                if kind.starts_with("sign") {
+                    let sk = hex_field(case, "sk");
+                    let rnd = optional_hex_field(case, "rnd").unwrap_or_else(|| vec![0u8; 32]);
+                    let mut sig = [0u8; mldsa::$m::SIGNATURE_LEN];
+                    assert!(
+                        mldsa::$m::sign_mu(
+                            sk[..].try_into().unwrap(),
+                            &mu,
+                            rnd[..].try_into().unwrap(),
+                            &mut sig
+                        ),
+                        "{at}: signing failed"
+                    );
+                    assert_eq!(hex(&sig), hex(&signature), "{at}");
+                    assert!(mldsa::$m::verify_mu(pk, &mu, &sig), "{at}: does not verify");
+                    true
+                } else {
+                    let got = mldsa::$m::verify_mu(pk, &mu, signature[..].try_into().unwrap());
+                    assert_eq!(got, case["valid"] == "01", "{at}");
+                    got
+                }
+            }};
+        }
+        let verdict = match case["parameter_set"].as_str() {
+            "ML-DSA-44" => run!(sign44),
+            "ML-DSA-65" => run!(sign),
+            "ML-DSA-87" => run!(sign87),
+            other => panic!("{at}: {other}"),
+        };
+        let key = format!("{kind} {}", if verdict { "ok" } else { "refused" });
+        *tally.entry(key).or_insert(0) += 1;
+    }
+    println!("{tally:#?}");
+    // Per parameter set, in each of the two kinds: 30 signatures (15
+    // deterministic, 15 hedged) and 15 verifications, 3 valid.
+    for kind in ["mu", "internal"] {
+        assert_eq!(tally[&format!("sign-{kind} ok")], 90, "{kind}");
+        assert_eq!(tally[&format!("verify-{kind} ok")], 9, "{kind}");
+        assert_eq!(tally[&format!("verify-{kind} refused")], 36, "{kind}");
+    }
+}

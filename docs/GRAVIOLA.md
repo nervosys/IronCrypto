@@ -14,7 +14,7 @@ Neither library is CMVP validated.
 |---|---|---|---|
 | Speed, x86-64 | **Default build, ahead:** AES-256-GCM at 4 MiB, 1 KiB and 64 B; ChaCha20-Poly1305 at all three sizes; SHA-512; HMAC-SHA256 at 200 B; X25519; Ed25519 sign, verify and verify with the key held; P-256 ECDH (all three rows) and ECDSA P-256 sign and verify; P-384 ECDH (all three rows) and ECDSA P-384 sign and verify; ML-KEM-768 encapsulation (both rows) and decapsulation with the key parsed once; ML-KEM-768 key generation, like for like; RSA-2048, -3072 and -4096 sign and verify. **Without AVX-512, ahead:** ChaCha20-Poly1305 at all three sizes; AES-256-GCM at 64 B; SHA-512; Ed25519 verify with the key held; P-256 ECDH (all three rows) and ECDSA P-256 sign and verify; P-384 ECDH with the key prepared, and ECDSA P-384 sign and verify; ML-KEM-768 encapsulation (both rows) and decapsulation with the key parsed once; RSA-2048 sign and verify; RSA-3072 sign and verify; RSA-4096 verify; AES-256-GCM at 1 KiB in `graviola-gcm` only (level in `graviola`); P-384 ECDH from key bytes in `graviola-p384` only (level in `graviola`); Ed25519 sign in `graviola-25519` only (level in `graviola`). Rule and every row: "Consolidated run, 2026-10-23" under Speed. | **Default build, level:** SHA-256 at 4 MiB and 64 B; SHA3-256; HMAC-SHA256 at 4 MiB. **Without AVX-512, level:** X25519; Ed25519 verify, and sign in `graviola`; SHA-256 at 4 MiB and 64 B; SHA3-256; HMAC-SHA256 at 4 MiB and 200 B; AES-256-GCM at 1 KiB in `graviola`; P-384 ECDH against Graviola's key parsed once (both modes), and from key bytes in `graviola`; RSA-4096 sign; ML-KEM-768 key generation, like for like. | **Default build, behind:** P-384 key preparation (not like for like, see the section); ML-KEM-768 key generation with IronCrypto's pairwise test. **Without AVX-512, behind:** AES-256-GCM at 4 MiB, against Graviola's AVX-512 path (see the section); P-384 key preparation; ML-KEM-768 key generation with the pairwise test. |
 | Speed, aarch64 | | | unmeasured. AES, SHA-256, SHA-512 and GHASH have ARMv8 backends behind the off-by-default `aarch64-crypto` feature, run under QEMU only and read by the compiled-code gate, never on hardware; everything else is portable |
-| Proved arithmetic | | | Graviola: s2n-bignum's routines are proved to the instruction in HOL Light; here, bounded proofs of the constant-time helpers, ML-DSA's rounding, ML-KEM's scalar reductions, compression and packing, the portable field additions, carries and reductions of P-256 and Curve25519, P-384's portable addition, subtraction and closing subtraction, P-384's portable Montgomery multiplication and squaring in pieces joined by four argued steps, P-256's portable field multiplication and squaring, end to end except for two argued steps, and Curve25519's multiplication column sums; and, by the separate IronProof project, functional proofs of many of the compiled x86-64 kernels: the field arithmetic of P-256, P-384 and Curve25519; the P-256 and P-384 point formulas of the ADX code; on an IronProof branch not yet on its master, the P-256 IFMA point formulas and the P-256 and P-384 IFMA conversions, with P-384's IFMA doubling proved locally (IronProof 5069e5c), its target regenerating byte-identically from the proof map committed here, and its IFMA addition, mixed addition and four-lane mixed addition not proved; the X25519 ladder step, the f51x4 IFMA ladder step included; Ed25519's point formulas; the divsteps of the Curve25519 and NIST-field inversions; the AES-GCM vector kernels at the constant-time probes' fixed sizes, the ChaCha20 AVX2 kernels, Poly1305's AVX2 step and finish (which run on CPUs without AVX-512 IFMA, and on those with it for inputs of 128 to 255 bytes) and the AVX-512 Keccak permutation; not the ChaCha20 AVX-512 group as it now stands, whose IronProof result is for the earlier block of one group, with a re-proof of the rewritten straight-line block pending, nor the AVX-512 IFMA Poly1305, which has no IronProof result; and RSA-2048's multiplication pieces and Montgomery reduction. These are solved by SMT solvers over a CPU-tested model of the instructions, not proof-checked as HOL Light is, and not of every kernel |
+| Proved arithmetic | | | Graviola: s2n-bignum's routines are proved to the instruction in HOL Light; here, bounded proofs of the constant-time helpers, ML-DSA's rounding, ML-KEM's scalar reductions, compression and packing, the portable field additions, carries and reductions of P-256 and Curve25519, P-384's portable addition, subtraction and closing subtraction, P-384's portable Montgomery multiplication and squaring in pieces joined by four argued steps, P-256's portable field multiplication and squaring, end to end except for two argued steps, and Curve25519's multiplication column sums; and, by the separate IronProof project, functional proofs of many of the compiled x86-64 kernels: the field arithmetic of P-256, P-384 and Curve25519; the P-256 and P-384 point formulas of the ADX code; on an IronProof branch not yet on its master, the P-256 IFMA point formulas and the P-256 and P-384 IFMA conversions, with P-384's IFMA doubling proved locally (IronProof 5069e5c), its target regenerating byte-identically from the proof map committed here, and its IFMA addition, mixed addition and four-lane mixed addition not proved; the X25519 ladder step, the f51x4 IFMA ladder step included; Ed25519's point formulas; the divsteps of the Curve25519 and NIST-field inversions; the AES-GCM vector kernels at the constant-time probes' fixed sizes, the ChaCha20 AVX2 kernels, Poly1305's AVX2 step and finish (which run on CPUs without AVX-512 IFMA, and on those with it for inputs of 128 to 255 bytes) and the AVX-512 Keccak permutation; not the ChaCha20 AVX-512 group as it now stands, whose IronProof result is for the earlier block of one group, with a re-proof of the rewritten straight-line block pending, nor the AVX-512 IFMA Poly1305, which has no IronProof result; and RSA-2048's multiplication pieces and Montgomery reduction; and, on aarch64, the three ARMv8 AES-256 functions, for memory, register hygiene and function against FIPS 197, and constant time with DIT set. These are solved by SMT solvers over a CPU-tested model of the instructions, not proof-checked as HOL Light is, and not of every kernel |
 | Side-channel evidence | compiled-code gate on five targets, aarch64's ARMv8 backends among them; Valgrind clean on ML-KEM decapsulation | Valgrind, every operation both libraries offer and the harness drives | RSA's MULX/ADX path is checked under Valgrind and by the compiled-code gate; its IFMA exponentiation, as a whole at 1024 and 2048 bits, by the gate alone |
 | Misuse resistance | nonces drawn and replays refused; self-tests before first use; approved-only build; error state refuses | | |
 | Test vectors | every suite Graviola runs, plus ACVP for ML-KEM, ML-DSA, SLH-DSA | | |
@@ -1466,11 +1466,36 @@ Where this stops, and where Graviola remains ahead:
   group, and its re-proof is pending), RSA at 3072 and 4096
   bits and the whole exponentiation, the
   scalar-multiplication loops, ML-KEM's and ML-DSA's AVX2 code, and every
-  aarch64 path. Graviola's s2n-bignum covers the arithmetic of P-256,
+  aarch64 path but the three AES-256 functions in the next section. Graviola's s2n-bignum covers the arithmetic of P-256,
   P-384, P-521, X25519 and ML-KEM to the instruction.
 - **Build.** A proof is of the instructions one compiler emitted from one
   revision. Another compiler or revision gives other text and needs the
   proof run again.
+
+### The ARMv8 AES kernels, through IronProof
+
+IronProof's master at
+[8e398c7](https://github.com/nervosys/IronProof/commit/8e398c7) (2026-12-03)
+carries the same method to aarch64, for the probe functions
+`ct_aes256_armv8_encrypt`, `ct_aes256_armv8_decrypt` and
+`ct_aes256_armv8_encrypt4` of `scripts/ct-audit`, as compiled for
+aarch64. Each is proved memory safe, to keep the
+AAPCS64 calling convention's register rules, and to compute AES-256 as
+FIPS 197 defines it. Each is proved constant time with `PSTATE.DIT` set,
+and is `unknown`, not refuted, without it; `ic_core::dit::Guard` sets DIT
+around these kernels on a core that has FEAT_DIT. Two limits, in
+IronProof's terms:
+
+- **The DIT list.** Which instructions DIT makes data-independent comes
+  from a third-party transcription recorded on 2026-11-24, not checked
+  against Arm's architecture reference (DDI 0487). An instruction on a
+  secret that is not on the list makes the result `unknown`.
+- **`tbz`.** There is no rule for it yet, so a mutant that introduces one
+  is reported as an error, not caught as a leak.
+
+The ARMv8 SHA-256 and SHA-512 compression functions are IronProof's next
+targets and are not proved; nor are `PMULL` GHASH or any other aarch64
+code. None of it has run on aarch64 hardware here.
 
 What remains behind Graviola, stated plainly: the proofs here are of the
 portable Rust, bounded to the stated domains, checked at the level of Rust

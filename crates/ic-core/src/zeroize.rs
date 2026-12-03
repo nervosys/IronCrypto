@@ -59,6 +59,31 @@ impl Zeroize for [u64] {
     }
 }
 
+/// Signed coefficient arrays (ML-KEM's are `i16`, ML-DSA's `i32`) through
+/// the same non-elidable store the stack scrub uses: one `rep stosb` on
+/// x86-64, sixteen-byte volatile stores elsewhere, then the fence. A
+/// polynomial is 512 or 1024 bytes and a scheme wipes dozens per call:
+/// through the eight-byte volatile stores of the `[u8]` wipe, ML-KEM-768
+/// decapsulation took a median 6.16 us against 5.38 us with the plain-store
+/// loop it replaced (which the compiler turned into `memset`, or removed),
+/// and through the string store 5.71 us, inside that run's spread
+/// (2026-12-03, six alternating rounds). Every bit pattern is a valid
+/// integer, so the zero bytes are valid coefficients.
+impl Zeroize for [i16] {
+    fn zeroize(&mut self) {
+        // SAFETY: the slice is `size_of_val(self)` initialised bytes,
+        // uniquely borrowed for the call.
+        unsafe { wipe_raw(self.as_mut_ptr().cast::<u8>(), core::mem::size_of_val(self)) };
+    }
+}
+
+impl Zeroize for [i32] {
+    fn zeroize(&mut self) {
+        // SAFETY: as for `[i16]`.
+        unsafe { wipe_raw(self.as_mut_ptr().cast::<u8>(), core::mem::size_of_val(self)) };
+    }
+}
+
 #[cfg(feature = "std")]
 impl Zeroize for std::vec::Vec<u8> {
     /// The vector's bytes, through the slice wipe. The length and capacity
@@ -81,6 +106,18 @@ impl<const N: usize> Zeroize for [u32; N] {
 }
 
 impl<const N: usize> Zeroize for [u64; N] {
+    fn zeroize(&mut self) {
+        self.as_mut_slice().zeroize();
+    }
+}
+
+impl<const N: usize> Zeroize for [i16; N] {
+    fn zeroize(&mut self) {
+        self.as_mut_slice().zeroize();
+    }
+}
+
+impl<const N: usize> Zeroize for [i32; N] {
     fn zeroize(&mut self) {
         self.as_mut_slice().zeroize();
     }
@@ -122,35 +159,65 @@ pub fn stack_scrub<const N: usize>() {
     // SAFETY: `buf` is `N` bytes of writable storage owned by this frame, and
     // the pointer is valid for `N` bytes for the length of the call.
     unsafe { wipe_raw(buf.as_mut_ptr().cast::<u8>(), N) };
-    // The buffer is never read. Its stores are volatile, so they are not
-    // removed as dead, and the fence keeps them ordered before the return.
+    // The buffer is never read. Its stores are assembly or volatile, so they
+    // are not removed as dead, and the fence keeps them ordered before the
+    // return.
 }
 
-/// Writes zeros over `n` bytes at `p`, with volatile stores, then fences.
+/// Writes zeros over `n` bytes at `p`, then fences: with `rep stosb` on
+/// x86-64, with volatile stores elsewhere.
 ///
 /// # Safety
 ///
 /// `p` must be valid for writes of `n` bytes for the duration of the call.
 #[inline(always)]
 unsafe fn wipe_raw(p: *mut u8, n: usize) {
-    // Sixteen bytes per volatile store, which is one 128-bit store on every
-    // target this builds for, so a 32 KiB scrub is 2048 stores, not 4096.
-    let mut i = 0;
-    while i + 16 <= n {
-        // SAFETY: `i + 16 <= n`, so these sixteen bytes lie inside the `n`
-        // bytes the caller promised; `[u8; 16]` has alignment 1.
-        unsafe { core::ptr::write_volatile(p.add(i).cast::<[u8; 16]>(), [0u8; 16]) };
-        i += 16;
+    // One string store. The block is opaque to the optimiser, which must
+    // assume it writes through the pointer it is given, so it is no more
+    // removable than a volatile store. It is not a loop of stores either:
+    // the processor's fast-string microcode writes whole cache lines at a
+    // time, and a 16 KiB scrub took 66 ns against 316-342 ns for the 16-byte
+    // volatile stores below, on the Zen 5 part the stack scrub was measured
+    // on (2026-12-03). Its timing depends on `n` and the alignment of `p`,
+    // never on the bytes it overwrites.
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: the caller guarantees `p` is valid for writes of `n` bytes,
+        // which is exactly the range `rep stosb` writes with the direction
+        // flag clear, as the Rust ABI keeps it at an `asm!` block. It touches
+        // no stack and leaves the flags as they were.
+        unsafe {
+            core::arch::asm!(
+                "rep stosb",
+                inout("rcx") n => _,
+                inout("rdi") p => _,
+                in("al") 0u8,
+                options(nostack, preserves_flags),
+            );
+        }
     }
-    while i + 8 <= n {
-        // SAFETY: `i + 8 <= n`, as above.
-        unsafe { core::ptr::write_volatile(p.add(i).cast::<[u8; 8]>(), [0u8; 8]) };
-        i += 8;
-    }
-    while i < n {
-        // SAFETY: `i < n`, inside the caller's `n` bytes.
-        unsafe { core::ptr::write_volatile(p.add(i), 0) };
-        i += 1;
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        // Sixteen bytes per volatile store, which is one 128-bit store on
+        // every other target this builds for, so a 32 KiB scrub is 2048
+        // stores, not 4096.
+        let mut i = 0;
+        while i + 16 <= n {
+            // SAFETY: `i + 16 <= n`, so these sixteen bytes lie inside the `n`
+            // bytes the caller promised; `[u8; 16]` has alignment 1.
+            unsafe { core::ptr::write_volatile(p.add(i).cast::<[u8; 16]>(), [0u8; 16]) };
+            i += 16;
+        }
+        while i + 8 <= n {
+            // SAFETY: `i + 8 <= n`, as above.
+            unsafe { core::ptr::write_volatile(p.add(i).cast::<[u8; 8]>(), [0u8; 8]) };
+            i += 8;
+        }
+        while i < n {
+            // SAFETY: `i < n`, inside the caller's `n` bytes.
+            unsafe { core::ptr::write_volatile(p.add(i), 0) };
+            i += 1;
+        }
     }
     compiler_fence(Ordering::SeqCst);
 }
@@ -242,14 +309,18 @@ mod tests {
 
     #[test]
     fn raw_wipe_zeroes_exactly_its_range() {
-        // Every length up to two chunks and a tail, inside a buffer whose
-        // bytes either side must survive. If the volatile stores were removed
-        // the range would keep its pattern and this would fail.
-        for n in 0..=19 {
-            let mut buf = [0xa5u8; 24];
-            // SAFETY: `buf` is 24 valid bytes and `2 + n <= 21`, so the range
-            // `2..2 + n` lies inside it.
-            unsafe { wipe_raw(buf.as_mut_ptr().add(2), n) };
+        // Every length up to two chunks and a tail, then lengths around the
+        // sizes the scrubs use, inside a buffer whose bytes either side must
+        // survive, at two different alignments. If the stores
+        // were removed the range would keep its pattern and this would fail.
+        let lengths = (0..=19).chain([63, 64, 65, 4095, 4096, 4097, 16384, 32768]);
+        for (n, skew) in lengths.flat_map(|n| [(n, 2), (n, 33)]) {
+            let mut whole = [0xa5u8; 32768 + 36];
+            let buf = &mut whole[..skew + n + 3];
+            // SAFETY: `buf` is `skew + n + 3` valid bytes, so the range
+            // `skew..skew + n` lies inside it.
+            unsafe { wipe_raw(buf.as_mut_ptr().add(skew), n) };
+            let buf = &buf[skew - 2..];
             assert!(
                 buf[..2].iter().all(|&b| b == 0xa5),
                 "length {n}: leading guard"
@@ -282,5 +353,31 @@ mod tests {
         let mut q = [0xDEAD_BEEF_CAFE_F00Du64; 2];
         q.zeroize();
         assert_eq!(q, [0u64; 2]);
+    }
+
+    #[test]
+    fn signed_coefficient_slices_are_wiped_and_nothing_else() {
+        // Zero to nine coefficients, 0 to 18 bytes of `i16` and 0 to 36 of
+        // `i32`, inside a guard of
+        // sentinels that must survive: the byte count, not the element count,
+        // is what reaches the store.
+        for n in 0..=9usize {
+            let mut h = [-1234i16; 11];
+            h[1..1 + n].zeroize();
+            assert_eq!(h[0], -1234);
+            assert!(h[1..1 + n].iter().all(|&c| c == 0));
+            assert!(h[1 + n..].iter().all(|&c| c == -1234));
+            let mut w = [-0x0765_4321i32; 11];
+            w[1..1 + n].zeroize();
+            assert_eq!(w[0], -0x0765_4321);
+            assert!(w[1..1 + n].iter().all(|&c| c == 0));
+            assert!(w[1 + n..].iter().all(|&c| c == -0x0765_4321));
+        }
+        let mut a = [i16::MIN; 256];
+        a.zeroize();
+        assert_eq!(a, [0i16; 256]);
+        let mut b = [i32::MIN; 256];
+        b.zeroize();
+        assert_eq!(b, [0i32; 256]);
     }
 }

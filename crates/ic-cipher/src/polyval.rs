@@ -18,19 +18,25 @@
 //! ```
 //!
 //! So POLYVAL can be computed two entirely different ways: directly in its own
-//! field, or by reversing bytes and borrowing GHASH. This module implements the
-//! first; the tests implement the second over [`crate::gcm`]'s GHASH, which is
-//! validated against published GCM vectors. Agreement between them is real
-//! evidence rather than a round trip, and it is the one part of AES-GCM-SIV
-//! that gets such evidence — see the `gcm_siv` module documentation for what
-//! does not.
+//! field, or by reversing bytes and borrowing GHASH. [`Polyval`] takes the
+//! second, over [`crate::gcm`]'s GHASH: that GHASH is validated by the
+//! published GCM vectors, and it runs on `PCLMULQDQ` (or `PMULL`) where the
+//! CPU has them, eight blocks to a reduction. This module also implements the
+//! first, the field arithmetic bit by bit, and the tests hold the two to each
+//! other: agreement between them is real evidence rather than a round trip.
+//!
+//! It used to be the other way round, and AES-GCM-SIV ran at about 20 MiB/s,
+//! the bit-serial multiply taking nearly all of it.
 //!
 //! # Constant time
 //!
-//! The multiplication is bit-by-bit with a mask, never a table lookup and never
-//! a branch on data, for the same reason [`crate::gcm`]'s GHASH is: a
-//! table-driven implementation leaks the key through the cache.
+//! Both routes are free of tables and of branches on data: the GHASH they
+//! borrow is the carry-less multiply or, without one, a bit-by-bit multiply
+//! with masks, and the byte reversals and `mulX_GHASH` here are fixed
+//! shuffles and a mask. A table-driven implementation would leak the key
+//! through the cache.
 
+use crate::gcm::Ghash;
 use ic_core::Zeroize;
 
 /// Block size, which is also the field element width.
@@ -46,7 +52,8 @@ pub const BLOCK_LEN: usize = 16;
 /// divisions by `x` after a full 256-bit carry-less product — the slow, obvious
 /// way, chosen because the fast way is where implementations go wrong and the
 /// cost is paid once per block either way.
-fn mul(a: &[u8; BLOCK_LEN], b: &[u8; BLOCK_LEN]) -> [u8; BLOCK_LEN] {
+#[cfg(test)]
+pub(crate) fn reference_mul(a: &[u8; BLOCK_LEN], b: &[u8; BLOCK_LEN]) -> [u8; BLOCK_LEN] {
     let a0 = u64::from_le_bytes(a[0..8].try_into().unwrap());
     let a1 = u64::from_le_bytes(a[8..16].try_into().unwrap());
     let b0 = u64::from_le_bytes(b[0..8].try_into().unwrap());
@@ -87,10 +94,12 @@ fn mul(a: &[u8; BLOCK_LEN], b: &[u8; BLOCK_LEN]) -> [u8; BLOCK_LEN] {
 /// 120 sit at positions 63, 62, 61 and 56 of the high word, giving the constant
 /// below. A different POLYVAL implementation will show a different constant
 /// because it reduces a different way; this one belongs to division by `x`.
+#[cfg(test)]
 const X_INVERSE_HIGH: u64 = (1 << 63) | (1 << 62) | (1 << 61) | (1 << 56);
 
 /// Multiply a 256-bit carry-less product by `x^-128`, reducing modulo POLYVAL's
 /// polynomial.
+#[cfg(test)]
 fn reduce(mut acc: [u64; 4]) -> [u8; BLOCK_LEN] {
     for _ in 0..128 {
         // Divide by x: shift the whole 256-bit value right one bit, and fold
@@ -113,48 +122,197 @@ fn reduce(mut acc: [u64; 4]) -> [u8; BLOCK_LEN] {
     out
 }
 
-/// A POLYVAL accumulator.
-pub struct Polyval {
-    h: [u8; BLOCK_LEN],
+/// `ByteReverse` of RFC 8452 Appendix A.
+#[inline]
+fn byte_reverse(x: &[u8; BLOCK_LEN]) -> [u8; BLOCK_LEN] {
+    let mut out = *x;
+    out.reverse();
+    out
+}
+
+/// `mulX_GHASH` of RFC 8452 Appendix A: multiply by `x` in GHASH's field,
+/// where that is a right shift of the bit string with the reduction folded
+/// into the first byte. Branch-free: `h` is the secret hash key.
+fn mul_x_ghash(x: &[u8; BLOCK_LEN]) -> [u8; BLOCK_LEN] {
+    let v = u128::from_be_bytes(*x);
+    let carry = v & 1;
+    let out = (v >> 1) ^ (0u128.wrapping_sub(carry) & (0xe1u128 << 120));
+    out.to_be_bytes()
+}
+
+/// Blocks reversed per call into GHASH: enough for four of the eight-block
+/// groups the carry-less kernels take, on the stack.
+const BATCH: usize = 32;
+
+/// The POLYVAL state on `PCLMULQDQ`: the accumulator in POLYVAL's own byte
+/// order and the GHASH key's powers in GCM's, for `clmul::polyval_absorb8`
+/// and `clmul::polyval_mul`, which take the identity's byte reversals into
+/// the loads instead of doing them block by block.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+struct Clmul {
+    /// `powers[i]` is `(mulX_GHASH(ByteReverse(H)))^(i+1)`, GCM's order.
+    powers: [[u8; BLOCK_LEN]; 8],
     acc: [u8; BLOCK_LEN],
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code)]
+impl Clmul {
+    /// The state for GHASH key `hg`. Callers check `has_ghash_clmul` first.
+    fn new(hg: [u8; BLOCK_LEN]) -> Self {
+        // The powers of the secret key H pass through vector registers;
+        // cleared on the way out (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
+        let mut powers = [[0u8; BLOCK_LEN]; 8];
+        powers[0] = hg;
+        for i in 1..8 {
+            let mut p = powers[i - 1];
+            // SAFETY: only constructed after `has_ghash_clmul()` confirmed
+            // `pclmulqdq` and `ssse3`.
+            unsafe { crate::clmul::mul(&mut p, &hg) };
+            powers[i] = p;
+        }
+        Self {
+            powers,
+            acc: [0u8; BLOCK_LEN],
+        }
+    }
+
+    fn update_padded(&mut self, data: &[u8]) {
+        // The kernels leave powers of H and the accumulator in vector
+        // registers; cleared once per call (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
+        let whole = data.len() - data.len() % (BLOCK_LEN * 8);
+        if whole != 0 {
+            // SAFETY: as in `new`; `whole` is a multiple of 128 bytes.
+            unsafe { crate::clmul::polyval_absorb8(&mut self.acc, &self.powers, &data[..whole]) };
+        }
+        for chunk in data[whole..].chunks(BLOCK_LEN) {
+            // Padding in POLYVAL's order is zeros after the data.
+            let mut block = [0u8; BLOCK_LEN];
+            block[..chunk.len()].copy_from_slice(chunk);
+            // SAFETY: as in `new`.
+            unsafe { crate::clmul::polyval_mul(&mut self.acc, &block, &self.powers[0]) };
+            if chunk.len() != BLOCK_LEN {
+                block.zeroize();
+            }
+        }
+    }
+
+    fn wipe(&mut self) {
+        self.acc.zeroize();
+        for p in self.powers.iter_mut() {
+            p.zeroize();
+        }
+    }
+}
+
+enum Backend {
+    /// GHASH under `mulX_GHASH(ByteReverse(H))`; its accumulator is the
+    /// byte reversal of POLYVAL's.
+    Ghash(Ghash),
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    Clmul(Clmul),
+    /// What [`Polyval::finish`] leaves behind as it takes the state.
+    Finished,
+}
+
+/// A POLYVAL accumulator.
+///
+/// Computed through RFC 8452 Appendix A's identity, over GCM's GHASH
+/// multiply, which the published GCM vectors validate. On `PCLMULQDQ` it is
+/// the carry-less kernels with the byte reversals folded into their loads,
+/// eight blocks per reduction; elsewhere [`crate::gcm`]'s GHASH on reversed
+/// blocks. The direct field arithmetic in this module's tests is the
+/// independent oracle both are checked against.
+pub struct Polyval {
+    backend: Backend,
 }
 
 impl Polyval {
     /// Start with the hash key `h`.
     pub fn new(h: [u8; BLOCK_LEN]) -> Self {
+        let mut hr = byte_reverse(&h);
+        let mut hg = mul_x_ghash(&hr);
+        hr.zeroize();
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if ic_core::cpu::has_ghash_clmul() {
+            let backend = Backend::Clmul(Clmul::new(hg));
+            hg.zeroize();
+            return Self { backend };
+        }
+        let backend = Backend::Ghash(Ghash::new(hg));
+        hg.zeroize();
+        Self { backend }
+    }
+
+    /// The portable route even where `PCLMULQDQ` exists, for the tests that
+    /// hold the two to each other.
+    #[cfg(test)]
+    pub(crate) fn new_portable(h: [u8; BLOCK_LEN]) -> Self {
+        let hg = mul_x_ghash(&byte_reverse(&h));
         Self {
-            h,
-            acc: [0u8; BLOCK_LEN],
+            backend: Backend::Ghash(Ghash::new(hg)),
         }
     }
 
     /// Absorb one whole block.
     pub fn update_block(&mut self, block: &[u8; BLOCK_LEN]) {
-        for (a, b) in self.acc.iter_mut().zip(block.iter()) {
-            *a ^= *b;
-        }
-        self.acc = mul(&self.acc, &self.h);
+        self.update_padded(block);
     }
 
     /// Absorb a byte string, zero-padding the final partial block.
     pub fn update_padded(&mut self, data: &[u8]) {
-        for chunk in data.chunks(BLOCK_LEN) {
-            let mut block = [0u8; BLOCK_LEN];
-            block[..chunk.len()].copy_from_slice(chunk);
-            self.update_block(&block);
+        let ghash = match &mut self.backend {
+            Backend::Ghash(g) => g,
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            Backend::Clmul(c) => return c.update_padded(data),
+            Backend::Finished => return,
+        };
+        let mut buf = [0u8; BLOCK_LEN * BATCH];
+        for group in data.chunks(BLOCK_LEN * BATCH) {
+            let blocks = group.len().div_ceil(BLOCK_LEN);
+            for (out, chunk) in buf.chunks_exact_mut(BLOCK_LEN).zip(group.chunks(BLOCK_LEN)) {
+                // Pad first, then reverse: the zeros of a partial block are
+                // its high bytes in POLYVAL's order. `out` is wiped below.
+                out.fill(0);
+                out[..chunk.len()].copy_from_slice(chunk);
+                out.reverse();
+            }
+            ghash.update_padded(&buf[..blocks * BLOCK_LEN]);
         }
+        buf.zeroize();
     }
 
     /// The accumulated value.
-    pub fn finish(self) -> [u8; BLOCK_LEN] {
-        self.acc
+    pub fn finish(mut self) -> [u8; BLOCK_LEN] {
+        // Taking the state moves the powers of H by value, through vector
+        // registers in a build for an AVX-512 CPU (`-C target-cpu=x86-64-v4`,
+        // where the residue test found them); cleared on the way out
+        // (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
+        match core::mem::replace(&mut self.backend, Backend::Finished) {
+            // `Ghash` wipes itself as `finalize` drops it.
+            Backend::Ghash(g) => byte_reverse(&g.finalize()),
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            Backend::Clmul(mut c) => {
+                let acc = c.acc;
+                c.wipe();
+                acc
+            }
+            Backend::Finished => [0u8; BLOCK_LEN],
+        }
     }
 }
 
+/// The carry-less state's key powers and accumulator are wiped here; the
+/// GHASH route's `Ghash` wipes its own.
 impl Drop for Polyval {
     fn drop(&mut self) {
-        self.h.zeroize();
-        self.acc.zeroize();
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if let Backend::Clmul(c) = &mut self.backend {
+            c.wipe();
+        }
     }
 }
 
@@ -206,8 +364,23 @@ mod tests {
         byte_reverse(&acc)
     }
 
-    /// The whole reason this module implements POLYVAL directly rather than
-    /// borrowing GHASH: two independent routes to the same answer.
+    /// POLYVAL in its own field, by [`reference_mul`]: the route
+    /// [`Polyval`] does not take.
+    fn polyval_direct(h: &[u8; 16], blocks: &[[u8; 16]]) -> [u8; 16] {
+        let mut acc = [0u8; 16];
+        for block in blocks {
+            for (a, b) in acc.iter_mut().zip(block.iter()) {
+                *a ^= *b;
+            }
+            acc = reference_mul(&acc, h);
+        }
+        acc
+    }
+
+    /// The whole reason this module keeps POLYVAL's own field arithmetic
+    /// beside the GHASH route: two independent routes to the same answer.
+    /// The GHASH construction here is the portable one, so on a CPU with a
+    /// carry-less multiply this also holds the accelerated path to it.
     #[test]
     fn polyval_matches_the_ghash_construction() {
         // A small deterministic generator, so a failure is reproducible.
@@ -242,6 +415,11 @@ mod tests {
                 direct, via,
                 "POLYVAL disagreed with the GHASH construction at {count} blocks"
             );
+            assert_eq!(
+                direct,
+                polyval_direct(&h, &blocks),
+                "POLYVAL disagreed with the field arithmetic at {count} blocks"
+            );
         }
     }
 
@@ -258,7 +436,9 @@ mod tests {
                 for b in &blocks {
                     p.update_block(b);
                 }
-                assert_eq!(p.finish(), polyval_via_ghash(&h, &blocks));
+                let got = p.finish();
+                assert_eq!(got, polyval_via_ghash(&h, &blocks));
+                assert_eq!(got, polyval_direct(&h, &blocks));
             }
         }
     }

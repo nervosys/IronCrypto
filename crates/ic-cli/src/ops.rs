@@ -365,7 +365,9 @@ pub fn recommend_json(
                 Json::str(if excluded.is_empty() {
                     "No algorithm in the ontology satisfies this combination of intent and policy."
                 } else {
-                    "No algorithm in the ontology satisfies this combination of intent and \n                         policy once everything resting on the excluded assumptions is left out. \n                         Nothing is substituted: the excluded assumptions rule out every candidate."
+                    "No algorithm in the ontology satisfies this combination of intent and \
+                         policy once everything resting on the excluded assumptions is left out. \
+                         Nothing is substituted: the excluded assumptions rule out every candidate."
                 }),
             ),
         ])),
@@ -725,13 +727,19 @@ pub fn seal_hex(
             .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
         "aes-128-ccm" => ic_cipher::Aes128Ccm::new(key)
             .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
+        "aes-192-ccm" => ic_cipher::Aes192Ccm::new(key)
+            .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
         "aes-256-ccm" => ic_cipher::Aes256Ccm::new(key)
             .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
         "aes-siv-256" => ic_cipher::AesSiv256::new(key)
             .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
+        "aes-siv-384" => ic_cipher::AesSiv384::new(key)
+            .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
         "aes-siv-512" => ic_cipher::AesSiv512::new(key)
             .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
         "aes-128-ocb3" => ic_cipher::Aes128Ocb3::new(key)
+            .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
+        "aes-192-ocb3" => ic_cipher::Aes192Ocb3::new(key)
             .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
         "aes-256-ocb3" => ic_cipher::Aes256Ocb3::new(key)
             .and_then(|c| c.seal_detached(nonce, aad, &mut buf, &mut tag)),
@@ -781,17 +789,26 @@ pub fn open_bytes(
         "aes-256-ccm" => {
             ic_cipher::Aes256Ccm::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
         }
+        "aes-192-ccm" => {
+            ic_cipher::Aes192Ccm::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
+        }
         "aes-siv-256" => {
             ic_cipher::AesSiv256::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
         }
         "aes-siv-512" => {
             ic_cipher::AesSiv512::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
         }
+        "aes-siv-384" => {
+            ic_cipher::AesSiv384::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
+        }
         "aes-128-ocb3" => {
             ic_cipher::Aes128Ocb3::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
         }
         "aes-256-ocb3" => {
             ic_cipher::Aes256Ocb3::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
+        }
+        "aes-192-ocb3" => {
+            ic_cipher::Aes192Ocb3::new(key).and_then(|c| c.open_detached(nonce, aad, out, tag))
         }
         other => return Err(format!("unknown AEAD '{other}'; try aes-256-gcm")),
     }

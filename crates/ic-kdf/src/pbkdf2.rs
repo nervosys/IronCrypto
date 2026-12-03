@@ -82,6 +82,20 @@ pub(crate) fn derive<M: Mac>(
     let mut u = [0u8; MAX_TAG_LEN];
     let mut acc = [0u8; MAX_TAG_LEN];
 
+    // PBKDF2-HMAC-SHA256, what password storage under SP 800-132 runs at
+    // hundreds of thousands of iterations, iterates on SHA-NI without the
+    // clone, buffering and wipes of the loop below; see
+    // `ic_hash::pbkdf2_hmac_sha256_iterate`. It is chosen by the PRF's
+    // ontology identifier, which names the function: whatever type carries
+    // that identifier computes HMAC-SHA256, and so does this. Keyed once
+    // more, as the concrete type; that is two compressions a call.
+    let sha256 =
+        if M::ID == <ic_mac::HmacSha256 as ic_core::traits::Algorithm>::ID && M::TAG_LEN == 32 {
+            Some(<ic_mac::HmacSha256 as Mac>::new(password)?)
+        } else {
+            None
+        };
+
     for (block_index, chunk) in out.chunks_mut(M::TAG_LEN).enumerate() {
         let counter = (block_index as u32)
             .checked_add(1)
@@ -96,7 +110,17 @@ pub(crate) fn derive<M: Mac>(
         acc[..M::TAG_LEN].copy_from_slice(t.as_ref());
 
         // U_j = PRF(password, U_{j-1}); accumulate the XOR of every U_j.
-        for _ in 1..iterations {
+        let mut rest = iterations - 1;
+        if let (Some(fast), Some(u32), Some(acc32)) = (
+            &sha256,
+            u.first_chunk_mut::<32>(),
+            acc.first_chunk_mut::<32>(),
+        ) {
+            if fast.pbkdf2_iterate(u32, acc32, rest) {
+                rest = 0;
+            }
+        }
+        for _ in 0..rest {
             let mut m = keyed.clone();
             m.update(&u[..M::TAG_LEN]);
             let t = m.finalize();
@@ -143,6 +167,49 @@ mod tests {
             }
         }
         assert_eq!(hex(&out), hex(acc.as_ref()));
+    }
+
+    /// RFC 8018 section 5.2, transcribed from HMAC's one-shot tags, against
+    /// `derive` over random passwords -- some longer than a block, so hashed
+    /// first -- salts, iteration counts and output lengths. With SHA-NI,
+    /// `derive` iterates through `pbkdf2_hmac_sha256_iterate`; this holds
+    /// that path to the definition.
+    #[test]
+    fn sha256_iterations_match_the_definition() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..60 {
+            let password: Vec<u8> = (0..next() % 150).map(|_| next() as u8).collect();
+            let salt: Vec<u8> = (0..next() % 40).map(|_| next() as u8).collect();
+            let iterations = 1 + (next() % 40) as u32;
+            let mut out = vec![0u8; 1 + (next() % 100) as usize];
+            derive::<HmacSha256>(&password, &salt, iterations, &mut out).unwrap();
+
+            let mut want = Vec::new();
+            for block in 1..=out.len().div_ceil(32) as u32 {
+                let mut first = salt.clone();
+                first.extend_from_slice(&block.to_be_bytes());
+                let mut u = HmacSha256::mac(&password, &first).unwrap();
+                let mut acc = u;
+                for _ in 1..iterations {
+                    u = HmacSha256::mac(&password, u.as_ref()).unwrap();
+                    for (a, b) in acc.iter_mut().zip(u.iter()) {
+                        *a ^= b;
+                    }
+                }
+                want.extend_from_slice(acc.as_ref());
+            }
+            assert_eq!(
+                hex(&out),
+                hex(&want[..out.len()]),
+                "{iterations} iterations"
+            );
+        }
     }
 
     #[test]

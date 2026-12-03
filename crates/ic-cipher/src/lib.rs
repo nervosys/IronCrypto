@@ -125,6 +125,9 @@ mod gcm_x86_asm;
 pub mod gf;
 pub mod keywrap;
 pub mod modes;
+// Uses the IETF modes too, which approved-only builds leave out.
+#[cfg(all(test, not(ic_approved_only)))]
+mod mode_backend_tests;
 // AES-OCB3 (RFC 7253): an IETF mode, not an approved one.
 #[cfg(not(ic_approved_only))]
 pub mod ocb3;
@@ -140,7 +143,7 @@ pub mod siv;
 pub mod xts;
 
 pub use aes::{Aes128, Aes192, Aes256};
-pub use ccm::{Aes128Ccm, Aes256Ccm};
+pub use ccm::{Aes128Ccm, Aes192Ccm, Aes256Ccm};
 #[cfg(not(ic_approved_only))]
 pub use chacha::{chacha20_xor, ChaCha20Poly1305, Poly1305, XChaCha20Poly1305};
 pub use gcm::{Aes128Gcm, Aes192Gcm, Aes256Gcm, GcmLimits};
@@ -149,10 +152,10 @@ pub use gcm_siv::{Aes128GcmSiv, Aes256GcmSiv};
 pub use keywrap::{Aes128Kw, Aes128Kwp, Aes192Kw, Aes192Kwp, Aes256Kw, Aes256Kwp};
 pub use modes::{cbc_decrypt, cbc_encrypt, ctr_xor, pkcs7_pad, pkcs7_unpad};
 #[cfg(not(ic_approved_only))]
-pub use ocb3::{Aes128Ocb3, Aes256Ocb3};
+pub use ocb3::{Aes128Ocb3, Aes192Ocb3, Aes256Ocb3};
 pub use sealer::{Opener, Sealer};
 #[cfg(not(ic_approved_only))]
-pub use siv::{AesSiv256, AesSiv512};
+pub use siv::{AesSiv256, AesSiv384, AesSiv512};
 pub use xts::{Aes128Xts, Aes256Xts};
 
 /// Ontology identifiers for the AEADs this crate provides.
@@ -161,13 +164,18 @@ pub const AEAD_IDS: &[&str] = &[
     "aes-192-gcm",
     "aes-256-gcm",
     "aes-128-ccm",
+    "aes-192-ccm",
     "aes-256-ccm",
     #[cfg(not(ic_approved_only))]
     "aes-siv-256",
     #[cfg(not(ic_approved_only))]
+    "aes-siv-384",
+    #[cfg(not(ic_approved_only))]
     "aes-siv-512",
     #[cfg(not(ic_approved_only))]
     "aes-128-ocb3",
+    #[cfg(not(ic_approved_only))]
+    "aes-192-ocb3",
     #[cfg(not(ic_approved_only))]
     "aes-256-ocb3",
     #[cfg(not(ic_approved_only))]
