@@ -1796,6 +1796,89 @@ mod x86_aesni {
 }
 
 #[cfg(target_arch = "x86_64")]
+mod x86_vaes_modes {
+    use core::arch::x86_64::__m128i;
+    use ic_cipher::ct_probes as p;
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW and VAES.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_ctr(data: &mut [u8; 1024], rk: &[__m128i; 15], ctr: &[u8; 16]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW and VAES.
+        unsafe { p::aes256_vaes512_ctr(data, rk, ctr) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW and VAES.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_ctr_le32(
+        data: &mut [u8; 1024],
+        rk: &[__m128i; 15],
+        ctr: &[u8; 16],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW and VAES.
+        unsafe { p::aes256_vaes512_ctr_le32(data, rk, ctr) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW, VAES and VPCLMULQDQ.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_xts_encrypt(
+        data: &mut [u8; 1024],
+        rk: &[__m128i; 15],
+        tweak: &mut [u8; 16],
+        scratch: &mut p::XtsScratch,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW, VAES and VPCLMULQDQ.
+        unsafe { p::aes256_vaes512_xts_encrypt(data, rk, tweak, scratch) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW, VAES and VPCLMULQDQ.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_xts_decrypt(
+        data: &mut [u8; 1024],
+        rk: &[__m128i; 15],
+        tweak: &mut [u8; 16],
+        scratch: &mut p::XtsScratch,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW, VAES and VPCLMULQDQ.
+        unsafe { p::aes256_vaes512_xts_decrypt(data, rk, tweak, scratch) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW and VAES.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_vaes512_cbc_decrypt(
+        data: &mut [u8; 1024],
+        rk: &[__m128i; 15],
+        chain: &mut [u8; 16],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW and VAES.
+        unsafe { p::aes256_vaes512_cbc_decrypt(data, rk, chain) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, AVX-512BW and VPCLMULQDQ.
+    #[no_mangle]
+    pub unsafe fn ct_polyval_vpclmul512(
+        data: &[u8; 512],
+        acc: &mut [u8; 16],
+        pw: &p::PolyvalPowers,
+        pk: &p::PolyvalPowers,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, AVX-512BW and VPCLMULQDQ.
+        unsafe { p::polyval_vpclmul512(data, acc, pw, pk) }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 mod x86_gcm {
     use core::arch::x86_64::__m128i;
     use ic_cipher::ct_probes as p;

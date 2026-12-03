@@ -16,6 +16,8 @@ pub use aesni::*;
 pub use armv8::*;
 #[cfg(target_arch = "x86_64")]
 pub use gcm::*;
+#[cfg(all(target_arch = "x86_64", not(ic_approved_only)))]
+pub use vaes_modes::*;
 #[cfg(target_arch = "x86_64")]
 pub use x86::*;
 
@@ -351,6 +353,7 @@ mod aesni {
 #[cfg(all(test, target_arch = "x86_64", feature = "std", not(ic_approved_only)))]
 mod aesni_probe_tests {
     use super::aesni::*;
+    use super::vaes_modes::*;
     use crate::aes::{portable, x86};
     use crate::gcm_x86::{self, HashKey, Kernel};
 
@@ -505,6 +508,60 @@ mod aesni_probe_tests {
     }
 
     #[test]
+    fn vaes_mode_probes_match_the_aesni_kernels() {
+        let Some((sched, _)) = setup() else { return };
+        if !crate::aes::vaes::available() {
+            return;
+        }
+        // SAFETY: `setup` found AES-NI.
+        let keys = unsafe { x86::Keys::load(&sched) };
+        let (enc, _) = keys.enc_round_keys();
+        let (dec, _) = keys.dec_round_keys();
+        let plain: [u8; 1024] = core::array::from_fn(|i| (i as u8).wrapping_mul(97) ^ 0x3c);
+        let iv: [u8; 16] = core::array::from_fn(|i| 0xe0 + i as u8);
+
+        let be = |c: &mut [u8; 16]| *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
+        let le = |c: &mut [u8; 16]| {
+            let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]).wrapping_add(1);
+            c[..4].copy_from_slice(&n.to_le_bytes());
+        };
+        let (mut a, mut b) = (plain, plain);
+        // SAFETY: `available()` found AVX-512F, AVX-512BW, VAES and
+        // VPCLMULQDQ, and `setup` AES-NI (here and below).
+        unsafe { aes256_vaes512_ctr(&mut a, enc, &iv) };
+        // SAFETY: as above.
+        unsafe { x86::ctr_xor_with(&keys, &mut iv.clone(), &mut b, be) };
+        assert_eq!(a, b, "ctr");
+        let (mut a, mut b) = (plain, plain);
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_ctr_le32(&mut a, enc, &iv) };
+        // SAFETY: as above.
+        unsafe { x86::ctr_xor_with(&keys, &mut iv.clone(), &mut b, le) };
+        assert_eq!(a, b, "le32 ctr");
+
+        let (mut a, mut b) = (plain, plain);
+        let (mut ta, mut tb) = (iv, iv);
+        let mut s = XtsScratch([0u8; 512]);
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_xts_encrypt(&mut a, enc, &mut ta, &mut s) };
+        // SAFETY: as above.
+        unsafe { x86::xts_blocks::<false>(&keys, &mut tb, &mut b).unwrap() };
+        assert_eq!((a, ta), (b, tb), "xts encrypt");
+        let mut tc = iv;
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_xts_decrypt(&mut a, dec, &mut tc, &mut s) };
+        assert_eq!((a, tc), (plain, tb), "xts decrypt");
+
+        let (mut a, mut b) = (plain, plain);
+        let (mut ca, mut cb) = (iv, iv);
+        // SAFETY: as above.
+        unsafe { aes256_vaes512_cbc_decrypt(&mut a, dec, &mut ca) };
+        // SAFETY: as above.
+        unsafe { x86::cbc_decrypt(&keys, &mut cb, &mut b).unwrap() };
+        assert_eq!((a, ca), (b, cb), "cbc decrypt");
+    }
+
+    #[test]
     fn polyval_probes_match_the_portable_route() {
         if setup().is_none() {
             return;
@@ -569,6 +626,144 @@ mod aesni_probe_tests {
 /// count of groups; the loop's back edge is the only branch, and its counter
 /// is that count. What the library adds around them -- choosing the call by
 /// the message length -- branches only on lengths.
+/// The 512-bit VAES mode kernels (`modes_x86_asm`) at AES-256, each over two
+/// groups, and POLYVAL's VPCLMULQDQ loop over two.
+#[cfg(all(target_arch = "x86_64", not(ic_approved_only)))]
+mod vaes_modes {
+    use crate::modes_x86_asm as k;
+    use core::arch::x86_64::*;
+
+    /// POLYVAL's sixteen twisted powers, or their Karatsuba halves, aligned to
+    /// a cache line as the kernel's `zmm` loads are.
+    #[repr(C, align(64))]
+    pub struct PolyvalPowers(pub [[u8; 16]; 16]);
+
+    /// Thirty-two blocks' tweaks, between XTS's two XORs.
+    #[repr(C, align(64))]
+    pub struct XtsScratch(pub [u8; 512]);
+
+    /// SP 800-38A CTR over two groups of thirty-two blocks.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AVX-512F, AVX-512BW and VAES.
+    pub unsafe fn aes256_vaes512_ctr(data: &mut [u8; 1024], rk: &[__m128i; 15], ctr: &[u8; 16]) {
+        // SAFETY: the caller has the features; `data` is two groups; `rk`
+        // is AES-256's 15 round keys; `ctr` is 16 bytes (a carry out of its
+        // low half is the caller's to avoid, and does not change the code).
+        unsafe {
+            k::ctr_groups::<14, false>(data.as_mut_ptr(), 2, ctr.as_ptr(), rk.as_ptr().cast())
+        }
+    }
+
+    /// AES-GCM-SIV's counter over two groups.
+    ///
+    /// # Safety
+    ///
+    /// As [`aes256_vaes512_ctr`].
+    pub unsafe fn aes256_vaes512_ctr_le32(
+        data: &mut [u8; 1024],
+        rk: &[__m128i; 15],
+        ctr: &[u8; 16],
+    ) {
+        // SAFETY: as above.
+        unsafe { k::ctr_groups::<14, true>(data.as_mut_ptr(), 2, ctr.as_ptr(), rk.as_ptr().cast()) }
+    }
+
+    /// XTS over two groups, encrypting.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AVX-512F, AVX-512BW, VAES and VPCLMULQDQ.
+    pub unsafe fn aes256_vaes512_xts_encrypt(
+        data: &mut [u8; 1024],
+        rk: &[__m128i; 15],
+        tweak: &mut [u8; 16],
+        scratch: &mut XtsScratch,
+    ) {
+        // SAFETY: the caller has the features; `data` is two groups,
+        // `scratch` 512 bytes, `tweak` 16; `rk` is AES-256's.
+        unsafe {
+            k::xts_groups::<14, false>(
+                data.as_mut_ptr(),
+                2,
+                tweak.as_mut_ptr(),
+                scratch.0.as_mut_ptr(),
+                rk.as_ptr().cast(),
+            )
+        }
+    }
+
+    /// XTS over two groups, decrypting, `rk` the inverse cipher's keys.
+    ///
+    /// # Safety
+    ///
+    /// As [`aes256_vaes512_xts_encrypt`].
+    pub unsafe fn aes256_vaes512_xts_decrypt(
+        data: &mut [u8; 1024],
+        rk: &[__m128i; 15],
+        tweak: &mut [u8; 16],
+        scratch: &mut XtsScratch,
+    ) {
+        // SAFETY: as above.
+        unsafe {
+            k::xts_groups::<14, true>(
+                data.as_mut_ptr(),
+                2,
+                tweak.as_mut_ptr(),
+                scratch.0.as_mut_ptr(),
+                rk.as_ptr().cast(),
+            )
+        }
+    }
+
+    /// CBC decryption over two groups, `rk` the inverse cipher's keys.
+    ///
+    /// # Safety
+    ///
+    /// As [`aes256_vaes512_ctr`].
+    pub unsafe fn aes256_vaes512_cbc_decrypt(
+        data: &mut [u8; 1024],
+        rk: &[__m128i; 15],
+        chain: &mut [u8; 16],
+    ) {
+        // SAFETY: the caller has the features; `data` is two groups, `chain`
+        // 16 bytes; `rk` is AES-256's inverse cipher's.
+        unsafe {
+            k::cbc_decrypt_groups::<14>(
+                data.as_mut_ptr(),
+                2,
+                chain.as_mut_ptr(),
+                rk.as_ptr().cast(),
+            )
+        }
+    }
+
+    /// POLYVAL over two groups of sixteen blocks.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AVX-512F, AVX-512BW and VPCLMULQDQ.
+    pub unsafe fn polyval_vpclmul512(
+        data: &[u8; 512],
+        acc: &mut [u8; 16],
+        pw: &PolyvalPowers,
+        pk: &PolyvalPowers,
+    ) {
+        // SAFETY: the caller has the features; `data` is two groups of 256
+        // bytes; `acc` 16; `pw` and `pk` 256 each.
+        unsafe {
+            k::polyval_groups(
+                data.as_ptr(),
+                2,
+                acc.as_mut_ptr(),
+                pw.0.as_ptr().cast(),
+                pk.0.as_ptr().cast(),
+            )
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 mod gcm {
     use crate::gcm_x86_asm as k;

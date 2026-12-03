@@ -211,6 +211,11 @@ X86_ONLY = (
     "ct_aes256_aesni_xts8_encrypt", "ct_aes256_aesni_xts8_decrypt",
     "ct_aes256_aesni_ocb8_encrypt", "ct_aes256_aesni_ocb8_decrypt",
     "ct_polyval_clmul_absorb8", "ct_polyval_clmul_mul",
+    # The 512-bit VAES mode kernels at AES-256, two groups each: CTR (both
+    # counters), XTS each way, CBC decryption; and POLYVAL on VPCLMULQDQ.
+    "ct_aes256_vaes512_ctr", "ct_aes256_vaes512_ctr_le32",
+    "ct_aes256_vaes512_xts_encrypt", "ct_aes256_vaes512_xts_decrypt",
+    "ct_aes256_vaes512_cbc_decrypt", "ct_polyval_vpclmul512",
     # P-256's and P-384's point formulas on AVX-512 IFMA (nist::ifma_kernels,
     # generated), each kernel one block of straight-line assembly; the secret
     # digit's read of a window of lane vectors, every entry under a mask; and
@@ -430,6 +435,14 @@ X86_EXCUSE_CEILINGS = {
     "ct_keccak_x4_permute_avx512vl": {"counter loop": 1},
     "ct_gcm_vaes256_seal": {"counter loop": 1},
     "ct_gcm_vaes256_open": {"counter loop": 1},
+    # The 512-bit mode kernels (modes_x86_asm): each loop's `dec`/`jnz` back
+    # edge over the public group count, the counter written nowhere else.
+    "ct_aes256_vaes512_ctr": {"counter loop": 1},
+    "ct_aes256_vaes512_ctr_le32": {"counter loop": 1},
+    "ct_aes256_vaes512_xts_encrypt": {"counter loop": 1},
+    "ct_aes256_vaes512_xts_decrypt": {"counter loop": 1},
+    "ct_aes256_vaes512_cbc_decrypt": {"counter loop": 1},
+    "ct_polyval_vpclmul512": {"counter loop": 1},
     # The IFMA multiplication's window read (`nist::ifma::scan_avx2`): the
     # loop over the sixteen entries, `incq %rax`/`cmpq $16, %rax`/`jne`, rax
     # indexing the masks and rdi stepping one entry (160 or 256 bytes). The
@@ -1551,6 +1564,9 @@ X86_WIPED = (
     "ct_rsa_ifma_pow_1024", "ct_rsa_ifma_pow_1536", "ct_rsa_ifma_pow_2048",
     "ct_chacha20_zmm_group", "ct_keccak_x8_permute", "ct_keccak_x4_permute_avx512vl",
     "ct_blake3_hash8", "ct_blake3_parents8",
+    "ct_aes256_vaes512_ctr", "ct_aes256_vaes512_ctr_le32",
+    "ct_aes256_vaes512_xts_encrypt", "ct_aes256_vaes512_xts_decrypt",
+    "ct_aes256_vaes512_cbc_decrypt", "ct_polyval_vpclmul512",
 )
 
 _VECTOR_REGISTER = re.compile(r"%[xyz]mm(\d+)\b")
