@@ -595,10 +595,10 @@ struct Core512 {
     /// The message schedule, kept here rather than built on the stack.
     ///
     /// It lives in the struct so that wiping it costs once per hash instead of
-    /// once per block. `Zeroize` writes element by element through
-    /// `write_volatile`, which is what makes the wipe non-elidable and also
-    /// what makes it expensive: eighty volatile stores cannot be merged into a
-    /// `memset` or vectorised, and measured in isolation they were 159ns of a
+    /// once per block. `Zeroize` writes through `write_volatile`, which is
+    /// what makes the wipe non-elidable and also what makes it expensive:
+    /// volatile stores cannot be merged into a `memset`. When it wrote a word
+    /// per store, eighty of them measured in isolation were 159ns of a
     /// 258ns block -- 62% of SHA-512's compression spent clearing the schedule
     /// rather than computing it. `what_the_schedule_wipe_costs` is that
     /// measurement.
@@ -814,6 +814,34 @@ impl Core512 {
         self.h.zeroize();
         out
     }
+
+    /// The chaining value after all of `data`, padded, from a fresh state:
+    /// the whole blocks straight from `data`, and the padded tail from a
+    /// buffer of its own, as `one_shot_sha_ni` does for SHA-256.
+    ///
+    /// `update` and `finalize` copy a short message into `buf`, build the
+    /// padding in a second buffer, copy the block out of `buf` again to
+    /// compress it, and wipe `buf` and `h` once in `finalize` and again on
+    /// drop. Skipping that took a 64-byte SHA-512 from about 245 ns to about
+    /// 220 ns (medians of alternating runs on a loaded machine), around a
+    /// compression of about 155. The tail buffer, which holds the end of the
+    /// message, is a
+    /// [`Scratch`] and is wiped when it drops; the state, `buf` and the
+    /// schedule are wiped by `Core512`'s drop as before.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    fn one_shot(&mut self, data: &[u8]) -> [u64; 8] {
+        let whole = data.len() - data.len() % 128;
+        self.compress_blocks(&data[..whole]);
+        let rest = &data[whole..];
+        let mut tail = Scratch::new([0u8; 256]);
+        tail[..rest.len()].copy_from_slice(rest);
+        tail[rest.len()] = 0x80;
+        let end = if rest.len() < 112 { 128 } else { 256 };
+        let bits = (data.len() as u128).wrapping_mul(8);
+        tail[end - 16..end].copy_from_slice(&bits.to_be_bytes());
+        self.compress_blocks(&tail[..end]);
+        self.h
+    }
 }
 
 macro_rules! sha2_32 {
@@ -922,6 +950,25 @@ macro_rules! sha2_64 {
                 let mut out = [0u8; $out];
                 out.copy_from_slice(&full[..$out]);
                 out
+            }
+
+            fn digest(data: &[u8]) -> Self::Output {
+                #[cfg(all(target_arch = "x86_64", feature = "std"))]
+                {
+                    let mut h = Self::default().0.one_shot(data);
+                    let mut out = [0u8; $out];
+                    for (o, w) in out.chunks_mut(8).zip(h) {
+                        o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
+                    }
+                    h.zeroize();
+                    out
+                }
+                #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+                {
+                    let mut h = Self::default();
+                    h.update(data);
+                    h.finalize()
+                }
             }
         }
 
@@ -1246,6 +1293,58 @@ mod tests {
         }
     }
 
+    /// The SHA-512 family's one-shot `digest`, which pads into a buffer of its
+    /// own, against the portable schedule and rounds over a message padded by
+    /// hand, at every length to 600 bytes from an unaligned start: both sides
+    /// of the 112-byte boundary where the padding takes a second block, for
+    /// every output length.
+    #[test]
+    fn the_sha512_one_shot_digest_matches_the_portable_streaming_one() {
+        fn portable<const N: usize>(iv: [u64; 8], msg: &[u8]) -> [u8; N] {
+            let mut padded = msg.to_vec();
+            padded.push(0x80);
+            while padded.len() % 128 != 112 {
+                padded.push(0);
+            }
+            padded.extend_from_slice(&((msg.len() as u128) * 8).to_be_bytes());
+            let mut h = iv;
+            let mut w = [0u64; 80];
+            for block in padded.chunks_exact(128) {
+                Core512::schedule(&mut w, block);
+                Core512::rounds(&mut h, &w);
+            }
+            let mut out = [0u8; N];
+            for (o, v) in out.chunks_mut(8).zip(h) {
+                o.copy_from_slice(&v.to_be_bytes()[..o.len()]);
+            }
+            out
+        }
+        let source = pattern(603, 11);
+        for len in 0..=600usize {
+            let msg = &source[3..3 + len];
+            assert_eq!(
+                Sha512::digest(msg),
+                portable::<64>(Sha512::default().0.h, msg),
+                "sha-512, {len} bytes"
+            );
+            assert_eq!(
+                Sha384::digest(msg),
+                portable::<48>(Sha384::default().0.h, msg),
+                "sha-384, {len} bytes"
+            );
+            assert_eq!(
+                Sha512_256::digest(msg),
+                portable::<32>(Sha512_256::default().0.h, msg),
+                "sha-512/256, {len} bytes"
+            );
+            assert_eq!(
+                Sha512_224::digest(msg),
+                portable::<28>(Sha512_224::default().0.h, msg),
+                "sha-512/224, {len} bytes"
+            );
+        }
+    }
+
     /// HMAC-SHA256's one-pass SHA-NI path against HMAC built by hand from the
     /// portable round function, FIPS 198-1 section 4, at every message length
     /// to 600 bytes and every key length to the block's 64, from unaligned
@@ -1355,6 +1454,10 @@ mod tests {
         let mut h = IV256;
         one_shot_sha_ni(&mut h, &msg);
         assert_eq!(probe::snapshot(), (1, 0), "one-shot digest: padded tail");
+
+        probe::reset();
+        let _ = <Sha512 as Digest>::digest(&msg);
+        assert_eq!(probe::snapshot(), (1, 0), "sha-512 one-shot: padded tail");
 
         probe::reset();
         assert!(hmac_sha256_one_shot(b"key", &msg).is_some());
