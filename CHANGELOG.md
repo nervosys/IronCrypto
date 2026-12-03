@@ -112,6 +112,11 @@ all of them.
   `ic-rustls`, with the real ML-KEM. Pure MLKEM768 and MLKEM1024 groups are
   deliberately not offered: `no-lattice-alone`.
 
+- **ECDSA P-521 with SHA-512 in `ic-rustls`**, signed and verified
+  (`ecdsa_secp521r1_sha512`, 0x0603), in TLS 1.3 and in the TLS 1.2 ECDSA
+  suites. Only the matched pairing, as for P-256 and P-384. RSA stays at 2048
+  to 4096 bits, the range `ic_rsa` takes; RSA-8192 certificates are refused.
+
 - **2026-11-30 and 2026-12-02 federal advisories in the ontology and security
   policy.** Recorded the 2026-12-02 NSA press release (Article 4662430) and
   the ONCD/NSA/CISA joint statement (Article 4662453), quoting only what they

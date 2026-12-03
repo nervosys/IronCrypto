@@ -89,7 +89,7 @@ impl KeyProvider for Keys {
             } => {
                 let curve = Curve::from_algorithm(algorithm).ok_or_else(|| {
                     Error::General(format!(
-                        "ic-rustls verifies ECDSA on P-256 and P-384; {} is not one of them",
+                        "ic-rustls verifies ECDSA on P-256, P-384 and P-521; {} is not one of them",
                         algorithm.id()
                     ))
                 })?;
@@ -154,11 +154,12 @@ impl KeyProvider for Keys {
     }
 }
 
-/// The two curves this provider can both sign with and verify.
+/// The three curves this provider can both sign with and verify.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Curve {
     P256,
     P384,
+    P521,
 }
 
 impl Curve {
@@ -166,6 +167,7 @@ impl Curve {
         match algorithm {
             ic_pkix::KeyAlgorithm::EcP256 => Some(Self::P256),
             ic_pkix::KeyAlgorithm::EcP384 => Some(Self::P384),
+            ic_pkix::KeyAlgorithm::EcP521 => Some(Self::P521),
             _ => None,
         }
     }
@@ -174,6 +176,7 @@ impl Curve {
         match self {
             Self::P256 => 32,
             Self::P384 => 48,
+            Self::P521 => 66,
         }
     }
 
@@ -186,6 +189,7 @@ impl Curve {
         match self {
             Self::P256 => SignatureScheme::ECDSA_NISTP256_SHA256,
             Self::P384 => SignatureScheme::ECDSA_NISTP384_SHA384,
+            Self::P521 => SignatureScheme::ECDSA_NISTP521_SHA512,
         }
     }
 }
@@ -241,19 +245,20 @@ impl Signer for EcdsaSigner {
         // The message arrives unhashed and `ic_ec`'s signers hash it
         // themselves, so it is passed straight through. Hashing here first
         // would sign the digest of the digest.
-        let mut fixed = [0u8; 96];
+        let mut fixed = [0u8; 132];
         let fixed = &mut fixed[..self.curve.scalar_len() * 2];
 
         let signed = match self.curve {
             Curve::P256 => ic_ec::p256::EcdsaP256Sha256::sign(&self.secret, message, fixed),
             Curve::P384 => ic_ec::p384::EcdsaP384Sha384::sign(&self.secret, message, fixed),
+            Curve::P521 => ic_ec::p521::EcdsaP521Sha512::sign(&self.secret, message, fixed),
         };
         signed.map_err(|e| Error::General(format!("signing failed: {}", e.kind().id())))?;
 
         // TLS carries ECDSA signatures as an X.509 Ecdsa-Sig-Value. `ic_pkix`
         // owns both directions of this mapping, so the encoder here and the
         // decoder in `crate::verify` cannot disagree about it.
-        let mut der = [0u8; 112];
+        let mut der = [0u8; ic_pkix::ecdsa_signature::max_der_len(132)];
         let n = ic_pkix::ecdsa_signature::to_der(fixed, &mut der).map_err(|e| {
             Error::General(format!("could not encode the signature: {}", e.kind().id()))
         })?;
@@ -606,6 +611,58 @@ mod tests {
             .is_err());
     }
 
+    /// And on P-521, whose fixed-width signature is 132 bytes and whose DER
+    /// encoding takes the long length form. Buffers sized for P-384 fail here.
+    /// Offered every ECDSA scheme, the key chooses only its own.
+    #[test]
+    fn a_p521_signature_verifies_through_this_providers_verifier() {
+        use rustls::pki_types::SignatureVerificationAlgorithm;
+
+        let mut scalar = [0x5au8; 66];
+        scalar[0] = 0x01;
+        let mut point = [0u8; 133];
+        ic_ec::p521::EcdsaP521Sha512::public_key(&scalar, &mut point).unwrap();
+        let mut der = [0u8; 512];
+        let n = ic_pkix::PrivateKeyInfo::Ec {
+            algorithm: ic_pkix::KeyAlgorithm::EcP521,
+            private_key: &scalar,
+            public_key: Some(&point),
+        }
+        .to_der(&mut der)
+        .unwrap();
+        let key = Keys
+            .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                der[..n].to_vec(),
+            )))
+            .unwrap();
+
+        assert!(key
+            .choose_scheme(&[
+                SignatureScheme::ECDSA_NISTP256_SHA256,
+                SignatureScheme::ECDSA_NISTP384_SHA384,
+            ])
+            .is_none());
+        let signer = key
+            .choose_scheme(&[
+                SignatureScheme::ECDSA_NISTP256_SHA256,
+                SignatureScheme::ECDSA_NISTP521_SHA512,
+                SignatureScheme::ECDSA_NISTP384_SHA384,
+            ])
+            .expect("a P-521 key should choose the P-521 scheme");
+        assert_eq!(signer.scheme(), SignatureScheme::ECDSA_NISTP521_SHA512);
+
+        let message = b"the transcript a CertificateVerify covers";
+        let sig = signer.sign(message).expect("signing should work");
+        assert!(sig.len() > 127 && sig[1] == 0x81, "DER's long form");
+
+        crate::verify::ECDSA_P521_SHA512
+            .verify_signature(&point, message, &sig)
+            .expect("a signature this provider made must verify through its own verifier");
+        assert!(crate::verify::ECDSA_P521_SHA512
+            .verify_signature(&point, b"a different transcript", &sig)
+            .is_err());
+    }
+
     /// A key must not sign under the other curve's scheme.
     ///
     /// The scheme carries the digest, so a P-256 key answering a P-384 request
@@ -617,10 +674,12 @@ mod tests {
     fn each_curve_names_the_scheme_its_verifier_implements() {
         assert_eq!(Curve::P256.scheme(), SignatureScheme::ECDSA_NISTP256_SHA256);
         assert_eq!(Curve::P384.scheme(), SignatureScheme::ECDSA_NISTP384_SHA384);
+        assert_eq!(Curve::P521.scheme(), SignatureScheme::ECDSA_NISTP521_SHA512);
+        assert_eq!(u16::from(Curve::P521.scheme()), 0x0603);
         assert_ne!(Curve::P256.scheme(), Curve::P384.scheme());
 
-        // And both are schemes the provider actually advertises for verification.
-        for c in [Curve::P256, Curve::P384] {
+        // And each is a scheme the provider actually advertises for verification.
+        for c in [Curve::P256, Curve::P384, Curve::P521] {
             assert!(
                 crate::SUPPORTED_SIG_ALGS
                     .mapping

@@ -33,13 +33,19 @@
 //!
 //! # What is not here
 //!
-//! Only the matched ECDSA pairings are offered: P-256 with SHA-256 and P-384
-//! with SHA-384. A certificate may legitimately carry a P-256 key signed with
-//! SHA-384, or the reverse, and `ic_ec` has no such combination -- so rather
-//! than assemble one here, out of sight of that crate's vectors, the pairing is
-//! simply not advertised. rustls will decline a chain that needs it, which is
-//! the honest failure: a verification this provider cannot do is better refused
-//! than approximated.
+//! Only the matched ECDSA pairings are offered: P-256 with SHA-256, P-384 with
+//! SHA-384 and P-521 with SHA-512. A certificate may legitimately carry a P-256
+//! key signed with SHA-384, or the reverse, and `ic_ec` has no such
+//! combination -- so rather than assemble one here, out of sight of that
+//! crate's vectors, the pairing is simply not advertised. rustls will decline a
+//! chain that needs it, which is the honest failure: a verification this
+//! provider cannot do is better refused than approximated. verified-garbage's
+//! provider offers all nine curve-and-hash pairings; this one offers three.
+//!
+//! # RSA sizes
+//!
+//! `ic_rsa` takes moduli of 2048 to 4096 bits. A chain with a larger key, such
+//! as RSA-8192, fails here where verified-garbage's provider accepts it.
 //!
 //! RSA is not bound to particular curves that way, so all six of its
 //! combinations are offered.
@@ -65,10 +71,19 @@ pub(crate) static ECDSA_P384_SHA384: Ecdsa = Ecdsa {
     scalar_len: 48,
 };
 
+/// ECDSA P-521 with SHA-512: TLS's `ecdsa_secp521r1_sha512`, 0x0603.
+pub(crate) static ECDSA_P521_SHA512: Ecdsa = Ecdsa {
+    curve: Curve::P521,
+    public_key_alg_id: alg_id::ECDSA_P521,
+    signature_alg_id: alg_id::ECDSA_SHA512,
+    scalar_len: 66,
+};
+
 #[derive(Debug, Clone, Copy)]
 enum Curve {
     P256,
     P384,
+    P521,
 }
 
 #[derive(Debug)]
@@ -90,13 +105,14 @@ impl SignatureVerificationAlgorithm for Ecdsa {
         // signature whose integers are negative, over-long, or not minimally
         // encoded is refused here rather than coerced into something that might
         // verify.
-        let mut buf = [0u8; 96];
+        let mut buf = [0u8; 132];
         let fixed = &mut buf[..self.scalar_len * 2];
         ic_pkix::ecdsa_signature::from_der(signature, fixed).map_err(|_| InvalidSignature)?;
 
         let verified = match self.curve {
             Curve::P256 => ic_ec::p256::EcdsaP256Sha256::verify(public_key, message, fixed),
             Curve::P384 => ic_ec::p384::EcdsaP384Sha384::verify(public_key, message, fixed),
+            Curve::P521 => ic_ec::p521::EcdsaP521Sha512::verify(public_key, message, fixed),
         };
         verified.map_err(|_| InvalidSignature)
     }
@@ -544,6 +560,62 @@ mod tests {
             .is_err());
     }
 
+    /// P-521 with SHA-512, through the DER path. Its `Ecdsa-Sig-Value` is
+    /// longer than 127 bytes, so unlike the other two curves' it takes DER's
+    /// long length form, which is the part this exercises beyond them.
+    #[test]
+    fn p521_verifies_through_the_der_path() {
+        let mut sk = [0u8; 66];
+        sk[65] = 11;
+        let mut pk = [0u8; 133];
+        ic_ec::p521::EcdsaP521Sha512::public_key(&sk, &mut pk).unwrap();
+
+        let message = b"a message that was genuinely signed";
+        let mut fixed = [0u8; 132];
+        ic_ec::p521::EcdsaP521Sha512::sign(&sk, message, &mut fixed).unwrap();
+
+        let mut der = [0u8; ic_pkix::ecdsa_signature::max_der_len(132)];
+        let n = ic_pkix::ecdsa_signature::to_der(&fixed, &mut der).unwrap();
+        assert!(n > 127, "a P-521 signature should need the long form");
+        assert_eq!(der[1], 0x81, "the long length form");
+
+        ECDSA_P521_SHA512
+            .verify_signature(&pk, message, &der[..n])
+            .expect("a signature this library made must verify");
+        assert!(ECDSA_P521_SHA512
+            .verify_signature(&pk, b"something else", &der[..n])
+            .is_err());
+
+        // Neither other curve's verifier takes it, nor does P-521's take
+        // theirs: the curve is fixed by the algorithm.
+        assert!(ECDSA_P384_SHA384
+            .verify_signature(&pk, message, &der[..n])
+            .is_err());
+        let sk384 = [9u8; 48];
+        let mut pk384 = [0u8; 97];
+        ic_ec::p384::EcdsaP384Sha384::public_key(&sk384, &mut pk384).unwrap();
+        let mut fixed384 = [0u8; 96];
+        ic_ec::p384::EcdsaP384Sha384::sign(&sk384, message, &mut fixed384).unwrap();
+        let mut der384 = [0u8; 112];
+        let n384 = ic_pkix::ecdsa_signature::to_der(&fixed384, &mut der384).unwrap();
+        assert!(ECDSA_P521_SHA512
+            .verify_signature(&pk384, message, &der384[..n384])
+            .is_err());
+
+        // Hostile input returns rather than panicking.
+        for len in [0usize, 1, 8, 131, 132, 139, 141, 300] {
+            for fill in [0x00u8, 0xff, 0x30, 0x81] {
+                let sig = alloc::vec![fill; len];
+                assert!(ECDSA_P521_SHA512
+                    .verify_signature(&pk, message, &sig)
+                    .is_err());
+                assert!(ECDSA_P521_SHA512
+                    .verify_signature(&alloc::vec![fill; 133], message, &der[..n])
+                    .is_err());
+            }
+        }
+    }
+
     /// Verification reads bytes an attacker chose, so it must return for all of
     /// them -- no panic, no index out of range.
     ///
@@ -587,11 +659,14 @@ mod tests {
         assert_eq!(ECDSA_P256_SHA256.signature_alg_id(), alg_id::ECDSA_SHA256);
         assert_eq!(ECDSA_P384_SHA384.public_key_alg_id(), alg_id::ECDSA_P384);
         assert_eq!(ECDSA_P384_SHA384.signature_alg_id(), alg_id::ECDSA_SHA384);
+        assert_eq!(ECDSA_P521_SHA512.public_key_alg_id(), alg_id::ECDSA_P521);
+        assert_eq!(ECDSA_P521_SHA512.signature_alg_id(), alg_id::ECDSA_SHA512);
     }
 
     #[test]
-    fn neither_claims_fips_validation() {
+    fn none_claims_fips_validation() {
         assert!(!ECDSA_P256_SHA256.fips());
         assert!(!ECDSA_P384_SHA384.fips());
+        assert!(!ECDSA_P521_SHA512.fips());
     }
 }

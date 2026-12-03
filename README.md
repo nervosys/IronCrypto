@@ -268,7 +268,7 @@ configuration in the process.
 | Hash | SHA-256, SHA-384 |
 | MAC | HMAC-SHA256, HMAC-SHA384 |
 | KDF | HKDF, as rustls's `HkdfUsingHmac` over the above |
-| Signatures | ECDSA P-256/SHA-256 and P-384/SHA-384; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512 — all verified and produced |
+| Signatures | ECDSA P-256/SHA-256, P-384/SHA-384 and P-521/SHA-512; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512, 2048 to 4096 bits — all verified and produced |
 | Key exchange | X25519, ECDH P-256, ECDH P-384 |
 | Hybrid key exchange (opt-in, TLS 1.3) | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768 (RFC 10024), category 5 first |
 | Randomness | SP 800-90A HMAC\_DRBG, OS-seeded |

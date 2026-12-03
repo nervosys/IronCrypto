@@ -47,7 +47,7 @@
 //! | Hash | SHA-256, SHA-384 |
 //! | MAC | HMAC-SHA256, HMAC-SHA384 |
 //! | KDF | HKDF, as rustls's `HkdfUsingHmac` over the above |
-//! | Signatures | ECDSA P-256/SHA-256 and P-384/SHA-384; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512. All verified and produced |
+//! | Signatures | ECDSA P-256/SHA-256, P-384/SHA-384 and P-521/SHA-512; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512. All verified and produced |
 //! | Key exchange | X25519, ECDH P-256, ECDH P-384 |
 //! | Hybrid key exchange | TLS 1.3 SecP384r1MLKEM1024, X25519MLKEM768 and SecP256r1MLKEM768 (RFC 10024), opt-in; see below |
 //! | Randomness | SP 800-90A HMAC\_DRBG, seeded from the OS |
@@ -318,6 +318,7 @@ pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgori
     all: &[
         &verify::ECDSA_P256_SHA256 as &dyn SignatureVerificationAlgorithm,
         &verify::ECDSA_P384_SHA384 as &dyn SignatureVerificationAlgorithm,
+        &verify::ECDSA_P521_SHA512 as &dyn SignatureVerificationAlgorithm,
         // In parentheses because a cast cannot carry an attribute.
         #[cfg(not(ic_approved_only))]
         (&verify::ED25519 as &dyn SignatureVerificationAlgorithm),
@@ -336,6 +337,10 @@ pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgori
         (
             SignatureScheme::ECDSA_NISTP256_SHA256,
             &[&verify::ECDSA_P256_SHA256 as &dyn SignatureVerificationAlgorithm],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP521_SHA512,
+            &[&verify::ECDSA_P521_SHA512 as &dyn SignatureVerificationAlgorithm],
         ),
         #[cfg(not(ic_approved_only))]
         (
@@ -420,9 +425,9 @@ mod tests {
         assert_eq!(p.kx_groups.len(), 3);
         assert_eq!(p.kx_groups[0].name(), rustls::NamedGroup::X25519);
 
-        // Two ECDSA pairings, Ed25519, and six RSA ones, with a mapping each.
-        assert_eq!(p.signature_verification_algorithms.all.len(), 9);
-        assert_eq!(p.signature_verification_algorithms.mapping.len(), 9);
+        // Three ECDSA pairings, Ed25519, and six RSA ones, with a mapping each.
+        assert_eq!(p.signature_verification_algorithms.all.len(), 10);
+        assert_eq!(p.signature_verification_algorithms.mapping.len(), 10);
     }
 
     /// Under `ic_approved_only` the provider offers AES-GCM, the NIST curves and
@@ -460,9 +465,9 @@ mod tests {
             [rustls::NamedGroup::secp256r1, rustls::NamedGroup::secp384r1]
         );
 
-        // Two ECDSA pairings and six RSA ones.
-        assert_eq!(p.signature_verification_algorithms.all.len(), 8);
-        assert_eq!(p.signature_verification_algorithms.mapping.len(), 8);
+        // Three ECDSA pairings and six RSA ones.
+        assert_eq!(p.signature_verification_algorithms.all.len(), 9);
+        assert_eq!(p.signature_verification_algorithms.mapping.len(), 9);
         assert!(p
             .signature_verification_algorithms
             .mapping
@@ -586,8 +591,8 @@ mod tests {
             assert!(!alg.fips(), "a signature algorithm claims validation");
             checked += 1;
         }
-        // Nine suites, three key exchange groups, nine signature algorithms.
-        let floor = if cfg!(ic_approved_only) { 16 } else { 21 };
+        // Nine suites, three key exchange groups, ten signature algorithms.
+        let floor = if cfg!(ic_approved_only) { 17 } else { 22 };
         assert!(checked >= floor, "only {checked} components examined");
 
         let hybrid = hybrid_preferred_provider::<TestKem1024, TestKem768>();

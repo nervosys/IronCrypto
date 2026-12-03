@@ -41,6 +41,7 @@ struct Pki {
 #[derive(Clone, Copy, Debug)]
 enum Leaf {
     P256,
+    P521,
 }
 
 fn rng() -> ic_drbg::Rng {
@@ -55,6 +56,20 @@ fn p256_key() -> ([u8; 32], [u8; 65]) {
         rng.fill(&mut sk).unwrap();
         let mut pk = [0u8; 65];
         if ic_ec::p256::EcdsaP256Sha256::public_key(&sk, &mut pk).is_ok() {
+            return (sk, pk);
+        }
+    }
+}
+
+/// A P-521 scalar and its public point. The top byte holds one bit.
+fn p521_key() -> ([u8; 66], [u8; 133]) {
+    let mut rng = rng();
+    loop {
+        let mut sk = [0u8; 66];
+        rng.fill(&mut sk).unwrap();
+        sk[0] &= 0x01;
+        let mut pk = [0u8; 133];
+        if ic_ec::p521::EcdsaP521Sha512::public_key(&sk, &mut pk).is_ok() {
             return (sk, pk);
         }
     }
@@ -128,6 +143,13 @@ fn pki(leaf: Leaf) -> Pki {
                 pkcs8(ic_pkix::KeyAlgorithm::EcP256, &sk, &pk),
             )
         }
+        Leaf::P521 => {
+            let (sk, pk) = p521_key();
+            (
+                spki(ic_pkix::KeyAlgorithm::EcP521, &pk),
+                pkcs8(ic_pkix::KeyAlgorithm::EcP521, &sk, &pk),
+            )
+        }
     };
     let leaf = issue(
         &CertificateParams {
@@ -154,11 +176,19 @@ fn pki(leaf: Leaf) -> Pki {
 }
 
 fn client_config(provider: Arc<CryptoProvider>, pki: &Pki) -> Arc<ClientConfig> {
+    client_config_with(provider, pki, rustls::DEFAULT_VERSIONS)
+}
+
+fn client_config_with(
+    provider: Arc<CryptoProvider>,
+    pki: &Pki,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(pki.root.clone()).unwrap();
     Arc::new(
         ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(versions)
             .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth(),
@@ -339,4 +369,40 @@ fn only_the_hybrid_preferring_provider_falls_back_to_classical() {
     assert_eq!(negotiated(&c, &s), first_classical);
 
     assert!(connect(client_config(hybrid(), &pki), classical).is_err());
+}
+
+/// A P-521 leaf authenticates the server with ecdsa_secp521r1_sha512
+/// (0x0603), over TLS 1.3 and over TLS 1.2. The leaf's key signs under no
+/// other scheme, so the handshake completing is that scheme working on both
+/// sides; and a client that does not verify 0x0603 cannot complete it.
+#[test]
+fn a_p521_certificate_authenticates_the_server() {
+    let pki = pki(Leaf::P521);
+    let server = Arc::new(server_config(ic_rustls::arc_provider(), &pki));
+    for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+        let client = client_config_with(ic_rustls::arc_provider(), &pki, &[version]);
+        let (c, _) = connect(client, Arc::clone(&server))
+            .unwrap_or_else(|e| panic!("{:?}: {e}", version.version));
+        assert_eq!(c.protocol_version(), Some(version.version));
+    }
+
+    // The same client without 0x0603 among the handshake schemes. The chain
+    // still verifies -- the root signs with P-256 -- so only the handshake
+    // signature is left without a verifier.
+    let mut without = ic_rustls::provider();
+    let mapping: Vec<_> = ic_rustls::SUPPORTED_SIG_ALGS
+        .mapping
+        .iter()
+        .filter(|(scheme, _)| *scheme != rustls::SignatureScheme::ECDSA_NISTP521_SHA512)
+        .copied()
+        .collect();
+    assert_eq!(
+        mapping.len() + 1,
+        ic_rustls::SUPPORTED_SIG_ALGS.mapping.len()
+    );
+    without.signature_verification_algorithms = rustls::crypto::WebPkiSupportedAlgorithms {
+        all: ic_rustls::SUPPORTED_SIG_ALGS.all,
+        mapping: Box::leak(mapping.into_boxed_slice()),
+    };
+    assert!(connect(client_config(Arc::new(without), &pki), server).is_err());
 }
