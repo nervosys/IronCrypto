@@ -226,8 +226,9 @@ BLAKE3. Those operations run under `ic_core::mcdt::Guard`, which applies
 Intel's save, load, restore sequence in the Rust wrappers, not in the kernels
 IronProof has proved. It has not run on an affected Intel processor, and no
 timing difference was measured. The same operations, the AVX2 ChaCha20 and
-AES-NI bulk kernels clear `xmm0`..`xmm15` when done (`ic_core::vregs`), and
-tests read the registers after each to check; compiled code still moves keys
+AES-NI bulk kernels clear `xmm0`..`xmm15`, and on AVX-512 CPUs
+`zmm16`..`zmm31` and `k1`..`k7` too, when done (`ic_core::vregs`), and tests
+read the registers after each to check, in default and `x86-64-v4` builds; compiled code still moves keys
 through vector registers outside the kernels, and per-block AES, SHA-2,
 HMAC and KMAC are not cleared.
 [CONSTANT_TIME.md](docs/CONSTANT_TIME.md), "MXCSR configuration dependent

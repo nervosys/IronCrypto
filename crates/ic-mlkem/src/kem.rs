@@ -123,6 +123,9 @@ mod tests {
                 MlKem768::decapsulate(&io.dk, &io.ct, &mut io.received).unwrap();
             });
         }
+        // Every operation is read before the test fails, so that a failure
+        // lists all of them.
+        let mut left = std::vec::Vec::new();
         for (name, run) in [
             ("keygen", keygen as extern "sysv64" fn(*mut ())),
             ("encapsulate", encapsulate),
@@ -139,15 +142,22 @@ mod tests {
                     &regs,
                     &[&io.ek, &io.dk, &io.ct, &io.sent, &io.received],
                 );
-                assert!(
-                    stray.is_empty(),
-                    "{name} left in vector registers: {stray:x?}"
-                );
+                if !stray.is_empty() {
+                    left.push(std::format!("{name} left in vector registers: {stray:x?}"));
+                }
             });
             if cfg!(debug_assertions) {
                 assert!(taken > 0, "{name} took no MCDT guard");
             }
         }
+        assert!(
+            left.is_empty(),
+            "{}",
+            left.join(
+                "
+"
+            )
+        );
         IO.with(|io| {
             let io = io.borrow();
             assert_eq!(io.sent, io.received);

@@ -599,6 +599,11 @@ impl Mac for Poly1305 {
     }
 
     fn finalize(mut self) -> [u8; 16] {
+        // In a build for an AVX-512 CPU (`-C target-cpu=x86-64-v4`) the
+        // compiler vectorises the last block and the final reduction, and
+        // leaves accumulator limbs in vector registers; cleared on the way
+        // out (`ic_core::vregs`). Once per message.
+        let _wipe = ic_core::vregs::Wipe::new();
         if self.buffered > 0 {
             let n = self.buffered;
             let block = self.buf;
@@ -1138,6 +1143,9 @@ mod tests {
         extern "sysv64" fn seal_short(_: *mut ()) {
             seal(100)
         }
+        // Every path is read before the test fails, so that a failure lists
+        // all of them.
+        let mut left = std::vec::Vec::new();
         for (name, run) in [
             ("keystream", keystream as extern "sysv64" fn(*mut ())),
             ("poly1305", poly),
@@ -1147,11 +1155,18 @@ mod tests {
             let Some(stray) = stray_after(run) else {
                 return;
             };
-            assert!(
-                stray.is_empty(),
-                "{name} left in vector registers: {stray:x?}"
-            );
+            if !stray.is_empty() {
+                left.push(std::format!("{name} left in vector registers: {stray:x?}"));
+            }
         }
+        assert!(
+            left.is_empty(),
+            "{}",
+            left.join(
+                "
+"
+            )
+        );
         // The vector Poly1305 multiplies with `vpmuludq`, on Intel's MCDT
         // list, so it takes the mitigation (counted in debug builds).
         if cfg!(debug_assertions) {

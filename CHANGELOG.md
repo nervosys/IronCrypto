@@ -24,8 +24,11 @@ all of them.
   IFMA ladder (whose proved kernels end with `vzeroupper` and kept limbs in
   the low halves), Ed25519's basepoint multiplication, RSA's public IFMA
   exponentiation, ChaCha20 on AVX2, ChaCha20-Poly1305's short path, Poly1305
-  on AVX2, AES-NI's batch and CTR kernels, Argon2, ML-KEM and ML-DSA. Tests
-  read the sixteen registers straight after each operation returns. Per-block
+  on AVX2 and its `finalize`, AES-NI's batch and CTR kernels, Argon2,
+  ML-KEM and ML-DSA; on AVX-512 CPUs it also zeroes `zmm16`..`zmm31` and
+  `k1`..`k7`, which `vzeroall` does not reach and which an `x86-64-v4` build
+  was seen to leave key bytes and coefficients in. Tests read the registers
+  straight after each operation returns, in default and `x86-64-v4` builds. Per-block
   AES, SHA-2, HMAC and KMAC are not cleared (`docs/CONSTANT_TIME.md`, "Vector
   registers after the remaining kernels").
 

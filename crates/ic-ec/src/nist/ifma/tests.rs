@@ -707,6 +707,67 @@ fn each_multiplication_clears_the_vector_registers() {
     clears::<P384>();
 }
 
+/// The three IFMA multiplications leave nothing in the vector and mask
+/// registers but their output (`ic_core::vregs`), read by one asm block
+/// straight after each returns.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_multiplications_leave_no_vector_residue() {
+    residue::<P256>();
+    residue::<P384>();
+}
+
+#[cfg(target_arch = "x86_64")]
+fn residue<C: TestCurve>() {
+    struct Io<C: TestCurve> {
+        which: u8,
+        g: Point<C>,
+        k: C::Scalar,
+        out: Point<C>,
+    }
+    extern "sysv64" fn run<C: TestCurve>(ctx: *mut ()) {
+        // SAFETY: `ctx` is the `Io<C>` below, live and not otherwise
+        // borrowed while `residue_after` runs this.
+        let io = unsafe { &mut *ctx.cast::<Io<C>>() };
+        let t = Ifma::get().unwrap();
+        io.out = match io.which {
+            0 => mul_scalar(t, &io.g, &io.k),
+            1 => comb_mul(t, Comb::new(&io.g).windows(), &io.k),
+            _ => Point::<C>::mul_generator(&io.k),
+        };
+    }
+    if token().is_none() {
+        return;
+    }
+    C::prepare_generator_table();
+    let g = Point::<C>::generator();
+    let k = C::Scalar::ONE.add(&C::Scalar::ONE).add(&C::Scalar::ONE);
+    for (which, name) in [(0u8, "mul_scalar"), (1, "comb_mul"), (2, "table_mul")] {
+        let mut io = Io::<C> {
+            which,
+            g,
+            k,
+            out: g,
+        };
+        let Some(regs) = ic_core::vregs::residue_after(run::<C>, (&mut io as *mut Io<C>).cast())
+        else {
+            return;
+        };
+        // SAFETY: reads the bytes of a live `Point`, a plain value.
+        let out = unsafe {
+            core::slice::from_raw_parts(
+                (&io.out as *const Point<C>).cast::<u8>(),
+                core::mem::size_of::<Point<C>>(),
+            )
+        };
+        let stray = ic_core::vregs::stray_words(&regs, &[out]);
+        assert!(
+            stray.is_empty(),
+            "{name} left in vector registers: {stray:x?}"
+        );
+    }
+}
+
 #[test]
 fn p256_multiplications_agree_with_the_fp_form() {
     let n = multiplications::<P256>(count(1_000, 50), 7);

@@ -305,11 +305,12 @@ mod tests {
         };
         let clear = time(&crate::vregs::clear);
         std::println!(
-            "MCDT guard enter+drop {:.1} ns, nested {:.1} ns, vregs::clear {:.1} ns              (empty loop {empty:.1} ns; wanted: {})",
+            "MCDT guard enter+drop {:.1} ns, nested {:.1} ns, vregs::clear {:.1} ns              (empty loop {empty:.1} ns; wanted: {}; AVX-512F registers cleared too: {})",
             guard - empty,
             nested - empty,
             clear - empty,
-            Guard::wanted()
+            Guard::wanted(),
+            crate::x86_state::has_avx512f()
         );
     }
 
