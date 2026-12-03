@@ -1223,7 +1223,6 @@ mod tests {
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     #[test]
     fn the_vaes_mode_paths_leave_no_vector_residue() {
-        #[cfg(not(ic_approved_only))]
         use ic_core::traits::Aead;
         if !aesni_available() || !vaes::available() {
             println!("no VAES with AVX-512; the 512-bit mode paths were not exercised");
@@ -1271,7 +1270,6 @@ mod tests {
         // Opening, where the tag check after the last kernel is the end of
         // the operation: CCM's CBC-MAC, AES-SIV's S2V, OCB3's checksum.
         extern "sysv64" fn ccm_open(ctx: *mut ()) {
-            use ic_core::traits::Aead as _;
             let io = io(ctx);
             let (n, tag) = (io.n, io.tag);
             io.ccm
@@ -1366,7 +1364,6 @@ mod tests {
             io.n = LEN + 17;
         }
         fn ccm_sealed(io: &mut Io) {
-            use ic_core::traits::Aead as _;
             tail5(io);
             let n = io.n;
             io.ccm
