@@ -49,7 +49,7 @@
 //! parameter set, and on how many SampleNTT candidates are rejected, which
 //! depends only on the public seed `rho`. The noise tasks read a fixed number
 //! of bytes whatever their value, and the secret bytes they read pass
-//! through a buffer that is cleared when the task completes.
+//! through a per-lane buffer that is cleared before the schedule returns.
 
 use crate::poly::{Poly, N};
 use crate::sample::{rej_uniform, sample_poly_cbd};
@@ -123,25 +123,21 @@ impl Task<'_> {
 }
 
 /// A lane's progress through its current task.
+#[derive(Clone, Copy)]
 struct Lane {
     task: usize,
     /// Blocks absorbed so far.
     absorbed: usize,
+    /// Blocks the task absorbs in all, [`Task::blocks`].
+    blocks: usize,
     /// Coefficients accepted so far, for SampleNTT.
     filled: usize,
-    /// Noise PRF output gathered so far.
-    prf: [u8; 192],
+    /// Noise PRF output gathered so far, in the lane's PRF buffer.
     got: usize,
 }
 
-impl Drop for Lane {
-    fn drop(&mut self) {
-        self.prf.zeroize();
-    }
-}
-
 /// Xor block `b` of `task`'s padded input into lane `s`.
-fn absorb_block(x: &mut impl Sponges, s: usize, task: &Task<'_>, b: usize) {
+fn absorb_block(x: &mut impl Sponges, s: usize, task: &Task<'_>, b: usize, blocks: usize) {
     let rate = task.rate();
     let start = b * rate;
     let end = start + rate;
@@ -155,7 +151,7 @@ fn absorb_block(x: &mut impl Sponges, s: usize, task: &Task<'_>, b: usize) {
         }
         offset += part.len();
     }
-    if b + 1 == task.blocks() {
+    if b + 1 == blocks {
         x.xor_lane(s, task.input_len() - start, &[task.domain()]);
         x.xor_lane(s, rate - 1, &[0x80]);
     }
@@ -168,6 +164,7 @@ fn squeeze_block(
     s: usize,
     task: &Task<'_>,
     lane: &mut Lane,
+    prf: &mut [u8; 192],
     polys: &mut [Poly],
     hashes: &mut [[u8; 32]],
 ) -> bool {
@@ -192,13 +189,13 @@ fn squeeze_block(
         Task::Noise { eta, slot, .. } => {
             let need = 64 * eta.clamp(2, 3);
             let take = (need - lane.got).min(RATE_256);
-            x.read_lane(s, 0, &mut lane.prf[lane.got..lane.got + take]);
+            x.read_lane(s, 0, &mut prf[lane.got..lane.got + take]);
             lane.got += take;
             if lane.got < need {
                 return false;
             }
             if let Some(out) = polys.get_mut(slot) {
-                sample_poly_cbd(need / 64, &lane.prf[..need], out);
+                sample_poly_cbd(need / 64, &prf[..need], out);
             }
             true
         }
@@ -294,7 +291,10 @@ fn schedule<X: Sponges, const W: usize>(
     polys: &mut [Poly],
     hashes: &mut [[u8; 32]],
 ) {
-    let mut lanes: [Option<Lane>; W] = core::array::from_fn(|_| None);
+    let mut lanes: [Option<Lane>; W] = [None; W];
+    // Each lane's noise PRF output, gathered across blocks; cleared before
+    // returning, since it is the secret the noise is sampled from.
+    let mut prf = [[0u8; 192]; W];
     let mut next = 0;
     loop {
         for (s, slot) in lanes.iter_mut().enumerate() {
@@ -304,13 +304,14 @@ fn schedule<X: Sponges, const W: usize>(
                         let Some(task) = tasks.get(next) else {
                             break;
                         };
+                        let blocks = task.blocks();
                         x.reset_lane(s);
-                        absorb_block(&mut x, s, task, 0);
+                        absorb_block(&mut x, s, task, 0, blocks);
                         *slot = Some(Lane {
                             task: next,
                             absorbed: 1,
+                            blocks,
                             filled: 0,
-                            prf: [0u8; 192],
                             got: 0,
                         });
                         next += 1;
@@ -318,14 +319,14 @@ fn schedule<X: Sponges, const W: usize>(
                     }
                     Some(lane) => {
                         let task = &tasks[lane.task];
-                        if lane.absorbed < task.blocks() {
-                            absorb_block(&mut x, s, task, lane.absorbed);
+                        if lane.absorbed < lane.blocks {
+                            absorb_block(&mut x, s, task, lane.absorbed, lane.blocks);
                             lane.absorbed += 1;
                             break;
                         }
                         // The permutation since the last visit produced a
                         // block of output.
-                        if squeeze_block(&x, s, task, lane, polys, hashes) {
+                        if squeeze_block(&x, s, task, lane, &mut prf[s], polys, hashes) {
                             // Done: the lane is free for the next task now,
                             // in this same step.
                             *slot = None;
@@ -340,6 +341,9 @@ fn schedule<X: Sponges, const W: usize>(
             break;
         }
         x.permute();
+    }
+    for p in prf.iter_mut() {
+        p.zeroize();
     }
 }
 
