@@ -327,8 +327,9 @@ fn openssl_slh_dsa_signatures_verify_for_every_parameter_set() {
     assert_eq!(seen, all, "the cases did not cover every parameter set");
 }
 
-/// A `SubjectPublicKeyInfo` for an HSS/LMS key: RFC 9708 section 4. The key
-/// goes into the BIT STRING as it is, and the parameters are absent.
+/// A `SubjectPublicKeyInfo` for an HSS/LMS key: RFC 9708 section 4 and RFC
+/// 9802 section 5. The key goes into the BIT STRING as it is, with no OCTET
+/// STRING around it, and the parameters are absent.
 fn hss_lms_spki(key: &[u8]) -> Vec<u8> {
     let mut buf = [0u8; 128];
     let mut w = ic_pkix::der::Writer::new(&mut buf);

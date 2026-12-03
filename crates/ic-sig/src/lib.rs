@@ -50,7 +50,8 @@
 //!
 //! # Hash-based signatures
 //!
-//! An HSS/LMS key is read per RFC 9708 and an SLH-DSA key per RFC 9909. Two
+//! An HSS/LMS key is read per RFC 9708, whose identifier RFC 9802 section 5.1
+//! carries into certificates, and an SLH-DSA key per RFC 9909. Two
 //! things about them differ from every other key here. An HSS/LMS key names
 //! its own parameter set, so one algorithm covers them all and
 //! [`PublicKey::classical_bits`] reads the strength from the key. And RFC
@@ -226,8 +227,8 @@ impl<'a> PublicKey<'a> {
         outer.finish()?;
         let mut algorithm = body.sequence()?;
         let id = algorithm.oid()?;
-        // RFC 9881 section 2, RFC 9909 section 3 and RFC 9708 section 4: the
-        // parameters field is absent.
+        // RFC 9881 section 2, RFC 9909 section 3, RFC 9708 section 4 and RFC
+        // 9802 section 4: the parameters field is absent.
         let parameters_absent = algorithm.finish().is_ok();
         let key = body.bit_string()?;
         body.finish()?;

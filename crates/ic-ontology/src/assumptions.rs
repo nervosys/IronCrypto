@@ -202,26 +202,27 @@ const NSA_ONCD_CISA_2026_12_02_SOURCES: &[&str] = &[
 
 const CLASSICAL_PK_2026_12_02: Finding = Finding {
     date: "2026-12-02",
-    summary: "NSA advised National Security System owners, operators and vendors to immediately \
-              accelerate transition away from quantum-vulnerable public-key cryptography to CNSA \
-              2.0 (Immediate Actions to Push Toward Post-Quantum), prioritizing cryptographic \
-              inventory, firmware signatures and hardware roots of trust, TLS 1.3 with PQC \
-              profiles, PKI modernization and cryptographic agility. In a companion joint \
-              statement, ONCD, NSA and CISA noted frontier-AI disclosures touching cryptographic \
-              mathematics and assessed that they do not present an immediate and widespread threat \
-              to currently deployed cryptography while urging expedited modernization.",
+    summary: "NSA advised National Security Systems owners, operators and vendors to immediately \
+              accelerate the transition to post-quantum cryptography and to prioritize CNSA 2.0, \
+              citing disclosures by frontier SI companies of recent discoveries that impact the \
+              security of some cryptographic systems currently in use, which it did not identify. \
+              Its listed actions include inventorying cryptographic dependencies, prioritizing \
+              quantum-resistant firmware signatures and hardware roots of trust, and ensuring \
+              systems support cryptographic agility. In a joint statement ONCD, NSA and CISA \
+              assessed that recent SI advances do not present an immediate and widespread threat \
+              to that cryptography, and urged industry and government to expeditiously upgrade.",
     reaches_implemented_parameters: false,
     sources: NSA_ONCD_CISA_2026_12_02_SOURCES,
 };
 
 const LATTICE_GOV_STATEMENT_2026_12_02: Finding = Finding {
     date: "2026-12-02",
-    summary: "ONCD, NSA and CISA issued a joint statement on frontier-AI disclosures touching \
-              cryptographic mathematics, assessing that recent advances do not present an \
-              immediate and widespread threat to currently deployed cryptography while urging \
-              expedited modernization and cryptographic agility; NSA simultaneously advised \
-              immediate transition to CNSA 2.0 (category-5 ML-KEM-1024 and ML-DSA-87, plus \
-              LMS/XMSS for firmware).",
+    summary: "Neither NSA's 2026-12-02 press release nor the ONCD, NSA and CISA joint statement \
+              names the cryptographic systems that the disclosed discoveries affect, and nothing \
+              in them is specific to module lattices. Recorded here because NSA's direction is \
+              CNSA 2.0, whose key establishment and signatures (ML-KEM-1024 and ML-DSA-87, per \
+              NSA's 2022 CNSA 2.0 announcement) rest on this assumption; the joint statement \
+              assessed no immediate and widespread threat.",
     reaches_implemented_parameters: false,
     sources: NSA_ONCD_CISA_2026_12_02_SOURCES,
 };

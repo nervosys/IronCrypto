@@ -292,62 +292,132 @@ would become real if a feature change ever activated it. At the last review
 `cargo audit` reported no vulnerabilities at all, so this is a latent reporting
 hazard rather than a present one.
 
-## Government advisories (2026-11-30 and 2026-12-02)
+## Government advisories (2026-11-30 to 2026-12-02)
 
-Three federal advisories bear on this library and the wider IronSecurity stack:
+These four documents bear on this library and the rest of the IronSecurity stack.
+Quotations are taken from the documents' text; where a site refused automated
+retrieval, the text was taken from a search engine's crawl, as noted.
 
-1. **NSA Press Release (2026-12-02, Article 4662430):** *NSA Advises Immediate
-   Transition to Post-Quantum Cryptography to Protect National Security Systems*
-   (with companion guidance *Immediate Actions to Push Toward Post-Quantum*),
-   <https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/>.
-2. **ONCD, NSA, and CISA Joint Statement (2026-12-02, Article 4662453):** *Joint
-   Statement from ONCD, NSA, and CISA on Recent Advances in Cryptographic and
-   Cybersecurity Capabilities*,
-   <https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/>.
-3. **CISA Alert (2026-11-30):** *Defending Against Malicious Use of Agentic
-   Offensive Frameworks*,
-   <https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks>.
+1. **NSA press release, 2026-12-02:** *NSA Advises Immediate Transition to
+   Post-Quantum Cryptography to Protect National Security Systems*
+   ([Article 4662430](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/);
+   text from a search engine's crawl).
+2. **NSA Cybersecurity Advisory, 2026-12-01:** *Immediate Actions to Push Toward
+   Post-Quantum* ([PDF](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF)).
+   **Not yet read here**: the site refuses automated retrieval. Nothing below is
+   attributed to it.
+   <!-- TODO(advisory-csa): map its actions once the PDF is supplied. -->
+3. **ONCD, NSA and CISA joint statement, 2026-12-02:** *Joint Statement from
+   ONCD, NSA, and CISA on Recent Advances in Cryptographic and Cybersecurity
+   Capabilities* ([Article 4662453](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/);
+   text from a search engine's crawl, truncated).
+4. **CISA alert, 2026-11-30:** *Defending Against Malicious Use of Agentic
+   Offensive Frameworks* ([alert](https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks)).
 
-**What IronCrypto incorporates directly:**
+The press release says "Frontier SI companies have engaged with the U.S.
+government to responsibly disclose recent discoveries that impact the security
+of some cryptographic systems currently in use". It does not name those systems,
+and neither does the joint statement. The joint statement's assessment is that
+"recent SI advances do not present an immediate and widespread threat to that
+cryptography", and it calls on industry and government "to expeditiously upgrade
+our digital infrastructure". Both are recorded, without paraphrase beyond this,
+in `Assumption::findings()` on `rsa`, `ec-discrete-log`, `ff-discrete-log`,
+`module-lwe` and `module-sis`. Each carries `reaches_implemented_parameters:
+false`, because no published result reaches the parameters this library
+implements.
 
-- **CNSA 2.0 and category-5 post-quantum posture:** `ic_ontology::profile::CNSA_2_0`
-  (ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384/SHA-512, HSS/LMS verification)
-  and category-5 hybrid defaults (`MLKEM1024-P384` for key agreement,
-  `ML-DSA-87 + Ed448` for signing, `SLH-DSA` as a hash-based alternative).
-  Both 2026-12-02 advisories are recorded in `Assumption::findings()` on `rsa`,
-  `ec-discrete-log`, `ff-discrete-log`, `module-lwe`, and `module-sis` (each
-  with `reaches_implemented_parameters: false`, reflecting the joint assessment
-  that recent frontier-AI disclosures do not present an immediate and widespread
-  threat to currently deployed cryptography while urging rapid modernization).
-- **Cryptographic inventory and runtime agility:** `ic ontology assumptions`,
-  `ic sbom`, and `ic ontology controls` provide a machine-readable inventory of
-  algorithms and their hardness assumptions; `ic_fips::disable_assumption` cuts
-  off a weakened assumption family for guarded calls at run time, and
-  `Policy::without` / `ic recommend --without` propagate that exclusion into
-  algorithm selection.
-- **Hybrid TLS key establishment:** `ic-rustls` offers an opt-in provider
-  with SecP384r1MLKEM1024 as its only key exchange group. It requires TLS 1.3
-  and refuses peers that offer only classical groups. Certificate
-  authentication has its own algorithms and migration plan.
-  [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)
-- **Supply-chain and authentication hygiene (CISA AOF alert):** zero third-party
-  dependencies across all cryptographic crates (`scripts/no-third-party.sh`),
-  RustSec advisory floors (`scripts/advisories.sh`, reviewed 2026-12-02),
-  refusal of legacy/weak primitives (`ic_fips`, `ic lint`), and modern
-  authentication building blocks (OPAQUE PAKE, Argon2id, Ed25519/ECDSA/ML-DSA).
+### The press release's actions, and what this library provides
 
-**What belongs to higher layers of the IronSecurity stack (outside this repo):**
+The press release says that "NSS owners and operators must prioritize
+implementation of Commercial National Security Algorithm Suite 2.0 (CNSA 2.0),
+identify quantum-vulnerable cryptographic dependencies and establish
+modernization plans", and that organizations should prioritize the actions
+below. Each is quoted, with this library's bearing on it.
+
+- *"Inventory cryptographic dependencies, including public-key algorithms,
+  digital signatures, and firmware validation mechanisms."* `ic sbom`, `ic
+  ontology assumptions` and `ic ontology controls` give a machine-readable
+  account of every algorithm this library implements, its status and the
+  hardness assumptions it rests on. Inventorying a deployment's dependencies is
+  the deployer's work. The library only describes itself.
+- *"Prioritize quantum-resistant firmware signatures and hardware roots of
+  trust, which may be difficult or impossible to update after acquisition."*
+  This library verifies HSS/LMS and XMSS signatures (SP 800-208), which NSA's
+  2022 CNSA 2.0 announcement names for software and firmware signing. It does
+  not create stateful hash-based signatures, and it is not a root of trust.
+- *"Specify CNSA 2.0 requirements in acquisitions and prioritize appropriately
+  validated products."* `ic_ontology::profile::CNSA_2_0` lists the suite's
+  algorithms: ML-KEM-1024, ML-DSA-87, AES-256, SHA-384 or SHA-512, LMS and XMSS.
+  **This library is not CMVP validated**, so it is not an appropriately
+  validated product, whatever algorithms it offers.
+- *"Develop transition plans for fielded equipment, including hardware
+  replacement when necessary."* Outside a library's scope.
+- *"Ensure systems support cryptographic agility, including sufficient
+  processing power, memory, and capacity for future algorithm updates."*
+  `ic_fips::disable_assumption` cuts off a weakened assumption family at run
+  time, and `Policy::without` and `ic recommend --without` carry the exclusion
+  into algorithm selection. The category-5 hybrids (`MLKEM1024-P384` for key
+  establishment, `id-MLDSA87-Ed448-SHAKE256` for signatures) and SLH-DSA keep a
+  second assumption family in reserve.
+- *"Track and report quantum-vulnerable systems in accordance with applicable
+  requirements."* The ontology marks which algorithms rest on assumptions a
+  quantum computer breaks. Tracking and reporting systems is the deployer's work.
+
+For TLS, `ic-rustls` offers an opt-in provider whose only key exchange group is
+SecP384r1MLKEM1024 ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)).
+It requires TLS 1.3 and refuses peers that offer only classical groups. This is
+this project's response, not a requirement the press release states.
+
+### Evidence about the post-quantum code
+
+IronProof's results for this library's post-quantum code cover constant time,
+register hygiene and memory, for individual routines on the tested build:
+- 11 ML-KEM AVX2 targets;
+- 12 scalar ML-KEM targets (compression, packing, reduction and sampling);
+- 4 ML-DSA rounding targets.
+
+Hygiene there covers registers and the stack pointer, not secrets left in memory.
+No ML-KEM or ML-DSA routine has a functional proof. No result covers a whole KEM
+or signature, a hybrid key exchange, or a protocol's negotiation policy. An
+assessment needs other evidence for those, starting with the known-answer tests
+and vectors in `docs/FIPS.md`. See IronProof's `SECURITY.md`, "Evidence for
+post-quantum migration".
+
+### The CISA alert
+
+The alert is operational and says nothing about cryptography. It urges
+organizations to:
+- reduce exposure ("Limit internet-facing assets");
+- "Implement effective patch management", pointing to BOD 26-04 for prioritizing;
+- "Adopt phishing-resistant multifactor authentication (MFA) and eliminate
+  legacy authentication methods";
+- "Use principles of least privilege";
+- "Segment networks";
+- "Collect and offload logs" to a protected SIEM;
+- improve detection of automated intrusions;
+- "Examine outgoing network traffic";
+- rehearse incident response, "including … exposure of secrets or credentials".
+
+Those are deployment measures for the services built on this library, and for
+the stack's operators.
+
+This project's own practices are not CISA requirements, though they bear on the
+same risks:
+- no third-party dependencies (`scripts/no-third-party.sh`);
+- RustSec advisory floors (`scripts/advisories.sh`, reviewed 2026-12-02);
+- legacy primitives refused under policy (`ic_fips`, `ic lint`);
+- authentication building blocks: OPAQUE, Argon2id, and Ed25519, ECDSA and
+  ML-DSA signatures.
+
+### What belongs to the rest of the stack
 
 - Service deployments choose a TLS policy, verify peer support, record the
-  negotiated group and rotate certificate keys. IronSocketLayer provides
-  policy selection for its native TLS and QUIC stack.
-- Firmware signing in hardware roots of trust (this library verifies HSS/LMS
-  and XMSS signatures and makes neither), and CA / PKI trust-anchor lifecycle
-  management.
-- CISA AOF operational defenses: reducing internet-facing exposure, fleet patch
-  management under BOD 26-04, phishing-resistant MFA enforcement and legacy
-  authentication deprecation, least-privilege IAM, network segmentation, and
-  automated intrusion detection/response.
+  negotiated group and rotate certificate keys. IronSocketLayer provides policy
+  selection for its native TLS and QUIC stack.
+- Making firmware signatures and holding the keys of hardware roots of trust
+  (IronKeys), and certificate and trust-anchor lifecycle management (IronPKI).
+- The CISA alert's operational measures, which belong to whoever runs the
+  services.
 
 ## Supported versions
 
