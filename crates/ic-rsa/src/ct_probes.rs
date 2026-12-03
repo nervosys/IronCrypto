@@ -1,7 +1,7 @@
 //! Hooks for `scripts/ct-audit` and `ctgrind`, not API and not covered by
 //! semver; behind the `ct-probes` feature.
 
-use crate::uint::{select, MAX_LIMBS};
+use crate::uint::{select, MAX_LIMBS, WIDE_LIMBS};
 use core::sync::atomic::Ordering;
 
 /// The masked table read of the windowed exponentiation at 2048 bits: entry
@@ -17,6 +17,14 @@ pub fn select_2048(table: &[[u64; MAX_LIMBS]; 16], digit: u64, out: &mut [u64; M
 /// reads directly.
 pub fn select32_2048(table: &[[u64; MAX_LIMBS]; 32], digit: u64, out: &mut [u64; MAX_LIMBS]) {
     select(table, 32, digit, out);
+}
+
+/// The masked table read at 8192 bits, the 128-word capacity's: entry
+/// `digit` of a 16-entry table of 128-word values. That capacity has no
+/// vector scan, so on every target this is the portable loop that reads and
+/// masks every word of every entry.
+pub fn select_8192(table: &[[u64; WIDE_LIMBS]; 16], digit: u64, out: &mut [u64; WIDE_LIMBS]) {
+    select(table, WIDE_LIMBS, digit, out);
 }
 
 /// Runs `f` with the MULX/ADX Montgomery backend taken and IFMA declined,
@@ -39,6 +47,20 @@ pub unsafe fn with_forced_adx<T>(f: impl FnOnce() -> T) -> T {
 /// 32 words, with the final masked subtraction.
 pub fn cios_2048(a: &[u64; 32], b: &[u64; 32], n: &[u64; 32], n0inv: u64, out: &mut [u64; 32]) {
     let mut t = [0u64; 34];
+    crate::uint::cios(&mut t, a, b, n, n0inv, out);
+}
+
+/// The portable CIOS Montgomery product at 8192 bits, the copy an RSA-8192
+/// modulus takes where there is no MULX/ADX: 128 words, with the final
+/// masked subtraction.
+pub fn cios_8192(
+    a: &[u64; WIDE_LIMBS],
+    b: &[u64; WIDE_LIMBS],
+    n: &[u64; WIDE_LIMBS],
+    n0inv: u64,
+    out: &mut [u64; WIDE_LIMBS],
+) {
+    let mut t = [0u64; WIDE_LIMBS + 2];
     crate::uint::cios(&mut t, a, b, n, n0inv, out);
 }
 
