@@ -1068,6 +1068,20 @@ fn ssh_kdf_example_compiles_and_matches() -> Result<()> {
     Ok(())
 }
 
+/// The X9.63 KDF: a key-encryption key from an ECDH secret.
+#[test]
+fn x963_kdf_example_compiles_and_matches() -> Result<()> {
+    let z: &[u8] = &[0x42u8; 32];
+    let shared_info: &[u8] = b"ECC-CMS-SharedInfo, DER";
+    let mut kek = [0u8; 32];
+    kdf::x963::derive(kdf::Sha2::Sha256, z, shared_info, &mut kek)?;
+    check_example(
+        "x963-kdf",
+        "ic_kdf::x963::derive(ic_kdf::Sha2::Sha256, z, shared_info, &mut kek)?;",
+    );
+    Ok(())
+}
+
 /// OPAQUE: a registration, then the login the example shows.
 #[test]
 fn opaque_example_compiles_and_matches() -> Result<()> {

@@ -780,6 +780,11 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         kdf::kbkdf_counter::<mac::HmacSha256>(&key32, b"label", b"context", &mut out),
     );
     seen.refused(
+        "x963-kdf",
+        "derive",
+        kdf::x963::derive(kdf::Sha2::Sha256, &key32, b"info", &mut out),
+    );
+    seen.refused(
         "ssh-kdf",
         "derive",
         kdf::ssh::derive(

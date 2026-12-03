@@ -161,6 +161,7 @@ static CASTS: &[Cast] = &[
         sp800_108_counter_hmac_sha2_256_self_test,
     ),
     ("ssh-kdf", ic_kdf::ssh::self_test),
+    ("x963-kdf", ic_kdf::x963::self_test),
     // Post-quantum
     ("ml-kem-512", ml_kem_512_self_test),
     ("ml-kem-768", ml_kem_768_self_test),
@@ -879,13 +880,13 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 124;
+pub const TEST_COUNT: usize = 125;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(ic_approved_only)]
-pub const TEST_COUNT: usize = 80;
+pub const TEST_COUNT: usize = 81;
 
 /// Run every known-answer test and summarize the results.
 ///
@@ -984,11 +985,11 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "e928907406d8be9872456b9581fe8dc6aaf807830e957c5a3837c6a88d715738";
+const INTEGRITY_TAG: &str = "f20f20f97cececff7cf3459d3466cf630a3519ca173b997d8cf74f7eefa7050a";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]
-const INTEGRITY_TAG: &str = "ef94082c605e89657826e5686ae157dbf473564b272205ceaec430f67f08454d";
+const INTEGRITY_TAG: &str = "e091a0f09613774626e9620e80ea3c94ba4a03de0c8edd6cf3185bbff456d9bf";
 
 #[cfg(test)]
 mod tests {

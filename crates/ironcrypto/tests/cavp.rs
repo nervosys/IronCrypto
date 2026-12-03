@@ -1,5 +1,6 @@
 //! AES (ECB and CBC), AES-GCM, AES-CCM, AES-CMAC, RSA signature
-//! verification and the SP 800-135 SSH KDF against NIST's CAVP response files.
+//! verification and the SP 800-135 SSH and X9.63 KDFs against NIST's CAVP
+//! response files.
 //!
 //! The files are NIST's, unchanged, under `testvectors/sources/`:
 //!
@@ -14,7 +15,8 @@
 //! - `nist-cavp-rsa/`: `186-3rsatestvectors.zip`, `SigVer15_186-3.rsp` and
 //!   `SigVerPSS_186-3.rsp`;
 //! - `nist-cavp-kdf135/`: the SP 800-135 component tests,
-//!   `800-135testvectors/ssh.zip`'s `ssh.rsp`.
+//!   `800-135testvectors/ssh.zip`'s `ssh.rsp` and `ansx963_2001.zip`'s
+//!   `ansx963_2001.rsp`.
 //!
 //! Each archive came from
 //! `https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/`
@@ -115,8 +117,8 @@ fn every_bundled_source_file_has_its_recorded_sha256() {
         n += 1;
     }
     // 36 AES, 6 GCM, 15 CCM, 6 CMAC, 2 RSA, the two XTS files, the nine
-    // Wycheproof ML-DSA files, and the SP 800-135 SSH KDF file.
-    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9 + 1);
+    // Wycheproof ML-DSA files, and the SP 800-135 SSH and X9.63 KDF files.
+    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9 + 2);
 }
 
 // --- AES: ECB and CBC --------------------------------------------------------
@@ -796,6 +798,48 @@ fn ssh_kdf_matches_cavp() {
     // Two groups of ten records for each hash: 1024- and 2048-bit secrets.
     for hash in ["SHA-224", "SHA-256", "SHA-384", "SHA-512"] {
         assert_eq!(tally[&format!("{hash}: six keys matched")], 20, "{hash}");
+    }
+    assert_eq!(tally["SHA-1: no such hash here"], 20);
+    assert_eq!(tally.values().sum::<usize>(), 100);
+}
+
+/// NIST CAVP `ansx963_2001.rsp` (CAVS 12.0, from
+/// `800-135testvectors/ansx963_2001.zip`): every record. Each group of ten
+/// derives 128 bits with no SharedInfo, or 1024 bits under a 128-bit
+/// SharedInfo: five blocks under SHA-224, down to two under SHA-512. The
+/// SHA-512 group with SharedInfo has a 521-bit Z, a P-521 x-coordinate. The
+/// SHA-1 records are counted, as there is no SHA-1 here.
+#[test]
+fn x963_kdf_matches_cavp() {
+    let mut tally = Tally::new();
+    for (hash, r) in kdf135_records("nist-cavp-kdf135/ansx963_2001.rsp", "Z") {
+        let Some(alg) = kdf_hash(&hash) else {
+            count(&mut tally, format!("{hash}: no such hash here"));
+            continue;
+        };
+        let z = hex_field(&r, "Z");
+        // An empty SharedInfo is written as nothing after the `=`.
+        let info = hex_field(&r, "SharedInfo");
+        let want = hex_field(&r, "key_data");
+        let mut got = vec![0u8; want.len()];
+        ironcrypto::kdf::x963::derive(alg, &z, &info, &mut got).unwrap();
+        assert_eq!(hex(&got), hex(&want), "{hash} COUNT {}", r["COUNT"]);
+        let blocks = want.len().div_ceil(alg.output_len());
+        count(&mut tally, format!("{hash}: matched, {blocks} blocks"));
+    }
+    println!("{tally:#?}");
+    for (hash, long_blocks) in [
+        ("SHA-224", 5),
+        ("SHA-256", 4),
+        ("SHA-384", 3),
+        ("SHA-512", 2),
+    ] {
+        assert_eq!(tally[&format!("{hash}: matched, 1 blocks")], 10, "{hash}");
+        assert_eq!(
+            tally[&format!("{hash}: matched, {long_blocks} blocks")],
+            10,
+            "{hash}"
+        );
     }
     assert_eq!(tally["SHA-1: no such hash here"], 20);
     assert_eq!(tally.values().sum::<usize>(), 100);

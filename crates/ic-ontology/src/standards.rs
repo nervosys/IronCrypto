@@ -1688,6 +1688,35 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "RFC 5753",
+        title: "Use of Elliptic Curve Cryptography (ECC) Algorithms in Cryptographic Message \
+                Syntax (CMS)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2010,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc5753",
+        summary: "ECDH key agreement and ECDSA in CMS. Key agreement derives its \
+                  key-encryption key with the ANS X9.63 KDF, SharedInfo being the DER of \
+                  ECC-CMS-SharedInfo (section 7.2).",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 8418",
+        title: "Use of the Elliptic Curve Diffie-Hellman Key Agreement Algorithm with X25519 \
+                and X448 in the Cryptographic Message Syntax (CMS)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2018,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc8418",
+        summary: "X25519 and X448 key agreement in CMS, deriving the key-encryption key with \
+                  the ANS X9.63 KDF (section 2.1) or HKDF (section 2.2).",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "RFC 8439",
         title: "ChaCha20 and Poly1305 for IETF Protocols",
         body: Body::Ietf,

@@ -21,6 +21,15 @@ all of them.
   SHA-1, the only published keys longer than a digest. Approved, with a
   CAST (TEST_COUNT 124, 80 in an approved-only build) and an ontology entry,
   `ssh-kdf`. For IronSecureShell, which takes its crypto from here.
+- **`ic_kdf::x963`: the ANSI X9.63 KDF (SP 800-135 Rev. 1 section 4.1).**
+  `derive(hash, z, shared_info, out)`: `HASH(Z || counter || SharedInfo)`
+  with a 32-bit big-endian counter from 1, over the same `ic_kdf::Sha2`, to
+  any length up to `hashlen * (2^32 - 1)`. CMS uses it for ECDH key
+  agreement (RFC 5753) and for X25519 and X448 (RFC 8418 section 2.1).
+  Checked against every SHA-2 record of NIST CAVP's SP 800-135 X9.63
+  vectors (80, up to five blocks) and an in-test transcription. Approved,
+  with a CAST (TEST_COUNT 125, 81 approved-only) and an ontology entry,
+  `x963-kdf` (standards RFC 5753 and RFC 8418 added). For IronSecureMail.
 
 ### Changed
 

@@ -2848,6 +2848,79 @@ pub static REGISTRY: &[Entry] = &[
                 reach it. Approved as SP 800-135 approves it, within SSH.",
     },
     Entry {
+        id: "x963-kdf",
+        name: "ANSI X9.63 KDF (SP 800-135)",
+        aliases: &["ansi-x963-kdf", "x9.63-kdf", "sp800-135-x963", "ansi-x9.63-kdf"],
+        summary: "Hashes an ECDH shared secret into a key-encryption key, as CMS key agreement \
+                  requires. For protocols that name it only.",
+        class: Class::Kdf,
+        family: "SP 800-135",
+        purposes: &[Purpose::KeyDerivation],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-135r1", "RFC 5753", "RFC 8418"],
+        params: &[
+            Param {
+                name: "z",
+                unit: Unit::Bytes,
+                min: 1,
+                max: u64::MAX,
+                recommended: 32,
+                note: "The shared secret as the key agreement produced it: for ECDH the \
+                       x-coordinate as a fixed-length octet string, 32 bytes for X25519 and \
+                       P-256.",
+            },
+            Param {
+                name: "output",
+                unit: Unit::Bytes,
+                min: 1,
+                max: u64::MAX,
+                recommended: 32,
+                note: "Up to hashlen * (2^32 - 1) bytes, the most a 32-bit counter numbers.",
+            },
+        ],
+        constraints: &[
+            NOT_FOR_PASSWORDS,
+            Constraint {
+                id: "x963-kdf-bind-the-length",
+                requirement: "Put the output length in SharedInfo, as CMS does in \
+                              ECC-CMS-SharedInfo's suppPubInfo, when one secret may derive \
+                              keys of more than one length.",
+                consequence: "Nothing else binds it: a shorter key is a prefix of a longer one \
+                              under the same SharedInfo.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "x963-kdf-protocol-only",
+                requirement: "Use this only where a protocol names it; derive keys from a \
+                              shared secret anywhere else with HKDF.",
+                consequence: "It hashes the secret directly, without HKDF's extraction step, \
+                              which is what HKDF's security argument for non-uniform secrets \
+                              rests on.",
+                severity: Severity::Advisory,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-512" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-224" },
+            Edge { relation: Relation::PairsWith, target: "ecdh-p256" },
+            Edge { relation: Relation::PairsWith, target: "aes-256-kw" },
+        ],
+        performance: Performance::Fast,
+        rust_path: "ic_kdf::x963",
+        example: "ic_kdf::x963::derive(ic_kdf::Sha2::Sha256, z, shared_info, &mut kek)?;",
+        notes: "K_i = HASH(Z || i || SharedInfo) with i a 32-bit big-endian counter from 1, \
+                over SHA-224, SHA-256, SHA-384 or SHA-512; SHA-1 is not offered. CMS uses it \
+                for ECDH (RFC 5753, the dhSinglePass-stdDH-sha*kdf-scheme identifiers) and for \
+                X25519 and X448 (RFC 8418 section 2.1), with SharedInfo the DER of \
+                ECC-CMS-SharedInfo. Checked against every SHA-2 record of NIST CAVP's \
+                SP 800-135 ANS X9.63 vectors, which run to five blocks, and against an in-test \
+                transcription of SP 800-135 section 4.1.",
+    },
+    Entry {
         id: "pbkdf2-hmac-sha2-256",
         name: "PBKDF2-HMAC-SHA-256",
         aliases: &["pbkdf2"],

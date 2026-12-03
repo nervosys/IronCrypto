@@ -5,6 +5,8 @@
 //! * [`kbkdf`] — SP 800-108 counter-mode KDF over HMAC.
 //! * [`ssh`] — the SSH key derivation of RFC 4253 section 7.2, as SP 800-135
 //!   Rev. 1 section 5.2 specifies it.
+//! * [`x963`] — the ANSI X9.63 KDF of SP 800-135 Rev. 1 section 4.1, which
+//!   CMS key agreement uses.
 //! * [`argon2()`] — RFC 9106 memory-hard password hashing.
 //! * [`bcrypt`] — verifying bcrypt hashes, to move them to Argon2id.
 //! * [`scrypt`] — RFC 7914 scrypt, the fallback where Argon2 is not available.
@@ -64,6 +66,7 @@ pub mod pbkdf2;
 #[cfg(not(ic_approved_only))]
 pub mod scrypt;
 pub mod ssh;
+pub mod x963;
 #[cfg(not(ic_approved_only))]
 pub mod yescrypt;
 
@@ -92,14 +95,16 @@ pub const KDF_IDS: &[&str] = &[
     "scrypt",
     "sp800-108-counter-hmac-sha2-256",
     "ssh-kdf",
+    "x963-kdf",
     #[cfg(not(ic_approved_only))]
     "yescrypt",
 ];
 
-/// The SHA-2 function under one of the SP 800-135 KDFs ([`ssh`]).
+/// The SHA-2 function under one of the SP 800-135 KDFs ([`ssh`], [`x963`]).
 ///
 /// The protocol chooses it: an SSH key exchange method names its hash
-/// (`curve25519-sha256`, `ecdh-sha2-nistp384`, `mlkem768x25519-sha256`).
+/// (`curve25519-sha256`, `ecdh-sha2-nistp384`, `mlkem768x25519-sha256`), and
+/// a CMS key agreement algorithm its KDF's (`dhSinglePass-stdDH-sha256kdf-scheme`).
 /// SHA-1, which SP 800-135 also lists, is not offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
