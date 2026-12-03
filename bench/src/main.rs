@@ -120,8 +120,8 @@ fn main() {
         return;
     }
     if let Some(
-        which @ ("vg" | "vg-aead" | "vg-hash" | "vg-ec" | "vg-pq" | "vg-rsa" | "vg-kdf"
-        | "vg-modes" | "vg-chacha"),
+        which @ ("vg" | "vg-aead" | "vg-hash" | "vg-ec" | "vg-pq" | "vg-rsa" | "vg-rsa-wide"
+        | "vg-kdf" | "vg-modes" | "vg-chacha"),
     ) = std::env::args().nth(1).as_deref()
     {
         vg::run(which);
