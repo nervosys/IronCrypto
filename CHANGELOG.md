@@ -7,6 +7,28 @@ all of them.
 
 ### Changed
 
+- **Faster X25519 key generation, ECDSA verification, P-521 and Ed448
+  signing**, measured against pyca/verified-garbage with `bench/`'s `vg-ec`
+  rows on a loaded machine, so the figures are indicative, not controlled:
+  - X25519 public keys, under `std`, come from the Ed25519 basepoint table's
+    constant-time scan mapped to `u = (1 + y) / (1 - y)` instead of the
+    ladder: about 3.3x faster. `no_std` keeps the ladder, and the self-test
+    now also runs RFC 7748's shared secret so the ladder stays covered.
+  - P-256 and P-384 ECDSA verification run on the AVX-512 IFMA lane kernels
+    where the CPU has them, keeping Q's multiples Jacobian; an exceptional
+    case leaves Z = 0 and falls back to the exact chain. P-384 verify is
+    clearly faster; P-256's gain is inside the noise. P-384's IFMA addition
+    kernels, which verification now uses as ECDH and signing already did,
+    have no IronProof result.
+  - P-521's field reduces by its Mersenne prime instead of generic
+    Montgomery arithmetic, both P-521 rings invert by Bernstein-Yang
+    divsteps (1550, above the 1506 their Theorem 11.2 requires at 521
+    bits), and the generator table has 32 entries a window, scanned in
+    constant time: key generation and signing about 2.2-2.7x faster, ECDH
+    and verification about 1.8-2x.
+  - Ed448 reduces scalars mod L by three folds at 2^446 and one masked
+    subtraction instead of bit by bit: signing about 1.5x faster.
+
 - **Arm data-independent timing is held around the ARMv8 kernels.**
   `ic_core::dit::Guard` sets `PSTATE.DIT` on a core that implements FEAT_DIT
   around each AES, PMULL GHASH and SHA-2 kernel call, and on drop clears it
