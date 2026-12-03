@@ -1893,7 +1893,7 @@ const MLKEM1024_P384_P: [Param; 4] = [
 
 /// MLKEM1024-P384's rules: the implicit rejection it inherits from ML-KEM, and
 /// the drafts' status.
-const MLKEM1024_P384_CONSTRAINTS: [Constraint; 2] = [
+const MLKEM1024_P384_CONSTRAINTS: [Constraint; 3] = [
         Constraint {
             id: "do-not-reveal-decapsulation-failures",
             requirement: "Return the shared secret decapsulation gives you, whatever it is, and never signal that a ciphertext was malformed.",
@@ -1904,6 +1904,12 @@ const MLKEM1024_P384_CONSTRAINTS: [Constraint; 2] = [
             id: "pin-the-draft-revision",
             requirement: "Interoperate only with peers implementing draft-irtf-cfrg-concrete-hybrid-kems-04 and draft-irtf-cfrg-hybrid-kems-12, and say so in the protocol.",
             consequence: "MLKEM1024-P384 is not yet an RFC. A later revision may change the label, the seed expansion or the key layout, and two parties on different revisions derive different secrets with no error.",
+            severity: Severity::Serious,
+        },
+        Constraint {
+            id: "sha3-combiner-under-cnsa-2.0",
+            requirement: "Under a CNSA 2.0 profile, use SecP384r1MLKEM1024 (RFC 10024) in TLS, whose secret enters HKDF-SHA-384, rather than this combiner; elsewhere, have an assessor accept the combiner before a national security system relies on it.",
+            consequence: "The combiner is a bare SHA3-256. NSA advisory PP-26-4956, Table I, allows SHA-3 only as SHA3-384 or SHA3-512 and only for internal hardware functionality, so a CNSA 2.0 design that derives its keys through SHA3-256 uses a hash outside the suite.",
             severity: Severity::Serious,
         },
     ];

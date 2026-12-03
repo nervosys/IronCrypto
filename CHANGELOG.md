@@ -28,6 +28,18 @@ change, so others are not ruled out.
 
 ### Changed
 
+- **The CNSA 2.0 profile cites NSA advisory PP-26-4956 and chooses
+  hybrids.** `ic_ontology::profile::CNSA_2_0` now follows the advisory's
+  Tables I and II. Its source gives the advisory's URL and the digest of the
+  copy that was read. `choose(AgreeKey)` is `mlkem1024-p384` and
+  `choose(SignData)` is the new composite. ML-KEM-1024 and ML-DSA-87 remain
+  members, never chosen alone. In an approved-only build the profile has no
+  answer for those intents. ECDH and ECDSA on P-384 are members as the
+  hybrids' halves. LMS is noted as recommended at SHA-256/192, and SHA3-384
+  and SHA3-512 are excluded as hardware-only. The `mlkem1024-p384` entry
+  gains a serious constraint: its combiner is SHA3-256, so prefer
+  SecP384r1MLKEM1024 in TLS.
+
 - **`ic-mldsa`: the AVX2 NTT, inverse NTT and pointwise products are
   generated assembly with proof maps.** `scripts/gen_mldsa_avx2.py` writes
   them (`ic-mldsa/src/avx2_kernels.rs`) as six straight-line `asm!` blocks
