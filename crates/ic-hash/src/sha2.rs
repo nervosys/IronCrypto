@@ -585,6 +585,62 @@ pub fn hmac_sha256_finish(inner: &Sha256, outer: &Sha256) -> Option<[u8; 32]> {
     None
 }
 
+/// PBKDF2-HMAC-SHA256's iterations after the first (RFC 8018 section 5.2),
+/// on SHA-NI, from the two keyed states: `rounds` times, `U = HMAC(P, U)`
+/// and `acc ^= U`. Returns `false`, having changed nothing, where the CPU
+/// has no SHA-NI or either state is not one that has absorbed exactly one
+/// block, its pad; the caller then iterates the generic way, which gives the
+/// same result. Not API: `ic_kdf::pbkdf2` calls it through `ic_mac`.
+///
+/// Each iteration is one call of the HMAC end [`hmac_sha256_finish`] makes,
+/// on a block built once: `U` is always 32 bytes, so the inner hash's last
+/// block is `U`, `0x80`, zeros and the length 768 bits every time, and only
+/// `U` is rewritten. Through the generic path each iteration also cloned
+/// both keyed states, buffered `U`, padded it into a fresh buffer, and
+/// wiped the clones and the buffer. The block, which holds `U`, and the
+/// chaining value are wiped before this returns.
+#[doc(hidden)]
+#[must_use]
+pub fn pbkdf2_hmac_sha256_iterate(
+    inner: &Sha256,
+    outer: &Sha256,
+    u: &mut [u8; 32],
+    acc: &mut [u8; 32],
+    rounds: u32,
+) -> bool {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if inner.0.buffered == 0
+        && inner.0.len == 64
+        && outer.0.buffered == 0
+        && outer.0.len == 64
+        && sha_ni()
+    {
+        // `U`, then FIPS 180-4's padding of a 96-byte message: the pad block
+        // came first.
+        let mut block = Scratch::new([0u8; 64]);
+        block[32] = 0x80;
+        block[56..].copy_from_slice(&((64u64 + 32) * 8).to_be_bytes());
+        let mut h = Scratch::new([0u32; 8]);
+        for _ in 0..rounds {
+            block[..32].copy_from_slice(u);
+            *h = outer.0.h;
+            // SAFETY: `sha_ni()` is the feature test this requires; there are
+            // no whole blocks, and the tail is one.
+            unsafe { x86::hmac_tail(&inner.0.h, &[], &block[..], &mut h) };
+            for (t, w) in u.chunks_exact_mut(4).zip(h.iter()) {
+                t.copy_from_slice(&w.to_be_bytes());
+            }
+            for (a, b) in acc.iter_mut().zip(u.iter()) {
+                *a ^= b;
+            }
+        }
+        // `block` and `h` are wiped as they drop here.
+        return true;
+    }
+    let _ = (inner, outer, u, acc, rounds);
+    false
+}
+
 /// The shared 64-bit SHA-2 compression core (SHA-384 / SHA-512 / SHA-512-t).
 #[derive(Clone)]
 struct Core512 {

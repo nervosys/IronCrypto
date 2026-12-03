@@ -162,6 +162,12 @@ enum Keys {
     Armv8(aarch64::Keys),
 }
 
+fn xor_in(dst: &mut [u8], src: &[u8]) {
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        *d ^= *s;
+    }
+}
+
 /// Expand a key using whichever backend is active.
 fn expand(key: &[u8]) -> Result<Keys> {
     // The portable schedule is always built: the accelerated backend consumes
@@ -297,6 +303,246 @@ impl Keys {
         }
     }
 
+    #[inline]
+    fn decrypt_blocks(&self, data: &mut [u8]) -> Result<()> {
+        match self {
+            #[cfg(any(
+                all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+                all(
+                    any(target_arch = "x86", target_arch = "x86_64"),
+                    not(feature = "std"),
+                    target_feature = "aes"
+                )
+            ))]
+            Keys::Aesni(k) => {
+                // Round keys and blocks left in the vector registers are
+                // cleared after the kernel (`ic_core::vregs`).
+                let _wipe = ic_core::vregs::Wipe::new();
+                // SAFETY: this variant is only constructed after a feature check.
+                unsafe { x86::decrypt_blocks(k, data) }
+            }
+            // The portable backend has no bitsliced inverse cipher, and the
+            // ARMv8 one decrypts through its single-block kernel, whose
+            // compiled form is proved (`ct_aes256_armv8_decrypt`); both take
+            // one block at a time.
+            _ => {
+                ensure!(
+                    data.len().is_multiple_of(BLOCK_LEN),
+                    InvalidLength,
+                    "aes batch must be block-aligned"
+                );
+                for block in data.chunks_exact_mut(BLOCK_LEN) {
+                    self.decrypt_block(block)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// CBC encryption from `chain`, which ends as the last ciphertext block.
+    fn cbc_encrypt_blocks(&self, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
+        if let Keys::Aesni(k) = self {
+            // Round keys and blocks left in the vector registers are
+            // cleared after the kernel, on every way out (`ic_core::vregs`).
+            let _wipe = ic_core::vregs::Wipe::new();
+            // SAFETY: this variant is only constructed after a feature check.
+            return unsafe { x86::cbc_encrypt(k, chain, data) };
+        }
+        ensure!(
+            data.len().is_multiple_of(BLOCK_LEN),
+            InvalidLength,
+            "cbc input must be block-aligned"
+        );
+        for block in data.chunks_exact_mut(BLOCK_LEN) {
+            for (b, c) in block.iter_mut().zip(chain.iter()) {
+                *b ^= *c;
+            }
+            self.encrypt_block(block)?;
+            chain.copy_from_slice(block);
+        }
+        Ok(())
+    }
+
+    /// CBC decryption from `chain`, which ends as the last ciphertext block.
+    fn cbc_decrypt_blocks(&self, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
+        if let Keys::Aesni(k) = self {
+            // Round keys and blocks left in the vector registers are
+            // cleared after the kernel, on every way out (`ic_core::vregs`).
+            let _wipe = ic_core::vregs::Wipe::new();
+            // SAFETY: this variant is only constructed after a feature check.
+            return unsafe { x86::cbc_decrypt(k, chain, data) };
+        }
+        ensure!(
+            data.len().is_multiple_of(BLOCK_LEN),
+            InvalidLength,
+            "cbc input must be block-aligned"
+        );
+        let mut saved = [0u8; BLOCK_LEN];
+        for block in data.chunks_exact_mut(BLOCK_LEN) {
+            saved.copy_from_slice(block);
+            self.decrypt_block(block)?;
+            xor_in(block, chain);
+            chain.copy_from_slice(&saved);
+        }
+        ic_core::Zeroize::zeroize(&mut saved);
+        Ok(())
+    }
+
+    /// CBC-MAC chaining over whole blocks: `chain = E(chain ^ block)`.
+    fn cbc_mac_blocks(&self, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> Result<()> {
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
+        if let Keys::Aesni(k) = self {
+            // Round keys and blocks left in the vector registers are
+            // cleared after the kernel, on every way out (`ic_core::vregs`).
+            let _wipe = ic_core::vregs::Wipe::new();
+            // SAFETY: this variant is only constructed after a feature check.
+            return unsafe { x86::cbc_mac(k, chain, data) };
+        }
+        ensure!(
+            data.len().is_multiple_of(BLOCK_LEN),
+            InvalidLength,
+            "cbc-mac input must be block-aligned"
+        );
+        for block in data.chunks_exact(BLOCK_LEN) {
+            for (c, b) in chain.iter_mut().zip(block.iter()) {
+                *c ^= *b;
+            }
+            self.encrypt_block(chain)?;
+        }
+        Ok(())
+    }
+
+    /// Counter mode with `next` as the increment; see `x86::ctr_xor_with`.
+    /// Elsewhere the counter blocks go through `encrypt_blocks` eight at a
+    /// time, which on the portable backend is the bitsliced path.
+    fn ctr_xor_with(
+        &self,
+        counter: &mut [u8; BLOCK_LEN],
+        data: &mut [u8],
+        next: impl Fn(&mut [u8; BLOCK_LEN]),
+    ) -> Result<()> {
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
+        if let Keys::Aesni(k) = self {
+            // Round keys and blocks left in the vector registers are
+            // cleared after the kernel, on every way out (`ic_core::vregs`).
+            let _wipe = ic_core::vregs::Wipe::new();
+            // SAFETY: this variant is only constructed after a feature check.
+            unsafe { x86::ctr_xor_with(k, counter, data, next) };
+            return Ok(());
+        }
+        const BATCH: usize = 8;
+        let mut keystream = [0u8; BLOCK_LEN * BATCH];
+        let mut result = Ok(());
+        for chunk in data.chunks_mut(BLOCK_LEN * BATCH) {
+            let blocks = chunk.len().div_ceil(BLOCK_LEN);
+            for ks in keystream[..blocks * BLOCK_LEN].chunks_exact_mut(BLOCK_LEN) {
+                ks.copy_from_slice(counter);
+                next(counter);
+            }
+            if let Err(e) = self.encrypt_blocks(&mut keystream[..blocks * BLOCK_LEN]) {
+                result = Err(e);
+                break;
+            }
+            for (d, k) in chunk.iter_mut().zip(keystream.iter()) {
+                *d ^= *k;
+            }
+        }
+        ic_core::Zeroize::zeroize(&mut keystream);
+        result
+    }
+
+    /// XTS over whole blocks from the enciphered tweak `tweak`, which ends
+    /// as the tweak of the next block; see `crate::xts`.
+    fn xts_blocks(
+        &self,
+        tweak: &mut [u8; BLOCK_LEN],
+        data: &mut [u8],
+        decrypt: bool,
+    ) -> Result<()> {
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
+        if let Keys::Aesni(k) = self {
+            // Round keys and blocks left in the vector registers are
+            // cleared after the kernel, on every way out (`ic_core::vregs`).
+            let _wipe = ic_core::vregs::Wipe::new();
+            // SAFETY: this variant is only constructed after a feature check.
+            return unsafe {
+                if decrypt {
+                    x86::xts_blocks::<true>(k, tweak, data)
+                } else {
+                    x86::xts_blocks::<false>(k, tweak, data)
+                }
+            };
+        }
+        ensure!(
+            data.len().is_multiple_of(BLOCK_LEN),
+            InvalidLength,
+            "xts batch must be block-aligned"
+        );
+        // Elsewhere a batch's tweaks are computed, XORed in, the batch goes
+        // through the cipher in one call (the bitsliced path, encrypting on
+        // the portable backend), and the tweaks are XORed in again.
+        const BATCH: usize = 32;
+        let mut tweaks = [0u8; BLOCK_LEN * BATCH];
+        let mut result = Ok(());
+        for chunk in data.chunks_mut(BLOCK_LEN * BATCH) {
+            let tw = &mut tweaks[..chunk.len()];
+            for slot in tw.chunks_exact_mut(BLOCK_LEN) {
+                slot.copy_from_slice(tweak);
+                crate::xts::mul_alpha(tweak);
+            }
+            xor_in(chunk, tw);
+            let r = if decrypt {
+                self.decrypt_blocks(chunk)
+            } else {
+                self.encrypt_blocks(chunk)
+            };
+            if let Err(e) = r {
+                result = Err(e);
+                break;
+            }
+            xor_in(chunk, tw);
+        }
+        ic_core::Zeroize::zeroize(&mut tweaks);
+        result
+    }
+
     fn backend(&self) -> Backend {
         match self {
             Keys::Portable(_) => Backend::Portable,
@@ -338,6 +584,22 @@ macro_rules! aes_variant {
                 }
             }
 
+            /// Counter mode as AES-GCM-SIV defines it (RFC 8452 section 4):
+            /// the first four bytes of `counter` a little-endian counter,
+            /// wrapping within them, the rest fixed. (AES-192 has no
+            /// GCM-SIV, so its copy goes unused.)
+            #[allow(dead_code)]
+            pub(crate) fn ctr_le32_xor(
+                &self,
+                counter: &mut [u8; BLOCK_LEN],
+                data: &mut [u8],
+            ) -> Result<()> {
+                self.0.ctr_xor_with(counter, data, |c| {
+                    let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]).wrapping_add(1);
+                    c[..4].copy_from_slice(&n.to_le_bytes());
+                })
+            }
+
             /// Force the portable backend, whatever the CPU supports.
             ///
             /// Exists so the accelerated path can be differentially tested
@@ -374,6 +636,90 @@ macro_rules! aes_variant {
 
             fn encrypt_blocks(&self, data: &mut [u8]) -> Result<()> {
                 self.0.encrypt_blocks(data)
+            }
+
+            fn decrypt_blocks(&self, data: &mut [u8]) -> Result<()> {
+                self.0.decrypt_blocks(data)
+            }
+
+            fn cbc_encrypt_blocks(&self, chain: &mut [u8], data: &mut [u8]) -> Result<()> {
+                let chain: &mut [u8; BLOCK_LEN] = chain
+                    .try_into()
+                    .map_err(|_| ic_core::err!(InvalidLength, "cbc chain must be one block"))?;
+                self.0.cbc_encrypt_blocks(chain, data)
+            }
+
+            fn cbc_decrypt_blocks(&self, chain: &mut [u8], data: &mut [u8]) -> Result<()> {
+                let chain: &mut [u8; BLOCK_LEN] = chain
+                    .try_into()
+                    .map_err(|_| ic_core::err!(InvalidLength, "cbc chain must be one block"))?;
+                self.0.cbc_decrypt_blocks(chain, data)
+            }
+
+            fn cbc_mac_blocks(&self, chain: &mut [u8], data: &[u8]) -> Result<()> {
+                let chain: &mut [u8; BLOCK_LEN] = chain
+                    .try_into()
+                    .map_err(|_| ic_core::err!(InvalidLength, "cbc-mac chain must be one block"))?;
+                self.0.cbc_mac_blocks(chain, data)
+            }
+
+            fn ctr_xor(&self, counter: &mut [u8], data: &mut [u8]) -> Result<()> {
+                let counter: &mut [u8; BLOCK_LEN] = counter
+                    .try_into()
+                    .map_err(|_| ic_core::err!(InvalidLength, "ctr counter must be one block"))?;
+                self.0.ctr_xor_with(counter, data, |c| {
+                    *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
+                })
+            }
+        }
+
+        impl crate::xts::XtsCipher for $name {
+            fn xts_blocks(
+                &self,
+                tweak: &mut [u8; BLOCK_LEN],
+                data: &mut [u8],
+                decrypt: bool,
+            ) -> Result<()> {
+                self.0.xts_blocks(tweak, data, decrypt)
+            }
+        }
+
+        #[cfg(not(ic_approved_only))]
+        impl crate::ocb3::OcbCipher for $name {
+            fn ocb_blocks_accelerated(
+                &self,
+                offset: &mut [u8; BLOCK_LEN],
+                checksum: &mut [u8; BLOCK_LEN],
+                block_no: &mut u64,
+                l: &[[u8; BLOCK_LEN]; 64],
+                data: &mut [u8],
+                decrypt: bool,
+            ) -> Result<bool> {
+                #[cfg(any(
+                    all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+                    all(
+                        any(target_arch = "x86", target_arch = "x86_64"),
+                        not(feature = "std"),
+                        target_feature = "aes"
+                    )
+                ))]
+                if let Keys::Aesni(k) = &self.0 {
+                    // Round keys, offsets and the checksum left in the vector
+                    // registers are cleared after the kernel, on every way
+                    // out, the `?` included (`ic_core::vregs`).
+                    let _wipe = ic_core::vregs::Wipe::new();
+                    // SAFETY: this variant is only constructed after a feature check.
+                    unsafe {
+                        if decrypt {
+                            x86::ocb_blocks::<true>(k, offset, checksum, block_no, l, data)?
+                        } else {
+                            x86::ocb_blocks::<false>(k, offset, checksum, block_no, l, data)?
+                        }
+                    };
+                    return Ok(true);
+                }
+                let _ = (offset, checksum, block_no, l, data, decrypt);
+                Ok(false)
             }
         }
 
@@ -458,6 +804,128 @@ aes_variant!(
 mod tests {
     use super::*;
     use ic_core::codec::{hex, unhex};
+
+    /// The AES-NI mode kernels -- batch decryption, CBC both ways, CBC-MAC
+    /// (CMAC, CCM and SIV's), counter mode, XTS, OCB3 -- and POLYVAL on
+    /// `PCLMULQDQ` (through AES-GCM-SIV, whose key H is secret) leave nothing
+    /// in the vector registers but their outputs (`ic_core::vregs`), and take
+    /// no MCDT guard: nothing they run is on Intel's list. Every path is read
+    /// before the test fails.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_aesni_mode_paths_leave_no_vector_residue() {
+        use ic_core::traits::Aead;
+        if !std::arch::is_x86_feature_detected!("aes") || !ic_core::cpu::has_ghash_clmul() {
+            println!("no AES-NI or PCLMULQDQ; the mode paths were not exercised");
+            return;
+        }
+        std::thread_local! {
+            static OUT: core::cell::RefCell<[u8; 256]> = const { core::cell::RefCell::new([0; 256]) };
+        }
+        fn put(data: &[u8], tag: &[u8]) {
+            OUT.with(|o| {
+                let mut o = o.borrow_mut();
+                o.fill(0);
+                o[..data.len()].copy_from_slice(data);
+                o[data.len()..data.len() + tag.len()].copy_from_slice(tag);
+            });
+        }
+        fn cipher() -> Aes256 {
+            <Aes256 as BlockCipher>::new(&[7u8; 32]).unwrap()
+        }
+        extern "sysv64" fn decrypt(_: *mut ()) {
+            let mut data = [0x5au8; 160];
+            cipher().decrypt_blocks(&mut data).unwrap();
+            put(&data, &[]);
+        }
+        extern "sysv64" fn cbc_enc(_: *mut ()) {
+            let mut data = [0x5au8; 160];
+            crate::modes::cbc_encrypt(&cipher(), &[3u8; 16], &mut data).unwrap();
+            put(&data, &[]);
+        }
+        extern "sysv64" fn cbc_dec(_: *mut ()) {
+            let mut data = [0x5au8; 160];
+            crate::modes::cbc_decrypt(&cipher(), &[3u8; 16], &mut data).unwrap();
+            put(&data, &[]);
+        }
+        extern "sysv64" fn cbc_mac(_: *mut ()) {
+            let mut chain = [0u8; 16];
+            cipher().cbc_mac_blocks(&mut chain, &[0x5au8; 160]).unwrap();
+            put(&chain, &[]);
+        }
+        extern "sysv64" fn ctr(_: *mut ()) {
+            let mut data = [0x5au8; 200];
+            crate::modes::ctr_xor(&cipher(), &[3u8; 16], &mut data).unwrap();
+            put(&data, &[]);
+        }
+        extern "sysv64" fn xts(_: *mut ()) {
+            let mut data = [0x5au8; 160];
+            // Two different halves: XTS refuses a key whose halves match.
+            let mut key = [9u8; 64];
+            key[32..].fill(0x2b);
+            crate::Aes256Xts::new(&key)
+                .unwrap()
+                .encrypt(&[1u8; 16], &mut data)
+                .unwrap();
+            put(&data, &[]);
+        }
+        extern "sysv64" fn ocb(_: *mut ()) {
+            let mut data = [0x5au8; 160];
+            let mut tag = [0u8; 16];
+            crate::Aes256Ocb3::new(&[7u8; 32])
+                .unwrap()
+                .seal_detached(&[1u8; 12], b"aad", &mut data, &mut tag)
+                .unwrap();
+            put(&data, &tag);
+        }
+        // POLYVAL alone: in AES-GCM-SIV the counter-mode pass after it
+        // clears the registers too, which would hide a missing clear here.
+        extern "sysv64" fn polyval(_: *mut ()) {
+            let mut p = crate::polyval::Polyval::new([0x6du8; 16]);
+            p.update_padded(&[0x5au8; 200]);
+            put(&p.finish(), &[]);
+        }
+        extern "sysv64" fn gcm_siv(_: *mut ()) {
+            let mut data = [0x5au8; 160];
+            let mut tag = [0u8; 16];
+            crate::Aes256GcmSiv::new(&[7u8; 32])
+                .unwrap()
+                .seal_detached(&[1u8; 12], b"aad", &mut data, &mut tag)
+                .unwrap();
+            put(&data, &tag);
+        }
+        let mut left = std::vec::Vec::new();
+        for (name, run) in [
+            ("decrypt_blocks", decrypt as extern "sysv64" fn(*mut ())),
+            ("cbc_encrypt", cbc_enc),
+            ("cbc_decrypt", cbc_dec),
+            ("cbc_mac_blocks", cbc_mac),
+            ("ctr_xor", ctr),
+            ("xts", xts),
+            ("ocb3 seal", ocb),
+            ("polyval", polyval),
+            ("gcm-siv seal", gcm_siv),
+        ] {
+            let before = ic_core::mcdt::taken();
+            let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+                return;
+            };
+            assert_eq!(ic_core::mcdt::taken(), before, "{name}: MCDT guards taken");
+            let out = OUT.with(|o| *o.borrow());
+            let stray = ic_core::vregs::stray_words(&regs, &[&out]);
+            if !stray.is_empty() {
+                left.push(std::format!("{name} left in vector registers: {stray:x?}"));
+            }
+        }
+        assert!(
+            left.is_empty(),
+            "{}",
+            left.join(
+                "
+"
+            )
+        );
+    }
 
     /// AES-NI's batch and CTR kernels leave nothing in the vector registers
     /// but their output (`ic_core::vregs`), read by one asm block straight

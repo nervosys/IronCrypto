@@ -24,13 +24,37 @@ all of them.
   IFMA ladder (whose proved kernels end with `vzeroupper` and kept limbs in
   the low halves), Ed25519's basepoint multiplication, RSA's public IFMA
   exponentiation, ChaCha20 on AVX2, ChaCha20-Poly1305's short path, Poly1305
-  on AVX2 and its `finalize`, AES-NI's batch and CTR kernels, Argon2,
+  on AVX2 and its `finalize`, AES-NI's batch, CTR, CBC, CBC-MAC, XTS and
+  OCB3 kernels, POLYVAL on `PCLMULQDQ`, the X25519 public key through the
+  Ed25519 basepoint table, Argon2,
   ML-KEM and ML-DSA; on AVX-512 CPUs it also zeroes `zmm16`..`zmm31` and
   `k1`..`k7`, which `vzeroall` does not reach and which an `x86-64-v4` build
   was seen to leave key bytes and coefficients in. Tests read the registers
   straight after each operation returns, in default and `x86-64-v4` builds. Per-block
   AES, SHA-2, HMAC and KMAC are not cleared (`docs/CONSTANT_TIME.md`, "Vector
   registers after the remaining kernels").
+
+- **Faster X25519 key generation, ECDSA verification, P-521 and Ed448
+  signing**, measured against pyca/verified-garbage with `bench/`'s `vg-ec`
+  rows on a loaded machine, so the figures are indicative, not controlled:
+  - X25519 public keys, under `std`, come from the Ed25519 basepoint table's
+    constant-time scan mapped to `u = (1 + y) / (1 - y)` instead of the
+    ladder: about 3.3x faster. `no_std` keeps the ladder, and the self-test
+    now also runs RFC 7748's shared secret so the ladder stays covered.
+  - P-256 and P-384 ECDSA verification run on the AVX-512 IFMA lane kernels
+    where the CPU has them, keeping Q's multiples Jacobian; an exceptional
+    case leaves Z = 0 and falls back to the exact chain. P-384 verify is
+    clearly faster; P-256's gain is inside the noise. P-384's IFMA addition
+    kernels, which verification now uses as ECDH and signing already did,
+    have no IronProof result.
+  - P-521's field reduces by its Mersenne prime instead of generic
+    Montgomery arithmetic, both P-521 rings invert by Bernstein-Yang
+    divsteps (1550, above the 1506 their Theorem 11.2 requires at 521
+    bits), and the generator table has 32 entries a window, scanned in
+    constant time: key generation and signing about 2.2-2.7x faster, ECDH
+    and verification about 1.8-2x.
+  - Ed448 reduces scalars mod L by three folds at 2^446 and one masked
+    subtraction instead of bit by bit: signing about 1.5x faster.
 
 - **Arm data-independent timing is held around the ARMv8 kernels.**
   `ic_core::dit::Guard` sets `PSTATE.DIT` on a core that implements FEAT_DIT
@@ -97,6 +121,26 @@ all of them.
   entries. Every wipe of data that still exists is kept; the copies that
   needed wiping are gone. Outputs are unchanged, against the BLAKE3 team's
   vectors in all three modes.
+- **`ic-hash`: BLAKE2s and BLAKE2b are faster**, BLAKE2s about 2x and
+  BLAKE2b about 1.4x on 4 MiB, and 1.3-1.4x on 64-byte messages (an
+  interleaved A/B on a Ryzen 9 9900X at full load from other jobs). The
+  rounds are written out with SIGMA's message indices as constants; looped
+  through the table, the compiler had loaded and bounds-checked each index
+  and kept the state on the stack. Outputs are unchanged, against RFC 7693's
+  vectors and self-tests.
+- **`ic-kdf`: Argon2 with more than one lane starts its threads once a
+  run**, and they meet at a barrier after each slice, where every slice had
+  started its own; the threads also fold in the final block and wipe their
+  own lanes. On a loaded machine, where starting a thread took about 10 ms,
+  64 MiB, t=3, p=4 went from 1.4-1.9 s to 0.2-0.4 s. Each segment sits
+  behind its own lock, which no thread ever waits on; nothing new is
+  unsafe. Outputs are unchanged, against RFC 9106's and libargon2's vectors.
+- **`ic-kdf`: PBKDF2-HMAC-SHA256 is about 1.3x faster on SHA-NI** (600 000
+  iterations: 51-52 ms from 62-76, a loaded Ryzen 9 9900X). Each iteration
+  runs the HMAC's end from the two keyed chaining values on a block built
+  once, instead of cloning both keyed states, buffering, padding and wiping
+  the clones. Outputs are unchanged, against Wycheproof's PBKDF2 cases and a
+  new property test against RFC 8018 transcribed from HMAC.
 
 ### Fixed
 

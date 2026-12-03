@@ -81,11 +81,15 @@ release profile; this is not the workspace binary's overflow-checked profile.
   and squaring specialised to its prime, the scalar ring's multiplication,
   and the same three point formulas (`ct_p384_fp_mul_adx`,
   `ct_p384_fp_sqr_adx`, `ct_p384_fn_mul_adx`, `ct_p384_point_double_adx`,
-  `ct_p384_point_add_adx`, `ct_p384_point_add_affine_adx`).
+  `ct_p384_point_add_adx`, `ct_p384_point_add_affine_adx`). And P-521's
+  field multiplication and squaring, reduced by its Mersenne prime, on
+  words (`ct_p521_fp_mul_words`, `ct_p521_fp_square_words`); they are
+  64-bit only, so they are read here with the rest.
 - On x86-64 only, the divsteps inversions, on the integer as the field or
-  ring gives it to them: P-384's field (`ct_p384_fp_invert`) and P-256's
+  ring gives it to them: P-384's field (`ct_p384_fp_invert`), P-256's
   field and scalar ring (`ct_p256_fp_invert`, `ct_p256_fn_invert`, the
-  last the ECDSA nonce's). They exist on 64-bit targets only, and x86-64 is
+  last the ECDSA nonce's) and P-521's (`ct_p521_fp_invert`,
+  `ct_p521_fn_invert`). They exist on 64-bit targets only, and x86-64 is
   the 64-bit target the gate reads. See "P-384 specialised to its prime"
   below.
 - On x86-64 only, ChaCha20's sixteen-block AVX-512 keystream group
@@ -130,6 +134,8 @@ release profile; this is not the workspace binary's overflow-checked profile.
   (`ct_p256_scan_avx2`), SHA-512's compression (`ct_sha512_avx2_compress`) and
   ML-KEM's routines that see secrets (`ct_mlkem_avx2_*`, eleven). See "ML-KEM,
   P-256's table scan and SHA-512 on AVX2" below.
+- On x86-64 only, on AVX2, ML-DSA's NTT, inverse NTT and pointwise products
+  (`ct_mldsa_avx2_*`, four). See "ML-DSA on AVX2" below.
 - On x86-64 only, Argon2's compression function on AVX2, writing and XORing
   (`ct_argon2_avx2_compress`, `ct_argon2_avx2_compress_xor`). See "Argon2 on
   AVX2" below.
@@ -1427,6 +1433,39 @@ which change a shift count and a mask; and whether `ntt` and `inv_ntt` leave the
 polynomial in their stack arrays, which the gate does not look at. They do not
 wipe them.
 
+## ML-DSA on AVX2
+
+Added 2026-12-03. `ic-mldsa/src/avx2.rs` runs the NTT, its inverse and the
+pointwise products eight coefficients to a register wherever detection finds
+AVX2 under `std`. In signing all four see secrets: the NTT takes `s1`, `s2`,
+`t0` and `y`, the inverse `c * s1`, `c * s2`, `c * t0` and `w`, and the
+products pair `c` and `A` with them. They are the scalar routines' integers,
+coefficient for coefficient; a test compares the two forms on 308 inputs at
+the edges of and inside each routine's input bound.
+
+`ic-mldsa` gains a `ct-probes` feature, as `ic-mlkem` has, and the module also
+compiles under it. The probes forward to the routines and run nothing else.
+
+The first run found bounds checks, and their panic path, in both transforms:
+the zetas of the 16-apart and 8-apart layers were indexed by the block number
+inside the block loop, and the butterfly loops over register indices were left
+rolled, so each register index was checked. Neither depends on a secret, but a
+bounds check is a branch the gate rejects and a panic path in a routine that
+must have none. Each block's zetas are now its own constant table entry and the
+butterflies are written out. What is left is loops over counters, excused by
+rule and held to `X86_EXCUSE_CEILINGS`: the NTT's four register groups and four
+blocks, the same in the inverse plus its scaling over eight registers, and the
+products' thirty-two registers.
+
+### Mutations
+
+Applied alone, the gate run on x86-64, and reverted: an early return on
+`c[0] == 0` at the top of `ntt` gives one finding in `ct_mldsa_avx2_ntt`.
+
+Not probed: whether the transforms leave coefficients in their stack arrays,
+which the gate does not look at; signing's stack scrub covers them in `std`
+builds, the only builds that run them.
+
 ## AES-GCM on x86-64, 2026-10-13
 
 The 128- and 256-bit fused AES-GCM kernels became assembly
@@ -2007,7 +2046,25 @@ cases.
   (`sign` and `sign_prehash`), `sign_mu`, and `keygen` after its consistency
   check.
   65536 is the next power of two above ML-DSA-87's sign, 37.5 KiB, and
-  covers all three parameter sets.
+  covers all three parameter sets. Since 2026-12-02 signing with `std` holds
+  `NTT(s1)`, `NTT(s2)` and `y` across its attempts, 22 KiB more for
+  ML-DSA-87; `bench/src/stack.rs` with the scrub set to 0 puts the deepest
+  byte ML-DSA-87 writes below its caller at 45567 for sign and 53183 for
+  keygen (22847 and 30463 before), still inside 65536. Since 2026-12-03 the
+  independent SHAKE streams (`A`, ExpandS, ExpandMask) run four or eight at a
+  time through `ic-mldsa/src/lanes.rs`, whose states are a `KeccakX4` or
+  `KeccakX8`, wiped on drop. ExpandMask is decoded a block at a time, so no
+  lane holds a buffer of `y`'s bytes; the block buffer is wiped after each
+  block. The same measurement reads 51095 for sign and 58711 for keygen,
+  6.8 KiB inside 65536; a release test build put keygen at 67007, outside
+  it, so secrets could sit below the scrubbed region. Fixed the same day:
+  with `std` everything signing holds across attempts (`A`, `NTT(s1)`,
+  `NTT(s2)`, `y`/`z`, `w`) is one heap allocation (`SignHeap`) whose
+  secret part is wiped on drop, and key generation's `s1` and `s2` are on
+  the heap and wiped on drop too. ML-DSA-87 now reaches 19575 (sign) and
+  31735 (keygen) in the benchmark build and 18239 and 40063 in a release
+  test build. Without `std` nothing is held across attempts and `y` is
+  drawn three times an attempt, as before 2026-12-02.
 - KMAC, `ic-mac/src/kmac.rs` (`STACK_SCRUB = 2048`), every build: `finalize`
   and `finalize_xof`. Its deepest dead frame measured 1.7 KiB.
 - Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,
@@ -2166,7 +2223,10 @@ x86-64 and 94 on aarch64, then, once each probe was allowed its loops, 60 and
   30 words or a table live, the compiler had no register left. The rule
   follows registers. `reduce` is now one loop over bits around
   `reduce_step`, and `mul_scalar` one loop around `window`, both
-  `#[inline(never)]`; each loop holds a counter and pointers.
+  `#[inline(never)]`; each loop holds a counter and pointers. (`reduce`
+  has since become three folds at 2^446 and one masked subtraction of L,
+  written out with no loop over bits or rows; the bit-serial form survives
+  only as the tests' reference. See "The folding reduction" below.)
 - **Loops around calls.** The three long squaring chains of the inversion
   (48, 96 and 223) and `mul_scalar`'s loop call `square`, `double_assign`
   and `add_assign`. The rule voided any loop with a call in it; it now
@@ -2193,15 +2253,47 @@ x86-64 and 94 on aarch64, then, once each probe was allowed its loops, 60 and
 | `ct_ed448_reduce` | 2 | 1 | 2 |
 | `ct_ed448_mul_add` | 6 | 4 | 6 |
 
+(`ct_ed448_reduce` and `ct_ed448_mul_add` were re-read on 2026-12-03 after
+the folding reduction replaced the bit-serial one: 1, 0, 1 and 5, 3, 5. See
+"The folding reduction" below.)
+
 Every loop counts something fixed in the source. The field multiplication
 keeps its eight rows as a loop (`cmpq $64` on a stepped offset), and every
 probe that multiplies counts that loop once per inlined copy: the inversion's
 16 are 13 multiplications and the three squaring chains, whose counters are
 constants loaded before them (`movl $48, %ebx`). The others are the eight
 entries of a table read, the 113 carries of the recoding, the 15 rows of
-`mul_add`'s product, `reduce`'s 912 or 960 bits, `mul_scalar`'s 114 windows
+`mul_add`'s product, `reduce`'s 912 or 960 bits (now its 114 or 120 input
+bytes), `mul_scalar`'s 114 windows
 and 15 additions, and the sixteen entries each window reads. The jumps enter
 or leave those loops.
+
+### The folding reduction, 2026-12-03
+
+`reduce` became three folds at 2^446 (L = 2^446 - c, c below 2^224, so the
+bits from 446 up fold back in times c) and one subtraction of L kept or
+dropped by a mask. First written as loops, it failed this gate on both
+64-bit targets: each row of the product h * c carried to the top of the
+sixteen words, a loop whose start moved with the row, and the compiler
+spilled the fold count, so neither branch read as a counter loop; on
+x86-64 the ten-row loop, `cmpq $10`, also matched the round-count dispatch
+rule first. None of those branches reads a value, only positions, but the
+rules are what the gate checks. Now each fold forms h * c into its own 14
+words, a row at a time through `add_row`, called ten times with constant
+offsets (row i stores its carry in word i + 4, which no earlier row has
+written), then adds those words into the sixteen in one pass, and the three
+folds are three calls. What is left is the loop that loads the input
+bytes: `cmpq $114` in `ct_ed448_reduce`, and in `ct_ed448_mul_add` the
+loads of k, s and r (`cmpq $56`, each closed by a `jmp` back) and of the
+120-byte sum, with the 15 rows of its product. Ceilings: `ct_ed448_reduce`
+1 counter loop on both architectures, no jump; `ct_ed448_mul_add` 5 counter
+loops on both and 3 jumps on x86-64. Read with rustc 1.100.0.
+
+`ct_p521_fp_mul_words`, added with P-521's word field, has one loop the
+same gate first reported then: the nine rows of the 9 x 9 product,
+`incq %rdi; cmpq $9, %rdi; jne`, rdi zeroed before it and written nowhere
+else. It is named in `X86_EXCUSE_CEILINGS` with a ceiling of 1;
+`ct_p521_fp_square_words` and both divsteps inversions have none.
 
 ### Why not the 32-bit targets
 
@@ -2423,7 +2515,7 @@ surveyed.
 | Argon2 on AVX2 (`argon2::avx2::compress`) | `vpmuludq` (32), BlaMka's products | password-derived blocks | guard in `fill_segment`, on each thread that fills |
 | ML-KEM on AVX2 (`ic-mlkem/src/avx2.rs`) | `vpmullw`, `vpmulhw`, `vpmaddwd`, `vpmulld` | `s`, `e`, `r`, `m` | guard per operation (`scheme::mcdt_and_wipe`) |
 | ML-KEM portable, as compiled | `pmullw`, `pmulhuw`, `pmaddwd`, `pmuludq`, vectorised by the compiler in `pke_decrypt`, `decapsulate`, `keygen_body`, the NTT and reductions | as above | the same guard |
-| ML-DSA | none; at `x86-64-v3`/`v4`, `vpmuldq`, `vpmuludq` and `vpmullq` in `sign_mu_core`, `Poly::pointwise`, `Poly::inv_ntt` | `s1`, `s2`, `t0`, `y` | guard in `keygen_inner` and `sign_mu_core` |
+| ML-DSA | the AVX2 NTT, inverse NTT and pointwise products (`ic-mldsa/src/avx2.rs`, merged 2026-12-03): `vpmuldq`, `vpmulld`; at `x86-64-v4` also the compiler's in `sign_mu_core`'s helpers (`c_s1`, `c_s2`, `mul_acc`), `vpmullq` among them | `s1`, `s2`, `t0`, `y` | guard in `keygen_inner` and `sign_mu_core`, which every key generation and signature reaches |
 | AES-NI, VAES, PCLMULQDQ/VPCLMULQDQ GHASH and AES-GCM, ChaCha20 (AVX2, AVX-512), SHA-NI, SHA-512 schedule on AVX2, Keccak (AVX2, AVX-512, AVX-512VL), BLAKE3, the P-256 and Ed25519 table scans, RSA's selects, the MULX/ADX field code | none, in all three builds | | nothing |
 | Ed25519 point decompression (`vpmuludq`, at v3), certificate time formatting in `ic-pkix` (`pmuludq`), ML-DSA verification (at v3) | listed | public data | nothing |
 
@@ -2539,12 +2631,15 @@ of the scope it guards.
 |---|---|---|---|
 | X25519 on IFMA (`f51x4`, proved kernels ending in `vzeroupper`) | low halves of `xmm0`..`xmm15`: radix-2^51 limbs of the ladder state | `Ifma::x25519_ladder` | once per ladder |
 | Ed25519 basepoint multiplication and compression | IFMA limbs; the compression's coordinates | `mul_basepoint_compressed` | once per multiplication |
+| X25519 public key through the Ed25519 basepoint table and the map to `u` | IFMA limbs; the inversion's values | `ed25519::x25519_public_key` (the MCDT guard is `mul_basepoint`'s) | once per key |
 | RSA IFMA `pow_public` | product limbs | `ifma::pow_public` (`pow_fixed` already cleared) | once |
 | ChaCha20 on AVX2 (eight-block kernel and tail) | keystream, key-bearing state rows | `xor_keystream` | once per message |
 | ChaCha20-Poly1305's short path | keystream, the one-time Poly1305 key | `short` | once per message |
 | Poly1305 on AVX2 | powers of `r`, accumulator limbs | around `absorb` | once per `update` that reaches it |
 | Poly1305 `finalize`, as an `x86-64-v4` build compiles it | accumulator limbs | `finalize` | once per message |
 | AES-NI `encrypt_blocks`, `ctr32_xor` | round keys, blocks | the dispatcher in `aes.rs` | once per call |
+| AES-NI mode kernels: `decrypt_blocks`, `cbc_encrypt`, `cbc_decrypt`, `cbc_mac` (CMAC, CCM, SIV), `ctr_xor_with`, `xts_blocks`, `ocb_blocks` | round keys, blocks, tweaks, offsets, the checksum | each one's dispatcher in `aes.rs` | once per call |
+| POLYVAL on `PCLMULQDQ` (AES-GCM-SIV) | powers of the secret key H, the accumulator | `polyval::Clmul::new` and `update_padded` | once per key and per call |
 | Argon2 on AVX2 | block words | `fill_segment` (each thread) and `run` (the final block and hash) | once per segment and per hash |
 | ML-KEM, AVX2 and portable | polynomial coefficients | `scheme::mcdt_and_wipe` | once per operation |
 | ML-DSA key generation and signing | polynomial coefficients | `keygen`, `keygen_inner`, `sign_mu_core` | once per operation |
@@ -2651,11 +2746,11 @@ the System V targets all sixteen are visible, and cleared.
 
 Not cleared, and why:
 
-- **AES one block at a time** (`encrypt_block`, `decrypt_block`, which the
-  modes in `ccm.rs`, `ocb3.rs`, `siv.rs`, `xts.rs`, `gcm_siv.rs`,
-  `keywrap.rs`, `modes.rs` and `ic-mac`'s CMAC call block by block). A clear
-  per block is paid per block; the round keys are in memory in the key object
-  anyway, wiped on drop.
+- **AES one block at a time** (`encrypt_block`, `decrypt_block`: the key
+  wrap, AES-GCM-SIV's key derivation, the odd blocks the modes take one at a
+  time). A clear per block is paid per block; the round keys are in memory in
+  the key object anyway, wiped on drop. The modes' multi-block kernels are
+  cleared, above.
 - **AES key setup.** In the compiled `Aes256::new` (default build) the
   480-byte `Keys` value is copied out of `Keys::load` with `memcpy`, which
   common C libraries implement with vector registers, and the first sixteen

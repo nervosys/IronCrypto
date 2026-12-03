@@ -66,25 +66,25 @@ fn derive_keys<C: BlockCipher>(
     auth_key: &mut [u8; 16],
     enc_key: &mut [u8],
 ) -> Result<()> {
-    let mut block = [0u8; BLOCK_LEN];
-    block[4..].copy_from_slice(nonce);
-
-    let mut take = |counter: u32, out: &mut [u8]| -> Result<()> {
-        block[0..4].copy_from_slice(&counter.to_le_bytes());
-        let mut b = block;
-        key_cipher.encrypt_block(&mut b)?;
-        out.copy_from_slice(&b[..8]);
-        b.zeroize();
-        Ok(())
-    };
-
-    take(0, &mut auth_key[0..8])?;
-    take(1, &mut auth_key[8..16])?;
-    for (i, chunk) in enc_key.chunks_mut(8).enumerate() {
-        take(2 + i as u32, chunk)?;
+    // Four blocks for AES-128, six for AES-256, through the cipher in one
+    // call: they are independent.
+    let blocks = 2 + enc_key.len() / 8;
+    let mut buf = [0u8; BLOCK_LEN * 6];
+    for (i, block) in buf.chunks_exact_mut(BLOCK_LEN).take(blocks).enumerate() {
+        block[0..4].copy_from_slice(&(i as u32).to_le_bytes());
+        block[4..].copy_from_slice(nonce);
     }
-    block.zeroize();
-    Ok(())
+    let r = key_cipher.encrypt_blocks(&mut buf[..blocks * BLOCK_LEN]);
+    if r.is_ok() {
+        let mut halves = buf.chunks_exact(BLOCK_LEN).map(|b| &b[..8]);
+        for out in auth_key.chunks_mut(8).chain(enc_key.chunks_mut(8)) {
+            if let Some(half) = halves.next() {
+                out.copy_from_slice(half);
+            }
+        }
+    }
+    buf.zeroize();
+    r
 }
 
 /// POLYVAL over the padded AAD, the padded message, and the length block.
@@ -102,47 +102,19 @@ fn authenticate(auth_key: [u8; 16], aad: &[u8], message: &[u8]) -> [u8; 16] {
     p.finish()
 }
 
-/// CTR mode as RFC 8452 defines it: a little-endian 32-bit counter in the first
-/// four bytes, the rest of the block fixed.
-///
-/// Note this is *not* the big-endian counter GCM uses. Same idea, different
-/// byte order, and getting it wrong produces a cipher that decrypts its own
-/// output and nobody else's.
-fn ctr_xor<C: BlockCipher>(cipher: &C, counter_block: &[u8; 16], in_out: &mut [u8]) -> Result<()> {
-    let mut block = *counter_block;
-    for chunk in in_out.chunks_mut(BLOCK_LEN) {
-        let mut keystream = block;
-        cipher.encrypt_block(&mut keystream)?;
-        for (b, k) in chunk.iter_mut().zip(keystream.iter()) {
-            *b ^= *k;
-        }
-        keystream.zeroize();
-
-        let counter = u32::from_le_bytes(block[0..4].try_into().unwrap());
-        block[0..4].copy_from_slice(&counter.wrapping_add(1).to_le_bytes());
-    }
-    block.zeroize();
-    Ok(())
-}
-
 /// Declare an AES-GCM-SIV over one AES key size.
 macro_rules! gcm_siv {
     ($name:ident, $cipher:ty, $key_len:literal, $id:literal, $disp:literal,
      $kat_ct:literal, $kat_tag:literal) => {
         #[doc = concat!("RFC 8452 ", $disp, ". See the module docs on verification status.")]
         pub struct $name {
-            key: [u8; $key_len],
+            /// The key-generating key, expanded once; it wipes itself.
+            key: $cipher,
         }
 
         impl Algorithm for $name {
             const ID: &'static str = $id;
             const NAME: &'static str = $disp;
-        }
-
-        impl Drop for $name {
-            fn drop(&mut self) {
-                self.key.zeroize();
-            }
         }
 
         impl Aead for $name {
@@ -153,9 +125,9 @@ macro_rules! gcm_siv {
             fn new(key: &[u8]) -> Result<Self> {
                 ic_core::module::operational()?;
                 ensure!(key.len() == $key_len, InvalidLength, "aes-gcm-siv key");
-                let mut k = [0u8; $key_len];
-                k.copy_from_slice(key);
-                Ok(Self { key: k })
+                Ok(Self {
+                    key: <$cipher as BlockCipher>::new(key)?,
+                })
             }
 
             fn seal_detached(
@@ -169,11 +141,10 @@ macro_rules! gcm_siv {
                 ensure!(nonce.len() == NONCE_LEN, InvalidLength, "aes-gcm-siv nonce");
                 ensure!(tag.len() == TAG_LEN, InvalidLength, "aes-gcm-siv tag");
 
-                let key_cipher = <$cipher>::new(&self.key)?;
                 let mut auth_key = [0u8; 16];
                 let mut enc_key = [0u8; $key_len];
-                derive_keys(&key_cipher, nonce, &mut auth_key, &mut enc_key)?;
-                let message_cipher = <$cipher>::new(&enc_key)?;
+                derive_keys(&self.key, nonce, &mut auth_key, &mut enc_key)?;
+                let message_cipher = <$cipher as BlockCipher>::new(&enc_key)?;
                 enc_key.zeroize();
 
                 // The tag is computed over the *plaintext*, which is what makes
@@ -190,7 +161,7 @@ macro_rules! gcm_siv {
 
                 let mut counter_block = s;
                 counter_block[15] |= 0x80;
-                ctr_xor(&message_cipher, &counter_block, in_out)?;
+                message_cipher.ctr_le32_xor(&mut counter_block, in_out)?;
                 counter_block.zeroize();
                 s.zeroize();
                 Ok(())
@@ -207,17 +178,16 @@ macro_rules! gcm_siv {
                 ensure!(nonce.len() == NONCE_LEN, InvalidLength, "aes-gcm-siv nonce");
                 ensure!(tag.len() == TAG_LEN, InvalidLength, "aes-gcm-siv tag");
 
-                let key_cipher = <$cipher>::new(&self.key)?;
                 let mut auth_key = [0u8; 16];
                 let mut enc_key = [0u8; $key_len];
-                derive_keys(&key_cipher, nonce, &mut auth_key, &mut enc_key)?;
-                let message_cipher = <$cipher>::new(&enc_key)?;
+                derive_keys(&self.key, nonce, &mut auth_key, &mut enc_key)?;
+                let message_cipher = <$cipher as BlockCipher>::new(&enc_key)?;
                 enc_key.zeroize();
 
                 let mut counter_block = [0u8; BLOCK_LEN];
                 counter_block.copy_from_slice(tag);
                 counter_block[15] |= 0x80;
-                ctr_xor(&message_cipher, &counter_block, in_out)?;
+                message_cipher.ctr_le32_xor(&mut counter_block, in_out)?;
                 counter_block.zeroize();
 
                 let mut s = authenticate(auth_key, aad, in_out);

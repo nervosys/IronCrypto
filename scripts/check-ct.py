@@ -91,6 +91,12 @@ X86_ONLY = (
     "ct_p384_fp_mul_adx", "ct_p384_fp_sqr_adx", "ct_p384_fn_mul_adx",
     "ct_p384_point_double_adx", "ct_p384_point_add_adx",
     "ct_p384_point_add_affine_adx", "ct_p384_fp_invert",
+    # P-521's field multiplication and squaring, reduced by its Mersenne
+    # prime, on words, and both rings' inversions by divsteps. All four are
+    # 64-bit only, and like the P-256 and P-384 divsteps they are held here
+    # on x86-64.
+    "ct_p521_fp_mul_words", "ct_p521_fp_square_words", "ct_p521_fp_invert",
+    "ct_p521_fn_invert",
     # The doublings in place that the multiplications without IFMA run five
     # to a digit, and one digit's addition in each: the entry's read, the
     # formula, and the masks that select its identity cases. P-384's reads
@@ -192,6 +198,11 @@ X86_ONLY = (
     "ct_mlkem_avx2_to_mont",
     "ct_mlkem_avx2_add_assign",
     "ct_mlkem_avx2_reduce",
+    # ML-DSA's AVX2 routines, all of which see secrets in signing.
+    "ct_mldsa_avx2_ntt",
+    "ct_mldsa_avx2_inv_ntt",
+    "ct_mldsa_avx2_pointwise",
+    "ct_mldsa_avx2_pointwise_acc",
     # Argon2's compression function on AVX2, writing and XORing.
     "ct_argon2_avx2_compress", "ct_argon2_avx2_compress_xor",
     # AES-NI at AES-256 outside the bulk loops, and AES-GCM's short path.
@@ -201,6 +212,16 @@ X86_ONLY = (
     "ct_gcm_vaes512_seal", "ct_gcm_vaes512_open",
     "ct_gcm_vaes512x32_seal", "ct_gcm_vaes512x32_open",
     "ct_gcm_twist",
+    # AES-NI's other modes at AES-256: eight blocks decrypted, CBC's
+    # parallel decryption and its serial encryption and MAC chain, the
+    # whole-block counter, XTS and OCB each way over one batch of eight; and
+    # POLYVAL's carry-less absorb and multiply in its own byte order.
+    "ct_aes256_aesni_decrypt8", "ct_aes256_aesni_cbc_decrypt8",
+    "ct_aes256_aesni_cbc_encrypt4", "ct_aes256_aesni_cbc_mac4",
+    "ct_aes256_aesni_ctr128_8",
+    "ct_aes256_aesni_xts8_encrypt", "ct_aes256_aesni_xts8_decrypt",
+    "ct_aes256_aesni_ocb8_encrypt", "ct_aes256_aesni_ocb8_decrypt",
+    "ct_polyval_clmul_absorb8", "ct_polyval_clmul_mul",
     # P-256's and P-384's point formulas on AVX-512 IFMA (nist::ifma_kernels,
     # generated), each kernel one block of straight-line assembly; the secret
     # digit's read of a window of lane vectors, every entry under a mask; and
@@ -274,10 +295,13 @@ X86_EXCUSE_CEILINGS = {
     # (one loop, the rows; the columns are unrolled), the squarings between
     # an inversion's multiplications (`square_n`, called with constants, its
     # loop around a call to `square`), the eight entries of a table read, the
-    # 113 carries of the recoding, the 15 x 15 words of `mul_add`, the bits
-    # of `reduce` (912 or 960, its step out of line), and the 114 windows of
-    # `mul_scalar` (its window out of line) and the 15 additions building its
-    # table. The jumps enter or leave those loops.
+    # 113 carries of the recoding, the 15 x 15 words of `mul_add`, and the
+    # 114 windows of `mul_scalar` (its window out of line) and the 15
+    # additions building its table. `reduce` folds at 2^446 in straight-line
+    # code and loops only over the bytes it loads (114, or 120 in `mul_add`,
+    # which also loads k, s and r, 56 bytes each, each loop closed by a `jmp`
+    # back). The jumps enter or leave those loops. `reduce` and `mul_add`
+    # re-read on 2026-12-03, rustc 1.100.0.
     "ct_ed448_fe_mul": {"counter loop": 1},
     "ct_ed448_fe_invert": {"counter loop": 16},
     "ct_ed448_select": {"counter loop": 1},
@@ -285,8 +309,13 @@ X86_EXCUSE_CEILINGS = {
     "ct_ed448_add_affine": {"counter loop": 10},
     "ct_ed448_double": {"counter loop": 3},
     "ct_ed448_mul_scalar": {"counter loop": 14},
-    "ct_ed448_reduce": {"counter loop": 2, "unconditional jump": 1},
-    "ct_ed448_mul_add": {"counter loop": 6, "unconditional jump": 4},
+    "ct_ed448_reduce": {"counter loop": 1},
+    "ct_ed448_mul_add": {"counter loop": 5, "unconditional jump": 3},
+    # P-521's field product on words: the nine rows of the 9 x 9 schoolbook
+    # product, `incq %rdi; cmpq $9, %rdi; jne`, rdi zeroed before the loop
+    # and written nowhere else; the columns and the Mersenne fold are
+    # straight-line. Read on 2026-12-03, rustc 1.100.0.
+    "ct_p521_fp_mul_words": {"counter loop": 1},
     # MULX/ADX at 2048 bits: the three 1024-bit products or squares of
     # Karatsuba, the absolute differences and the recombination are
     # straight-line; what loops is the reduction, each of its four blocks
@@ -358,6 +387,18 @@ X86_EXCUSE_CEILINGS = {
     "ct_mlkem_avx2_compress_11": {"counter loop": 1},
     "ct_mlkem_avx2_decode12": {"counter loop": 1},
     "ct_mlkem_avx2_to_mont": {"counter loop": 1},
+    # ML-DSA's AVX2 routines, over the polynomial's thirty-two registers: the
+    # NTT's two are its four blocks of 64 coefficients (a table offset run up
+    # to `cmpq $1888`) and its first three layers' four register groups (a
+    # pointer run up by 32 to zero); the inverse's three are the same two and the
+    # scaling over a group's eight registers (`cmpq $256`). The products' one
+    # is the thirty-two registers. The butterflies are written out and the
+    # zetas a block needs are its own table entry, so no index is computed in
+    # a loop. Read on 2026-12-03.
+    "ct_mldsa_avx2_ntt": {"counter loop": 2},
+    "ct_mldsa_avx2_inv_ntt": {"counter loop": 3},
+    "ct_mldsa_avx2_pointwise": {"counter loop": 1},
+    "ct_mldsa_avx2_pointwise_acc": {"counter loop": 1},
     "ct_argon2_avx2_compress": {"counter loop": 2},
     "ct_argon2_avx2_compress_xor": {"counter loop": 2},
     "ct_rsa_ifma_pow_1024": {"counter loop": 9, "constant memset": 1},
@@ -443,8 +484,8 @@ AARCH64_EXCUSE_CEILINGS = {
     "ct_ed448_add_affine": {"counter loop": 10},
     "ct_ed448_double": {"counter loop": 3},
     "ct_ed448_mul_scalar": {"counter loop": 14},
-    "ct_ed448_reduce": {"counter loop": 2},
-    "ct_ed448_mul_add": {"counter loop": 6},
+    "ct_ed448_reduce": {"counter loop": 1},
+    "ct_ed448_mul_add": {"counter loop": 5},
     # The loop over the three groups of eight blocks: `subs x11, x11, #128;
     # b.ne` on the remaining length, x11 set to 384 before it.
     "ct_ghash_pmull_absorb8": {"counter loop": 1},

@@ -561,6 +561,30 @@ mod x86_p256 {
         ic_ec::ct_probes::p256_fn_invert(a)
     }
 
+    /// P-521's field multiplication and squaring, reduced by its Mersenne
+    /// prime.
+    #[no_mangle]
+    pub fn ct_p521_fp_mul_words(a: &[u64; 9], b: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fp_mul_words(a, b)
+    }
+
+    #[no_mangle]
+    pub fn ct_p521_fp_square_words(a: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fp_square_words(a)
+    }
+
+    /// P-521's inversions by divsteps: the field's, and the scalar ring's,
+    /// on ECDSA's secret nonce.
+    #[no_mangle]
+    pub fn ct_p521_fp_invert(a: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fp_invert(a)
+    }
+
+    #[no_mangle]
+    pub fn ct_p521_fn_invert(a: &[u64; 9]) -> [u64; 9] {
+        ic_ec::ct_probes::p521_fn_invert(a)
+    }
+
     /// # Safety
     /// Requires BMI2 and ADX.
     #[no_mangle]
@@ -1509,6 +1533,53 @@ mod x86_mlkem {
     }
 }
 
+// x86-64: ML-DSA's AVX2 routines, all of which see secrets in signing.
+// Compiled to be read, never run.
+#[cfg(target_arch = "x86_64")]
+mod x86_mldsa {
+    use ic_mldsa::ct_probes as d;
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_ntt(c: &mut [i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::ntt(c) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_inv_ntt(c: &mut [i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::inv_ntt(c) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_pointwise(out: &mut [i32; 256], a: &[i32; 256], b: &[i32; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::pointwise(out, a, b) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mldsa_avx2_pointwise_acc(
+        acc: &mut [i32; 256],
+        a: &[i32; 256],
+        b: &[i32; 256],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { d::pointwise_acc(acc, a, b) }
+    }
+}
+
 // x86-64: P-256's generator table scan and SHA-512's compression, on AVX2.
 // Compiled to be read, never run.
 #[cfg(target_arch = "x86_64")]
@@ -1623,6 +1694,145 @@ mod x86_aesni {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AES-NI.
         unsafe { p::aes256_aesni_ctr8(round_keys, counter, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_decrypt8(round_keys: &[u8; 240], data: &mut [u8; 128]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_decrypt8(round_keys, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_cbc_decrypt8(
+        round_keys: &[u8; 240],
+        chain: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_cbc_decrypt8(round_keys, chain, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_cbc_encrypt4(
+        round_keys: &[u8; 240],
+        chain: &mut [u8; 16],
+        data: &mut [u8; 64],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_cbc_encrypt4(round_keys, chain, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_cbc_mac4(
+        round_keys: &[u8; 240],
+        chain: &mut [u8; 16],
+        data: &[u8; 64],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_cbc_mac4(round_keys, chain, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_ctr128_8(
+        round_keys: &[u8; 240],
+        counter: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_ctr128_8(round_keys, counter, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_xts8_encrypt(
+        round_keys: &[u8; 240],
+        tweak: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_xts8_encrypt(round_keys, tweak, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_xts8_decrypt(
+        round_keys: &[u8; 240],
+        tweak: &mut [u8; 16],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_xts8_decrypt(round_keys, tweak, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_ocb8_encrypt(
+        round_keys: &[u8; 240],
+        offset: &mut [u8; 16],
+        checksum: &mut [u8; 16],
+        l: &[[u8; 16]; 64],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_ocb8_encrypt(round_keys, offset, checksum, l, data) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_ocb8_decrypt(
+        round_keys: &[u8; 240],
+        offset: &mut [u8; 16],
+        checksum: &mut [u8; 16],
+        l: &[[u8; 16]; 64],
+        data: &mut [u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_ocb8_decrypt(round_keys, offset, checksum, l, data) }
+    }
+
+    /// # Safety
+    /// Requires PCLMULQDQ and SSSE3.
+    #[no_mangle]
+    pub unsafe fn ct_polyval_clmul_absorb8(
+        acc: &mut [u8; 16],
+        powers: &[[u8; 16]; 8],
+        blocks: &[u8; 384],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires PCLMULQDQ and SSSE3.
+        unsafe { p::polyval_clmul_absorb8(acc, powers, blocks) }
+    }
+
+    /// # Safety
+    /// Requires PCLMULQDQ and SSSE3.
+    #[no_mangle]
+    pub unsafe fn ct_polyval_clmul_mul(acc: &mut [u8; 16], block: &[u8; 16], h: &[u8; 16]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires PCLMULQDQ and SSSE3.
+        unsafe { p::polyval_clmul_mul(acc, block, h) }
     }
 
     /// # Safety

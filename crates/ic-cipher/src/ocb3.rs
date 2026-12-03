@@ -62,7 +62,7 @@ pub const MAX_NONCE_LEN: usize = 15;
 const L_ENTRIES: usize = 64;
 
 /// The keyed state: the cipher and the `L` values derived from it.
-struct Ocb<C: BlockCipher> {
+pub(crate) struct Ocb<C: OcbCipher> {
     cipher: C,
     l_star: [u8; BLOCK_LEN],
     l_dollar: [u8; BLOCK_LEN],
@@ -70,7 +70,7 @@ struct Ocb<C: BlockCipher> {
     l: [[u8; BLOCK_LEN]; L_ENTRIES],
 }
 
-impl<C: BlockCipher> Drop for Ocb<C> {
+impl<C: OcbCipher> Drop for Ocb<C> {
     fn drop(&mut self) {
         self.l_star.zeroize();
         self.l_dollar.zeroize();
@@ -86,6 +86,39 @@ fn xor_into(dst: &mut [u8; BLOCK_LEN], src: &[u8; BLOCK_LEN]) {
     }
 }
 
+fn xor_in(dst: &mut [u8], src: &[u8]) {
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        *d ^= *s;
+    }
+}
+
+/// XOR every block of `blocks` into `checksum`.
+fn fold_checksum(checksum: &mut [u8; BLOCK_LEN], blocks: &[u8]) {
+    for block in blocks.chunks_exact(BLOCK_LEN) {
+        xor_in(checksum, block);
+    }
+}
+
+/// Blocks per call into the cipher: four of the AES-NI backend's
+/// eight-block groups.
+const BATCH: usize = 32;
+
+/// A cipher that may run OCB's whole blocks itself: AES on AES-NI does,
+/// with the offsets and checksum in registers (`aes::x86::ocb_blocks`).
+pub(crate) trait OcbCipher: BlockCipher {
+    /// Process `data` as [`Ocb::crypt_blocks`] does and return `true`, or
+    /// return `false` having touched nothing, for the portable path.
+    fn ocb_blocks_accelerated(
+        &self,
+        offset: &mut [u8; BLOCK_LEN],
+        checksum: &mut [u8; BLOCK_LEN],
+        block_no: &mut u64,
+        l: &[[u8; BLOCK_LEN]; L_ENTRIES],
+        data: &mut [u8],
+        decrypt: bool,
+    ) -> Result<bool>;
+}
+
 /// Check a tag length and return it in bits modulo 128, as the nonce block
 /// carries it.
 fn tag_bits(tag_len: usize) -> Result<u8> {
@@ -98,7 +131,7 @@ fn tag_bits(tag_len: usize) -> Result<u8> {
 }
 
 /// A running HASH of the associated data (RFC 7253 section 4.1).
-struct AadHash<'a, C: BlockCipher> {
+struct AadHash<'a, C: OcbCipher> {
     ocb: &'a Ocb<C>,
     offset: [u8; BLOCK_LEN],
     sum: [u8; BLOCK_LEN],
@@ -107,7 +140,7 @@ struct AadHash<'a, C: BlockCipher> {
     filled: usize,
 }
 
-impl<'a, C: BlockCipher> AadHash<'a, C> {
+impl<'a, C: OcbCipher> AadHash<'a, C> {
     fn new(ocb: &'a Ocb<C>) -> Self {
         Self {
             ocb,
@@ -155,7 +188,7 @@ impl<'a, C: BlockCipher> AadHash<'a, C> {
     }
 }
 
-impl<C: BlockCipher> Drop for AadHash<'_, C> {
+impl<C: OcbCipher> Drop for AadHash<'_, C> {
     fn drop(&mut self) {
         self.offset.zeroize();
         self.sum.zeroize();
@@ -163,9 +196,13 @@ impl<C: BlockCipher> Drop for AadHash<'_, C> {
     }
 }
 
-impl<C: BlockCipher> Ocb<C> {
+impl<C: OcbCipher> Ocb<C> {
     fn new(key: &[u8]) -> Result<Self> {
-        let cipher = C::new(key)?;
+        Self::with_cipher(C::new(key)?)
+    }
+
+    /// From a keyed cipher; the tests pass a portable-backend one.
+    pub(crate) fn with_cipher(cipher: C) -> Result<Self> {
         let mut l_star = [0u8; BLOCK_LEN];
         cipher.encrypt_block(&mut l_star)?;
         let mut l_dollar = l_star;
@@ -243,21 +280,9 @@ impl<C: BlockCipher> Ocb<C> {
     ) -> Result<()> {
         let mut offset = self.initial_offset(nonce, tag_bits(tag.len())?)?;
         let mut checksum = [0u8; BLOCK_LEN];
-        let mut block_no = 0u64;
-        let mut chunks = in_out.chunks_exact_mut(BLOCK_LEN);
-        let mut b = [0u8; BLOCK_LEN];
-        for chunk in &mut chunks {
-            block_no += 1;
-            xor_into(&mut offset, &self.l[block_no.trailing_zeros() as usize]);
-            b.copy_from_slice(chunk);
-            xor_into(&mut checksum, &b);
-            xor_into(&mut b, &offset);
-            self.cipher.encrypt_block(&mut b)?;
-            xor_into(&mut b, &offset);
-            chunk.copy_from_slice(&b);
-        }
-        b.zeroize();
-        let rest = chunks.into_remainder();
+        let whole = in_out.len() - in_out.len() % BLOCK_LEN;
+        let (body, rest) = in_out.split_at_mut(whole);
+        self.crypt_blocks(&mut offset, &mut checksum, body, false)?;
         if !rest.is_empty() {
             xor_into(&mut offset, &self.l_star);
             let mut pad = offset;
@@ -280,6 +305,63 @@ impl<C: BlockCipher> Ocb<C> {
         Ok(())
     }
 
+    /// The whole blocks of a message, in place, from `offset` (left as the
+    /// last block's), adding the plaintext into `checksum`.
+    ///
+    /// Each block's offset depends only on the block number, so the blocks
+    /// are independent: a batch's offsets are computed in order, XORed in,
+    /// the batch goes through the cipher in one call, and the offsets are
+    /// XORed in again. The table index is the block number's trailing zeros,
+    /// which is public.
+    fn crypt_blocks(
+        &self,
+        offset: &mut [u8; BLOCK_LEN],
+        checksum: &mut [u8; BLOCK_LEN],
+        body: &mut [u8],
+        decrypt: bool,
+    ) -> Result<()> {
+        let mut block_no = 0u64;
+        if self.cipher.ocb_blocks_accelerated(
+            offset,
+            checksum,
+            &mut block_no,
+            &self.l,
+            body,
+            decrypt,
+        )? {
+            return Ok(());
+        }
+        let mut offsets = [0u8; BLOCK_LEN * BATCH];
+        let mut result = Ok(());
+        for chunk in body.chunks_mut(BLOCK_LEN * BATCH) {
+            let offs = &mut offsets[..chunk.len()];
+            for slot in offs.chunks_exact_mut(BLOCK_LEN) {
+                block_no += 1;
+                xor_into(offset, &self.l[block_no.trailing_zeros() as usize]);
+                slot.copy_from_slice(offset);
+            }
+            if !decrypt {
+                fold_checksum(checksum, chunk);
+            }
+            xor_in(chunk, offs);
+            let r = if decrypt {
+                self.cipher.decrypt_blocks(chunk)
+            } else {
+                self.cipher.encrypt_blocks(chunk)
+            };
+            if let Err(e) = r {
+                result = Err(e);
+                break;
+            }
+            xor_in(chunk, offs);
+            if decrypt {
+                fold_checksum(checksum, chunk);
+            }
+        }
+        offsets.zeroize();
+        result
+    }
+
     /// `ENCIPHER(K, Checksum xor Offset xor L_$) xor HASH(A)`.
     fn finish_tag(
         &self,
@@ -294,7 +376,13 @@ impl<C: BlockCipher> Ocb<C> {
         Ok(checksum)
     }
 
-    fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &mut [u8]) -> Result<()> {
+    pub(crate) fn seal(
+        &self,
+        nonce: &[u8],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &mut [u8],
+    ) -> Result<()> {
         let mut h = self.hash(aad)?;
         let r = self.seal_hashed(nonce, &h, in_out, tag);
         h.zeroize();
@@ -302,7 +390,7 @@ impl<C: BlockCipher> Ocb<C> {
     }
 
     /// Decrypt in place, then check the tag; the buffer is wiped on failure.
-    fn open(
+    pub(crate) fn open(
         &self,
         id: &'static str,
         nonce: &[u8],
@@ -331,21 +419,9 @@ impl<C: BlockCipher> Ocb<C> {
         let mut offset = self.initial_offset(nonce, tag_bits(tag.len())?)?;
         let mut h = self.hash(aad)?;
         let mut checksum = [0u8; BLOCK_LEN];
-        let mut block_no = 0u64;
-        let mut chunks = in_out.chunks_exact_mut(BLOCK_LEN);
-        let mut b = [0u8; BLOCK_LEN];
-        for chunk in &mut chunks {
-            block_no += 1;
-            xor_into(&mut offset, &self.l[block_no.trailing_zeros() as usize]);
-            b.copy_from_slice(chunk);
-            xor_into(&mut b, &offset);
-            self.cipher.decrypt_block(&mut b)?;
-            xor_into(&mut b, &offset);
-            xor_into(&mut checksum, &b);
-            chunk.copy_from_slice(&b);
-        }
-        b.zeroize();
-        let rest = chunks.into_remainder();
+        let whole = in_out.len() - in_out.len() % BLOCK_LEN;
+        let (body, rest) = in_out.split_at_mut(whole);
+        self.crypt_blocks(&mut offset, &mut checksum, body, true)?;
         if !rest.is_empty() {
             xor_into(&mut offset, &self.l_star);
             let mut pad = offset;
@@ -376,7 +452,7 @@ impl<C: BlockCipher> Ocb<C> {
 /// The ciphertexts are hashed as they are produced rather than collected, so
 /// this needs a few kilobytes of stack and no allocation. Returns the tag,
 /// `tag_len` bytes of it, in the front of a block.
-fn iterated_check<C: BlockCipher>(key_len: usize, tag_len: usize) -> Result<[u8; BLOCK_LEN]> {
+fn iterated_check<C: OcbCipher>(key_len: usize, tag_len: usize) -> Result<[u8; BLOCK_LEN]> {
     // K = zeros(KEYLEN-8) || num2str(TAGLEN, 8)
     let mut key = [0u8; 32];
     key[key_len - 1] = (tag_len * 8) as u8;

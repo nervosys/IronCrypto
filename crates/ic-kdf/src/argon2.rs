@@ -624,7 +624,11 @@ fn run(
     );
     let geometry = Geometry::new(variant, version, params, memory.len() / BLOCK_WORDS)?;
     let memory = &mut memory[..geometry.total * BLOCK_WORDS];
-    let result = fill(
+    // The final block is the XOR of the last block of every lane. The passes
+    // compute it and wipe the arena, on the lane threads where there are
+    // some, so that the threads are started once.
+    let mut final_block = ZERO_BLOCK;
+    let filled = fill(
         &geometry,
         params,
         password,
@@ -633,44 +637,21 @@ fn run(
         associated_data,
         out.len() as u32,
         memory,
-    )
-    .and_then(|()| {
-        // The final block is the XOR of the last block of every lane.
-        let mut final_block = *chunk(memory, geometry.lane_len - 1);
-        for lane in 1..geometry.lanes {
-            final_block = block_xor(
-                &final_block,
-                chunk(memory, lane * geometry.lane_len + geometry.lane_len - 1),
-            );
-        }
+        Some(&mut final_block),
+    );
+    if filled.is_err() {
+        // Refused before or during the first blocks: the passes did not run,
+        // so did not wipe, and the arena may hold password-derived material.
+        memory.zeroize();
+    }
+    let result = filled.and_then(|()| {
         let mut bytes = block_to_bytes(&final_block);
         let r = blake2b_long(&[&bytes], out);
         bytes.zeroize();
-        final_block.zeroize();
         r
     });
-    // Wipe the arena whatever happened: it is full of password-derived material.
-    wipe(memory, geometry.lanes);
+    final_block.zeroize();
     result
-}
-
-/// Zero the arena, a share per thread where the fill used threads.
-fn wipe(memory: &mut [u64], lanes: usize) {
-    #[cfg(feature = "std")]
-    if lanes > 1 && !tests::sequential_only() {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        if threads > 1 {
-            let chunk = memory.len().div_ceil(threads.min(lanes)).max(1);
-            std::thread::scope(|scope| {
-                for part in memory.chunks_mut(chunk) {
-                    scope.spawn(move || part.zeroize());
-                }
-            });
-            return;
-        }
-    }
-    let _ = lanes;
-    memory.zeroize();
 }
 
 /// Fill `memory` as Argon2 would, and stop before computing a tag.
@@ -703,6 +684,7 @@ pub fn fill_memory(
         associated_data,
         0,
         memory[..geometry.total].as_flattened_mut(),
+        None,
     )
 }
 
@@ -756,6 +738,7 @@ fn fill(
     associated_data: &[u8],
     tag_len: u32,
     memory: &mut [u64],
+    wipe_into: Option<&mut Block>,
 ) -> Result<()> {
     ensure!(
         salt.len() >= 8,
@@ -815,30 +798,43 @@ fn fill(
     }
     h0.zeroize();
 
+    passes(g, memory, wipe_into);
+    Ok(())
+}
+
+/// Every pass over every lane. Then, with `wipe_into`, the XOR of each
+/// lane's last block into it, and the arena wiped.
+///
+/// Within a slice no lane reads another lane's current segment -- RFC 9106
+/// section 3.4 is built that way so that lanes can run in parallel. With
+/// `std` and more than one lane the lanes are filled on threads, started
+/// once for the whole run; otherwise one after another.
+fn passes(g: &Geometry, memory: &mut [u64], wipe_into: Option<&mut Block>) {
+    #[cfg(feature = "std")]
+    if g.lanes > 1 && !tests::sequential_only() {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        if threads > 1 {
+            passes_threaded(g, memory, threads.min(g.lanes), wipe_into);
+            return;
+        }
+    }
     for pass in 0..g.passes {
         for slice in 0..SLICES {
             fill_slice(g, pass, slice, memory);
         }
     }
-    Ok(())
+    if let Some(last) = wipe_into {
+        for lane in 0..g.lanes {
+            *last = block_xor(last, chunk(memory, lane * g.lane_len + g.lane_len - 1));
+        }
+        memory.zeroize();
+    }
 }
 
-/// Every lane's segment of one slice.
-///
-/// Within a slice no lane reads another lane's current segment -- RFC 9106
-/// section 3.4 is built that way so that lanes can run in parallel -- so each
-/// segment is split off mutably and the rest of memory is read through a
-/// shared view. With `std` and more than one lane, the segments are filled
-/// on threads; otherwise one after another, through the same function.
+/// Every lane's segment of one slice, one lane after another: each segment
+/// is split off mutably and the rest of memory is read through a shared
+/// view.
 fn fill_slice(g: &Geometry, pass: u32, slice: usize, memory: &mut [u64]) {
-    #[cfg(feature = "std")]
-    if g.lanes > 1 && !tests::sequential_only() {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        if threads > 1 {
-            fill_slice_threaded(g, pass, slice, memory, threads);
-            return;
-        }
-    }
     let start = slice * g.segment_len;
     for lane in 0..g.lanes {
         let at = lane * g.lane_len + start;
@@ -854,50 +850,107 @@ fn fill_slice(g: &Geometry, pass: u32, slice: usize, memory: &mut [u64]) {
     }
 }
 
+/// [`passes`] on `workers` threads, the calling thread one of them, each
+/// filling every `workers`-th lane.
+///
+/// The threads are started once for the run and meet at a barrier after
+/// each slice. They had been started afresh for every slice, and on a busy
+/// machine a thread took milliseconds to start: twelve slices of four
+/// threads cost more than the hash itself. Each segment sits behind its own
+/// lock. In a slice, each thread takes the segment it fills for writing and
+/// every segment of the other three slices for reading, which by RFC 9106's
+/// construction is everything it reads; no two threads ask for the same
+/// segment in conflicting ways, so no thread waits on a lock, and the
+/// barrier is the only synchronisation that blocks.
 #[cfg(feature = "std")]
-fn fill_slice_threaded(g: &Geometry, pass: u32, slice: usize, memory: &mut [u64], threads: usize) {
-    // Split memory into each lane's segment and the gaps between them:
-    // gap[k] runs from the end of segment k-1 to the start of segment k.
-    let start = slice * g.segment_len;
-    let mut segments: std::vec::Vec<&mut [u64]> = std::vec::Vec::with_capacity(g.lanes);
-    let mut gaps: std::vec::Vec<&[u64]> = std::vec::Vec::with_capacity(g.lanes + 1);
-    let mut rest: &mut [u64] = memory;
-    let mut consumed = 0;
-    for lane in 0..g.lanes {
-        let at = lane * g.lane_len + start - consumed;
-        let (gap, after) = rest.split_at_mut(at * BLOCK_WORDS);
-        let (segment, after) = after.split_at_mut(g.segment_len * BLOCK_WORDS);
-        gaps.push(gap);
-        segments.push(segment);
-        consumed += at + g.segment_len;
-        rest = after;
-    }
-    gaps.push(rest);
-    let outside = Gaps {
-        gaps: &gaps,
-        start,
-        end: start + g.segment_len,
+fn passes_threaded(
+    g: &Geometry,
+    memory: &mut [u64],
+    workers: usize,
+    wipe_into: Option<&mut Block>,
+) {
+    use std::sync::{Barrier, PoisonError, RwLock};
+
+    // Lane `l`'s segment in slice `s` is `segments[l * SLICES + s]`: memory
+    // is lane after lane, and each lane is SLICES segments.
+    let segments: std::vec::Vec<RwLock<&mut [u64]>> = memory
+        .chunks_exact_mut(g.segment_len * BLOCK_WORDS)
+        .map(RwLock::new)
+        .collect();
+    let wipe = wipe_into.is_some();
+    let barrier = Barrier::new(workers);
+
+    let work = |worker: usize| -> Block {
+        for pass in 0..g.passes {
+            for slice in 0..SLICES {
+                // The guards are dropped before the barrier, so that the
+                // next slice's writers find their segments free.
+                {
+                    let others: std::vec::Vec<_> = segments
+                        .iter()
+                        .enumerate()
+                        .map(|(i, segment)| {
+                            (i % SLICES != slice)
+                                .then(|| segment.read().unwrap_or_else(PoisonError::into_inner))
+                        })
+                        .collect();
+                    let outside = Slices {
+                        others: &others,
+                        segment_len: g.segment_len,
+                    };
+                    for lane in (worker..g.lanes).step_by(workers) {
+                        if let Some(segment) = segments.get(lane * SLICES + slice) {
+                            let mut own = segment.write().unwrap_or_else(PoisonError::into_inner);
+                            fill_segment(g, pass, slice, lane, &mut own, &outside);
+                        }
+                    }
+                }
+                barrier.wait();
+            }
+        }
+        // Every lane is complete. Each thread folds in its own lanes' last
+        // blocks and wipes its own lanes, which no other thread now reads.
+        let mut last = ZERO_BLOCK;
+        if wipe {
+            for lane in (worker..g.lanes).step_by(workers) {
+                if let Some(segment) = segments.get(lane * SLICES + SLICES - 1) {
+                    let segment = segment.read().unwrap_or_else(PoisonError::into_inner);
+                    last = block_xor(&last, chunk(&segment, g.segment_len - 1));
+                }
+                for segment in segments.iter().skip(lane * SLICES).take(SLICES) {
+                    segment
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .zeroize();
+                }
+            }
+        }
+        last
     };
 
-    let per_thread = g.lanes.div_ceil(threads.min(g.lanes));
-    std::thread::scope(|scope| {
-        let mut lane = 0;
-        let mut segments = segments.into_iter();
-        loop {
-            let batch: std::vec::Vec<&mut [u64]> = segments.by_ref().take(per_thread).collect();
-            if batch.is_empty() {
-                break;
+    let mut lasts = std::thread::scope(|scope| {
+        let work = &work;
+        let others: std::vec::Vec<_> = (1..workers)
+            .map(|worker| scope.spawn(move || work(worker)))
+            .collect();
+        let mut lasts = std::vec::Vec::with_capacity(workers);
+        lasts.push(work(0));
+        for handle in others {
+            match handle.join() {
+                Ok(last) => lasts.push(last),
+                // Nothing in a pass panics; if something did, its panic
+                // is this call's, as it would be on one thread.
+                Err(panic) => std::panic::resume_unwind(panic),
             }
-            let first = lane;
-            lane += batch.len();
-            let outside = &outside;
-            scope.spawn(move || {
-                for (i, segment) in batch.into_iter().enumerate() {
-                    fill_segment(g, pass, slice, first + i, segment, outside);
-                }
-            });
         }
+        lasts
     });
+    if let Some(out) = wipe_into {
+        for last in lasts.iter_mut() {
+            *out = block_xor(out, last);
+            last.zeroize();
+        }
+    }
 }
 
 /// Read access to every block outside the segment being filled.
@@ -926,29 +979,31 @@ impl Outside for Around<'_> {
     }
 }
 
-/// Every lane's surroundings at once, for lanes filled in parallel.
+/// Every segment outside the current slice, for lanes filled in parallel.
 #[cfg(feature = "std")]
-struct Gaps<'a> {
-    gaps: &'a [&'a [u64]],
-    start: usize,
-    end: usize,
+struct Slices<'a, 'm> {
+    /// By `lane * SLICES + slice`; `None` for the current slice's segments.
+    others: &'a [Option<std::sync::RwLockReadGuard<'a, &'m mut [u64]>>],
+    segment_len: usize,
 }
 
 #[cfg(feature = "std")]
-impl Outside for Gaps<'_> {
+impl Outside for Slices<'_, '_> {
     fn block(&self, lane: usize, position: usize) -> &Block {
-        let (gap, offset) = if position < self.start {
-            // Gap `lane` ends where this lane's segment starts.
-            let len = self.gaps.get(lane).map_or(0, |g| g.len() / BLOCK_WORDS);
-            (lane, len.wrapping_sub(self.start - position))
-        } else if position >= self.end {
-            (lane + 1, position - self.end)
-        } else {
-            // Inside another lane's current segment, which the algorithm
-            // never reads. Not reachable; answered without panicking.
+        // `segment_len` is at least two, as `validate` requires eight blocks
+        // a lane; checked anyway rather than divided by.
+        let (Some(slice), Some(offset)) = (
+            position.checked_div(self.segment_len),
+            position.checked_rem(self.segment_len),
+        ) else {
             return &ZERO_BLOCK;
         };
-        self.gaps.get(gap).map_or(&ZERO_BLOCK, |g| chunk(g, offset))
+        match self.others.get(lane * SLICES + slice) {
+            Some(Some(segment)) if slice < SLICES => chunk(segment, offset),
+            // Inside a lane's current segment, which the algorithm never
+            // reads. Not reachable; answered without panicking.
+            _ => &ZERO_BLOCK,
+        }
     }
 }
 

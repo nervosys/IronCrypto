@@ -106,6 +106,13 @@ impl<'a, C: BlockCipher> Cmac<'a, C> {
                 self.cipher.encrypt_block(&mut self.x)?;
                 self.filled = 0;
             }
+            // Every whole block but the last goes to the cipher's CBC-MAC
+            // chain in one call.
+            if self.filled == 0 && data.len() > BLOCK_LEN {
+                let run = (data.len() - 1) / BLOCK_LEN * BLOCK_LEN;
+                self.cipher.cbc_mac_blocks(&mut self.x, &data[..run])?;
+                data = &data[run..];
+            }
             let take = (BLOCK_LEN - self.filled).min(data.len());
             self.buf[self.filled..self.filled + take].copy_from_slice(&data[..take]);
             self.filled += take;
@@ -147,6 +154,9 @@ struct MacKey<C: BlockCipher> {
     cipher: C,
     k1: [u8; BLOCK_LEN],
     k2: [u8; BLOCK_LEN],
+    /// `CMAC(K, 0^128)`, where every S2V starts: a function of the key alone,
+    /// so taken once here rather than once a message.
+    zero_mac: [u8; BLOCK_LEN],
 }
 
 impl<C: BlockCipher> MacKey<C> {
@@ -159,7 +169,14 @@ impl<C: BlockCipher> MacKey<C> {
         let mut k2 = k1;
         dbl(&mut k2);
         l.zeroize();
-        Ok(Self { cipher, k1, k2 })
+        let mut key = Self {
+            cipher,
+            k1,
+            k2,
+            zero_mac: [0u8; BLOCK_LEN],
+        };
+        key.zero_mac = key.mac(&[0u8; BLOCK_LEN])?;
+        Ok(key)
     }
 
     fn cmac(&self) -> Cmac<'_, C> {
@@ -176,7 +193,7 @@ impl<C: BlockCipher> MacKey<C> {
     /// S2V (RFC 5297 section 2.4) over the associated-data strings and the
     /// plaintext, which is the last string.
     fn s2v(&self, ads: &[&[u8]], plaintext: &[u8]) -> Result<[u8; BLOCK_LEN]> {
-        let mut d = self.mac(&[0u8; BLOCK_LEN])?;
+        let mut d = self.zero_mac;
         for ad in ads {
             dbl(&mut d);
             let mut m = self.mac(ad)?;
@@ -219,6 +236,7 @@ impl<C: BlockCipher> Drop for MacKey<C> {
     fn drop(&mut self) {
         self.k1.zeroize();
         self.k2.zeroize();
+        self.zero_mac.zeroize();
     }
 }
 

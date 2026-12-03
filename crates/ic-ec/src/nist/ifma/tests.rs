@@ -940,6 +940,33 @@ fn time<C: TestCurve>(name: &str) {
         },
     );
     black_box((acc.cur(), &pf));
+    // Verification's addition (`joint_vartime`): an affine entry in the
+    // `Fp` form, converted to limbs, then `MADD`, chained.
+    let entry = Point::<C>::generator().to_affine().unwrap();
+    let mut e = C::V::zero();
+    pair(
+        "verify's mixed addition, chained",
+        2_000,
+        &mut || {
+            operand::<C>(black_box(&entry.x), black_box(&entry.y), &mut e);
+            let (a, o) = acc.step();
+            // SAFETY: one lane vector of each set, the operand another.
+            unsafe { run::<C>(t, C::MADD, a, e.ptr(), &NONE, o, &mut s) };
+        },
+        &mut || {
+            pf = pf.add_affine_vartime(black_box(&entry.x), black_box(&entry.y));
+        },
+    );
+    pair(
+        "  of which the operand's limbs",
+        20_000,
+        &mut || {
+            operand::<C>(black_box(&entry.x), black_box(&entry.y), &mut e);
+            black_box(&e);
+        },
+        &mut || {},
+    );
+    black_box((acc.cur(), &pf));
     let mut o = C::V::zero();
     pair(
         "add, independent",

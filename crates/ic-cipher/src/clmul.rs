@@ -185,6 +185,92 @@ pub unsafe fn absorb8(acc: &mut [u8; 16], powers: &[[u8; 16]; 8], blocks: &[u8])
     }
 }
 
+/// POLYVAL's multiply-accumulate for one block: `acc = (acc ^ block) * H`,
+/// with `acc` and `block` in POLYVAL's byte order and `h_ghash` the GHASH
+/// key `mulX_GHASH(ByteReverse(H))` in GCM's (RFC 8452 Appendix A).
+///
+/// POLYVAL's byte order is the byte reversal of GCM's, and [`mul`] reverses
+/// on load and store; so POLYVAL's values go in and out as they are, and only
+/// the key is reversed. The arithmetic is [`product`] and [`reduce`], the
+/// GHASH multiply the GCM vectors validate.
+///
+/// # Safety
+///
+/// Requires the `pclmulqdq` and `ssse3` target features.
+#[cfg(not(ic_approved_only))]
+#[target_feature(enable = "pclmulqdq,ssse3")]
+pub unsafe fn polyval_mul(acc: &mut [u8; 16], block: &[u8; 16], h_ghash: &[u8; 16]) {
+    // SAFETY: each operand is exactly 16 bytes and the loads are unaligned.
+    let (a, x, h) = unsafe {
+        (
+            _mm_loadu_si128(acc.as_ptr() as *const __m128i),
+            _mm_loadu_si128(block.as_ptr() as *const __m128i),
+            _mm_shuffle_epi8(
+                _mm_loadu_si128(h_ghash.as_ptr() as *const __m128i),
+                byte_swap(),
+            ),
+        )
+    };
+    let (lo, mid, hi) = product(_mm_xor_si128(a, x), h);
+    // SAFETY: `acc` is exactly 16 bytes and the store is unaligned.
+    unsafe { _mm_storeu_si128(acc.as_mut_ptr() as *mut __m128i, reduce(lo, mid, hi)) };
+}
+
+/// POLYVAL over whole groups of eight blocks: [`absorb8`] with POLYVAL's
+/// byte order on the data and the accumulator, so neither is reversed.
+/// `powers[i]` is `(mulX_GHASH(ByteReverse(H)))^(i+1)` in GCM's byte order.
+///
+/// A separate function rather than a parameter of [`absorb8`], so that
+/// AES-GCM's compiled code is untouched.
+///
+/// # Safety
+///
+/// Requires the `pclmulqdq` and `ssse3` target features. `blocks.len()` must
+/// be a multiple of 128.
+#[cfg(not(ic_approved_only))]
+#[target_feature(enable = "pclmulqdq,ssse3")]
+pub unsafe fn polyval_absorb8(acc: &mut [u8; 16], powers: &[[u8; 16]; 8], blocks: &[u8]) {
+    debug_assert_eq!(blocks.len() % 128, 0);
+    let mask = byte_swap();
+    let mut h = [_mm_setzero_si128(); 8];
+    for (slot, p) in h.iter_mut().zip(powers) {
+        // SAFETY: each power is exactly 16 bytes and the load is unaligned.
+        *slot = _mm_shuffle_epi8(
+            unsafe { _mm_loadu_si128(p.as_ptr() as *const __m128i) },
+            mask,
+        );
+    }
+    // SAFETY: `acc` is exactly 16 bytes and the load is unaligned.
+    let mut y = unsafe { _mm_loadu_si128(acc.as_ptr() as *const __m128i) };
+
+    for group in blocks.chunks_exact(128) {
+        let p = group.as_ptr();
+        let (mut lo, mut mid, mut hi) = (
+            _mm_setzero_si128(),
+            _mm_setzero_si128(),
+            _mm_setzero_si128(),
+        );
+        #[allow(clippy::needless_range_loop)]
+        for i in 0..8 {
+            // SAFETY: `group` is exactly 128 bytes, so block `i` is in bounds,
+            // and the load is unaligned.
+            let mut x = unsafe { _mm_loadu_si128(p.add(i * 16) as *const __m128i) };
+            if i == 0 {
+                x = _mm_xor_si128(x, y);
+            }
+            // The oldest block takes the highest power.
+            let (l, m, u) = product(x, h[7 - i]);
+            lo = _mm_xor_si128(lo, l);
+            mid = _mm_xor_si128(mid, m);
+            hi = _mm_xor_si128(hi, u);
+        }
+        y = reduce(lo, mid, hi);
+    }
+
+    // SAFETY: `acc` is exactly 16 bytes and the store is unaligned.
+    unsafe { _mm_storeu_si128(acc.as_mut_ptr() as *mut __m128i, y) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

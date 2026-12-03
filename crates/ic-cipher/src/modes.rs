@@ -7,7 +7,7 @@
 
 use crate::aes::BLOCK_LEN;
 use ic_core::traits::BlockCipher;
-use ic_core::{ensure, Result, Zeroize};
+use ic_core::{ensure, Result};
 
 /// Counter mode: a stream cipher built from a block cipher.
 ///
@@ -23,32 +23,11 @@ pub fn ctr_xor<C: BlockCipher>(cipher: &C, iv: &[u8], data: &mut [u8]) -> Result
     );
     let mut counter = [0u8; BLOCK_LEN];
     counter.copy_from_slice(iv);
-
-    // Counter blocks are generated in batches so an accelerated backend can
-    // encrypt them in parallel; on the portable backend the batch size only
-    // affects the size of this scratch buffer.
-    let mut keystream = [0u8; BLOCK_LEN * CTR_BATCH];
-
-    for chunk in data.chunks_mut(BLOCK_LEN * CTR_BATCH) {
-        let blocks = chunk.len().div_ceil(BLOCK_LEN);
-        for i in 0..blocks {
-            keystream[i * BLOCK_LEN..(i + 1) * BLOCK_LEN].copy_from_slice(&counter);
-            increment_be(&mut counter);
-        }
-        cipher.encrypt_blocks(&mut keystream[..blocks * BLOCK_LEN])?;
-        for (d, k) in chunk.iter_mut().zip(keystream.iter()) {
-            *d ^= k;
-        }
-    }
-    keystream.zeroize();
-    Ok(())
+    // The cipher runs the counter itself: AES on AES-NI keeps the keystream
+    // in registers, eight blocks at a time; anything else batches the
+    // counter blocks through `encrypt_blocks`.
+    cipher.ctr_xor(&mut counter, data)
 }
-
-/// How many counter blocks are generated per batch.
-///
-/// Matches the AES-NI backend's parallel width so a batch fills its pipeline
-/// exactly.
-const CTR_BATCH: usize = 8;
 
 /// Increment a big-endian counter block in place, with wraparound.
 #[inline]
@@ -87,14 +66,9 @@ pub fn cbc_encrypt<C: BlockCipher>(cipher: &C, iv: &[u8], data: &mut [u8]) -> Re
     );
     let mut prev = [0u8; BLOCK_LEN];
     prev.copy_from_slice(iv);
-    for block in data.chunks_mut(BLOCK_LEN) {
-        for (b, p) in block.iter_mut().zip(prev.iter()) {
-            *b ^= p;
-        }
-        cipher.encrypt_block(block)?;
-        prev.copy_from_slice(block);
-    }
-    Ok(())
+    // One chain through the cipher, which nothing can parallelise; the
+    // cipher keeps the chaining value in a register where it can.
+    cipher.cbc_encrypt_blocks(&mut prev, data)
 }
 
 /// CBC decryption over a block-aligned ciphertext.
@@ -110,19 +84,12 @@ pub fn cbc_decrypt<C: BlockCipher>(cipher: &C, iv: &[u8], data: &mut [u8]) -> Re
         InvalidLength,
         "cbc input must be block-aligned"
     );
+    // Each plaintext block needs only its own ciphertext and the one before,
+    // so the decryptions are independent; the cipher runs them together
+    // where it can.
     let mut prev = [0u8; BLOCK_LEN];
     prev.copy_from_slice(iv);
-    let mut saved = [0u8; BLOCK_LEN];
-    for block in data.chunks_mut(BLOCK_LEN) {
-        saved.copy_from_slice(block);
-        cipher.decrypt_block(block)?;
-        for (b, p) in block.iter_mut().zip(prev.iter()) {
-            *b ^= p;
-        }
-        prev.copy_from_slice(&saved);
-    }
-    saved.zeroize();
-    Ok(())
+    cipher.cbc_decrypt_blocks(&mut prev, data)
 }
 
 /// Append PKCS#7 padding, returning the new length.

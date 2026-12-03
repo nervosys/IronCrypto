@@ -39,11 +39,80 @@
 //! before anything is built on top of them.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![forbid(unsafe_code)]
+// `deny` rather than `forbid`: the AVX2 module is allowed unsafe, for the
+// intrinsics, and so is each runtime-detected call into it, one
+// `#[allow(unsafe_code)]` function at a time. Unsafe anywhere else is a
+// compile error.
+#![deny(unsafe_code)]
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// AVX2 NTT and pointwise multiplication, behind runtime detection. See
+// `avx2`.
+#[cfg(all(target_arch = "x86_64", any(feature = "std", feature = "ct-probes")))]
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
+#[allow(unsafe_code)]
+mod avx2;
+
+/// The AVX2 routines, all of which see secrets in signing, for
+/// `scripts/ct-audit` to read after LTO. Not API, not covered by semver.
+/// Never executed.
+#[cfg(all(target_arch = "x86_64", feature = "ct-probes"))]
+#[allow(unsafe_code)]
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub mod ct_probes {
+    use super::avx2;
+
+    /// The forward NTT, on `s1`, `s2`, `t0`, `y` and `c`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn ntt(c: &mut [i32; 256]) {
+        // SAFETY: as the caller guarantees.
+        unsafe { avx2::ntt(c) }
+    }
+
+    /// The inverse NTT, on `c * s1`, `c * s2`, `c * t0` and `w`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn inv_ntt(c: &mut [i32; 256]) {
+        // SAFETY: as the caller guarantees.
+        unsafe { avx2::inv_ntt(c) }
+    }
+
+    /// The pointwise product, `c` against a secret.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn pointwise(out: &mut [i32; 256], a: &[i32; 256], b: &[i32; 256]) {
+        // SAFETY: as the caller guarantees.
+        unsafe { avx2::pointwise(out, a, b) }
+    }
+
+    /// The pointwise product accumulated, `A` against `y` and `s1`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn pointwise_acc(acc: &mut [i32; 256], a: &[i32; 256], b: &[i32; 256]) {
+        // SAFETY: as the caller guarantees.
+        unsafe { avx2::pointwise_acc(acc, a, b) }
+    }
+}
+
 pub mod encode;
+// Only builds with `std` hold what the parallel samplers fill; see `lanes`.
+#[cfg(any(test, feature = "std"))]
+mod lanes;
 pub mod poly;
 pub mod rounding;
 pub mod sample;
