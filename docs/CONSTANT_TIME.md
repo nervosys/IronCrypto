@@ -2794,8 +2794,9 @@ AES-NI kernel after it and the glue run under one clear, in the default
 and `x86-64-v4` builds. Its keys and inputs are set up before each probe
 and its outputs stay in place: copying a kilobyte afterwards goes through
 the C runtime's `memcpy`, whose AVX path ends in `VZEROUPPER`, which would
-hide anything left in the upper halves. Whole blocks only: a partial last
-block is the AES-NI and Rust code's. Breaks, each a test failure in both
+hide anything left in the upper halves. It also runs partial last blocks
+(CTR at 1168 + 5 bytes, XTS at 1168 + 17) and opening for AES-GCM-SIV,
+CCM, AES-SIV and OCB3; see below. Breaks, each a test failure in both
 builds: CBC decryption without its kernel's `vzeroall` and its `Wipe`;
 POLYVAL without its kernel's `vzeroall`, `update_padded`'s `Wipe` and
 `finish`'s. Removing either of CTR's two clears, or both, is not caught on
@@ -2807,11 +2808,41 @@ what zeroed the upper halves of the rest was not traced). A
 single clear removed from CBC or POLYVAL is not caught either; the other
 covers it.
 
-With a partial last block (counter mode's tail, XTS's ciphertext stealing)
-the same test showed, in about half of the runs and with VAES disabled
-too, one word in `xmm1`: the output's last seven bytes and one more byte
-that is in neither the output nor the keystream. It comes from the AES-NI
-and Rust code, not the 512-bit kernels, and was not traced further.
+The word that test once showed with a partial last block, resolved
+2026-12-03 (branch fix-tail-residue): it was not left by the library. With
+a plaintext pattern that does not repeat within 256 bytes, the word was the
+output's last seven bytes and the output byte 32 before the end
+(confirmed by setting that byte to `0x42`, which then appeared). A bare
+copy of a pattern buffer, with no cipher run at all, left the same word: it
+is the Windows C runtime's `memcpy` tail, which the earlier version of the
+test used to copy outputs out, rotating the end of the source into one
+register. Whether it shows depends on the copy's alignment, which moves
+with the stack from run to run: hence about half the runs. The test now
+keeps its outputs in place and runs no copy after the operation.
+
+Run on Linux (WSL, the System V convention, under which `xmm6`..`xmm15`
+are not reloaded on return and so show what a function left), the
+extended test found three real residues after the last clear, none
+visible on Windows, each now cleared with a `Wipe`:
+
+| Operation | What it left (Linux) | Cleared where |
+|---|---|---|
+| AES-GCM-SIV opening | release: bytes 8..16 of the POLYVAL result S, in `xmm1` (after the nonce XOR in the default build, before it in `x86-64-v4`); debug: the per-message encryption key's last round key. Nothing cleared after the tag's single-block encryption and the check | `seal_detached` and `open_detached`, whole function |
+| XTS ciphertext stealing, both ways | bytes of the last two blocks' tweaks (`E(K2, i) * alpha^j`), spread over `xmm1`..`xmm4` by the byte copies after `xts_blocks` | `xts::process`, the stealing block |
+| AES-SIV opening | S2V's CMAC state moved by value: 16 bytes in `xmm2` and a word in `xmm3` beside its fill count (5), not identified byte by byte; not the output or the tag | `seal_ads` and `open_ads`, whole function |
+
+Each identified with distinct key, nonce, tweak and plaintext patterns
+and a probe that recomputed the candidates. Each clear's removal makes
+the test fail on Linux in the release build; in `x86-64-v4` the XTS and
+AES-GCM-SIV removals fail and the AES-SIV one does not (nothing is left
+there in that build).
+
+CCM and OCB3 opening, also run with a partial last block, left nothing. In
+a Linux debug build every residue test, harden-mcdt's ChaCha20 one
+included, also sees the constant 8 in the top word of `ymm11` after any
+`zeroize`: not data (the same for 16, 17 and 512 bytes, and absent in a
+release build), and not traced to an instruction. The tests run in debug
+on Windows, where it does not appear.
 
 Public data takes neither. ML-KEM's AVX-512 rejection sampler
 (`avx512::rej_uniform`, merged 2026-12-03 with perf-mlkem) reads SHAKE128

@@ -274,6 +274,12 @@ macro_rules! siv {
             /// string. At most [`MAX_AD_STRINGS`] strings.
             pub fn seal_ads(&self, ads: &[&[u8]], in_out: &mut [u8], tag: &mut [u8]) -> Result<()> {
                 ic_core::module::operational()?;
+                // S2V's CMAC runs single-block calls and moves its state (the
+                // CBC-MAC chain value, the buffered last block) by value
+                // through vector registers after the last clear; a Linux
+                // release build was seen to leave them in `xmm2` and `xmm3`
+                // after opening. Cleared on every way out (`ic_core::vregs`).
+                let _wipe = ic_core::vregs::Wipe::new();
                 ensure!(tag.len() == TAG_LEN, InvalidLength, $id);
                 ensure!(ads.len() <= MAX_AD_STRINGS, InvalidLength, $id);
                 let mut v = self.mac.s2v(ads, in_out)?;
@@ -289,6 +295,12 @@ macro_rules! siv {
             /// `tag`; on failure the buffer is wiped.
             pub fn open_ads(&self, ads: &[&[u8]], in_out: &mut [u8], tag: &[u8]) -> Result<()> {
                 ic_core::module::operational()?;
+                // S2V's CMAC runs single-block calls and moves its state (the
+                // CBC-MAC chain value, the buffered last block) by value
+                // through vector registers after the last clear; a Linux
+                // release build was seen to leave them in `xmm2` and `xmm3`
+                // after opening. Cleared on every way out (`ic_core::vregs`).
+                let _wipe = ic_core::vregs::Wipe::new();
                 ensure!(tag.len() == TAG_LEN, InvalidLength, $id);
                 ensure!(ads.len() <= MAX_AD_STRINGS, InvalidLength, $id);
                 let mut siv = [0u8; BLOCK_LEN];
