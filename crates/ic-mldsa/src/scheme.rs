@@ -355,18 +355,21 @@ macro_rules! ml_dsa {
             /// (the coefficient `-eta`, in range) is not.
             ///
             /// Wycheproof's `InvalidPrivateKey` cases check the refusal with
-            /// real keys; this checks the boundary, which they do not pin,
-            /// at the first coefficient of `s1` and of `s2`.
+            /// real keys; this checks the boundary, which they do not pin, at
+            /// the first coefficient of `s1` and of `s2` and at the last of
+            /// `s2`, so that a scan that stopped short of the end would fail.
             #[test]
             fn out_of_range_secrets_are_refused_at_the_boundary() {
                 let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
                 assert!(keygen(&[0x2b; 32], &mut pk, &mut sk));
                 let mask = ((1u16 << ETA_BITS) - 1) as u8;
                 let m = [0u8; MU_LEN];
-                for at in [SK_S1_AT, SK_S2_AT] {
+                // The last coefficient is the top ETA_BITS of the last byte.
+                let last = (SK_T0_AT - 1, 8 - ETA_BITS);
+                for (at, shift) in [(SK_S1_AT, 0), (SK_S2_AT, 0), last] {
                     for (raw, accepted) in [(2 * ETA, true), (2 * ETA + 1, false)] {
                         let mut bad = sk;
-                        bad[at] = (bad[at] & !mask) | raw as u8;
+                        bad[at] = (bad[at] & !(mask << shift)) | ((raw as u8) << shift);
                         let mut sig = [0u8; SIGNATURE_LEN];
                         assert_eq!(
                             sign(&bad, b"message", b"", &[0u8; 32], &mut sig),
@@ -1229,7 +1232,8 @@ macro_rules! ml_dsa {
         ///
         /// What a caller holding the message computes and hands to
         /// [`sign_mu`] or [`verify_mu`]. Returns `false`, with `out`
-        /// untouched, if the context is longer than 255 bytes.
+        /// untouched, if the module is in its error state or the context is
+        /// longer than 255 bytes.
         #[must_use = "a false return means no mu was computed"]
         pub fn mu(
             pk: &[u8; PUBLIC_KEY_LEN],
@@ -1237,6 +1241,9 @@ macro_rules! ml_dsa {
             ctx: &[u8],
             out: &mut [u8; MU_LEN],
         ) -> bool {
+            if ic_core::module::in_error_state() {
+                return false;
+            }
             let (prefix, ok) = message_prefix(DOMAIN_PURE, ctx);
             if !ok {
                 return false;

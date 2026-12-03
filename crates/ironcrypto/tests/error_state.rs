@@ -288,7 +288,12 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             let mut signature = Box::new([0u8; m::SIGNATURE_LEN]);
             assert!(m::sign(&sk, message, b"", &[0u8; 32], &mut signature));
             assert!(m::verify(&pk, message, b"", &signature));
-            (pk, sk, signature)
+            let mut mu = [0u8; m::MU_LEN];
+            assert!(m::mu(&pk, message, b"", &mut mu));
+            assert!(m::verify_mu(&pk, &mu, &signature));
+            let mut mu_signature = Box::new([0u8; m::SIGNATURE_LEN]);
+            assert!(m::sign_mu(&sk, &mu, &[0u8; 32], &mut mu_signature));
+            (pk, sk, signature, mu)
         }};
     }
     let dsa44 = ml_dsa!(sign44);
@@ -1320,7 +1325,7 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     macro_rules! ml_dsa_refuses {
         ($id:literal, $set:ident, $made:expr) => {{
             use mldsa::$set as m;
-            let (pk, sk, signature) = &$made;
+            let (pk, sk, signature, mu) = &$made;
             let mut new_pk = Box::new([0u8; m::PUBLIC_KEY_LEN]);
             let mut new_sk = Box::new([0u8; m::SECRET_KEY_LEN]);
             seen.refused_bool(
@@ -1341,6 +1346,16 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
                 "sign_deterministic",
                 m::sign_deterministic(sk, message, b"", &mut new_sig),
             );
+            let mut new_mu = [0u8; m::MU_LEN];
+            seen.refused_bool($id, "mu", m::mu(pk, message, b"", &mut new_mu));
+            assert!(new_mu.iter().all(|b| *b == 0), "{}: no mu computed", $id);
+            seen.refused_bool($id, "sign_mu", m::sign_mu(sk, mu, &[0u8; 32], &mut new_sig));
+            assert!(
+                new_sig.iter().all(|b| *b == 0),
+                "{}: nothing signed from mu",
+                $id
+            );
+            seen.refused_bool($id, "verify_mu", m::verify_mu(pk, mu, signature));
         }};
     }
     ml_dsa_refuses!("ml-dsa-44", sign44, dsa44);
