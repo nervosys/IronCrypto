@@ -1082,6 +1082,28 @@ fn x963_kdf_example_compiles_and_matches() -> Result<()> {
     Ok(())
 }
 
+/// chacha20-poly1305@openssh.com: one packet sealed, its length read, opened.
+#[test]
+fn openssh_chacha20_poly1305_example_compiles_and_matches() -> Result<()> {
+    let key: &[u8] = &[0x33u8; 64];
+    let seq = 7u32;
+    // An SSH binary packet: uint32 length 12, padding length 4, a payload
+    // byte, then padding to sixteen bytes.
+    let mut packet = [0, 0, 0, 12, 4, 0x5e, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4];
+    let mut tag = [0u8; 16];
+    let c = cipher::openssh::ChaCha20Poly1305::new(key)?;
+    c.seal(seq, &mut packet, &mut tag)?; // packet: the uint32 length, then the rest
+    let len = c.decrypt_length(seq, [packet[0], packet[1], packet[2], packet[3]])?;
+    c.open(seq, &mut packet, &tag)?;
+    assert_eq!(len, [0, 0, 0, 12]);
+    assert_eq!(packet[5], 0x5e);
+    check_example(
+        "chacha20-poly1305-openssh",
+        "let c = ic_cipher::openssh::ChaCha20Poly1305::new(key)?;\nc.seal(seq, &mut packet, &mut tag)?; // packet: the uint32 length, then the rest\nlet len = c.decrypt_length(seq, [packet[0], packet[1], packet[2], packet[3]])?;\nc.open(seq, &mut packet, &tag)?;",
+    );
+    Ok(())
+}
+
 /// OPAQUE: a registration, then the login the example shows.
 #[test]
 fn opaque_example_compiles_and_matches() -> Result<()> {

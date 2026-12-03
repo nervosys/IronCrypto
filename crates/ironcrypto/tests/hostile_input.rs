@@ -1103,6 +1103,7 @@ fn hammered_here() -> Vec<&'static str> {
         "pkcs8-pbes2",
         "oprf-p256-sha256",
         "opaque-3dh-p256",
+        "chacha20-poly1305-openssh",
     ]);
     ids
 }
@@ -1967,4 +1968,71 @@ fn slh_dsa_is_total_on_keys_and_signatures() {
         }
         assert!(slhdsa::sign_deterministic(set, &sk, b"m", b"", &mut out[..len - 1]).is_err());
     }
+}
+
+/// `chacha20-poly1305@openssh.com` opens packets straight off the network,
+/// and reads their length before anything is authenticated. Whatever arrives,
+/// `decrypt_length` and `open` return rather than panic; nothing forged
+/// opens; a packet that fails its tag is cleared, and one too short to hold
+/// a length is refused untouched.
+#[test]
+fn openssh_chacha20_poly1305_is_total_and_sound() {
+    use ironcrypto::cipher::openssh::ChaCha20Poly1305;
+    let mut rng = Rng::new(0x55e1);
+    let key: Vec<u8> = (0..64).map(|_| rng.byte()).collect();
+    let c = ChaCha20Poly1305::new(&key).unwrap();
+
+    // Any four bytes decrypt to some length; the call is total.
+    for _ in 0..1000 {
+        let enc = [rng.byte(), rng.byte(), rng.byte(), rng.byte()];
+        c.decrypt_length(rng.byte() as u32, enc).unwrap();
+    }
+    // Random packets and tags of every short length, and some long ones.
+    for _ in 0..500 {
+        let n = rng.below(600);
+        let mut p: Vec<u8> = (0..n).map(|_| rng.byte()).collect();
+        let tag: [u8; 16] = core::array::from_fn(|_| rng.byte());
+        let before = p.clone();
+        let err = c.open(rng.byte() as u32, &mut p, &tag).unwrap_err();
+        if n < 4 {
+            // No length field: refused before any tag check or decryption.
+            assert_eq!(err.kind(), ic_core::ErrorKind::InvalidLength, "{n}");
+            assert_eq!(p, before, "a short packet was changed");
+        } else {
+            assert_eq!(err.kind(), ic_core::ErrorKind::AuthenticationFailed, "{n}");
+            assert!(
+                p.iter().all(|&b| b == 0),
+                "a refused packet was left in place"
+            );
+        }
+    }
+    // Mutations of a valid packet: every byte, the tag, the sequence number.
+    let plain: Vec<u8> = (0..100).map(|_| rng.byte()).collect();
+    let mut sealed = plain.clone();
+    let mut tag = [0u8; 16];
+    c.seal(9, &mut sealed, &mut tag).unwrap();
+    for i in 0..sealed.len() {
+        let mut p = sealed.clone();
+        p[i] ^= 1 << (rng.byte() % 8);
+        assert!(c.open(9, &mut p, &tag).is_err(), "byte {i}");
+    }
+    for i in 0..16 {
+        let mut t = tag;
+        t[i] ^= 1;
+        assert!(c.open(9, &mut sealed.clone(), &t).is_err(), "tag byte {i}");
+    }
+    assert!(c.open(10, &mut sealed.clone(), &tag).is_err());
+    // Truncated packets: shorter than the length field is a length error,
+    // anything else fails the tag.
+    for n in 0..sealed.len() {
+        assert!(c.open(9, &mut sealed[..n].to_vec(), &tag).is_err(), "{n}");
+    }
+    // Degenerate tags.
+    for t in [[0u8; 16], [0xff; 16]] {
+        assert!(c.open(9, &mut sealed.clone(), &t).is_err());
+    }
+    // And the real one still opens.
+    let mut p = sealed.clone();
+    c.open(9, &mut p, &tag).unwrap();
+    assert_eq!(p, plain);
 }

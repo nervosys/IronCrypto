@@ -2688,6 +2688,86 @@ pub static REGISTRY: &[Entry] = &[
                 vectors and all 315 of Project Wycheproof's cases. Not FIPS-approved, and \
                 blocked in approved mode.",
     },
+    Entry {
+        id: "chacha20-poly1305-openssh",
+        name: "chacha20-poly1305@openssh.com",
+        aliases: &["chacha20-poly1305@openssh.com", "ssh-chacha20-poly1305"],
+        summary: "SSH's ChaCha20-Poly1305 packet cipher: the length and the payload under \
+                  separate keys, the sequence number as the nonce. For SSH only.",
+        class: Class::Aead,
+        family: "ChaCha",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-ietf-sshm-chacha20-poly1305-04", "RFC 8439", "RFC 4253"],
+        params: &[
+            Param {
+                name: "key",
+                unit: Unit::Bytes,
+                min: 64,
+                max: 64,
+                recommended: 64,
+                note: "64 bytes from the SSH KDF: the first 32 key the payload and the \
+                       Poly1305 key, the second 32 the packet length.",
+            },
+            Param {
+                name: "sequence",
+                unit: Unit::Bytes,
+                min: 4,
+                max: 4,
+                recommended: 4,
+                note: "The SSH packet sequence number, a uint32, used as the nonce.",
+            },
+            P_TAG_16,
+        ],
+        constraints: &[
+            Constraint {
+                id: "unique-nonce-per-key",
+                requirement: "Never seal two packets under one key with the same sequence \
+                              number: rekey before the 32-bit counter wraps.",
+                consequence: "The same keystream encrypts both packets, XORing their \
+                              plaintexts, and the one-time Poly1305 key is used twice, which \
+                              lets an attacker forge tags.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "ssh-length-is-unauthenticated",
+                requirement: "Treat the result of decrypt_length as attacker-controlled until \
+                              open succeeds: bound it by the largest packet accepted and act on \
+                              nothing else.",
+                consequence: "The length is decrypted before the tag can be checked, by \
+                              design. Acting on it beyond reading that many bytes turns the \
+                              receiver into an oracle.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "ssh-strict-kex",
+                requirement: "Use it only with strict key exchange, which resets the sequence \
+                              numbers after every key exchange.",
+                consequence: "Without it, an attacker in the middle can delete packets at the \
+                              start of the connection undetected (Terrapin, CVE-2023-48795); \
+                              the draft requires both countermeasures.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "poly1305" },
+            Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
+            Edge { relation: Relation::PairsWith, target: "ssh-kdf" },
+        ],
+        performance: Performance::Fast,
+        rust_path: if_built("ic_cipher::openssh::ChaCha20Poly1305"),
+        example: if_built("let c = ic_cipher::openssh::ChaCha20Poly1305::new(key)?;\nc.seal(seq, &mut packet, &mut tag)?; // packet: the uint32 length, then the rest\nlet len = c.decrypt_length(seq, [packet[0], packet[1], packet[2], packet[3]])?;\nc.open(seq, &mut packet, &tag)?;"),
+        notes: "OpenSSH's PROTOCOL.chacha20poly1305, now draft-ietf-sshm-chacha20-poly1305. \
+                Not RFC 8439's AEAD: two keys, djb's 64-bit nonce (the sequence number) which \
+                is RFC 8439's 96-bit nonce with a zero first word while the block counter stays \
+                under 2^32, and a tag over the encrypted length and payload with no padding or \
+                length block. Runs ic_cipher's ChaCha20 and Poly1305. Checked against the \
+                draft's Appendix A worked example, every intermediate matrix included, and an \
+                independent transcription of the block function in djb's layout. Not \
+                FIPS-approved, and blocked in approved mode.",
+    },
     // -- KDFs ---------------------------------------------------------------
     Entry {
         id: "hkdf-sha2-256",

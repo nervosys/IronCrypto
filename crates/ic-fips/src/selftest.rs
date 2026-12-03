@@ -122,6 +122,11 @@ static CASTS: &[Cast] = &[
         ic_cipher::XChaCha20Poly1305::self_test,
     ),
     #[cfg(not(ic_approved_only))]
+    (
+        "chacha20-poly1305-openssh",
+        ic_cipher::openssh::ChaCha20Poly1305::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
     ("aes-128-gcm-siv", ic_cipher::Aes128GcmSiv::self_test),
     #[cfg(not(ic_approved_only))]
     ("aes-256-gcm-siv", ic_cipher::Aes256GcmSiv::self_test),
@@ -880,7 +885,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 125;
+pub const TEST_COUNT: usize = 126;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -985,7 +990,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "f20f20f97cececff7cf3459d3466cf630a3519ca173b997d8cf74f7eefa7050a";
+const INTEGRITY_TAG: &str = "9fed0c070c577e8a1ed672f0a3344e57d513e67a8798bdca54cc6c20999f1083";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

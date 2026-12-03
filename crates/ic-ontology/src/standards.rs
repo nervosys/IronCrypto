@@ -1806,6 +1806,23 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "draft-ietf-sshm-chacha20-poly1305-04",
+        title: "Secure Shell (SSH) authenticated encryption cipher: chacha20-poly1305",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://datatracker.ietf.org/doc/draft-ietf-sshm-chacha20-poly1305/04/",
+        summary: "OpenSSH's chacha20-poly1305@openssh.com, written up by the SSHM working \
+                  group from OpenSSH's PROTOCOL.chacha20poly1305, which OpenSSH removed in its \
+                  favour in 2025. An Internet-Draft, so not normative. Appendix A is the worked \
+                  example this library is checked against. It names the two key halves K_1 \
+                  and K_2 the other way round from OpenSSH's file; the roles by position \
+                  agree.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "RFC 8452",
         title: "AES-GCM-SIV: Nonce Misuse-Resistant Authenticated Encryption",
         body: Body::Ietf,

@@ -107,6 +107,11 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     xchacha
         .seal_detached(&xnonce, b"", &mut xsealed, &mut xtag)
         .unwrap();
+    // chacha20-poly1305@openssh.com: a 64-byte key and a sequence number.
+    let openssh = cipher::openssh::ChaCha20Poly1305::new(&[5u8; 64]).unwrap();
+    let mut ssh_sealed = [0u8; 20];
+    let mut ssh_tag = [0u8; 16];
+    openssh.seal(3, &mut ssh_sealed, &mut ssh_tag).unwrap();
     // One sealed message per AEAD, so that opening is refused for a
     // ciphertext that would have opened.
     let mut sealed = [[0u8; 16]; 6];
@@ -520,6 +525,25 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         );
         assert_eq!(
             ciphertext, xsealed,
+            "{id}: a refused open released no plaintext"
+        );
+    }
+    {
+        let id = "chacha20-poly1305-openssh";
+        seen.refused(
+            id,
+            "new",
+            cipher::openssh::ChaCha20Poly1305::new(&[5u8; 64]),
+        );
+        let mut data = [0u8; 20];
+        seen.refused(id, "seal", openssh.seal(4, &mut data, &mut tag));
+        assert_eq!(data, [0u8; 20], "{id}: a refused seal encrypted nothing");
+        let length = [ssh_sealed[0], ssh_sealed[1], ssh_sealed[2], ssh_sealed[3]];
+        seen.refused(id, "decrypt_length", openssh.decrypt_length(3, length));
+        let mut ciphertext = ssh_sealed;
+        seen.refused(id, "open", openssh.open(3, &mut ciphertext, &ssh_tag));
+        assert_eq!(
+            ciphertext, ssh_sealed,
             "{id}: a refused open released no plaintext"
         );
     }

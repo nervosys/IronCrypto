@@ -30,6 +30,27 @@ all of them.
   vectors (80, up to five blocks) and an in-test transcription. Approved,
   with a CAST (TEST_COUNT 125, 81 approved-only) and an ontology entry,
   `x963-kdf` (standards RFC 5753 and RFC 8418 added). For IronSecureMail.
+- **`ic_cipher::openssh::ChaCha20Poly1305`: `chacha20-poly1305@openssh.com`,
+  SSH's ChaCha20-Poly1305 packet cipher.** `new(key)` takes the 64 bytes
+  the SSH KDF derives for one direction (the first 32 for the payload and
+  Poly1305 key, the second 32 for the length); `decrypt_length(seq,
+  [u8; 4])` reads a packet's length before the rest arrives, unauthenticated
+  as the protocol requires; `seal(seq, packet, &mut tag)` encrypts the whole
+  binary packet in place and writes the tag; `open(seq, packet, &tag)`
+  checks the tag in constant time before decrypting, and clears the packet
+  on a mismatch. The sequence number is the nonce and comes from the caller,
+  which keeps the count. It runs the library's one ChaCha20 under RFC 8439's
+  nonce `00000000 || seq_be64`, which equals djb's 64-bit-counter layout
+  for packets shorter than 2^32 blocks; a test shows the two agree below
+  that bound and differ at it. No standard vectors exist. It is checked
+  against the worked example of draft-ietf-sshm-chacha20-poly1305-04
+  Appendix A (also the CAST), an in-test transcription of djb's ChaCha20
+  and of OpenSSH's description at seven sequence numbers and eight packet
+  lengths, and the draft's intermediate matrices. Not approved: an
+  approved-only build leaves it out. Ontology entry
+  `chacha20-poly1305-openssh` (standard draft-ietf-sshm-chacha20-poly1305-04
+  added), TEST_COUNT 126 (81 in an approved-only build). For
+  IronSecureShell.
 
 ### Changed
 
