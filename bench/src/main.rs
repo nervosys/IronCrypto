@@ -119,7 +119,8 @@ fn main() {
         graviola::run();
         return;
     }
-    if let Some(which @ ("vg" | "vg-aead" | "vg-hash" | "vg-ec" | "vg-pq" | "vg-rsa" | "vg-kdf")) =
+    if let Some(which @ ("vg" | "vg-aead" | "vg-hash" | "vg-ec" | "vg-pq" | "vg-rsa" | "vg-kdf"
+        | "vg-modes")) =
         std::env::args().nth(1).as_deref()
     {
         vg::run(which);
