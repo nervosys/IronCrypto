@@ -673,10 +673,13 @@ const PREFER_CATEGORY_5_COMPOSITE: Constraint = Constraint {
     id: "prefer-the-highest-security-level",
     requirement: "Use the ML-DSA-87 + Ed448 composite wherever the application can carry \
                   its size and time, and say why where it cannot.",
-    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
-                  degrees of 2^29 and above. It does not reach FIPS 204's degree of 256, but \
-                  CIRG expects it to improve and recommends the highest level each \
-                  application can support, which leaves the most margin if it does.",
+    consequence: "A 2026 quantum algorithm solves random search Module-LWE of polylogarithmic \
+                  rank in time quasi-polynomial in the ring degree. The bound is asymptotic, \
+                  and its formal statements on ML-KEM- and ML-DSA-like keys are proved to hold \
+                  from degree 2^29 or 2^30. It does not reach FIPS 204's degree of 256, but \
+                  CIRG expects it to be improved and recommends the highest level each \
+                  application can support: the speed-up grows with the degree, and the \
+                  standards add security by rank.",
     severity: Severity::Serious,
 };
 
@@ -1548,10 +1551,13 @@ const PREFER_CATEGORY_5_DSA: Constraint = Constraint {
     id: "prefer-the-highest-security-level",
     requirement: "Use ML-DSA-87 wherever the application can carry its size and time, and \
                   say why where it cannot.",
-    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
-                  degrees of 2^29 and above. It does not reach FIPS 204's degree of 256, but \
-                  CIRG expects it to improve and recommends the highest level each \
-                  application can support, which leaves the most margin if it does.",
+    consequence: "A 2026 quantum algorithm solves random search Module-LWE of polylogarithmic \
+                  rank in time quasi-polynomial in the ring degree. The bound is asymptotic, \
+                  and its formal statements on ML-KEM- and ML-DSA-like keys are proved to hold \
+                  from degree 2^29 or 2^30. It does not reach FIPS 204's degree of 256, but \
+                  CIRG expects it to be improved and recommends the highest level each \
+                  application can support: the speed-up grows with the degree, and the \
+                  standards add security by rank.",
     severity: Severity::Serious,
 };
 
@@ -1747,10 +1753,13 @@ const PREFER_CATEGORY_5_KEM: Constraint = Constraint {
     id: "prefer-the-highest-security-level",
     requirement: "Use ML-KEM-1024 wherever the application can carry its size and time, \
                   and say why where it cannot.",
-    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
-                  degrees of 2^29 and above. It does not reach FIPS 203's degree of 256, but \
-                  CIRG expects it to improve and recommends the highest level each \
-                  application can support, which leaves the most margin if it does.",
+    consequence: "A 2026 quantum algorithm solves random search Module-LWE of polylogarithmic \
+                  rank in time quasi-polynomial in the ring degree. The bound is asymptotic, \
+                  and its formal statements on ML-KEM- and ML-DSA-like keys are proved to hold \
+                  from degree 2^29 or 2^30. It does not reach FIPS 203's degree of 256, but \
+                  CIRG expects it to be improved and recommends the highest level each \
+                  application can support: the speed-up grows with the degree, and the \
+                  standards add security by rank.",
     severity: Severity::Serious,
 };
 
@@ -1759,10 +1768,13 @@ const PREFER_CATEGORY_5_XWING: Constraint = Constraint {
     requirement: "X-Wing's lattice half is ML-KEM-768. Where the application can carry \
                   category 5, use MLKEM1024-P384, ML-KEM-1024 with ECDH on P-384 under one \
                   combiner.",
-    consequence: "A 2026 quantum algorithm solves Module-LWE in quasi-polynomial time at ring \
-                  degrees of 2^29 and above. It does not reach FIPS 203's degree of 256, but \
-                  CIRG expects it to improve and recommends the highest level each \
-                  application can support, which leaves the most margin if it does.",
+    consequence: "A 2026 quantum algorithm solves random search Module-LWE of polylogarithmic \
+                  rank in time quasi-polynomial in the ring degree. The bound is asymptotic, \
+                  and its formal statements on ML-KEM- and ML-DSA-like keys are proved to hold \
+                  from degree 2^29 or 2^30. It does not reach FIPS 203's degree of 256, but \
+                  CIRG expects it to be improved and recommends the highest level each \
+                  application can support: the speed-up grows with the degree, and the \
+                  standards add security by rank.",
     severity: Severity::Serious,
 };
 

@@ -419,6 +419,63 @@ same risks:
 - The CISA alert's operational measures, which belong to whoever runs the
   services.
 
+## Research results and expert assessments (2026-11-30)
+
+1. **Anthropic, *Galactic quasi-polynomial quantum algorithms for integral and
+   module lattices*, November 2026**, with its Lean 4 formalization, pinned at
+   anthropics/formal-math commit 487d559
+   ([`lattices/`](https://github.com/anthropics/formal-math/tree/487d55985d80f85f6b749248c513ec43eae38336/lattices),
+   [PDF](https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf),
+   SHA-256 `7b71950d47bea41760b3e32908c7f90f470074d2d8e289c5daec01c139559b22`).
+   The proofs were checked in a manual CI run at that commit (GitHub Actions
+   run 46534464019).
+2. **Cryptography Incident Review Group, *Initial Assessment of Anthropic's
+   Findings on Lattice Cryptography*, 2026-11-30**
+   ([statement](https://cirg.org/statements/1/),
+   [archived](https://web.archive.org/web/20261130231515/https://cirg.org/statements/1/)).
+
+The paper's algorithm solves random search Module-LWE of polylogarithmic rank
+in time quasi-polynomial in the ring degree. The formalization proves its
+statements on ML-KEM- and ML-DSA-like keys from degree 2^29 or 2^30; the paper
+names no threshold, and its authors state the algorithms are not practical for
+ML-KEM's and ML-DSA's parameter sets, whose degree is 256. CIRG reports that
+"Anthropic said it found no improvement in classical (non-quantum) attacks";
+separate, recent classical attacks on structured lattices that are slightly
+subexponential exist (the paper, pp. 52 and 78-79; CIRG's footnote 1). Both are
+recorded, with the exact bounds and sources, in `Assumption::findings()` on
+`module-lwe` and `module-sis`, with `reaches_implemented_parameters: false`.
+
+CIRG's recommendations, quoted, with this library's bearing on each:
+
+- *"We recommend continuing the transition to post-quantum cryptography."*
+  `ic recommend --post-quantum` answers key agreement and signing with
+  post-quantum hybrids, and under `--fips` names the lattice scheme with the
+  rule to pair it with a P-384 curve scheme.
+- *"We recommend that those adopting the current NIST standards choose the
+  highest security level each application can support."* Post-quantum answers
+  are at category 5, and the lower ML-KEM and ML-DSA sets carry
+  `prefer-the-highest-security-level` (serious). CIRG's footnote 3 gives the
+  reason: the speed-up grows with the ring degree, and the standards add
+  security by rank at degree 256.
+- *"We also encourage hybrids that combine schemes based on different
+  mathematical foundations"*. `MLKEM1024-P384` and X-Wing pair ML-KEM with an
+  elliptic curve, and the ML-DSA + EdDSA composites pair ML-DSA with one;
+  SLH-DSA rests on hash functions alone. No lattice-plus-lattice pairing is
+  offered.
+- *"and we recommend designing agile systems so that individual schemes can be
+  replaced quickly if the need arises."* `ic_fips::disable_assumption` refuses
+  everything resting on an assumption at run time, hybrids included, and
+  `Policy::without` and `ic recommend --without` carry that into selection
+  (`crates/ironcrypto/tests/assumption_agility.rs`;
+  `recommend_without_excludes_an_assumption_family` in `ic-cli`;
+  `exclusion_tests` in `crates/ic-ontology/src/select.rs`). With both lattice
+  assumptions disabled, signing falls back to SLH-DSA, but no post-quantum key
+  agreement remains: every post-quantum KEM here is ML-KEM.
+- *"we strongly recommend that NIST and other bodies prioritize standardizing
+  additional public-key cryptosystems based on diverse designs"*, and *"we urge
+  frontier AI labs to work with the cryptographic community"*: addressed to
+  standards bodies and AI labs, not to a library.
+
 ## Supported versions
 
 Pre-1.0. Only `master` is supported, and there is no backport policy yet.

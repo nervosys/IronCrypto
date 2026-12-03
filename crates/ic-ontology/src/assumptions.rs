@@ -171,26 +171,79 @@ pub struct Finding {
     pub sources: &'static [&'static str],
 }
 
-/// The sources for the two findings of 2026-11-30. The Lean statements were
-/// read for the bounds quoted below: `lattices/PaperDefs/P01/Cases.lean`.
+/// The sources for the two findings of 2026-11-30, pinned.
+///
+/// 1. The paper: Anthropic, "Galactic quasi-polynomial quantum algorithms for
+///    integral and module lattices", November 2026, as
+///    `lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf` at
+///    anthropics/formal-math commit
+///    `487d55985d80f85f6b749248c513ec43eae38336`, the merge of pull request
+///    #66 into `main` on 2026-11-30; SHA-256
+///    `7b71950d47bea41760b3e32908c7f90f470074d2d8e289c5daec01c139559b22`
+///    (2,777,948 bytes).
+/// 2. Its Lean 4 formalization, `lattices/` at the same commit. The tree is
+///    identical at 44431b0, the one commit that added it, and at 6bb031d, the
+///    repository's head on 2026-12-02. Lean `v4.34.1`; Mathlib at
+///    `d13f23b723b8a846827a245b89c10fc7d3f11612`. No `axiom` is declared and
+///    `native_decide` is not used; `sorry` appears only in `Challenge/`, the
+///    statement files the checker compares against, by design. The quantum
+///    machine (a classical register machine controlling qubits, Knill's QRAM,
+///    six gates) is a trusted definition in `CryptoDefs/Foundations.lean`,
+///    not an axiom. Pushes and pull requests do not run the proof check; it
+///    was run by hand at 487d559, GitHub Actions run 46534464019, and all
+///    four `lattices` jobs passed.
+///
+///    The bounds quoted in the summaries are in
+///    `lattices/PaperDefs/P01/Cases.lean`: Module-SIS at lines 458-465;
+///    square search Module-LWE at 491-499, quantified over all large powers
+///    of two with no numeric threshold; ML-KEM-like key recovery from
+///    `n >= 2^29` at 513; ML-KEM-like message recovery and ML-DSA-like `s1`
+///    recovery from `n >= 2^30` at 525 and 542. These are where the formal
+///    statements are proved to hold, not lower bounds; `docs/departures.md`
+///    line 17 records that the paper leaves them unnamed, and the paper says
+///    "for all sufficiently large n" (p. 77).
+/// 3. The Cryptography Incident Review Group, "Initial Assessment of
+///    Anthropic's Findings on Lattice Cryptography", 2026-11-30, and its first
+///    Wayback capture (HTML SHA-256
+///    `778ea625971b4ceaa59a18072444ffb51cb2b8be9d392f3a7887330b84177246`,
+///    the same bytes in two later captures).
+/// 4. alphaXiv's page for the paper: a convenience link, unpinned, that
+///    mirrors the PDF above.
 const LATTICE_2026_11_30_SOURCES: &[&str] = &[
-    "https://www.alphaxiv.org/abs/2611.quantum-algorithms-module-lattices",
-    "https://github.com/anthropics/formal-math/tree/main/lattices",
+    "https://github.com/anthropics/formal-math/blob/487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/01-quasi-polynomial-quantum-algorithms.pdf",
+    "https://github.com/anthropics/formal-math/tree/487d55985d80f85f6b749248c513ec43eae38336/lattices",
     "https://cirg.org/statements/1/",
+    "https://web.archive.org/web/20261130231515/https://cirg.org/statements/1/",
+    "https://www.alphaxiv.org/abs/2611.quantum-algorithms-module-lattices",
 ];
 
 const MODULE_LWE_2026_11_30: Finding = Finding {
     date: "2026-11-30",
-    summary: "Galactic Quasi-Polynomial Quantum Algorithms for Integral and Module Lattices \
-              (Anthropic), formalized in Lean: a quantum algorithm solves random search \
-              Module-LWE with short secret and error in quasi-polynomial time when the module \
-              rank is polylogarithmic in the ring degree. Its key and message recovery for \
-              ML-KEM-like schemes, and its recovery of s1 from an ML-DSA-like public key, need a \
-              ring degree of at least 2^29 or 2^30; FIPS 203 and 204 fix it at 256, and the \
-              authors state that the algorithms are not practical for ML-KEM's and ML-DSA's \
-              parameter sets. No classical improvement was found. CIRG expects the attack to \
-              improve, recommends the highest security level each application can support and \
-              hybrids, and this library follows both.",
+    summary: "Galactic quasi-polynomial quantum algorithms for integral and module lattices \
+              (Anthropic, November 2026), formalized in Lean: for module lattices of \
+              polylogarithmic rank over power-of-two cyclotomic rings, a quantum algorithm \
+              solves random instances of search Module-LWE with short secret and error, for \
+              suitable moduli of polynomial size, in time quasi-polynomial in the ring degree. \
+              The bounds are asymptotic, and the general theorem names no threshold. The \
+              formalization makes the paper's ML-KEM-like and ML-DSA-like parameter families \
+              concrete and proves its statements from a ring degree of 2^29 for key recovery, \
+              and of 2^30 for message recovery and for recovery of s1 from an ML-DSA-like public \
+              key, with the modulus scaled to at least 13n or 32736n. Those are where the \
+              statements are proved to hold, not lower bounds: the paper says \"for all \
+              sufficiently large n\". FIPS 203 and 204 fix the degree at 256, and the authors \
+              state that the algorithms are not practical for the parameter sets of ML-KEM and \
+              ML-DSA. CIRG reports that \"Anthropic said it found no improvement in classical \
+              (non-quantum) attacks\"; separate recent classical, slightly subexponential \
+              attacks on structured lattices exist (the paper, pp. 52 and 78-79; CIRG's \
+              footnote 1). CIRG puts the attack's cost for ML-KEM-512 and ML-DSA-44 far above \
+              2^1000 quantum operations and expects the attack to be improved. It recommends \
+              continuing the transition to post-quantum cryptography and the highest security \
+              level each application can support, which helps because, in its footnote 3, the \
+              speed-up grows with the ring degree while the standards scale security by rank \
+              at degree 256. It encourages hybrids that combine schemes based on different \
+              mathematical foundations, and recommends agile systems. This library answers post-quantum requests at category \
+              5 with hybrids of ML-KEM and an elliptic curve, and ic_fips::disable_assumption \
+              cuts off an assumption at run time.",
     reaches_implemented_parameters: false,
     sources: LATTICE_2026_11_30_SOURCES,
 };
@@ -229,14 +282,21 @@ const LATTICE_GOV_STATEMENT_2026_12_02: Finding = Finding {
 
 const MODULE_SIS_2026_11_30: Finding = Finding {
     date: "2026-11-30",
-    summary: "The same paper: a quantum algorithm finds a nonzero kernel vector, within the \
-              paper's own norm bound, of every Module-SIS matrix with more columns than rows, \
-              in time 2^(O(m^8 log^2 n)) for m columns over a ring of degree n of at least 32. \
-              The bound is asymptotic, with an unstated constant, and its norm bound has not \
-              been compared here with FIPS 204's; the authors state that the algorithms are \
-              not practical for ML-DSA's parameter sets. No classical improvement was found. \
-              CIRG recommends the highest security level each application can support and \
-              hybrids, and this library follows both.",
+    summary: "The same paper: a quantum algorithm finds a nonzero kernel vector of norm at most \
+              m * n * q^(rows/m), a factor sqrt(mn) above Minkowski's bound, for every \
+              Module-SIS matrix with more columns than rows, in time 2^(O(m^8 log^2 n)) for m \
+              columns over a ring of power-of-two degree n of at least 32 and moduli q up to \
+              2^n above that norm bound. The bound is asymptotic, with an unstated constant. \
+              The paper states that \"The Module-SIS parameters of ML-DSA are not treated.\" \
+              (p. 50), and that the algorithms are not practical for ML-DSA's parameter sets. \
+              CIRG reports that \"Anthropic said it found no improvement in classical \
+              (non-quantum) attacks\"; separate recent classical, slightly subexponential \
+              attacks on structured lattices exist (the paper, p. 52; CIRG's footnote 1). CIRG \
+              recommends the highest security level each application can support and \
+              encourages hybrids that combine schemes based on different mathematical \
+              foundations. This library answers post-quantum signing at category 5 with the \
+              ML-DSA-87 + Ed448 composite (under FIPS, ML-DSA-87 beside ECDSA on P-384), and \
+              offers SLH-DSA, which rests on no lattice.",
     reaches_implemented_parameters: false,
     sources: LATTICE_2026_11_30_SOURCES,
 };
@@ -482,6 +542,47 @@ mod tests {
                     .all(|c| c.id != "prefer-the-highest-security-level"),
                 "{id}"
             );
+        }
+    }
+
+    /// The lattice findings cite the paper and its formalization at a pinned
+    /// commit, not a moving branch, and CIRG's statement with an archived
+    /// copy; and they attribute "no classical improvement" to Anthropic, as
+    /// CIRG does, rather than stating it as fact.
+    #[test]
+    fn the_lattice_findings_cite_pinned_sources() {
+        const PINNED: &str = "https://github.com/anthropics/formal-math/tree/\
+                              487d55985d80f85f6b749248c513ec43eae38336/lattices";
+        const PDF: &str = "https://github.com/anthropics/formal-math/blob/\
+                           487d55985d80f85f6b749248c513ec43eae38336/lattices/papers/\
+                           01-quasi-polynomial-quantum-algorithms.pdf";
+        for a in [Assumption::ModuleLwe, Assumption::ModuleSis] {
+            let found = a.findings().iter().filter(|f| f.date == "2026-11-30");
+            assert_eq!(found.clone().count(), 1, "{}", a.id());
+            for f in found {
+                let s = f.sources;
+                assert!(s.contains(&PINNED) && s.contains(&PDF), "{}", a.id());
+                assert!(s.contains(&"https://cirg.org/statements/1/"), "{}", a.id());
+                assert!(
+                    s.iter()
+                        .any(|u| u.starts_with("https://web.archive.org/web/2026")
+                            && u.ends_with("/https://cirg.org/statements/1/")),
+                    "{}",
+                    a.id()
+                );
+                assert!(
+                    !s.iter()
+                        .any(|u| u.contains("/tree/main") || u.contains("/blob/main")),
+                    "{}",
+                    a.id()
+                );
+                assert!(
+                    f.summary
+                        .contains("Anthropic said it found no improvement in classical"),
+                    "{}",
+                    a.id()
+                );
+            }
         }
     }
 

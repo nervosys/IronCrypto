@@ -629,16 +629,25 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                 ) {
                     (Some(h), _, _) => (
                         h,
-                        "MLKEM1024-P384 combines ML-KEM-1024 with ECDH on P-384 under SHA3-256,                          so the shared secret holds while either does, at security category 5.                          After a 2026 quantum algorithm for Module-LWE at large ring degrees,                          which does not reach FIPS 203's, CIRG recommends the highest level each                          application can support, and hybrids. It is an IRTF draft, not yet an                          RFC: pin revision 04 with your peers.",
+                        "MLKEM1024-P384 combines ML-KEM-1024 with ECDH on P-384 under SHA3-256, \
+                         so the shared secret holds while either does, at security category 5. \
+                         After a 2026 quantum algorithm for Module-LWE at large ring degrees, \
+                         which does not reach FIPS 203's, CIRG recommends the highest level each \
+                         application can support, and encourages hybrids that combine schemes \
+                         based on different mathematical foundations. It is an IRTF draft, not \
+                         yet an RFC: pin revision 04 with your peers.",
                         available("x-wing"),
                         [
                             Some(Rejected {
                                 id: "ml-kem-1024",
-                                reason: "Only as one half of a hybrid. Alone it bets everything                                          on Module-LWE.",
+                                reason: "Only as one half of a hybrid. Alone it bets everything \
+                                          on Module-LWE.",
                             }),
                             Some(Rejected {
                                 id: "x-wing",
-                                reason: "Category 3, with a lattice half of ML-KEM-768. Smaller                                          and the more widely deployed: choose it where size                                          dominates, and say so.",
+                                reason: "Category 3, with a lattice half of ML-KEM-768. Smaller \
+                                          and the more widely deployed: choose it where size \
+                                          dominates, and say so.",
                             }),
                             None,
                         ],

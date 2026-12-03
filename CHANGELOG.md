@@ -18,8 +18,13 @@ all of them.
   result of 2026-11-30 ("Galactic Quasi-Polynomial Quantum Algorithms for
   Integral and Module Lattices") and the CIRG statement on it, which
   recommends the highest security level each application can support. The
-  algorithms need ring degrees of 2^29 and above and do not reach ML-KEM's or
-  ML-DSA's degree of 256; nothing implemented here is broken. Signing under
+  paper's general Module-LWE theorem names no threshold; its formalization
+  proves its statements on ML-KEM- and ML-DSA-like keys from ring degree 2^29
+  (key recovery) or 2^30 (message recovery, ML-DSA `s1`), where the paper says
+  "for all sufficiently large n". Its authors state the algorithms are not
+  practical for ML-KEM's or ML-DSA's parameter sets, whose degree is 256;
+  nothing implemented here is broken. The findings cite formal-math commit
+  487d559 and CIRG's statement with an archived copy. Signing under
   `--post-quantum` gets the ML-DSA-87 + Ed448 composite; under
   `--fips --post-quantum`, ML-KEM-1024 with ECDH P-384 and ML-DSA-87 with
   ECDSA P-384. Key agreement under `--post-quantum` is MLKEM1024-P384, the category 5 hybrid, with
