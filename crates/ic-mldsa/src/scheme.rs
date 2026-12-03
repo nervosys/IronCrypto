@@ -525,7 +525,7 @@ macro_rules! ml_dsa {
                 assert!(keygen(&[0x3d; 32], &mut pk, &mut sk));
                 let mut rho = [0u8; 32];
                 rho.copy_from_slice(&sk[..32]);
-                let mut heap = SignHeap::new(&rho, &sk);
+                let mut heap = SignHeap::new(&rho, &sk).expect("a generated key is in range");
                 let mut sig = [0u8; SIGNATURE_LEN];
                 {
                     let (a, secrets, z, w) = heap.parts();
@@ -560,7 +560,7 @@ macro_rules! ml_dsa {
                     assert!(keygen(&[key_seed ^ 0x4e; 32], &mut pk, &mut sk));
                     let mut rho = [0u8; 32];
                     rho.copy_from_slice(&sk[..32]);
-                    let mut heap = SignHeap::new(&rho, &sk);
+                    let mut heap = SignHeap::new(&rho, &sk).expect("a generated key is in range");
                     let streamed = (StreamedMatrix(&rho), StreamedSecrets(&sk));
                     for n in 0..8u8 {
                         let mu = [n.wrapping_mul(53) ^ key_seed; MU_LEN];
@@ -961,17 +961,27 @@ macro_rules! ml_dsa {
 
         #[cfg(feature = "std")]
         impl SignHeap {
-            fn new(rho: &[u8; 32], sk: &[u8; SECRET_KEY_LEN]) -> Self {
-                let mut v = std::vec![Poly::ZERO; HEAP_LEN];
-                let (a, rest) = v.split_at_mut(HEAP_S);
+            /// `None`, with nothing secret left behind, if `s1` or `s2` in
+            /// `sk` has a coefficient outside [-eta, eta]: the refusal
+            /// [`secrets_in_range`] makes, on the values decoded here.
+            fn new(rho: &[u8; 32], sk: &[u8; SECRET_KEY_LEN]) -> Option<Self> {
+                let mut heap = SignHeap(std::vec![Poly::ZERO; HEAP_LEN]);
+                let (a, rest) = heap.0.split_at_mut(HEAP_S);
                 sample_a(rho, a);
                 // s1 and s2 are adjacent in `sk` with the same width, so row
-                // `i` of both together is at `SK_S1_AT + i * S_LEN`.
+                // `i` of both together is at `SK_S1_AT + i * S_LEN`. A field
+                // `x` decodes to `eta - x`, so `x > 2 eta` is a coefficient
+                // below `-eta`; as in `secrets_in_range`, no branch depends
+                // on one, only on whether any was.
+                let mut over = 0i32;
                 for (p, chunk) in rest.iter_mut().zip(sk[SK_S1_AT..SK_T0_AT].chunks(S_LEN)) {
                     bit_unpack(chunk, ETA, ETA_BITS, p);
+                    for &c in p.c.iter() {
+                        over |= c + ETA;
+                    }
                     p.ntt();
                 }
-                SignHeap(v)
+                (over >= 0).then_some(heap)
             }
 
             /// `A`, the secrets, `y`/`z` and `w`, borrowed apart.
@@ -1162,6 +1172,7 @@ macro_rules! ml_dsa {
         /// No branch depends on a coefficient: the sign bits of
         /// `2 * eta - x` are collected and only the total is tested, and a
         /// refusal says only that the key is malformed.
+        #[cfg(not(feature = "std"))]
         fn secrets_in_range(sk: &[u8; SECRET_KEY_LEN]) -> bool {
             let mut over = 0i32;
             let mut p = Poly::ZERO;
@@ -1401,6 +1412,9 @@ macro_rules! ml_dsa {
             // Intel's MCDT mitigation and a vector-register clear, for the
             // whole operation: see `crate::scheme::mcdt_and_wipe`.
             let _guards = crate::scheme::mcdt_and_wipe();
+            // With `std` the range is checked as the heap is built, on the
+            // secrets it decodes anyway (`SignHeap::new`).
+            #[cfg(not(feature = "std"))]
             if !secrets_in_range(sk) {
                 return false;
             }
@@ -1412,7 +1426,10 @@ macro_rules! ml_dsa {
             // "What signing holds" above.
             #[cfg(feature = "std")]
             let signed = {
-                let mut heap = SignHeap::new(&k.rho, sk);
+                let Some(mut heap) = SignHeap::new(&k.rho, sk) else {
+                    rho_prime.zeroize();
+                    return false;
+                };
                 let (a, secrets, z, w) = heap.parts();
                 sign_attempts(&a, &secrets, &mut HeldMask(z), w, sk, mu, &rho_prime, sig)
             };

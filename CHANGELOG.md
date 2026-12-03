@@ -7,6 +7,27 @@ all of them.
 
 ### Changed
 
+- **Faster ML-DSA signing on AVX2.** Signing's rounding and bound checks
+  (`reduce32` before each inverse transform, `HighBits` of `w`, `z` and
+  its check, `LowBits` of `w - c s2` and its check, the `c t0` check and
+  `MakeHint`) are generated integer-domain assembly
+  (`ic-mldsa/src/avx2_round.rs`, from `scripts/gen_mldsa_avx2.py`), eight
+  straight-line blocks with proof maps and bounds that chain from the
+  transforms' maps; IronProof has no result for them yet. The checks no
+  longer branch per polynomial: an attempt's failures are gathered in a
+  flags vector and read once. `w1` and `z` are packed a whole group of
+  coefficients at a time, ExpandMask is decoded four bytes at a time, and
+  with `std` the secret-key range check is made on the coefficients the
+  signer decodes anyway. Signatures are unchanged byte for byte (ACVP,
+  Wycheproof, and the verified-garbage harness's cross-check). Against
+  integrate-vg2, seven alternating rounds on a shared Ryzen 9 9900X at
+  95 to 100 percent load, signing medians are 42, 44 and 40 percent faster
+  for ML-DSA-44, -65 and -87, the spreads apart for -44 and -87 and
+  touching at one -65 outlier; ML-DSA-44 key generation, which signs once
+  for its consistency test, is faster too, and the other key generation
+  and verify rows are at parity. New `ct_mldsa_avx2_*` probes: `reduce`,
+  `w1_32`, `w1_88`, `z`, `r0_32`, `r0_88`, `hint_32`, `hint_88`.
+
 - **`ic-mldsa`: the AVX2 NTT, inverse NTT and pointwise products are
   generated assembly with proof maps.** `scripts/gen_mldsa_avx2.py` writes
   them (`ic-mldsa/src/avx2_kernels.rs`) as six straight-line `asm!` blocks

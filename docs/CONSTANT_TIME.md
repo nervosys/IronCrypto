@@ -1541,7 +1541,10 @@ lane below zero once any coefficient failed, and signing reads it once
 after every `z` and `r0` check of the attempt, then once after the hints,
 so the time says whether an attempt was rejected (which the retry makes
 public) and not which polynomial or which check. The portable path keeps
-the same flags in one lane.
+the same flags in one lane. With `std`, the `[-eta, eta]` check on `s1`
+and `s2` is made on the coefficients `SignHeap::new` decodes anyway, OR-ing
+their offsets with no branch on any one, instead of decoding them a second
+time; `secrets_in_range` remains for builds without `std`.
 
 The generator proves each block's bounds by interval arithmetic, with an
 exact case split where an interval loses the correlation (a value and
