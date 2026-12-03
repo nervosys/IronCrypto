@@ -575,6 +575,24 @@ mod x86 {
         unsafe { zmm::group(&start, data) }
     }
 
+    /// Thirty-two ChaCha20 blocks from `counter`, xored into `data`: two
+    /// groups, so the kernel's loop runs its back edge once.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F.
+    pub unsafe fn chacha20_zmm_groups2(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        counter: u32,
+        data: &mut [u8; 2 * zmm::STRIDE],
+    ) {
+        // As above.
+        let start = ManuallyDrop::new(zmm::Start::new(key, nonce, counter));
+        // SAFETY: as the caller guarantees.
+        unsafe { zmm::groups2(&start, data) }
+    }
+
     /// # Safety
     ///
     /// The CPU must support AVX2. Its only callers, `poly1305_avx2_step` and

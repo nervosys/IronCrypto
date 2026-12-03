@@ -942,6 +942,20 @@ mod x86_chacha {
     }
 
     /// # Safety
+    /// Requires AVX-512F.
+    #[no_mangle]
+    pub unsafe fn ct_chacha20_zmm_groups2(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        counter: u32,
+        data: &mut [u8; 2048],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F.
+        unsafe { p::chacha20_zmm_groups2(key, nonce, counter, data) }
+    }
+
+    /// # Safety
     /// Requires AVX-512F and AVX-512 IFMA.
     #[no_mangle]
     pub unsafe fn ct_poly1305_ifma(

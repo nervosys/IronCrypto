@@ -88,8 +88,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
   last the ECDSA nonce's). They exist on 64-bit targets only, and x86-64 is
   the 64-bit target the gate reads. See "P-384 specialised to its prime"
   below.
-- On x86-64 only, ChaCha20's sixteen-block AVX-512 keystream group
-  (`ct_chacha20_zmm_group`), Poly1305's four-lane AVX2 step and the
+- On x86-64 only, ChaCha20's sixteen-block AVX-512 keystream over one
+  group and over two (`ct_chacha20_zmm_group`, `ct_chacha20_zmm_groups2`),
+  Poly1305's four-lane AVX2 step and the
   lanes' final multiplication and folding (`ct_poly1305_avx2_step`,
   `ct_poly1305_avx2_finish`), and its eight-lane AVX-512 IFMA run
   (`ct_poly1305_ifma`). See "ChaCha20 and Poly1305 on x86-64" and
@@ -2391,3 +2392,25 @@ library's other IFMA code (X25519, P-256, P-384, RSA), does not set MXCSR
 around it; the gate reads instructions, not timing, and cannot see this.
 
 Probe count: one more on x86-64.
+
+## ChaCha20's AVX-512 loop over two groups, 2026-12-03
+
+`ct_chacha20_zmm_groups2` runs the keystream kernel over two groups, 2048
+bytes, beside `ct_chacha20_zmm_group`'s one. One group never takes the
+loop's back edge, so the pointer's advance by 1024, the counter's step by
+16 in the scratch buffer and the second pass through the rounds are only
+in the new probe. Both probes inline the kernel's `asm!` block, so the
+trip count reaches it as a constant: `movl $1, %r8d` and `movl $2, %r8d`
+just before `#APP`. In the library, `run` passes `data.len() / 1024`, a
+run-time value. The kernel sees whole groups only: a tail that is not a
+whole group is the caller's, in `xor_keystream` and in the AEAD's
+scattered group, each of which runs one whole group into a scratch buffer
+and XORs as much of it as the message needs. The back edge is `decq`/`jne`
+on that count, written nowhere else in the loop: "counter loop", ceiling
+1, and the probe is in `X86_WIPED`.
+
+Both pass. A `cmp`/`je` on the first word of the starting state, put
+between the pointer's advance and the `dec`, fails both probes on that
+`je`; restored, both pass.
+
+Probe count: one more on x86-64, 189.

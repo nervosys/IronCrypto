@@ -440,6 +440,10 @@ pub unsafe fn scattered(start: &Start, lanes: &LaneOffsets, data: &mut [u8; STRI
 
 /// [`groups`], with lane `i` of each group at `counter + offsets.0[i]`.
 ///
+/// The trip count is the message's: `data.len() / STRIDE`, a run-time value.
+/// Whatever is not a whole group is left to the caller; nothing here sees a
+/// partial one.
+///
 /// # Safety
 ///
 /// As [`groups`].
@@ -447,10 +451,23 @@ pub unsafe fn scattered(start: &Start, lanes: &LaneOffsets, data: &mut [u8; STRI
 unsafe fn run(start: &Start, counter: u32, offsets: &LaneOffsets, data: &mut [u8]) {
     let n = data.len() / STRIDE;
     debug_assert!(n >= 1 && data.len() == n * STRIDE);
+    // SAFETY: as the caller guarantees; `data` is `n` whole groups.
+    unsafe { kernel(start, counter, offsets, data.as_mut_ptr(), n) }
+}
+
+/// The assembly of [`run`]: `n` groups at `p`. Inlined, so that a probe that
+/// passes a constant `n` has that constant reach the block.
+///
+/// # Safety
+///
+/// The CPU must support AVX-512F, `n` must be at least one, and `p` valid
+/// for reads and writes of `n * STRIDE` bytes.
+#[inline(always)]
+unsafe fn kernel(start: &Start, counter: u32, offsets: &LaneOffsets, p: *mut u8, n: usize) {
     // Uninitialised but for the counter: the assembly writes every other
     // byte before it reads one.
     let mut scratch = core::mem::MaybeUninit::<Scratch>::uninit();
-    // SAFETY: the caller has established AVX-512F, and that `data` is `n >= 1`
+    // SAFETY: the caller has established AVX-512F, and that `p` is `n >= 1`
     // whole groups: the loop reads and writes 1 KiB at `p` a step, unaligned,
     // `n` steps. The other addresses are `start` (64 bytes), `offsets` and
     // `scratch`, the last two 64-byte aligned as the aligned moves need,
@@ -462,8 +479,8 @@ unsafe fn run(start: &Start, counter: u32, offsets: &LaneOffsets, data: &mut [u8
     // keystream or counter is left behind in either. It pushes nothing. The
     // loop's `add`/`dec` write the flags, which are declared clobbered by
     // leaving out `preserves_flags`. `zmm16`..`zmm31` and the mask registers
-    // are not used, and this function is never inlined, so no caller value
-    // can be live in them across it.
+    // are not used, and the callers ([`run`] and the probes) are never
+    // inlined, so no caller value can be live in them across it.
     unsafe {
         asm!(
             "mov dword ptr [{k} + 128], {c:e}",
@@ -481,7 +498,7 @@ unsafe fn run(start: &Start, counter: u32, offsets: &LaneOffsets, data: &mut [u8
             o = in(reg) offsets.0.as_ptr(),
             k = in(reg) scratch.as_mut_ptr() as *mut u8,
             c = in(reg) counter,
-            p = inout(reg) data.as_mut_ptr() => _,
+            p = inout(reg) p => _,
             n = inout(reg) n => _,
             out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
             out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
@@ -493,13 +510,28 @@ unsafe fn run(start: &Start, counter: u32, offsets: &LaneOffsets, data: &mut [u8
 }
 
 /// XOR one group of `data` with the keystream for the sixteen blocks
-/// `start` describes: [`groups`] once.
+/// `start` describes: the kernel once, its trip count the constant 1.
 ///
 /// # Safety
 ///
 /// The CPU must support AVX-512F.
 #[cfg(feature = "ct-probes")]
+#[inline(always)]
 pub unsafe fn group(start: &Start, data: &mut [u8; STRIDE]) {
     // SAFETY: as the caller guarantees; `data` is one group.
-    unsafe { groups(start, start.0[12], data) }
+    unsafe { kernel(start, start.0[12], &LANE_OFFSETS, data.as_mut_ptr(), 1) }
+}
+
+/// XOR two groups of `data` with the keystream for the thirty-two blocks
+/// from `start`'s counter: the loop's back edge, the pointer's advance and
+/// the counter's step between groups, which one group never runs.
+///
+/// # Safety
+///
+/// The CPU must support AVX-512F.
+#[cfg(feature = "ct-probes")]
+#[inline(always)]
+pub unsafe fn groups2(start: &Start, data: &mut [u8; 2 * STRIDE]) {
+    // SAFETY: as the caller guarantees; `data` is two groups.
+    unsafe { kernel(start, start.0[12], &LANE_OFFSETS, data.as_mut_ptr(), 2) }
 }
