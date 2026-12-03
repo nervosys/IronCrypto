@@ -805,6 +805,135 @@ pub(crate) fn table_mul<C: LaneCurve, const E: usize>(
     sum
 }
 
+/// `a*G + b*p` for ECDSA verification, on the kernels: **variable time,
+/// public inputs only**. The digits, the generator's table and `p` are a
+/// signature's, a digest's and a public key's, all of which an attacker
+/// already has; the loop skips zero digits, reads the tables by index and
+/// branches on the digits' signs. Nothing secret may come here: its only
+/// caller is `Curve::mul_double_vartime_lanes`, whose only caller is
+/// `nist::verify::mul_double_vartime`.
+///
+/// The chain is `nist::verify::joint_vartime`'s -- one doubling per
+/// position, one addition per non-zero digit, the first one lifting its
+/// entry -- with `g_naf` against the generator's affine odd multiples in
+/// the `Fp` form (`MADD`), and `q_naf` against `p, 3p, .., 15p`. Those are
+/// built here, in lanes and left Jacobian: one `DOUBLE` and seven `ADD`s,
+/// with no inversion to make them affine, and added with `ADD`, which costs
+/// about what `MADD` does. The `Fp`-form route spends about a tenth of a
+/// P-256 verification on making them affine.
+///
+/// # Why `None`
+///
+/// `ADD` and `MADD` are the incomplete `add-2007-bl` and `madd-2007-bl`,
+/// and cannot say, as the `Fp`-form chain's additions do through `H` and
+/// `R`, that they met an accumulator equal to the entry or to its negation.
+/// Here that is detected afterwards instead, from `Z`. The additions' `Z3`
+/// is `2 Z1 Z2 H` and `2 Z1 H`, the doubling's `2 Y Z`, so a zero `Z` stays
+/// zero to the end. `H` is zero exactly when the accumulator and the entry
+/// share an `x` -- the equal and the opposite cases -- and an accumulator
+/// at infinity has `Z1` zero already; a doubling's `Y` is never zero on a
+/// prime-order curve but at infinity, and no entry is at infinity (`p` is
+/// not, and `n` is prime and above 15). So any exceptional case leaves
+/// `Z = 0` at the end, and a non-zero `Z` means every operation met only
+/// distinct, finite, non-opposite operands, for which the formulas are
+/// exact. A zero `Z` -- one of those cases, or a true identity -- returns
+/// `None`, and the caller runs the exact chain. A key and signature can be
+/// chosen to reach one; honest ones do with negligible probability.
+///
+/// `p` must not be the identity, which `mul_double_vartime` answers first;
+/// were it, every entry would have `Z = 0` and the answer would be `None`.
+#[cfg(feature = "std")]
+pub(crate) fn joint_vartime<C: LaneCurve>(
+    t: Ifma,
+    g: &[super::point::AffinePoint<C>],
+    p: &Point<C>,
+    g_naf: &[i8],
+    q_naf: &[i8],
+) -> Option<Point<C>> {
+    use super::verify::Q_ODD;
+    debug_assert_eq!(g_naf.len(), q_naf.len());
+    let mut s = C::S::zero();
+
+    // p, 3p, .., 15p: entry k is entry k - 1 plus 2p.
+    let mut q = [C::V::zero(); Q_ODD];
+    q[0] = load(t, p, &mut s);
+    let mut twice = C::V::zero();
+    // SAFETY: one lane vector in, one out, distinct.
+    unsafe {
+        run::<C>(
+            t,
+            C::DOUBLE,
+            q[0].ptr(),
+            core::ptr::null(),
+            &NONE,
+            twice.mut_ptr(),
+            &mut s,
+        )
+    };
+    for k in 1..Q_ODD {
+        let (done, rest) = q.split_at_mut(k);
+        // SAFETY: lane vectors of the table and `twice`, the output distinct
+        // from both inputs.
+        unsafe {
+            run::<C>(
+                t,
+                C::ADD,
+                done[k - 1].ptr(),
+                twice.ptr(),
+                &NONE,
+                rest[0].mut_ptr(),
+                &mut s,
+            )
+        };
+    }
+
+    let mut acc = Pair::<C::V, 1>::new();
+    let mut e = C::V::zero();
+    // Public: whether a non-zero digit has been added yet. Until one is, the
+    // accumulator is the identity, which is not doubled, and the first
+    // addition takes its entry (mask 2).
+    let mut started = false;
+    for i in (0..g_naf.len()).rev() {
+        if started {
+            let (a, o) = acc.step();
+            // SAFETY: one lane vector of one set in, one of the other out.
+            unsafe { run::<C>(t, C::DOUBLE, a, core::ptr::null(), &NONE, o, &mut s) };
+        }
+        let first = if started { 0 } else { u64::MAX };
+        let digit = g_naf[i];
+        if digit != 0 {
+            let entry = &g[(digit.unsigned_abs() >> 1) as usize];
+            operand::<C>(&entry.x, &entry.y, &mut e);
+            let neg = if digit < 0 { u64::MAX } else { 0 };
+            let (a, o) = acc.step();
+            // SAFETY: one lane vector of each set, the operand another, and
+            // the three words of masks the kernel reads.
+            unsafe { run::<C>(t, C::MADD, a, e.ptr(), &[neg, 0, first], o, &mut s) };
+            started = true;
+        }
+        let first = if started { 0 } else { u64::MAX };
+        let digit = q_naf[i];
+        if digit != 0 {
+            let entry = &q[(digit.unsigned_abs() >> 1) as usize];
+            let neg = if digit < 0 { u64::MAX } else { 0 };
+            let (a, o) = acc.step();
+            // SAFETY: one lane vector of each set, the entry a third, and the
+            // three words of masks the kernel reads.
+            unsafe { run::<C>(t, C::ADD, a, entry.ptr(), &[neg, 0, first], o, &mut s) };
+            started = true;
+        }
+    }
+    if !started {
+        return Some(Point::identity());
+    }
+    let r = store(t, &acc.cur()[0], &mut s);
+    if bool::from(r.is_identity()) {
+        None
+    } else {
+        Some(r)
+    }
+}
+
 /// The value five 52-bit limbs spell (P-256's), as five words: a 128-bit
 /// accumulator, each limb added at its fixed offset, a word taken off at a
 /// time. Limbs below 2^52, the top one any size: none overlaps the next.

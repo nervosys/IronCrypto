@@ -195,6 +195,22 @@ pub trait Curve: Sized {
     ) -> Option<Point<Self>> {
         None
     }
+
+    /// The same chain from the point `p` itself rather than its affine
+    /// odd multiples, which the curve builds its own way; tried before
+    /// those are built, and `None` to build them and go on. P-256 and P-384
+    /// on x86-64 with AVX-512 IFMA have one (`nist::ifma::joint_vartime`),
+    /// which may also decline an input. **Variable time**: for
+    /// verification's public values only.
+    #[inline(always)]
+    fn mul_double_vartime_lanes(
+        _g: &[AffinePoint<Self>],
+        _p: &Point<Self>,
+        _g_naf: &[i8],
+        _q_naf: &[i8],
+    ) -> Option<Point<Self>> {
+        None
+    }
 }
 
 /// A point in Jacobian coordinates.
