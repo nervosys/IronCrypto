@@ -195,6 +195,29 @@ pub fn decrypt<H: Digest>(
     }
 }
 
+/// Whether the big-endian `c` lies in 1 < c < n - 1, SP 800-56B Rev. 2,
+/// 7.1.2.1, for an odd big-endian `n` of the same length. Public inputs
+/// only: it returns as soon as it knows.
+fn in_rsadp_range(c: &[u8], n: &[u8]) -> bool {
+    let Some((&c_last, c_rest)) = c.split_last() else {
+        return false;
+    };
+    // c > 1.
+    if c_rest.iter().all(|&b| b == 0) && c_last <= 1 {
+        return false;
+    }
+    // c < n - 1. `n` is odd, so `n - 1` is `n` with its low bit cleared and
+    // no borrow.
+    let Some((&n_last, n_rest)) = n.split_last() else {
+        return false;
+    };
+    match c_rest.cmp(n_rest) {
+        core::cmp::Ordering::Less => true,
+        core::cmp::Ordering::Greater => false,
+        core::cmp::Ordering::Equal => c_last < (n_last & !1),
+    }
+}
+
 /// [`decrypt`] from RFC 8017 §7.1.2 step 2, once the public lengths are
 /// checked, with buffers of `B` bytes, at least the modulus; not inlined, for
 /// the reason [`encrypt_in`] is not. The shift that moves the message to the
@@ -212,7 +235,16 @@ fn decrypt_in<H: Digest, const B: usize>(
     if k > B {
         return Err(decryption_error());
     }
-    // Step 2: RSADP. The same error for a ciphertext not below the modulus.
+    // Step 2: RSADP, which SP 800-56B Rev. 2, 7.1.2.1, defines only for
+    // 1 < c < n - 1. The same error for a ciphertext outside that range as
+    // for every other failure. `c` and `n` are public, so the comparison
+    // may take its time from them.
+    let mut n_buf = [0u8; B];
+    if key.public_key().modulus_bytes(&mut n_buf[..k]).is_err()
+        || !in_rsadp_range(ciphertext, &n_buf[..k])
+    {
+        return Err(decryption_error());
+    }
     let mut em_buf = [0u8; B];
     if key.raw_private(ciphertext, &mut em_buf[..k]).is_err() {
         em_buf.zeroize();
@@ -377,6 +409,51 @@ mod tests {
 
     fn rng(label: &[u8]) -> ic_drbg::Rng {
         ic_drbg::Rng::from_entropy(&[0x42u8; 32], label).unwrap()
+    }
+
+    /// SP 800-56B Rev. 2, 7.1.2.1: RSADP takes 1 < c < n - 1. Checked at
+    /// each edge against the rule, on the test key's modulus and on short
+    /// moduli where `n - 1` changes only the last byte, or makes it zero.
+    #[test]
+    fn the_rsadp_range_is_exactly_one_to_n_minus_one_exclusive() {
+        let key = test_public_key();
+        let mut n = vec![0u8; key.size()];
+        key.modulus_bytes(&mut n).unwrap();
+        let k = n.len();
+        let small = |v: u8| {
+            let mut c = vec![0u8; k];
+            c[k - 1] = v;
+            c
+        };
+        let minus = |d: u8| {
+            let mut c = n.clone();
+            let (last, borrow) = c[k - 1].overflowing_sub(d);
+            c[k - 1] = last;
+            assert!(!borrow, "test modulus ends below {d}");
+            c
+        };
+        assert!(!in_rsadp_range(&small(0), &n));
+        assert!(!in_rsadp_range(&small(1), &n));
+        assert!(in_rsadp_range(&small(2), &n));
+        let mut high_one = small(1);
+        high_one[0] = 1;
+        assert!(in_rsadp_range(&high_one, &n), "1 in a high byte is not 1");
+        assert!(in_rsadp_range(&minus(2), &n));
+        assert!(!in_rsadp_range(&minus(1), &n));
+        assert!(!in_rsadp_range(&n, &n));
+
+        // n = 0x8001, n - 1 = 0x8000.
+        let n = [0x80, 0x01];
+        assert!(in_rsadp_range(&[0x7f, 0xff], &n));
+        assert!(!in_rsadp_range(&[0x80, 0x00], &n));
+        assert!(!in_rsadp_range(&[0x80, 0x01], &n));
+        // n = 0x80ff, n - 1 = 0x80fe.
+        let n = [0x80, 0xff];
+        assert!(in_rsadp_range(&[0x80, 0xfd], &n));
+        assert!(!in_rsadp_range(&[0x80, 0xfe], &n));
+        assert!(!in_rsadp_range(&[0x00, 0x01], &n));
+        assert!(in_rsadp_range(&[0x00, 0x02], &n));
+        assert!(!in_rsadp_range(&[], &[]));
     }
 
     #[test]

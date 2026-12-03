@@ -204,6 +204,16 @@ all of them.
 
 ### Fixed
 
+- **RSA-OAEP decryption accepted a ciphertext of 0, 1 or n - 1.** SP 800-56B
+  Rev. 2, 7.1.2.1, defines RSADP only for 1 < c < n - 1; `ic_rsa` checked only
+  c < n. A ciphertext outside the range is now refused before the private
+  operation, with the error every other failure gives (`c` and `n` are
+  public, so the comparison is not constant time and need not be). Found by
+  Wycheproof's three SmallIntegerCiphertext cases in `rsa_oaep_misc_test.json`
+  (tcIds 376, 385, 392), which it marks acceptable and which constructed
+  labels make decrypt: they are now refused, and leaving the check out fails
+  that test.
+
 - **`ic_mldsa` signed under semi-expanded private keys whose `s1` or `s2`
   was out of range.** An encoding above `2 * eta` decodes to a coefficient
   outside [-eta, eta], which no key generation produces; `sign` and

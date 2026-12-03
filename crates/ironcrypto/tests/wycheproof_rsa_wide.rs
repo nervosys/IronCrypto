@@ -234,17 +234,19 @@ fn oaep_decryption_at_the_wider_and_odd_sizes_matches_wycheproof() {
     assert_eq!(run("4032 SHA-256 plain"), 7);
     assert_eq!(run("3104 SHA-384 plain"), 4);
     assert_eq!(run("4032 SHA-256 crt") + run("3104 SHA-384 crt"), 0);
-    // The three `acceptable` cases, flagged SmallIntegerCiphertext (a
-    // ciphertext that SP 800-56B rev. 2, 7.1.2.1, would refuse for its
-    // value), one at each odd size and 2688's under both constructors: they
-    // decrypt to their message here, and the result is checked above.
-    assert_eq!(
+    // The three `acceptable` cases, flagged SmallIntegerCiphertext: a
+    // ciphertext of 1 (tcId 376 at 2688 bits, 385 at 4032) or 0 (392 at
+    // 3104). SP 800-56B Rev. 2, 7.1.2.1, defines RSADP only for
+    // 1 < c < n - 1, so this library refuses them: four refusals, 2688's
+    // under both constructors, and none accepted.
+    let acceptable = |outcome: &str| -> usize {
         t.iter()
-            .filter(|(k, _)| k.ends_with("acceptable accepted"))
+            .filter(|(k, _)| k.ends_with(&format!("acceptable {outcome}")))
             .map(|(_, n)| *n)
-            .sum::<usize>(),
-        4
-    );
+            .sum()
+    };
+    assert_eq!(acceptable("refused"), 4);
+    assert_eq!(acceptable("accepted"), 0);
     // Run: three groups of three at each of 2048, 3072, 4096 and 8192 bits,
     // and the 20 cases at the odd sizes.
     assert_eq!(
