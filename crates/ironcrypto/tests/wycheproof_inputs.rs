@@ -28,7 +28,10 @@ use ironcrypto::cipher::{
 #[cfg(not(ic_approved_only))]
 use ironcrypto::cipher::{Aes128GcmSiv, Aes256GcmSiv, ChaCha20Poly1305, XChaCha20Poly1305};
 use ironcrypto::kdf::Hkdf;
-use ironcrypto::mac::{CmacAes128, CmacAes192, CmacAes256, HmacSha256, HmacSha384, HmacSha512};
+use ironcrypto::mac::{
+    CmacAes128, CmacAes192, CmacAes256, HmacSha224, HmacSha256, HmacSha384, HmacSha512,
+    HmacSha512_224, HmacSha512_256,
+};
 use ironcrypto::sig::{verify, PublicKey};
 
 type Case = BTreeMap<String, String>;
@@ -261,6 +264,13 @@ fn the_macs_match_wycheproof() {
         let name = case["mac"].as_str();
         // The full tag, or the reason there is none.
         let full: Result<Vec<u8>, ErrorKind> = match (name, key.len()) {
+            ("hmac-sha2-224", _) => HmacSha224::mac(&key, &message).map(|t| t.as_ref().to_vec()),
+            ("hmac-sha2-512-224", _) => {
+                HmacSha512_224::mac(&key, &message).map(|t| t.as_ref().to_vec())
+            }
+            ("hmac-sha2-512-256", _) => {
+                HmacSha512_256::mac(&key, &message).map(|t| t.as_ref().to_vec())
+            }
             ("hmac-sha2-256", _) => HmacSha256::mac(&key, &message).map(|t| t.as_ref().to_vec()),
             ("hmac-sha2-384", _) => HmacSha384::mac(&key, &message).map(|t| t.as_ref().to_vec()),
             ("hmac-sha2-512", _) => HmacSha512::mac(&key, &message).map(|t| t.as_ref().to_vec()),
@@ -287,6 +297,16 @@ fn the_macs_match_wycheproof() {
     for name in ["hmac-sha2-256", "hmac-sha2-384", "hmac-sha2-512"] {
         assert_eq!(tally[&format!("{name} valid accepted")], 66);
         assert_eq!(tally[&format!("{name} invalid refused")], 108);
+    }
+    // The three SHA-2 truncations and SHA-224, from the same corpus: 66 valid
+    // each, and the invalid ones are the counts in each Wycheproof file.
+    for (name, invalid) in [
+        ("hmac-sha2-224", 106),
+        ("hmac-sha2-512-224", 107),
+        ("hmac-sha2-512-256", 109),
+    ] {
+        assert_eq!(tally[&format!("{name} valid accepted")], 66, "{name}");
+        assert_eq!(tally[&format!("{name} invalid refused")], invalid, "{name}");
     }
     assert_eq!(tally["aes-cmac valid accepted"], 63);
     assert_eq!(tally["aes-cmac invalid refused"], 248);

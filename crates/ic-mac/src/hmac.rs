@@ -281,7 +281,7 @@ macro_rules! hmac_alias {
 
         impl SelfTest for Hmac<$digest> {
             fn self_test() -> Result<()> {
-                let mut key = [0u8; 20];
+                let mut key = [0u8; $kat_key.len() / 2];
                 ic_core::codec::hex_decode($kat_key.as_bytes(), &mut key)?;
                 let tag = <Self as Mac>::mac(&key, $kat_msg)?;
                 let mut want = [0u8; $taglen];
@@ -304,8 +304,24 @@ const KAT_KEY: &str = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
 // (a 20-byte 0x0b key over "Hi There"):
 //
 // * SHA-256 / SHA-384 / SHA-512 tags are RFC 4231 test case 1.
+// * SHA-224 is RFC 4231 test case 1 as well.
 // * SHA-512/256 and the SHA-3 tags are the corresponding NIST HMAC sample
 //   values for the same input.
+// * SHA-512/224 is not over that input: its key, message and tag are Project
+//   Wycheproof's `hmac_sha512_224_test.json` (C2SP/wycheproof 12fd3aaf33eb,
+//   pinned by SHA-256 in scripts/gen_wycheproof_vectors.py), tcId 4, a valid
+//   case with the full 28-byte tag. The whole file is also run in
+//   `ironcrypto`'s tests. Recorded in docs/FIPS.md.
+hmac_alias!(
+    HmacSha224,
+    ic_hash::Sha224,
+    "hmac-sha2-224",
+    "HMAC-SHA-224",
+    28,
+    KAT_KEY,
+    b"Hi There",
+    "896fb1128abbdf196832107cd49df33f47b4b1169912ba4f53684b22"
+);
 hmac_alias!(
     HmacSha256,
     ic_hash::Sha256,
@@ -349,6 +365,16 @@ hmac_alias!(
     KAT_KEY,
     b"Hi There",
     "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+);
+hmac_alias!(
+    HmacSha512_224,
+    ic_hash::Sha512_224,
+    "hmac-sha2-512-224",
+    "HMAC-SHA-512/224",
+    28,
+    "2297d78cc45faf9b885b36ac80205cc08e1b730f264f23f4edbbb406",
+    &[0x32, 0x9f],
+    "ed41089eb265e7b3c265c13426cefd0b934dfd05b3a8b0cd6962539e"
 );
 hmac_alias!(
     HmacSha512_256,
@@ -407,6 +433,50 @@ mod tests {
         assert_eq!(
             hex(HmacSha512::mac(&key, b"Hi There").unwrap().as_ref()),
             "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+        );
+    }
+
+    /// RFC 4231 section 4.2 (case 1), 4.3 (case 2) and 4.7 (case 6, a 131-byte
+    /// key, hashed first) for HMAC-SHA-224. Case 6 is the one that separates
+    /// a block size of 64 from a wrong one: 131 bytes exceeds it.
+    #[test]
+    fn rfc4231_sha224() {
+        assert_eq!(
+            hex(HmacSha224::mac(&[0x0bu8; 20], b"Hi There")
+                .unwrap()
+                .as_ref()),
+            "896fb1128abbdf196832107cd49df33f47b4b1169912ba4f53684b22"
+        );
+        assert_eq!(
+            hex(HmacSha224::mac(b"Jefe", b"what do ya want for nothing?")
+                .unwrap()
+                .as_ref()),
+            "a30e01098bc6dbbf45690f3a7e9e6d0f8bbea2a39e6148008fd05e44"
+        );
+        assert_eq!(
+            hex(HmacSha224::mac(
+                &[0xaau8; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )
+            .unwrap()
+            .as_ref()),
+            "95e9a0db962095adaebe9b2d6f0dbce2d499f112f2d2b7273fa6870e"
+        );
+    }
+
+    /// HMAC-SHA-512/224 over the RFC 4231 case 6 input (the 131-byte key is
+    /// longer than SHA-512/224's 128-byte block). No RFC publishes this tag;
+    /// it is OpenSSL 3.5.9's, which shares no code with this crate.
+    #[test]
+    fn sha512_224_oversized_key() {
+        assert_eq!(
+            hex(HmacSha512_224::mac(
+                &[0xaau8; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )
+            .unwrap()
+            .as_ref()),
+            "29bef8ce88b54d4226c3c7718ea9e32ace2429026f089e38cea9aeda"
         );
     }
 
@@ -511,9 +581,11 @@ mod tests {
                 }
             }
         }
+        check::<ic_hash::Sha224>();
         check::<ic_hash::Sha256>();
         check::<ic_hash::Sha384>();
         check::<ic_hash::Sha512>();
+        check::<ic_hash::Sha512_224>();
         check::<ic_hash::Sha512_256>();
         check::<ic_hash::Sha3_256>();
         check::<ic_hash::Sha3_512>();
@@ -533,9 +605,11 @@ mod tests {
 
     #[test]
     fn self_tests_pass() {
+        HmacSha224::self_test().unwrap();
         HmacSha256::self_test().unwrap();
         HmacSha384::self_test().unwrap();
         HmacSha512::self_test().unwrap();
+        HmacSha512_224::self_test().unwrap();
         HmacSha512_256::self_test().unwrap();
         HmacSha3_256::self_test().unwrap();
         HmacSha3_512::self_test().unwrap();

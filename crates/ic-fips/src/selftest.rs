@@ -71,9 +71,11 @@ static CASTS: &[Cast] = &[
     ("parallelhash128", ic_hash::ParallelHash128::self_test),
     ("parallelhash256", ic_hash::ParallelHash256::self_test),
     // MACs
+    ("hmac-sha2-224", ic_mac::HmacSha224::self_test),
     ("hmac-sha2-256", ic_mac::HmacSha256::self_test),
     ("hmac-sha2-384", ic_mac::HmacSha384::self_test),
     ("hmac-sha2-512", ic_mac::HmacSha512::self_test),
+    ("hmac-sha2-512-224", ic_mac::HmacSha512_224::self_test),
     ("hmac-sha2-512-256", ic_mac::HmacSha512_256::self_test),
     ("hmac-sha3-256", ic_mac::HmacSha3_256::self_test),
     ("hmac-sha3-512", ic_mac::HmacSha3_512::self_test),
@@ -154,7 +156,17 @@ static CASTS: &[Cast] = &[
     ("hash-to-curve-p256", hash_to_curve_p256_self_test),
     #[cfg(not(ic_approved_only))]
     ("passphrase-seal", ic_kdf::passphrase::self_test),
+    ("pbkdf2-hmac-sha2-224", pbkdf2_hmac_sha2_224_self_test),
     ("pbkdf2-hmac-sha2-256", pbkdf2_hmac_sha2_256_self_test),
+    ("pbkdf2-hmac-sha2-384", pbkdf2_hmac_sha2_384_self_test),
+    (
+        "pbkdf2-hmac-sha2-512-224",
+        pbkdf2_hmac_sha2_512_224_self_test,
+    ),
+    (
+        "pbkdf2-hmac-sha2-512-256",
+        pbkdf2_hmac_sha2_512_256_self_test,
+    ),
     ("pkcs8-pbes2", ic_pkix::pbes2::self_test),
     (
         "sp800-108-counter-hmac-sha2-256",
@@ -297,6 +309,85 @@ fn pbkdf2_hmac_sha2_256_self_test() -> Result<()> {
         "pbkdf2-hmac-sha2-256"
     );
     Ok(())
+}
+
+/// One PBKDF2 known-answer test, through the public function and so under its
+/// floors: 1000 iterations and a 128-bit salt.
+fn pbkdf2_kat<M: ic_core::traits::internal::Mac>(
+    password: &[u8],
+    salt: &[u8],
+    iterations: u32,
+    want_hex: &[u8],
+) -> Result<()> {
+    let len = want_hex.len() / 2;
+    let mut got = [0u8; 32];
+    let mut want = [0u8; 32];
+    ic_core::ensure!(len <= got.len(), SelfTestFailed, "pbkdf2 known-answer test");
+    ic_kdf::pbkdf2::<M>(password, salt, iterations, &mut got[..len])?;
+    ic_core::codec::hex_decode(want_hex, &mut want[..len])?;
+    ic_core::ensure!(
+        ic_core::ct::verify(&want[..len], &got[..len]),
+        SelfTestFailed,
+        "pbkdf2 known-answer test"
+    );
+    Ok(())
+}
+
+/// PBKDF2-HMAC-SHA224 known-answer test: Project Wycheproof's
+/// `pbkdf2_hmacsha224_test.json`, tcId 4 (4096 iterations, a 16-byte salt, a
+/// 16-byte key). Recorded in docs/FIPS.md.
+fn pbkdf2_hmac_sha2_224_self_test() -> Result<()> {
+    pbkdf2_kat::<ic_mac::HmacSha224>(
+        &[0x6b, 0x6f, 0x67, 0x58, 0x37, 0x48, 0x44, 0x7a],
+        &[
+            0x0a, 0x8f, 0xbd, 0x02, 0x32, 0xa3, 0xa7, 0xf6, 0xe6, 0x0d, 0x65, 0x64, 0xc9, 0x2e,
+            0xa3, 0x5f,
+        ],
+        4096,
+        b"bfd1d1ebc924499214c89c76006da228",
+    )
+}
+
+/// PBKDF2-HMAC-SHA384 known-answer test: Project Wycheproof's
+/// `pbkdf2_hmacsha384_test.json`, tcId 4, the same inputs as for SHA-224.
+/// Recorded in docs/FIPS.md.
+fn pbkdf2_hmac_sha2_384_self_test() -> Result<()> {
+    pbkdf2_kat::<ic_mac::HmacSha384>(
+        &[0x6b, 0x6f, 0x67, 0x58, 0x37, 0x48, 0x44, 0x7a],
+        &[
+            0x0a, 0x8f, 0xbd, 0x02, 0x32, 0xa3, 0xa7, 0xf6, 0xe6, 0x0d, 0x65, 0x64, 0xc9, 0x2e,
+            0xa3, 0x5f,
+        ],
+        4096,
+        b"7b3772edd5ddd2fefed54e124f813d15",
+    )
+}
+
+/// PBKDF2-HMAC-SHA512/224 known-answer test. Wycheproof has no PBKDF2 file for
+/// this PRF, so the expected value is `hashlib.pbkdf2_hmac("sha512_224", ...)`'s
+/// -- OpenSSL 3.5.9's implementation, sharing no code with this one -- over the
+/// SHA-256 test's inputs. 32 bytes of output is two blocks of this PRF's 28,
+/// so the block counter is exercised. `ic-kdf`'s tests also hold it to RFC
+/// 8018's definition. Recorded in docs/FIPS.md.
+fn pbkdf2_hmac_sha2_512_224_self_test() -> Result<()> {
+    pbkdf2_kat::<ic_mac::HmacSha512_224>(
+        b"IronCrypto self-test password",
+        b"sixteen-byte-salt",
+        1000,
+        b"3aebfd280a338e72d2dd84a9f9208a48918ad3ff15f9c2800d6672827cd17e81",
+    )
+}
+
+/// PBKDF2-HMAC-SHA512/256 known-answer test, from OpenSSL as for SHA-512/224:
+/// `hashlib.pbkdf2_hmac("sha512_256", ...)` over the SHA-256 test's inputs.
+/// Recorded in docs/FIPS.md.
+fn pbkdf2_hmac_sha2_512_256_self_test() -> Result<()> {
+    pbkdf2_kat::<ic_mac::HmacSha512_256>(
+        b"IronCrypto self-test password",
+        b"sixteen-byte-salt",
+        1000,
+        b"ed8413d52ebb81e21885f295dd2980a8feb86eb0b9d13f2d81a6fa6992a109a5",
+    )
 }
 
 /// SP 800-108 counter-mode KDF with HMAC-SHA256, known-answer test.
@@ -878,13 +969,13 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 123;
+pub const TEST_COUNT: usize = 129;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(ic_approved_only)]
-pub const TEST_COUNT: usize = 79;
+pub const TEST_COUNT: usize = 85;
 
 /// Run every known-answer test and summarize the results.
 ///
@@ -983,11 +1074,11 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "745e0aaf3930ea7570ba7303ab74bfc9626cc2e78eb591b028b1f083dbf92404";
+const INTEGRITY_TAG: &str = "f3a2818674573e3cd07191d42b2553696328247b4bb52310a009a60231953a41";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]
-const INTEGRITY_TAG: &str = "3846a790017452b350c5d14e2917db100602ee4674091cad7d824c084f7a5744";
+const INTEGRITY_TAG: &str = "af1b2151f64d7bd4dc4e459235158bf07b5f1b5cc8ab6bb0b83729d571bc18d8";
 
 #[cfg(test)]
 mod tests {

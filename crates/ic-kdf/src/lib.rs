@@ -83,8 +83,12 @@ pub const KDF_IDS: &[&str] = &[
     "hkdf-sha2-256",
     "hkdf-sha2-384",
     "hkdf-sha2-512",
+    "pbkdf2-hmac-sha2-224",
     "pbkdf2-hmac-sha2-256",
+    "pbkdf2-hmac-sha2-384",
     "pbkdf2-hmac-sha2-512",
+    "pbkdf2-hmac-sha2-512-224",
+    "pbkdf2-hmac-sha2-512-256",
     #[cfg(not(ic_approved_only))]
     "scrypt",
     "sp800-108-counter-hmac-sha2-256",

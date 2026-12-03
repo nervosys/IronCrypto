@@ -600,9 +600,11 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     );
 
     // MACs refuse where they are made.
+    seen.refused("hmac-sha2-224", "new", mac::HmacSha224::new(b"key"));
     seen.refused("hmac-sha2-256", "new", mac::HmacSha256::new(b"key"));
     seen.refused("hmac-sha2-384", "new", mac::HmacSha384::new(b"key"));
     seen.refused("hmac-sha2-512", "new", mac::HmacSha512::new(b"key"));
+    seen.refused("hmac-sha2-512-224", "new", mac::HmacSha512_224::new(b"key"));
     seen.refused("hmac-sha2-512-256", "new", mac::HmacSha512_256::new(b"key"));
     seen.refused("hmac-sha3-256", "new", mac::HmacSha3_256::new(b"key"));
     seen.refused("hmac-sha3-512", "new", mac::HmacSha3_512::new(b"key"));
@@ -788,6 +790,26 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "pbkdf2-hmac-sha2-512",
         "derive",
         kdf::pbkdf2::<mac::HmacSha512>(b"password", &[1u8; 16], 2, &mut out),
+    );
+    seen.refused(
+        "pbkdf2-hmac-sha2-224",
+        "derive",
+        kdf::pbkdf2::<mac::HmacSha224>(b"password", &[1u8; 16], 2, &mut out),
+    );
+    seen.refused(
+        "pbkdf2-hmac-sha2-384",
+        "derive",
+        kdf::pbkdf2::<mac::HmacSha384>(b"password", &[1u8; 16], 2, &mut out),
+    );
+    seen.refused(
+        "pbkdf2-hmac-sha2-512-224",
+        "derive",
+        kdf::pbkdf2::<mac::HmacSha512_224>(b"password", &[1u8; 16], 2, &mut out),
+    );
+    seen.refused(
+        "pbkdf2-hmac-sha2-512-256",
+        "derive",
+        kdf::pbkdf2::<mac::HmacSha512_256>(b"password", &[1u8; 16], 2, &mut out),
     );
     let small = kdf::Argon2Params {
         memory_kib: 64,
