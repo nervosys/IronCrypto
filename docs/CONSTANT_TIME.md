@@ -2578,12 +2578,57 @@ the one block covers every length, as the proof of the earlier block did.
 Measured against the loop inside the block, under the same load, the
 straight-line form is within the spread at 1 KiB and above.
 
-`ct_chacha20_zmm_group` is that block alone. In `ct_chacha20_zmm_groups2`
-the compiler unrolls the two-group loop into two copies of the block, the
-second's pointer `leaq 1024(%rcx)` and its counter word `addl $16` on the
-first's, so the probe holds the step between groups without a branch.
-Neither needs an excuse now; their "counter loop" ceilings are removed.
-Both pass, and both are in `X86_WIPED`.
+`ct_chacha20_zmm_group` is that block with what it needs around it, not
+the block alone: it builds the starting state from the key, nonce and
+counter, and passes the static table of lane offsets `0..15`. In
+`ct_chacha20_zmm_groups2` the compiler unrolls the two-group loop into two
+copies of the block, the second's pointer `leaq 1024(%rcx)` and its
+counter word `addl $16` on the first's, so the probe holds the step
+between groups without a branch. Neither needs an excuse now; their
+"counter loop" ceilings are removed. Both pass, and both are in
+`X86_WIPED`.
+
+The block takes the counter in a register, writes it to its scratch at
+byte 128 (`movl %edx, 128(%rdi)`), and reads it back from there both
+times: `vpbroadcastd 128(%rdi)` as it loads the state and
+`vpaddd 128(%rdi){1to16}` in the feed-forward, each followed by the add of
+the lane offsets. It never reads word 12 of the starting state (byte 48 of
+`Start`); the state's other fifteen words are broadcast from it.
+
+The block is re-proved on IronProof local master a6ddf73, not yet
+published, for any starting state, any counter and any table of lane
+offsets. "Any table" is proved at the `asm!` block: the probes pass only
+the static `0..15`. Not covered by that proof: `run`'s loop over a
+message's groups, the partial-group tail in Rust (`xor_keystream` runs one
+whole group into a scratch buffer and XORs what the message needs), and
+the AEAD's scattered call, with offsets `0, b, b + 1, ..., b + 14` and
+counter 0, except through "any table" at the block. The gate reads all of
+these, as it reads every probe.
+
+## ChaCha20's starting state built in place, 2026-12-03
+
+`zmm::Start::new` returned the state by value, and the release build
+built it in a stack temporary and copied it into the `Start` that the
+kernel reads and that is wiped on drop. In `chacha20_xor`'s AVX-512 path
+the key went into `%xmm1` and `%xmm2`, was stored at `208(%rsp)` and
+`224(%rsp)` (the temporary, with the constants at `192(%rsp)`), and the
+same registers were stored again at `16(%rsp)` and `32(%rsp)`, the
+`Start` passed to `run` and zeroized at the end. The temporary was
+overwritten only when the message left a tail of more than 128 bytes,
+whose scratch group reuses that slot; otherwise the key words stayed in
+the frame. In `ChaCha20Poly1305::scattered` the compiler put the
+temporary in the slot of the 1024-byte scratch group, which the `memset`
+that follows clears, so no copy survived there, by layout and not by
+design. The probes had the copy too, 64 bytes of their frames.
+
+The state is now built where it lives: `Start::zeroed()`, then
+`fill(key, nonce, counter)` through `&mut`, as `polyval`'s `Wide::zeroed`
+then `make`. In the release build each caller stores the key once, into
+the `Start` it passes to `run`, and the frame shrinks by 64 bytes in the
+probes (`subq $384` to `subq $320`). The asm block in both probes is
+byte-identical to the one before; only the stores around it moved. No
+test detects the dead copy: it is in a stack slot of a frame that has
+returned, which safe Rust cannot read, so the listing is the evidence.
 
 ## MXCSR configuration dependent timing, 2026-12-03
 
@@ -2678,7 +2723,8 @@ accepts any control bits, and never panics. It is applied on AMD too, which
 never enumerates `MCDT_NO`; Intel's page does not cover AMD and the guard does
 not decide on a vendor string. Every guard is in the Rust wrapper around a
 kernel or around a whole operation, none inside a kernel IronProof has proved
-(`f51x4_kernels`, `nist::ifma_kernels`, RSA's `mul_block`). MXCSR is per
+(`f51x4_kernels`, on an IronProof branch not yet on its master;
+`nist::ifma_kernels`; RSA's `mul_block`). MXCSR is per
 thread, so Argon2 takes the guard in each segment, on the thread that fills
 it. Elsewhere (aarch64, 32-bit x86, x86-64 without SSE) it does nothing.
 
@@ -2767,7 +2813,7 @@ of the scope it guards.
 
 | Kernel | What it left | Cleared where | How often |
 |---|---|---|---|
-| X25519 on IFMA (`f51x4`, proved kernels ending in `vzeroupper`) | low halves of `xmm0`..`xmm15`: radix-2^51 limbs of the ladder state | `Ifma::x25519_ladder` | once per ladder |
+| X25519 on IFMA (`f51x4`, kernels ending in `vzeroupper`, proved on an IronProof branch not yet on its master) | low halves of `xmm0`..`xmm15`: radix-2^51 limbs of the ladder state | `Ifma::x25519_ladder` | once per ladder |
 | Ed25519 basepoint multiplication and compression | IFMA limbs; the compression's coordinates | `mul_basepoint_compressed` | once per multiplication |
 | X25519 public key through the Ed25519 basepoint table and the map to `u` | IFMA limbs; the inversion's values | `ed25519::x25519_public_key` (the MCDT guard is `mul_basepoint`'s) | once per key |
 | RSA IFMA `pow_public` | product limbs | `ifma::pow_public` (`pow_fixed` already cleared) | once |
