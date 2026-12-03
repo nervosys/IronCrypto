@@ -31,7 +31,7 @@
 
 use crate::key::{RsaPrivateKey, RsaPublicKey};
 use crate::pss::mgf1;
-use crate::uint::MAX_BYTES;
+use crate::uint::{MAX_BYTES, WIDE_BYTES};
 use ic_core::ct::{self, Choice};
 use ic_core::traits::internal::Digest;
 use ic_core::traits::RandomSource;
@@ -51,10 +51,17 @@ fn capacity<H: Digest>(key_size: usize) -> usize {
     key_size.saturating_sub(2 * H::OUTPUT_LEN + 2)
 }
 
-/// EME-OAEP-ENCODE (RFC 8017 §7.1.1 step 2) with the seed supplied.
-fn encode<H: Digest>(label: &[u8], message: &[u8], seed: &[u8], em: &mut [u8]) -> Result<()> {
+/// EME-OAEP-ENCODE (RFC 8017 §7.1.1 step 2) with the seed supplied, and a
+/// mask buffer of `B` bytes, at least `em`.
+fn encode<H: Digest, const B: usize>(
+    label: &[u8],
+    message: &[u8],
+    seed: &[u8],
+    em: &mut [u8],
+) -> Result<()> {
     let h_len = H::OUTPUT_LEN;
     let k = em.len();
+    ensure!(k <= B, Internal, "rsa buffer");
     ensure!(
         k >= 2 * h_len + 2 && message.len() <= k - 2 * h_len - 2 && seed.len() == h_len,
         InvalidLength,
@@ -76,7 +83,7 @@ fn encode<H: Digest>(label: &[u8], message: &[u8], seed: &[u8], em: &mut [u8]) -
     db[db_len - message.len() - 1] = 0x01;
     db[db_len - message.len()..].copy_from_slice(message);
 
-    let mut mask = [0u8; MAX_BYTES];
+    let mut mask = [0u8; B];
     mgf1::<H>(seed, &mut mask[..db_len]);
     for (slot, m) in db.iter_mut().zip(&mask[..db_len]) {
         *slot ^= m;
@@ -118,8 +125,30 @@ pub(crate) fn encrypt_with_seed<H: Digest>(
 ) -> Result<()> {
     let k = key.size();
     ensure!(out.len() == k, InvalidLength, "rsa-oaep ciphertext buffer");
-    let mut em = [0u8; MAX_BYTES];
-    let result = encode::<H>(label, message, seed, &mut em[..k]);
+    if k <= MAX_BYTES {
+        encrypt_in::<H, MAX_BYTES>(key, message, label, seed, out)
+    } else {
+        encrypt_in::<H, WIDE_BYTES>(key, message, label, seed, out)
+    }
+}
+
+/// [`encrypt_with_seed`] with a buffer of `B` bytes, at least the modulus.
+///
+/// One copy per capacity, and not inlined into its caller, so a key of up
+/// to 4096 bits takes the stack it always did and not the 8192-bit copy's
+/// too.
+#[inline(never)]
+fn encrypt_in<H: Digest, const B: usize>(
+    key: &RsaPublicKey,
+    message: &[u8],
+    label: &[u8],
+    seed: &[u8],
+    out: &mut [u8],
+) -> Result<()> {
+    let k = key.size();
+    ensure!(k <= B, Internal, "rsa buffer");
+    let mut em = [0u8; B];
+    let result = encode::<H, B>(label, message, seed, &mut em[..k]);
     let result = result.and_then(|()| key.raw_public(&em[..k], out));
     em.zeroize();
     result
@@ -159,8 +188,32 @@ pub fn decrypt<H: Digest>(
         return Err(decryption_error());
     }
 
+    if k <= MAX_BYTES {
+        decrypt_in::<H, MAX_BYTES>(key, ciphertext, label, out, max)
+    } else {
+        decrypt_in::<H, WIDE_BYTES>(key, ciphertext, label, out, max)
+    }
+}
+
+/// [`decrypt`] from RFC 8017 §7.1.2 step 2, once the public lengths are
+/// checked, with buffers of `B` bytes, at least the modulus; not inlined, for
+/// the reason [`encrypt_in`] is not. The shift that moves the message to the
+/// front takes one pass per bit of `B`, which bounds `index + 1`.
+#[inline(never)]
+fn decrypt_in<H: Digest, const B: usize>(
+    key: &RsaPrivateKey,
+    ciphertext: &[u8],
+    label: &[u8],
+    out: &mut [u8],
+    max: usize,
+) -> Result<usize> {
+    let h_len = H::OUTPUT_LEN;
+    let k = key.size();
+    if k > B {
+        return Err(decryption_error());
+    }
     // Step 2: RSADP. The same error for a ciphertext not below the modulus.
-    let mut em_buf = [0u8; MAX_BYTES];
+    let mut em_buf = [0u8; B];
     if key.raw_private(ciphertext, &mut em_buf[..k]).is_err() {
         em_buf.zeroize();
         return Err(decryption_error());
@@ -169,7 +222,7 @@ pub fn decrypt<H: Digest>(
     let db_len = k - h_len - 1;
 
     // Step 3b-3e: seed = maskedSeed ^ MGF(maskedDB), DB = maskedDB ^ MGF(seed).
-    let mut mask = [0u8; MAX_BYTES];
+    let mut mask = [0u8; B];
     let mut seed_buf = [0u8; MAX_HASH];
     let seed = &mut seed_buf[..h_len];
     mgf1::<H>(&em[1 + h_len..], &mut mask[..h_len]);
@@ -177,7 +230,7 @@ pub fn decrypt<H: Digest>(
         *s = m ^ x;
     }
     mgf1::<H>(seed, &mut mask[..db_len]);
-    let mut db_buf = [0u8; MAX_BYTES];
+    let mut db_buf = [0u8; B];
     for ((d, m), x) in db_buf[..db_len]
         .iter_mut()
         .zip(&mask[..db_len])
@@ -219,10 +272,10 @@ pub fn decrypt<H: Digest>(
     // conditional move per bit of the shift, each over the whole buffer. A
     // failed decryption shifts by whatever `index` held, then is zeroed.
     let shift = index as usize + 1;
-    let mut stage = [0u8; MAX_BYTES];
+    let mut stage = [0u8; B];
     let mut bit = 1usize;
     let mut shift_bit = 0usize;
-    while bit < MAX_BYTES {
+    while bit < B {
         for (i, slot) in stage[..db_len].iter_mut().enumerate() {
             *slot = db.get(i + bit).copied().unwrap_or(0);
         }

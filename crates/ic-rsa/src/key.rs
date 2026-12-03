@@ -31,7 +31,10 @@
 //! output check to make. A key built from `n`, `e`, and `d` alone still uses
 //! the slow path, because there is nothing to recombine.
 
-use crate::uint::{Modulus, Uint, MAX_BYTES, MAX_LIMBS};
+use crate::uint::{
+    Cap, Capacity, FixedModulus, FixedUint, Modulus, Uint, WideModulus, WideUint, MAX_BYTES,
+    MAX_LIMBS, WIDE_BYTES, WIDE_LIMBS,
+};
 use ic_core::ct::Choice;
 use ic_core::traits::RandomSource;
 use ic_core::{ensure, Result, Zeroize, Zeroizing};
@@ -42,7 +45,11 @@ use ic_core::{ensure, Result, Zeroize, Zeroizing};
 pub const MIN_MODULUS_BITS: usize = 2048;
 
 /// The largest modulus this accepts, in bits.
-pub const MAX_MODULUS_BITS: usize = 4096;
+pub const MAX_MODULUS_BITS: usize = 8192;
+
+/// The widest modulus of the 64-word capacity, in bits. Wider ones, to
+/// [`MAX_MODULUS_BITS`], are held at 128 words.
+const STD_MODULUS_BITS: usize = MAX_LIMBS * 64;
 
 /// The only public exponent this generates, and the one essentially everything
 /// uses.
@@ -52,42 +59,121 @@ pub const MAX_MODULUS_BITS: usize = 4096;
 /// mistakes, so generation always uses this one.
 pub const PUBLIC_EXPONENT: u64 = 65537;
 
+/// A public modulus, in one of the two capacities of [`crate::uint`].
+///
+/// # Why a wide modulus keeps only its value
+///
+/// Up to 4096 bits the modulus is prepared once, with its Montgomery
+/// constants, as it always was: 1040 bytes. A modulus of 4097 to 8192 bits is
+/// 1024 bytes on its own, and would be 2064 with `R^2 mod n` beside it; held
+/// that way, every key -- every 2048-bit key included, since the larger
+/// variant sets the size -- would grow by a kilobyte. So it is held as its
+/// value alone, the same size as the prepared 64-word form, and each
+/// operation prepares a [`WideModulus`] on its own stack
+/// ([`FixedModulus::new_by_division`]). That costs one long division per
+/// operation, a few percent of an 8192-bit verification and nothing that
+/// shows beside a signature, and nothing at all below 4097 bits.
+#[derive(Clone, Copy)]
+enum PublicModulus {
+    /// 2048 to 4096 bits, prepared.
+    Std(Modulus),
+    /// 4097 to 8192 bits: odd, checked at construction, and not prepared.
+    Wide(WideUint),
+}
+
+impl PublicModulus {
+    fn bits(&self) -> usize {
+        match self {
+            PublicModulus::Std(m) => m.value().bits(),
+            PublicModulus::Wide(n) => n.bits(),
+        }
+    }
+}
+
+/// Prepare a wide modulus for one operation. Its value was checked odd and of
+/// a supported size when the key was built, so this does not fail on a key
+/// this module made; the error is for the impossible case rather than a panic.
+fn prepare_wide(n: &WideUint) -> Result<WideModulus> {
+    WideModulus::new_by_division(*n).ok_or(ic_core::err!(Internal, "rsa modulus"))
+}
+
 /// An RSA public key.
 #[derive(Clone, Copy)]
 pub struct RsaPublicKey {
-    n: Modulus,
+    n: PublicModulus,
     e: u64,
 }
 
 impl RsaPublicKey {
     /// Build from a big-endian modulus and a public exponent.
+    ///
+    /// The modulus is 2048 to 8192 bits, any length in that range, odd.
+    /// Leading zero bytes are ignored.
     pub fn from_components(n: &[u8], e: u64) -> Result<Self> {
-        let n_uint =
-            Uint::from_be_bytes(n).ok_or(ic_core::err!(InvalidLength, "rsa modulus too large"))?;
-        let bits = n_uint.bits();
+        let n = &n[n.iter().position(|&b| b != 0).unwrap_or(n.len())..];
+        ensure!(
+            n.len() <= WIDE_BYTES,
+            InvalidLength,
+            "rsa modulus too large"
+        );
+        let bits = n
+            .first()
+            .map_or(0, |&top| 8 * n.len() - top.leading_zeros() as usize);
         ensure!(
             (MIN_MODULUS_BITS..=MAX_MODULUS_BITS).contains(&bits),
             InvalidParameter,
-            "rsa modulus must be 2048..=4096 bits"
+            "rsa modulus must be 2048..=8192 bits"
         );
         ensure!(
             e >= 3 && e % 2 == 1,
             InvalidParameter,
             "rsa exponent must be odd and >= 3"
         );
-        let n = Modulus::new(n_uint)
+        let odd = n.last().is_some_and(|&b| b & 1 == 1);
+        ensure!(odd, InvalidParameter, "rsa modulus must be odd");
+        if bits <= STD_MODULUS_BITS {
+            Self::std_from(n, e)
+        } else {
+            Self::wide_from(n, e)
+        }
+    }
+
+    /// [`Self::from_components`] for a checked modulus of at most 4096 bits.
+    ///
+    /// This and [`Self::wide_from`] are out of line so that neither's
+    /// temporaries sit in the other's frame: inlined together, a 2048-bit
+    /// parse carried the wide value's kilobyte as well.
+    #[inline(never)]
+    fn std_from(n: &[u8], e: u64) -> Result<Self> {
+        let value =
+            Uint::from_be_bytes(n).ok_or(ic_core::err!(InvalidLength, "rsa modulus too large"))?;
+        let m = Modulus::new(value)
             .ok_or(ic_core::err!(InvalidParameter, "rsa modulus must be odd"))?;
-        Ok(RsaPublicKey { n, e })
+        Ok(RsaPublicKey {
+            n: PublicModulus::Std(m),
+            e,
+        })
+    }
+
+    /// [`Self::from_components`] for a checked modulus above 4096 bits.
+    #[inline(never)]
+    fn wide_from(n: &[u8], e: u64) -> Result<Self> {
+        let value = WideUint::from_be_bytes(n)
+            .ok_or(ic_core::err!(InvalidLength, "rsa modulus too large"))?;
+        Ok(RsaPublicKey {
+            n: PublicModulus::Wide(value),
+            e,
+        })
     }
 
     /// The modulus size in bytes, which is also the signature size.
     pub fn size(&self) -> usize {
-        self.n.byte_len()
+        self.n.bits().div_ceil(8)
     }
 
     /// The modulus size in bits.
     pub fn bits(&self) -> usize {
-        self.n.value().bits()
+        self.n.bits()
     }
 
     /// The public exponent.
@@ -102,7 +188,10 @@ impl RsaPublicKey {
             InvalidLength,
             "rsa modulus buffer"
         );
-        self.n.value().to_be_bytes(out);
+        match &self.n {
+            PublicModulus::Std(m) => m.value().to_be_bytes(out),
+            PublicModulus::Wide(n) => n.to_be_bytes(out),
+        }
         Ok(())
     }
 
@@ -118,23 +207,46 @@ impl RsaPublicKey {
             InvalidLength,
             "rsa block"
         );
-        let value = Uint::from_be_bytes(m)
-            .ok_or(ic_core::err!(MalformedEncoding, "rsa block too large"))?;
-        ensure!(
-            value.cmp_vartime(self.n.value()) == core::cmp::Ordering::Less,
-            MalformedEncoding,
-            "rsa block is not less than the modulus"
-        );
-        self.n.pow_public(&value, self.e).to_be_bytes(out);
-        Ok(())
+        match &self.n {
+            PublicModulus::Std(n) => public_op(n, self.e, m, out),
+            PublicModulus::Wide(n) => public_op_wide(n, self.e, m, out),
+        }
     }
+}
+
+/// [`public_op`] for a modulus of the 128-word capacity, prepared here.
+///
+/// Out of line, so that its frame -- the prepared modulus and the
+/// exponentiation's 128-word temporaries, about 9 KiB -- is not part of
+/// [`RsaPublicKey::raw_public`]'s, and a key of up to 4096 bits does not pay
+/// for it.
+#[inline(never)]
+fn public_op_wide(n: &WideUint, e: u64, m: &[u8], out: &mut [u8]) -> Result<()> {
+    public_op(&prepare_wide(n)?, e, m, out)
+}
+
+/// [`RsaPublicKey::raw_public`] in one capacity, after its length checks.
+fn public_op<const L: usize>(n: &FixedModulus<L>, e: u64, m: &[u8], out: &mut [u8]) -> Result<()>
+where
+    Cap: Capacity<L>,
+{
+    let value = FixedUint::<L>::from_be_bytes(m)
+        .ok_or(ic_core::err!(MalformedEncoding, "rsa block too large"))?;
+    ensure!(
+        value.cmp_vartime(n.value()) == core::cmp::Ordering::Less,
+        MalformedEncoding,
+        "rsa block is not less than the modulus"
+    );
+    n.pow_public(&value, e).to_be_bytes(out);
+    Ok(())
 }
 
 /// The Chinese-remainder parameters, when a key has them.
 ///
 /// Held as prepared [`Modulus`] values rather than raw integers, since every
 /// use needs the Montgomery constants anyway and deriving them once per key is
-/// the whole point.
+/// the whole point. The primes of every size this crate takes, 8192 bits
+/// included, are of the 64-word capacity.
 struct CrtParams {
     p: Modulus,
     q: Modulus,
@@ -158,30 +270,74 @@ impl Zeroize for CrtParams {
     }
 }
 
+/// A private exponent `d`, at the capacity of its modulus.
+///
+/// Held inline, not boxed: the crate does not allocate, and a key's size is
+/// its largest variant's whichever it holds.
+#[allow(clippy::large_enum_variant)]
+enum Exponent {
+    Std(Uint),
+    Wide(WideUint),
+}
+
+/// What a private key holds beyond its public half; inline, as
+/// [`Exponent`] is.
+#[allow(clippy::large_enum_variant)]
+enum Secret {
+    /// `d` alone, for a key built from `n`, `e` and `d`.
+    Plain(Exponent),
+    /// The primes and the CRT exponents. `d` is not held beside them: it is
+    /// derived again from the primes when it is asked for
+    /// ([`RsaPrivateKey::exponent_bytes`]), and nothing else uses it.
+    Crt(CrtParams),
+}
+
+/// The capacity-specific half of the private operation: which variant of
+/// [`Exponent`] goes with a modulus of `L` words.
+trait KeyClass<const L: usize>: Capacity<L> {
+    fn exponent(d: &Exponent) -> Option<&FixedUint<L>>;
+}
+
+impl KeyClass<MAX_LIMBS> for Cap {
+    fn exponent(d: &Exponent) -> Option<&Uint> {
+        match d {
+            Exponent::Std(d) => Some(d),
+            Exponent::Wide(_) => None,
+        }
+    }
+}
+
+impl KeyClass<WIDE_LIMBS> for Cap {
+    fn exponent(d: &Exponent) -> Option<&WideUint> {
+        match d {
+            Exponent::Wide(d) => Some(d),
+            Exponent::Std(_) => None,
+        }
+    }
+}
+
 /// An RSA private key.
 ///
 /// # Size
 ///
-/// Every integer inside is a fixed-capacity 4096-bit buffer regardless of the
-/// key, so this is around five kilobytes whether it holds a 2048-bit key or a
-/// 4096-bit one. That is deliberate — it is what keeps the crate allocation
-/// free — but it is too large for a small stack. Box it on an embedded target.
+/// Every integer inside is a fixed-capacity buffer regardless of the key, so
+/// this is around four and a half kilobytes whether it holds a 2048-bit key
+/// or an 8192-bit one. That is deliberate -- it is what keeps the crate
+/// allocation free -- but it is too large for a small stack. Box it on an
+/// embedded target.
 pub struct RsaPrivateKey {
     public: RsaPublicKey,
-    d: Uint,
-    /// Bit length of `d`, which bounds the exponentiation loop. This is a
-    /// property of the key rather than of any message, so it is not secret in
-    /// the way `d` itself is.
-    d_bits: usize,
-    /// Present when the key was generated here or imported with its primes.
-    crt: Option<CrtParams>,
+    /// `d`, or the CRT parameters. Present when the key was generated here or
+    /// imported with its primes.
+    secret: Secret,
 }
 
 impl Drop for RsaPrivateKey {
     fn drop(&mut self) {
-        self.d.zeroize();
-        if let Some(crt) = self.crt.as_mut() {
-            crt.zeroize();
+        match &mut self.secret {
+            Secret::Plain(Exponent::Std(d)) => d.zeroize(),
+            Secret::Plain(Exponent::Wide(d)) => d.zeroize(),
+            Secret::Crt(crt) => crt.zeroize(),
         }
     }
 }
@@ -190,21 +346,26 @@ impl RsaPrivateKey {
     /// Build from a big-endian modulus, public exponent, and private exponent.
     pub fn from_components(n: &[u8], e: u64, d: &[u8]) -> Result<Self> {
         let public = RsaPublicKey::from_components(n, e)?;
-        let d_uint =
-            Uint::from_be_bytes(d).ok_or(ic_core::err!(InvalidLength, "rsa exponent too large"))?;
-        ensure!(
-            d_uint.cmp_vartime(public.n.value()) == core::cmp::Ordering::Less,
-            InvalidParameter,
-            "rsa private exponent must be less than the modulus"
-        );
-        // The loop runs over the full modulus width rather than d's own bit
-        // length, so the timing does not reveal how large d happens to be.
-        let d_bits = public.bits();
+        fn decode<const L: usize>(d: &[u8], n: &FixedUint<L>) -> Result<FixedUint<L>> {
+            let d = FixedUint::<L>::from_be_bytes(d)
+                .ok_or(ic_core::err!(InvalidLength, "rsa exponent too large"))?;
+            ensure!(
+                d.cmp_vartime(n) == core::cmp::Ordering::Less,
+                InvalidParameter,
+                "rsa private exponent must be less than the modulus"
+            );
+            Ok(d)
+        }
+        // The exponentiation runs over the full modulus width rather than d's
+        // own bit length, so the timing does not reveal how large d happens to
+        // be.
+        let d = match &public.n {
+            PublicModulus::Std(m) => Exponent::Std(decode(d, m.value())?),
+            PublicModulus::Wide(n) => Exponent::Wide(decode(d, n)?),
+        };
         Ok(RsaPrivateKey {
             public,
-            d: d_uint,
-            d_bits,
-            crt: None,
+            secret: Secret::Plain(d),
         })
     }
 
@@ -216,9 +377,9 @@ impl RsaPrivateKey {
     /// `p` and `q`.
     ///
     /// `p` and `q` must be distinct primes of the same bit length, and that
-    /// length must be a whole number of 64-bit words. Primality is *not*
-    /// rechecked: that is the caller's guarantee, and it is what
-    /// [`generate`] provides.
+    /// length must be a whole number of 64-bit words: a modulus of 2048 to
+    /// 8192 bits in steps of 128. Primality is *not* rechecked: that is the
+    /// caller's guarantee, and it is what [`generate`] provides.
     pub fn from_primes(p: &[u8], q: &[u8], e: u64) -> Result<Self> {
         ensure!(e >= 3 && e % 2 == 1, InvalidParameter, "rsa exponent");
         let p_uint =
@@ -251,54 +412,12 @@ impl RsaPrivateKey {
             Unsupported,
             "rsa primes must be a whole number of words"
         );
-        let half_limbs = half_bits / 64;
-
-        let n = mul_vartime(&p_uint, &q_uint, half_limbs, half_limbs);
-        let mut n_bytes = [0u8; MAX_BYTES];
-        let size = n.bits().div_ceil(8);
-        n.to_be_bytes(&mut n_bytes[..size]);
-        let public = RsaPublicKey::from_components(&n_bytes[..size], e)?;
-
-        let one = Uint::one();
-        let mut p1 = p_uint;
-        p1.sub_assign(&one, half_limbs);
-        let mut q1 = q_uint;
-        q1.sub_assign(&one, half_limbs);
-
-        let full_limbs = public.n.limbs();
-        let phi = mul_vartime(&p1, &q1, half_limbs, half_limbs);
-        let e_uint = Uint::from_u64(e);
-        let d = modinv_even_modulus(&e_uint, &phi, full_limbs).ok_or(ic_core::err!(
-            InvalidParameter,
-            "rsa exponent is not coprime to phi(n)"
-        ))?;
-
-        // dp and dq are e^-1 modulo p-1 and q-1. Deriving them this way rather
-        // than as d mod (p-1) avoids needing a general big-integer division,
-        // and gives the same answer: both satisfy e * dp = 1 mod (p-1).
-        let dp = modinv_even_modulus(&e_uint, &p1, half_limbs).ok_or(ic_core::err!(
-            InvalidParameter,
-            "rsa exponent is not coprime to p-1"
-        ))?;
-        let dq = modinv_even_modulus(&e_uint, &q1, half_limbs).ok_or(ic_core::err!(
-            InvalidParameter,
-            "rsa exponent is not coprime to q-1"
-        ))?;
-
-        let p_mod = Modulus::new(p_uint).ok_or(ic_core::err!(InvalidParameter, "p must be odd"))?;
-        let q_mod = Modulus::new(q_uint).ok_or(ic_core::err!(InvalidParameter, "q must be odd"))?;
-        let qinv = p_mod
-            .invert_vartime(&q_uint)
-            .ok_or(ic_core::err!(InvalidParameter, "q has no inverse modulo p"))?;
-
-        let crt = crt_params_if_usable(p_mod, q_mod, dp, dq, qinv, half_bits, full_limbs);
-
-        Ok(RsaPrivateKey {
-            public,
-            d,
-            d_bits: public.bits(),
-            crt,
-        })
+        // The modulus's capacity, from its width, which is public.
+        if 2 * half_bits <= STD_MODULUS_BITS {
+            from_primes_in::<MAX_LIMBS>(&p_uint, &q_uint, e)
+        } else {
+            from_primes_in::<WIDE_LIMBS>(&p_uint, &q_uint, e)
+        }
     }
 
     /// The primes, big-endian, when the key has them.
@@ -307,7 +426,7 @@ impl RsaPrivateKey {
     /// `Err(Unsupported)` for a key built from `n`, `e`, and `d` alone. The
     /// caller is responsible for erasing the output.
     pub fn prime_bytes(&self, p_out: &mut [u8], q_out: &mut [u8]) -> Result<()> {
-        let crt = self.crt.as_ref().ok_or(ic_core::err!(
+        let crt = self.crt().ok_or(ic_core::err!(
             Unsupported,
             "this key does not carry its primes"
         ))?;
@@ -333,7 +452,7 @@ impl RsaPrivateKey {
         dq_out: &mut [u8],
         qinv_out: &mut [u8],
     ) -> Result<()> {
-        let crt = self.crt.as_ref().ok_or(ic_core::err!(
+        let crt = self.crt().ok_or(ic_core::err!(
             Unsupported,
             "this key does not carry crt parameters"
         ))?;
@@ -349,13 +468,20 @@ impl RsaPrivateKey {
         Ok(())
     }
 
+    fn crt(&self) -> Option<&CrtParams> {
+        match &self.secret {
+            Secret::Crt(crt) => Some(crt),
+            Secret::Plain(_) => None,
+        }
+    }
+
     /// Whether the private operation will take the CRT path.
     ///
     /// Reported so a caller can tell a fast key from a slow one, and so the
     /// tests can assert which path they exercised.
     #[must_use]
     pub fn uses_crt(&self) -> bool {
-        self.crt.is_some()
+        self.crt().is_some()
     }
 
     /// The matching public key.
@@ -377,83 +503,43 @@ impl RsaPrivateKey {
             InvalidLength,
             "rsa block"
         );
-        let value = Uint::from_be_bytes(c)
-            .ok_or(ic_core::err!(MalformedEncoding, "rsa block too large"))?;
-        ensure!(
-            value.cmp_vartime(self.public.n.value()) == core::cmp::Ordering::Less,
-            MalformedEncoding,
-            "rsa block is not less than the modulus"
-        );
-        let mut result = match self.crt.as_ref() {
-            Some(crt) => self.crt_private(crt, &value)?,
-            None => self.public.n.pow(&value, &self.d, self.d_bits),
-        };
-        result.to_be_bytes(out);
-        result.zeroize();
-        Ok(())
-    }
-
-    /// `c^d mod n` by the Chinese remainder theorem, with the result verified
-    /// before it is returned.
-    ///
-    /// ```text
-    /// m1 = c^dp mod p
-    /// m2 = c^dq mod q
-    /// h  = qInv * (m1 - m2) mod p
-    /// m  = m2 + q * h
-    /// ```
-    ///
-    /// The verification at the end is not optional and not a debug assertion.
-    /// See the module docs: without it, one faulted half-exponentiation hands
-    /// an attacker the factorization of `n`.
-    fn crt_private(&self, crt: &CrtParams, c: &Uint) -> Result<Uint> {
-        let half_limbs = crt.p.limbs();
-
-        let cp = crt.p.reduce_wide(c);
-        let cq = crt.q.reduce_wide(c);
-        let m1 = crt.p.pow(&cp, &crt.dp, crt.half_bits);
-        let m2 = crt.q.pow(&cq, &crt.dq, crt.half_bits);
-
-        // h = qInv * (m1 - m2) mod p. The subtraction is modulo p, so m2 is
-        // first brought into p's range; it is already below q, and p and q are
-        // the same width.
-        let m2_mod_p = crt.p.reduce_once(&m2);
-        let diff = crt.p.sub_mod(&m1, &m2_mod_p);
-        let h = crt.p.mul_mod(&crt.qinv, &diff);
-
-        // m = m2 + q * h, computed at full width. Both q and h are below 2^half,
-        // so the product fits the modulus width and the sum cannot overflow it.
-        let mut m = mul_vartime(crt.q.value(), &h, half_limbs, half_limbs);
-        m.add_assign(&m2, self.public.n.limbs());
-
-        // Raise it back to the public exponent and compare. A fault in either
-        // half changes `m`, and then this comparison fails.
-        let check = self.public.n.pow_public(&m, self.public.e);
-        ensure!(
-            bool::from(check.ct_eq(c, self.public.n.limbs())),
-            Internal,
-            "rsa crt result failed its verification; the output is withheld"
-        );
-        Ok(m)
+        let e = self.public.e;
+        match &self.public.n {
+            PublicModulus::Std(n) => private_op(n, e, &self.secret, c, out),
+            PublicModulus::Wide(n) => private_op_wide(n, e, &self.secret, c, out),
+        }
     }
 
     /// The private exponent, big-endian, written into `out`.
     ///
     /// For serializing a key. The caller is responsible for erasing `out`.
+    /// A key built from its primes derives `d = e^-1 mod (p-1)(q-1)` again
+    /// here, as [`RsaPrivateKey::from_primes`] did, rather than holding it.
     pub fn exponent_bytes(&self, out: &mut [u8]) -> Result<()> {
         ensure!(
             out.len() == self.size(),
             InvalidLength,
             "rsa exponent buffer"
         );
-        self.d.to_be_bytes(out);
+        match &self.secret {
+            Secret::Plain(Exponent::Std(d)) => d.to_be_bytes(out),
+            Secret::Plain(Exponent::Wide(d)) => d.to_be_bytes(out),
+            Secret::Crt(crt) => {
+                let e = self.public.e;
+                match &self.public.n {
+                    PublicModulus::Std(_) => crt_exponent::<MAX_LIMBS>(crt, e)?.to_be_bytes(out),
+                    PublicModulus::Wide(_) => crt_exponent::<WIDE_LIMBS>(crt, e)?.to_be_bytes(out),
+                }
+            }
+        }
         Ok(())
     }
 
     /// Calls `f` with the address and length of each region that holds secret
-    /// state: `d`, and when present the CRT parameters derived from the primes
-    /// (the two primes with their Montgomery constants, and `dP`, `dQ`, `qInv`).
-    /// The public modulus, the exponent and the key's shape are not reported.
+    /// state: `d` for a key without its primes, and otherwise the CRT
+    /// parameters derived from the primes (the two primes with their
+    /// Montgomery constants, and `dP`, `dQ`, `qInv`). The public modulus, the
+    /// exponent and the key's shape are not reported.
     ///
     /// For the Valgrind harness in `ctgrind/`, which marks these regions
     /// undefined to see what depends on them. It is not part of the API.
@@ -462,15 +548,205 @@ impl RsaPrivateKey {
         fn region<T>(value: &T, f: &mut impl FnMut(*const u8, usize)) {
             f(value as *const T as *const u8, core::mem::size_of::<T>());
         }
-        region(&self.d, &mut f);
-        if let Some(crt) = self.crt.as_ref() {
-            crt.p.for_each_secret_region(&mut f);
-            crt.q.for_each_secret_region(&mut f);
-            region(&crt.dp, &mut f);
-            region(&crt.dq, &mut f);
-            region(&crt.qinv, &mut f);
+        match &self.secret {
+            Secret::Plain(Exponent::Std(d)) => region(d, &mut f),
+            Secret::Plain(Exponent::Wide(d)) => region(d, &mut f),
+            Secret::Crt(crt) => {
+                crt.p.for_each_secret_region(&mut f);
+                crt.q.for_each_secret_region(&mut f);
+                region(&crt.dp, &mut f);
+                region(&crt.dq, &mut f);
+                region(&crt.qinv, &mut f);
+            }
         }
     }
+}
+
+/// [`RsaPrivateKey::from_primes`] once the primes are checked and ordered,
+/// with the modulus at `O` words. Not inlined, so the two instantiations do
+/// not share one frame and a key of up to 4096 bits takes the stack it did.
+#[inline(never)]
+fn from_primes_in<const O: usize>(p_uint: &Uint, q_uint: &Uint, e: u64) -> Result<RsaPrivateKey>
+where
+    Cap: Capacity<O>,
+{
+    let half_bits = p_uint.bits();
+    let half_limbs = half_bits / 64;
+
+    let n = mul_vartime::<MAX_LIMBS, O>(p_uint, q_uint, half_limbs, half_limbs);
+    let mut n_bytes = [[0u8; 8]; O];
+    let n_bytes = n_bytes.as_flattened_mut();
+    let size = n.bits().div_ceil(8);
+    n.to_be_bytes(&mut n_bytes[..size]);
+    let public = RsaPublicKey::from_components(&n_bytes[..size], e)?;
+
+    let one = Uint::one();
+    let mut p1 = *p_uint;
+    p1.sub_assign(&one, half_limbs);
+    let mut q1 = *q_uint;
+    q1.sub_assign(&one, half_limbs);
+
+    let full_limbs = public.bits().div_ceil(64);
+    let phi = Zeroizing::new(mul_vartime::<MAX_LIMBS, O>(
+        &p1, &q1, half_limbs, half_limbs,
+    ));
+    let d = Zeroizing::new(
+        modinv_even_modulus(&FixedUint::<O>::from_u64(e), &phi, full_limbs).ok_or(
+            ic_core::err!(InvalidParameter, "rsa exponent is not coprime to phi(n)"),
+        )?,
+    );
+
+    // dp and dq are e^-1 modulo p-1 and q-1. Deriving them this way rather
+    // than as d mod (p-1) avoids needing a general big-integer division,
+    // and gives the same answer: both satisfy e * dp = 1 mod (p-1).
+    let e_uint = Uint::from_u64(e);
+    let dp = modinv_even_modulus(&e_uint, &p1, half_limbs).ok_or(ic_core::err!(
+        InvalidParameter,
+        "rsa exponent is not coprime to p-1"
+    ))?;
+    let dq = modinv_even_modulus(&e_uint, &q1, half_limbs).ok_or(ic_core::err!(
+        InvalidParameter,
+        "rsa exponent is not coprime to q-1"
+    ))?;
+
+    let p_mod = Modulus::new(*p_uint).ok_or(ic_core::err!(InvalidParameter, "p must be odd"))?;
+    let q_mod = Modulus::new(*q_uint).ok_or(ic_core::err!(InvalidParameter, "q must be odd"))?;
+    let qinv = p_mod
+        .invert_vartime(q_uint)
+        .ok_or(ic_core::err!(InvalidParameter, "q has no inverse modulo p"))?;
+
+    let secret = match crt_params_if_usable(p_mod, q_mod, dp, dq, qinv, half_bits, full_limbs) {
+        Some(crt) => Secret::Crt(crt),
+        // Not reachable from the checks above -- whole-word primes of one
+        // length always fill their top limb and make a modulus of twice their
+        // width -- but if it were, `d` alone still makes a working key.
+        None => Secret::Plain(if O == MAX_LIMBS {
+            Exponent::Std(d.resize())
+        } else {
+            Exponent::Wide(d.resize())
+        }),
+    };
+    Ok(RsaPrivateKey { public, secret })
+}
+
+/// `d = e^-1 mod (p-1)(q-1)` from a key's CRT parameters, at the capacity
+/// `O` of its modulus: what [`from_primes_in`] derived and did not keep. Not
+/// inlined, for the reason [`from_primes_in`] is not.
+#[inline(never)]
+fn crt_exponent<const O: usize>(crt: &CrtParams, e: u64) -> Result<Zeroizing<FixedUint<O>>>
+where
+    Cap: Capacity<O>,
+{
+    let half_limbs = crt.p.limbs();
+    let one = Uint::one();
+    let mut p1 = Zeroizing::new(*crt.p.value());
+    p1.sub_assign(&one, half_limbs);
+    let mut q1 = Zeroizing::new(*crt.q.value());
+    q1.sub_assign(&one, half_limbs);
+    let phi = Zeroizing::new(mul_vartime::<MAX_LIMBS, O>(
+        &p1, &q1, half_limbs, half_limbs,
+    ));
+    let d = modinv_even_modulus(&FixedUint::<O>::from_u64(e), &phi, 2 * half_limbs)
+        .ok_or(ic_core::err!(Internal, "rsa exponent"))?;
+    Ok(Zeroizing::new(d))
+}
+
+/// [`private_op`] for a modulus of the 128-word capacity, prepared here; out
+/// of line for the reason [`public_op_wide`] is, with the 16 KiB window table
+/// of a plain exponentiation besides.
+#[inline(never)]
+fn private_op_wide(n: &WideUint, e: u64, secret: &Secret, c: &[u8], out: &mut [u8]) -> Result<()> {
+    private_op(&prepare_wide(n)?, e, secret, c, out)
+}
+
+/// [`RsaPrivateKey::raw_private`] in one capacity, after its length checks.
+fn private_op<const L: usize>(
+    n: &FixedModulus<L>,
+    e: u64,
+    secret: &Secret,
+    c: &[u8],
+    out: &mut [u8],
+) -> Result<()>
+where
+    Cap: KeyClass<L>,
+{
+    let value = FixedUint::<L>::from_be_bytes(c)
+        .ok_or(ic_core::err!(MalformedEncoding, "rsa block too large"))?;
+    ensure!(
+        value.cmp_vartime(n.value()) == core::cmp::Ordering::Less,
+        MalformedEncoding,
+        "rsa block is not less than the modulus"
+    );
+    let mut result = match secret {
+        Secret::Crt(crt) => crt_private(n, e, crt, &value)?,
+        Secret::Plain(d) => {
+            let d = <Cap as KeyClass<L>>::exponent(d)
+                .ok_or(ic_core::err!(Internal, "rsa exponent capacity"))?;
+            // Over the full width of the modulus, whatever d's own length.
+            n.pow(&value, d, n.value().bits())
+        }
+    };
+    result.to_be_bytes(out);
+    result.zeroize();
+    Ok(())
+}
+
+/// `c^d mod n` by the Chinese remainder theorem, with the result verified
+/// before it is returned.
+///
+/// ```text
+/// m1 = c^dp mod p
+/// m2 = c^dq mod q
+/// h  = qInv * (m1 - m2) mod p
+/// m  = m2 + q * h
+/// ```
+///
+/// The verification at the end is not optional and not a debug assertion.
+/// See the module docs: without it, one faulted half-exponentiation hands
+/// an attacker the factorization of `n`.
+///
+/// The primes are of the 64-word capacity at every size; `n`, `c` and the
+/// result are of `n`'s.
+fn crt_private<const L: usize>(
+    n: &FixedModulus<L>,
+    e: u64,
+    crt: &CrtParams,
+    c: &FixedUint<L>,
+) -> Result<FixedUint<L>>
+where
+    Cap: Capacity<L>,
+{
+    let half_limbs = crt.p.limbs();
+
+    let cp = crt.p.reduce_wide(c);
+    let cq = crt.q.reduce_wide(c);
+    let m1 = crt.p.pow(&cp, &crt.dp, crt.half_bits);
+    let m2 = crt.q.pow(&cq, &crt.dq, crt.half_bits);
+
+    // h = qInv * (m1 - m2) mod p. The subtraction is modulo p, so m2 is
+    // first brought into p's range; it is already below q, and p and q are
+    // the same width.
+    let m2_mod_p = crt.p.reduce_once(&m2);
+    let diff = crt.p.sub_mod(&m1, &m2_mod_p);
+    let h = crt.p.mul_mod(&crt.qinv, &diff);
+
+    // m = m2 + q * h, computed at full width. Both q and h are below 2^half,
+    // so the product fits the modulus width and the sum cannot overflow it.
+    let mut m = mul_vartime::<MAX_LIMBS, L>(crt.q.value(), &h, half_limbs, half_limbs);
+    let mut carry = 0u64;
+    for (i, w) in m.0[..n.limbs()].iter_mut().enumerate() {
+        (*w, carry) = crate::uint::adc(*w, m2.0.get(i).copied().unwrap_or(0), carry);
+    }
+
+    // Raise it back to the public exponent and compare. A fault in either
+    // half changes `m`, and then this comparison fails.
+    let check = n.pow_public(&m, e);
+    ensure!(
+        bool::from(check.ct_eq(c, n.limbs())),
+        Internal,
+        "rsa crt result failed its verification; the output is withheld"
+    );
+    Ok(m)
 }
 
 // ---------------------------------------------------------------------------
@@ -498,24 +774,29 @@ const SMALL_PRIMES: [u64; 54] = [
     197, 199, 211, 223, 227, 229, 233, 239, 241, 251,
 ];
 
-/// Full-width multiplication, `a * b`.
+/// Full-width multiplication, `a * b`, into a capacity of `O` words.
 ///
 /// Variable time in the *widths* only: it branches on `a_limbs`, `b_limbs` and
 /// the capacity, which are public, and never on a value. That matters, because
 /// this is not only key generation's: the CRT path computes `q * h` with it on
 /// every private operation, and both are secret. Its products are
 /// [`crate::uint::mac`], so on 32-bit RISC-V they are the constant-time form.
-fn mul_vartime(a: &Uint, b: &Uint, a_limbs: usize, b_limbs: usize) -> Uint {
-    let mut out = Uint::ZERO;
+fn mul_vartime<const A: usize, const O: usize>(
+    a: &FixedUint<A>,
+    b: &FixedUint<A>,
+    a_limbs: usize,
+    b_limbs: usize,
+) -> FixedUint<O> {
+    let mut out = FixedUint::<O>::ZERO;
     for i in 0..a_limbs {
         let mut carry = 0u64;
         for j in 0..b_limbs {
-            if i + j >= crate::uint::MAX_LIMBS {
+            if i + j >= O {
                 break;
             }
             (out.0[i + j], carry) = crate::uint::mac(out.0[i + j], a.0[i], b.0[j], carry);
         }
-        if i + b_limbs < crate::uint::MAX_LIMBS {
+        if i + b_limbs < O {
             out.0[i + b_limbs] = out.0[i + b_limbs].wrapping_add(carry);
         }
     }
@@ -725,9 +1006,12 @@ fn random_candidate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Resul
 
 /// Generate an RSA key pair of `bits` bits.
 ///
-/// `bits` must be 2048, 3072, or 4096. Expect this to take seconds: the search
-/// tries on the order of `ln(2^(bits/2))/2` candidates, most rejected by trial
-/// division, and each survivor costs several modular exponentiations.
+/// `bits` must be a multiple of 128 from 2048 to 8192: each prime is then a
+/// whole number of 64-bit words, which the CRT path's reduction needs. Expect
+/// this to take seconds at 2048 bits and minutes at 8192: the search tries on
+/// the order of `ln(2^(bits/2))/2` candidates, most rejected by trial
+/// division, and each survivor costs several modular exponentiations, which
+/// grow with the cube of the prime's length.
 ///
 /// The public exponent is always [`PUBLIC_EXPONENT`].
 ///
@@ -740,17 +1024,34 @@ fn random_candidate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Resul
 pub fn generate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<RsaPrivateKey> {
     ic_core::module::operational()?;
     ensure!(
-        matches!(bits, 2048 | 3072 | 4096),
+        (MIN_MODULUS_BITS..=MAX_MODULUS_BITS).contains(&bits) && bits.is_multiple_of(128),
         InvalidParameter,
-        "rsa key size must be 2048, 3072, or 4096 bits"
+        "rsa key size must be a multiple of 128 bits from 2048 to 8192"
     );
+    // The modulus's capacity, from its size, which is public.
+    if bits <= STD_MODULUS_BITS {
+        generate_in::<MAX_LIMBS, R>(bits, rng)
+    } else {
+        generate_in::<WIDE_LIMBS, R>(bits, rng)
+    }
+}
 
+/// [`generate`] once `bits` is checked, with the modulus at `O` words. Not
+/// inlined, for the reason [`from_primes_in`] is not.
+#[inline(never)]
+fn generate_in<const O: usize, R: RandomSource + ?Sized>(
+    bits: usize,
+    rng: &mut R,
+) -> Result<RsaPrivateKey>
+where
+    Cap: Capacity<O>,
+{
     let half = bits / 2;
     let half_limbs = half / 64;
     let full_limbs = bits / 64;
     let rounds = KEYGEN_ROUNDS;
     let one = Uint::one();
-    let e = Uint::from_u64(PUBLIC_EXPONENT);
+    let e = FixedUint::<O>::from_u64(PUBLIC_EXPONENT);
 
     // Bounded so a broken RNG cannot hang the caller.
     for _ in 0..(half * 40) {
@@ -768,7 +1069,7 @@ pub fn generate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Rs
                 continue;
             }
 
-            let n = mul_vartime(&p, &q, half_limbs, half_limbs);
+            let n = mul_vartime::<MAX_LIMBS, O>(&p, &q, half_limbs, half_limbs);
             if n.bits() != bits {
                 continue;
             }
@@ -778,7 +1079,9 @@ pub fn generate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Rs
             p1.sub_assign(&one, half_limbs);
             let mut q1 = q;
             q1.sub_assign(&one, half_limbs);
-            let phi = mul_vartime(&p1, &q1, half_limbs, half_limbs);
+            let phi = Zeroizing::new(mul_vartime::<MAX_LIMBS, O>(
+                &p1, &q1, half_limbs, half_limbs,
+            ));
 
             // d = e^-1 mod phi. phi is even, and the binary extended GCD needs
             // an odd modulus, so invert the other way round: solve for d with
@@ -786,7 +1089,7 @@ pub fn generate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Rs
             // fall back to rejecting the rare case where the inverse does not
             // exist (gcd(e, phi) != 1).
             let d = match modinv_even_modulus(&e, &phi, full_limbs) {
-                Some(d) => d,
+                Some(d) => Zeroizing::new(d),
                 None => continue,
             };
 
@@ -794,7 +1097,7 @@ pub fn generate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Rs
             // coprime to phi(n), which is what makes this prime pair usable,
             // and then the key is rebuilt from the primes so that d and the CRT
             // parameters are derived in exactly one place.
-            let _ = d;
+            drop(d);
             let half_bytes = half / 8;
             let mut p_bytes = [0u8; MAX_BYTES];
             p.to_be_bytes(&mut p_bytes[..half_bytes]);
@@ -845,14 +1148,26 @@ pub fn generate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Rs
 /// `m^(ed) = m` for *any* exponents at all, so a test using them would pass for
 /// a completely broken key.
 fn pairwise_consistency(key: &RsaPrivateKey) -> Result<()> {
+    if key.size() <= MAX_BYTES {
+        pairwise_consistency_in::<MAX_BYTES>(key)
+    } else {
+        pairwise_consistency_in::<WIDE_BYTES>(key)
+    }
+}
+
+/// [`pairwise_consistency`] with buffers of `B` bytes, at least the modulus;
+/// not inlined, for the reason [`from_primes_in`] is not.
+#[inline(never)]
+fn pairwise_consistency_in<const B: usize>(key: &RsaPrivateKey) -> Result<()> {
     let size = key.size();
-    let mut m = [0u8; MAX_BYTES];
+    ensure!(size <= B, Internal, "rsa pairwise buffer");
+    let mut m = [0u8; B];
     m[size - 1] = 2;
 
-    let mut signed = [0u8; MAX_BYTES];
+    let mut signed = [0u8; B];
     key.raw_private(&m[..size], &mut signed[..size])?;
 
-    let mut recovered = [0u8; MAX_BYTES];
+    let mut recovered = [0u8; B];
     key.public_key()
         .raw_public(&signed[..size], &mut recovered[..size])?;
 
@@ -873,7 +1188,11 @@ fn pairwise_consistency(key: &RsaPrivateKey) -> Result<()> {
 /// solves `a * d = 1 (mod m)` by inverting in the other direction: it finds
 /// `t = m^-1 mod a` (a small modulus, since `a` is the public exponent) and
 /// then reconstructs `d = (1 + m * (a - t)) / a` exactly.
-fn modinv_even_modulus(a: &Uint, m: &Uint, limbs: usize) -> Option<Uint> {
+fn modinv_even_modulus<const L: usize>(
+    a: &FixedUint<L>,
+    m: &FixedUint<L>,
+    limbs: usize,
+) -> Option<FixedUint<L>> {
     // `a` is the public exponent and fits in a u64.
     let a_small = a.0[0];
     if a_small == 0 || a.bits() > 64 {
@@ -888,45 +1207,44 @@ fn modinv_even_modulus(a: &Uint, m: &Uint, limbs: usize) -> Option<Uint> {
     // k = a - t, so that (1 + m*k) is divisible by a.
     let k = a_small - t;
 
-    // d = (1 + m*k) / a, computed one limb wider than any modulus.
+    // d = (1 + m*k) / a, computed one word wider than the modulus: the
+    // `limbs` words of `wide`, and `top` above them.
     //
-    // `m * k` needs `limbs + 1` words, and a 4096-bit modulus fills all of
-    // `MAX_LIMBS`, so the intermediate does not fit in a `Uint`. It used to be
-    // computed in one anyway: the multiply dropped its final carry at full
-    // width and the addition and division then indexed past the end, so
-    // `generate(4096)` panicked -- and a fix that only bounded those loops
-    // would have returned a wrong `d` instead. The quotient itself always fits:
-    // `k < a` makes `d < m`.
-    let mut wide = [0u64; crate::uint::MAX_LIMBS + 1];
+    // `m * k` needs `limbs + 1` words, and a modulus that fills its capacity
+    // -- 4096 bits at 64 words, 8192 at 128 -- leaves no word spare for it. It
+    // was once computed at the capacity anyway: the multiply dropped its final
+    // carry at full width and the addition and division then indexed past the
+    // end, so `generate(4096)` panicked -- and a fix that only bounded those
+    // loops would have returned a wrong `d` instead. The quotient itself
+    // always fits: `k < a` makes `d < m`.
+    let mut wide = Zeroizing::new(FixedUint::<L>::ZERO);
     let mut carry = 0u128;
-    for (w, &limb) in wide[..limbs].iter_mut().zip(&m.0[..limbs]) {
+    for (w, &limb) in wide.0[..limbs].iter_mut().zip(&m.0[..limbs]) {
         let s = (limb as u128) * (k as u128) + carry;
         *w = s as u64;
         carry = s >> 64;
     }
-    wide[limbs] = carry as u64;
+    let mut top = carry as u64;
     // + 1, carried through every word: no early exit on a secret.
     let mut carry = 1u128;
-    for w in wide[..=limbs].iter_mut() {
+    for w in wide.0[..limbs].iter_mut() {
         let s = (*w as u128) + carry;
         *w = s as u64;
         carry = s >> 64;
     }
-    let mut rem = 0u128;
-    for w in wide[..=limbs].iter_mut().rev() {
+    top = top.wrapping_add(carry as u64);
+    let mut rem = top as u128 % a_small as u128;
+    top = (top as u128 / a_small as u128) as u64;
+    for w in wide.0[..limbs].iter_mut().rev() {
         let cur = (rem << 64) | (*w as u128);
         *w = (cur / a_small as u128) as u64;
         rem = cur % a_small as u128;
     }
-    let exact = rem == 0 && wide[limbs] == 0;
-    let mut d = Uint::ZERO;
-    d.0[..limbs].copy_from_slice(&wide[..limbs]);
-    wide.zeroize();
+    let exact = rem == 0 && top == 0;
     if !exact {
-        d.0.zeroize();
         return None;
     }
-    Some(d)
+    Some(*wide)
 }
 
 /// Assemble the CRT parameters, or decline them.
@@ -949,8 +1267,7 @@ fn crt_params_if_usable(
     let usable = p.is_full_width()
         && q.is_full_width()
         && p.limbs() == q.limbs()
-        && p.limbs() * 2 == full_limbs
-        && full_limbs <= MAX_LIMBS;
+        && p.limbs() * 2 == full_limbs;
     usable.then_some(CrtParams {
         p,
         q,
@@ -982,9 +1299,14 @@ mod tests {
 
     /// `e * d = 1 + m * k` for some `k < e`, checked in arithmetic one limb
     /// wider than `m` and independent of how `d` was computed.
-    fn is_inverse_mod(e: u64, d: &Uint, m: &Uint, limbs: usize) -> bool {
-        let wide_mul = |x: &Uint, y: u64| {
-            let mut out = [0u64; crate::uint::MAX_LIMBS + 1];
+    fn is_inverse_mod<const L: usize>(
+        e: u64,
+        d: &FixedUint<L>,
+        m: &FixedUint<L>,
+        limbs: usize,
+    ) -> bool {
+        let wide_mul = |x: &FixedUint<L>, y: u64| {
+            let mut out = [0u64; WIDE_LIMBS + 1];
             let mut carry = 0u128;
             for (o, &limb) in out[..limbs].iter_mut().zip(&x.0[..limbs]) {
                 let s = (limb as u128) * (y as u128) + carry;
@@ -1008,7 +1330,7 @@ mod tests {
     }
 
     /// `d = e^-1 mod m` at every width a key can have, including the full
-    /// 64 limbs of a 4096-bit modulus.
+    /// 64 limbs of a 4096-bit modulus and the full 128 of an 8192-bit one.
     ///
     /// At 64 limbs the intermediate `1 + m * k` needs a 65th limb. It did not
     /// have one: `generate(4096)` and `from_primes` with 2048-bit primes both
@@ -1018,11 +1340,18 @@ mod tests {
     /// it by generating a 4096-bit key.
     #[test]
     fn the_even_modulus_inverse_is_right_at_full_width() {
-        let e = 65537u64;
-        let mut checked = 0;
-        for limbs in [16usize, 32, 48, 64] {
+        fn at<const L: usize>(widths: &[usize]) -> usize {
+            let e = 65537u64;
+            let mut checked = 0;
+            for &limbs in widths {
+                checked += at_width::<L>(e, limbs);
+            }
+            checked
+        }
+        fn at_width<const L: usize>(e: u64, limbs: usize) -> usize {
+            let mut checked = 0;
             for seed in [0x9e37_79b9_7f4a_7c15u64, 0x2545_f491_4f6c_dd1d] {
-                let mut m = Uint::ZERO;
+                let mut m = FixedUint::<L>::ZERO;
                 let mut x = seed;
                 for w in m.0[..limbs].iter_mut() {
                     x ^= x << 13;
@@ -1035,7 +1364,7 @@ mod tests {
                 if m.rem_u64(e) == 0 {
                     continue;
                 }
-                let d = modinv_even_modulus(&Uint::from_u64(e), &m, limbs)
+                let d = modinv_even_modulus(&FixedUint::<L>::from_u64(e), &m, limbs)
                     .expect("coprime, so invertible");
                 assert!(d.0[limbs..].iter().all(|&w| w == 0), "d wider than m");
                 assert!(
@@ -1044,8 +1373,10 @@ mod tests {
                 );
                 checked += 1;
             }
+            checked
         }
-        assert!(checked >= 6, "only {checked} widths checked");
+        let checked = at::<MAX_LIMBS>(&[16, 32, 48, 64]) + at::<WIDE_LIMBS>(&[65, 96, 128]);
+        assert!(checked >= 10, "only {checked} widths checked");
     }
 
     /// A 4096-bit key, generated and used: HyperMachine's reproduction.
@@ -1065,6 +1396,229 @@ mod tests {
         crate::pss::PssSha256::verify(key.public_key(), b"4096", &sig).unwrap();
         sig[100] ^= 1;
         assert!(crate::pss::PssSha256::verify(key.public_key(), b"4096", &sig).is_err());
+    }
+
+    /// Everything a generated key of `bits` bits must satisfy, checked against
+    /// the rules rather than against stored values (no published vectors
+    /// exist for key generation at these sizes; see docs/FIPS.md):
+    ///
+    /// - `n` has exactly `bits` bits and is `p q`; `e` is 65537;
+    /// - `p` and `q` are distinct and of exactly `bits / 2` bits with the top
+    ///   two set, which puts each above `sqrt(2) 2^(bits/2 - 1)` (FIPS 186-5
+    ///   A.1.3) and is what makes the product the full length;
+    /// - `e d = 1 mod (p-1)(q-1)`, hence also mod `lambda(n)`, by a check
+    ///   ([`is_inverse_mod`]) independent of how `d` was found, and `d` is
+    ///   below `(p-1)(q-1)`;
+    /// - `e dP = 1 mod p-1`, `e dQ = 1 mod q-1`, `q qInv = 1 mod p`;
+    /// - the CRT path and the plain exponentiation by `d` agree, and the
+    ///   public operation inverts both;
+    /// - the key rebuilds bit for bit from its primes;
+    /// - PSS and PKCS#1 v1.5 signatures verify, and fail when altered;
+    ///   OAEP round-trips its longest message.
+    fn assert_sound<const O: usize>(key: &RsaPrivateKey, bits: usize)
+    where
+        Cap: Capacity<O>,
+    {
+        use std::vec;
+        let e = PUBLIC_EXPONENT;
+        let (size, half, half_limbs) = (bits / 8, bits / 16, bits / 128);
+        assert_eq!(key.public_key().bits(), bits);
+        assert_eq!(key.size(), size);
+        assert_eq!(key.public_key().exponent(), e);
+        assert!(key.uses_crt());
+
+        let (mut p, mut q) = (vec![0u8; half], vec![0u8; half]);
+        key.prime_bytes(&mut p, &mut q).unwrap();
+        let (pu, qu) = (
+            Uint::from_be_bytes(&p).unwrap(),
+            Uint::from_be_bytes(&q).unwrap(),
+        );
+        for x in [&pu, &qu] {
+            assert_eq!(x.bits(), bits / 2, "{bits}: prime length");
+            assert_eq!(x.bit(bits / 2 - 2), 1, "{bits}: second bit of a prime");
+        }
+        assert_ne!(pu, qu);
+
+        let mut n = vec![0u8; size];
+        key.public_key().modulus_bytes(&mut n).unwrap();
+        let product: FixedUint<O> = mul_vartime(&pu, &qu, half_limbs, half_limbs);
+        let mut product_bytes = vec![0u8; size];
+        product.to_be_bytes(&mut product_bytes);
+        assert_eq!(product_bytes, n, "{bits}: n = p q");
+
+        let one = Uint::one();
+        let (mut p1, mut q1) = (pu, qu);
+        p1.sub_assign(&one, half_limbs);
+        q1.sub_assign(&one, half_limbs);
+        let phi: FixedUint<O> = mul_vartime(&p1, &q1, half_limbs, half_limbs);
+        let mut d = vec![0u8; size];
+        key.exponent_bytes(&mut d).unwrap();
+        let du = FixedUint::<O>::from_be_bytes(&d).unwrap();
+        assert_eq!(
+            du.cmp_vartime(&phi),
+            core::cmp::Ordering::Less,
+            "{bits}: d < phi"
+        );
+        assert!(
+            is_inverse_mod(e, &du, &phi, 2 * half_limbs),
+            "{bits}: e d = 1 mod phi"
+        );
+
+        let (mut dp, mut dq, mut qinv) = (vec![0u8; half], vec![0u8; half], vec![0u8; half]);
+        key.crt_exponent_bytes(&mut dp, &mut dq, &mut qinv).unwrap();
+        let dpu = Uint::from_be_bytes(&dp).unwrap();
+        let dqu = Uint::from_be_bytes(&dq).unwrap();
+        assert!(
+            is_inverse_mod(e, &dpu, &p1, half_limbs),
+            "{bits}: e dP = 1 mod p-1"
+        );
+        assert!(
+            is_inverse_mod(e, &dqu, &q1, half_limbs),
+            "{bits}: e dQ = 1 mod q-1"
+        );
+        let p_mod = Modulus::new(pu).unwrap();
+        let qinv_u = Uint::from_be_bytes(&qinv).unwrap();
+        assert_eq!(
+            p_mod.mul_mod(&qinv_u, &p_mod.reduce_once(&qu)),
+            one,
+            "{bits}: q qInv"
+        );
+
+        let plain = RsaPrivateKey::from_components(&n, e, &d).unwrap();
+        assert!(!plain.uses_crt());
+        for seed in [0x01u8, 0x7f] {
+            let mut message = vec![seed; size];
+            message[0] = 0;
+            let (mut via_crt, mut via_plain) = (vec![0u8; size], vec![0u8; size]);
+            key.raw_private(&message, &mut via_crt).unwrap();
+            plain.raw_private(&message, &mut via_plain).unwrap();
+            assert_eq!(via_crt, via_plain, "{bits}: CRT against plain");
+            let mut back = vec![0u8; size];
+            key.public_key().raw_public(&via_crt, &mut back).unwrap();
+            assert_eq!(back, message, "{bits}: public inverts private");
+        }
+
+        let rebuilt = RsaPrivateKey::from_primes(&p, &q, e).unwrap();
+        let (mut n2, mut d2) = (vec![0u8; size], vec![0u8; size]);
+        rebuilt.public_key().modulus_bytes(&mut n2).unwrap();
+        rebuilt.exponent_bytes(&mut d2).unwrap();
+        assert_eq!((n2, d2), (n, d), "{bits}: rebuilt from the primes");
+
+        let mut rng = ic_drbg::Rng::from_entropy(&[0x5bu8; 32], b"sound").unwrap();
+        let mut sig = vec![0u8; size];
+        crate::pss::PssSha256::sign(key, b"sound", &mut rng, &mut sig).unwrap();
+        crate::pss::PssSha256::verify(key.public_key(), b"sound", &sig).unwrap();
+        sig[size / 2] ^= 1;
+        assert!(crate::pss::PssSha256::verify(key.public_key(), b"sound", &sig).is_err());
+        crate::pkcs1::Pkcs1Sha512::sign(key, b"sound", &mut sig).unwrap();
+        crate::pkcs1::Pkcs1Sha512::verify(key.public_key(), b"sound", &sig).unwrap();
+        assert!(crate::pkcs1::Pkcs1Sha512::verify(key.public_key(), b"sounds", &sig).is_err());
+        let max = crate::oaep::OaepSha256::max_message_len(size);
+        let message = vec![0xa5u8; max];
+        let mut ct = vec![0u8; size];
+        crate::oaep::OaepSha256::encrypt(key.public_key(), &message, b"", &mut rng, &mut ct)
+            .unwrap();
+        let mut pt = vec![0u8; max];
+        let len = crate::oaep::OaepSha256::decrypt(key, &ct, b"", &mut pt).unwrap();
+        assert_eq!(&pt[..len], &message[..], "{bits}: OAEP");
+    }
+
+    /// 2176 bits: 2048 + 128, the smallest size the 128-bit steps add. Its
+    /// primes are 17 words, a width no fixed kernel takes -- not a multiple of
+    /// four for ADX nor one of IFMA's -- so the CRT halves run the portable
+    /// product, and the modulus is 34 words. Cheap enough for debug builds.
+    #[test]
+    fn a_2176_bit_key_is_sound() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0x21u8; 32], b"rsa-2176").unwrap();
+        let key = generate(2176, &mut rng).unwrap();
+        assert_sound::<MAX_LIMBS>(&key, 2176);
+    }
+
+    /// 3200 and 4224 bits: either side of the line between the capacities,
+    /// 3200 at 64 words with 25-word primes, 4224 the narrowest key at 128
+    /// words, with a 66-word modulus and 33-word primes.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; runs under --release")]
+    fn keys_either_side_of_the_capacity_line_are_sound() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0x42u8; 32], b"rsa-4224").unwrap();
+        let key = generate(3200, &mut rng).unwrap();
+        assert_sound::<MAX_LIMBS>(&key, 3200);
+        let key = generate(4224, &mut rng).unwrap();
+        assert_sound::<WIDE_LIMBS>(&key, 4224);
+    }
+
+    /// RSA-6144: primes of 3072 bits, 48 words, on the ADX product.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; runs under --release")]
+    fn a_6144_bit_key_is_sound() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0x61u8; 32], b"rsa-6144").unwrap();
+        let key = generate(6144, &mut rng).unwrap();
+        assert_sound::<WIDE_LIMBS>(&key, 6144);
+    }
+
+    /// RSA-8192: primes of 4096 bits, which fill the 64-word capacity -- the
+    /// case `invert_vartime` once declined -- and a modulus that fills the
+    /// 128-word one.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; runs under --release")]
+    fn an_8192_bit_key_is_sound() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0x81u8; 32], b"rsa-8192").unwrap();
+        let key = generate(8192, &mut rng).unwrap();
+        assert_sound::<WIDE_LIMBS>(&key, 8192);
+    }
+
+    /// A wide key whose modulus is not a whole number of words: 4112 bits,
+    /// 64 words and a quarter, so the top word is partly empty and the key is
+    /// at the 128-word capacity by 16 bits. Its primes are 2056 bits, which
+    /// [`generate`] does not make and [`RsaPrivateKey::from_primes`] declines,
+    /// so the key is built from `n`, `e` and `d` and takes the plain path.
+    /// The primes are found here with the generator's own candidate search and
+    /// primality test, and `d` with its own inversion.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug; runs under --release")]
+    fn a_wide_modulus_with_a_partial_top_word_works() {
+        use std::vec;
+        let mut rng = ic_drbg::Rng::from_entropy(&[0x41u8; 32], b"rsa-4112").unwrap();
+        let mut prime = || loop {
+            let c = random_candidate(2056, &mut rng).unwrap();
+            if c.rem_u64(PUBLIC_EXPONENT) != 1
+                && is_probable_prime(&c, 33, KEYGEN_ROUNDS, &mut rng).unwrap()
+            {
+                break c;
+            }
+        };
+        let (p, q) = (prime(), prime());
+        let n: WideUint = mul_vartime(&p, &q, 33, 33);
+        assert_eq!(n.bits(), 4112);
+        let one = Uint::one();
+        let (mut p1, mut q1) = (p, q);
+        p1.sub_assign(&one, 33);
+        q1.sub_assign(&one, 33);
+        let phi: WideUint = mul_vartime(&p1, &q1, 33, 33);
+        let d = modinv_even_modulus(&WideUint::from_u64(PUBLIC_EXPONENT), &phi, 65).unwrap();
+        let (mut n_bytes, mut d_bytes) = (vec![0u8; 514], vec![0u8; 514]);
+        n.to_be_bytes(&mut n_bytes);
+        d.to_be_bytes(&mut d_bytes);
+
+        let key = RsaPrivateKey::from_components(&n_bytes, PUBLIC_EXPONENT, &d_bytes).unwrap();
+        assert_eq!((key.size(), key.public_key().bits()), (514, 4112));
+        let mut message = vec![0x3cu8; 514];
+        message[0] = 0;
+        let (mut c, mut back) = (vec![0u8; 514], vec![0u8; 514]);
+        key.public_key().raw_public(&message, &mut c).unwrap();
+        key.raw_private(&c, &mut back).unwrap();
+        assert_eq!(back, message);
+        let mut sig = vec![0u8; 514];
+        crate::pss::PssSha384::sign(&key, b"4112", &mut rng, &mut sig).unwrap();
+        crate::pss::PssSha384::verify(key.public_key(), b"4112", &sig).unwrap();
+        crate::pkcs1::Pkcs1Sha256::sign(&key, b"4112", &mut sig).unwrap();
+        crate::pkcs1::Pkcs1Sha256::verify(key.public_key(), b"4112", &sig).unwrap();
+
+        let mut p_bytes = vec![0u8; 257];
+        let mut q_bytes = vec![0u8; 257];
+        p.to_be_bytes(&mut p_bytes);
+        q.to_be_bytes(&mut q_bytes);
+        assert!(RsaPrivateKey::from_primes(&p_bytes, &q_bytes, PUBLIC_EXPONENT).is_err());
     }
 
     /// The pairwise consistency test must reject a key whose halves disagree.
@@ -1114,7 +1668,7 @@ mod tests {
     fn full_multiply_matches_u128() {
         let a = Uint::from_u64(0xffff_ffff_ffff_fffb);
         let b = Uint::from_u64(0xffff_ffff_ffff_fff9);
-        let p = mul_vartime(&a, &b, 1, 1);
+        let p: Uint = mul_vartime(&a, &b, 1, 1);
         let want = (a.0[0] as u128) * (b.0[0] as u128);
         assert_eq!(p.0[0], want as u64);
         assert_eq!(p.0[1], (want >> 64) as u64);
@@ -1239,7 +1793,12 @@ mod tests {
     #[test]
     fn generation_rejects_unsupported_sizes() {
         let mut rng = ic_drbg::Rng::from_entropy(&[0x33u8; 32], b"sizes").unwrap();
-        for bits in [512usize, 1024, 2047, 2049, 8192] {
+        // Below the minimum, above the maximum, and in range but not a
+        // multiple of 128 -- 2112 and 4160 are whole words, and still refused,
+        // since their primes would not be.
+        for bits in [
+            512usize, 1024, 2047, 2049, 2112, 4160, 8191, 8193, 8320, 16384,
+        ] {
             assert!(generate(bits, &mut rng).is_err(), "{bits} bits");
         }
     }
@@ -1345,7 +1904,7 @@ mod tests {
         // n = p * q, checked against the modulus the key reports.
         let p_uint = Uint::from_be_bytes(&p).unwrap();
         let q_uint = Uint::from_be_bytes(&q).unwrap();
-        let product = mul_vartime(&p_uint, &q_uint, 16, 16);
+        let product: Uint = mul_vartime(&p_uint, &q_uint, 16, 16);
         let mut product_bytes = [0u8; 256];
         product.to_be_bytes(&mut product_bytes);
         assert_eq!(product_bytes, a, "n is the product of the primes");
@@ -1496,5 +2055,40 @@ mod tests {
         let mut even = [0u8; 256];
         even[0] = 0x80;
         assert!(RsaPublicKey::from_components(&even, 65537).is_err());
+
+        // Any length from 2048 to 8192 bits, either side of the line between
+        // the capacities and at both ends, with and without leading zeros.
+        for bits in [2048usize, 2049, 4095, 4096, 4097, 4160, 6001, 8191, 8192] {
+            let size = bits.div_ceil(8);
+            let mut n = std::vec![0x5au8; size + 2];
+            n[0] = 0;
+            n[1] = 0;
+            n[2] = 1 << ((bits - 1) % 8);
+            n[size + 1] |= 1;
+            let key = RsaPublicKey::from_components(&n, 65537).unwrap();
+            assert_eq!((key.bits(), key.size()), (bits, size), "{bits} bits");
+            let mut out = std::vec![0u8; size];
+            key.modulus_bytes(&mut out).unwrap();
+            assert_eq!(out, n[2..], "{bits} bits: modulus round trip");
+        }
+        for bits in [2047usize, 8193, 8200] {
+            let size = bits.div_ceil(8);
+            let mut n = std::vec![0x5au8; size];
+            n[0] = 1 << ((bits - 1) % 8);
+            n[size - 1] |= 1;
+            assert!(
+                RsaPublicKey::from_components(&n, 65537).is_err(),
+                "{bits} bits"
+            );
+        }
+    }
+
+    /// The public key keeps the footprint it had at 4096 bits: a wide
+    /// modulus is held as its value alone, not prepared (see
+    /// [`PublicModulus`]).
+    #[test]
+    fn key_sizes_do_not_grow_with_the_maximum() {
+        assert!(core::mem::size_of::<RsaPublicKey>() <= 1056);
+        assert!(core::mem::size_of::<RsaPrivateKey>() <= 5 * 1024);
     }
 }
