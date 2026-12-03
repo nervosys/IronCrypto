@@ -729,6 +729,27 @@ all twenty-two 0.4.0 packages live and not yanked. The first upload was
 The published source commit is `2ae9912`, named in the VCS metadata of the
 packages read (`ic-core`, `ironcrypto`, `ic-cli`).
 
+## Notification submission for 0.5.0
+
+On 2026-12-03 the maintainer asked for a new release to be prepared, and
+chose to cut it from the work already done, as version 0.5.0. Asked about the
+export notice for 0.5.0, which adds one package (`ic-xmss`) and new
+cryptographic functionality, they chose "Print updated notice
+(Recommended)". This agent saved the text now in
+`docs/export/update-0.5.0-as-printed.md`, addressed to `crypt@bis.doc.gov`
+and `enc@nsa.gov`, naming the GitHub repository and the twenty-three
+crates.io packages, with the contact fields and the date of the previous
+notification left blank, and printed it in full. The maintainer then wrote
+"Export notice submitted."
+
+When printing it, this agent said that the RFC 10024 number and the two
+Internet-Draft revisions it cites were matched to what the repository says
+and not looked up at the RFC Editor or the IETF datatracker.
+
+This records that reply. It does not record the sent message, its completed
+fields, its sending time or its recipients, none of which have been supplied
+here.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not

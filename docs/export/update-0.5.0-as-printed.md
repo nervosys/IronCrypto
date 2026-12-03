@@ -1,16 +1,15 @@
-# Updated notification for 0.5.0: DRAFT, not yet printed or sent
+# Updated notification for 0.5.0: the text printed, reported submitted
 
-A draft of an updated notification under 15 CFR §742.15(b), written by this
-agent on 2026-12-03 for IronCrypto 0.5.0. **It has not been printed for the
-maintainer and nothing in it has been sent.** The maintainer chose "Print
-updated notice"; this is the text to be printed once they have seen it. When
-it is printed, this file is renamed to say so, as
-`update-0.4.0-as-printed.md` was, and whether and when it was sent, and to
-whom, is recorded in `docs/export/notification.md` only as the maintainer
-reports it. The contact fields and the date of the previous notification are
-the maintainer's to fill in and are not inferred here.
+The text of an updated notification under 15 CFR §742.15(b), drafted by this
+agent on 2026-12-03 for IronCrypto 0.5.0 and printed for the maintainer that
+day, after they chose "Print updated notice". The maintainer then wrote
+"Export notice submitted." **This is the text as printed, with its blanks, not
+the message as sent**: the contact fields and the date of the previous
+notification are the maintainer's to fill in and are not inferred here.
+Whether and when it was sent, and to whom, is recorded in
+`docs/export/notification.md` only as the maintainer reports it.
 
-`docs/EXPORT.md` and `docs/export/notification.md` are left as they were.
+`docs/EXPORT.md` is left as it was.
 
 ## Why an update
 
