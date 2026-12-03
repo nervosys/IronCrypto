@@ -19,13 +19,15 @@
 //! > Suite 2.0.
 //!
 //! -- and `draft-becker-cnsa2-tls-profile-05` section 4, which names AES-256
-//! in GCM and SHA-384 for HKDF. On 2026-12-02 NSA issued Press Release Article
-//! 4662430 and companion guidance (*Immediate Actions to Push Toward
-//! Post-Quantum*) advising immediate acceleration toward CNSA 2.0 for National
-//! Security Systems -- prioritizing cryptographic inventory, firmware
-//! signatures and hardware roots of trust, TLS 1.3 with PQC profiles, PKI
-//! modernization and cryptographic agility. Full transition schedules from
-//! NSA's FAQ are not transcribed here.
+//! in GCM and SHA-384 for HKDF. On 2026-12-02 NSA's Press Release Article
+//! 4662430 told National Security Systems owners and operators to "prioritize
+//! implementation of Commercial National Security Algorithm Suite 2.0 (CNSA
+//! 2.0)", and listed actions including inventorying cryptographic
+//! dependencies, prioritizing quantum-resistant firmware signatures and hardware
+//! roots of trust, and ensuring systems support cryptographic agility. Its
+//! companion advisory, *Immediate Actions to Push Toward Post-Quantum*, has not
+//! been read here (NSA's sites refuse automated retrieval), and neither has
+//! NSA's CNSA 2.0 FAQ, so no transition date is recorded.
 //!
 //! Being in the list is not being fit for a national security system.
 //! IronCrypto is not CMVP validated and is not an NSA-approved product; the
@@ -107,10 +109,9 @@ pub const CNSA_2_0: Profile = Profile {
               or SHA-512, and the stateful hash-based signatures LMS and XMSS.",
     source: "draft-jenkins-cnsa2-pkix-profile-05 section 3 and \
              draft-becker-cnsa2-tls-profile-05 sections 3 and 4, both NSA-authored, read on \
-             2026-10-08; supplemented by NSA Press Release Article 4662430 (2026-12-02, \
-             Immediate Actions to Push Toward Post-Quantum) advising immediate acceleration \
-             toward CNSA 2.0 (inventory, firmware signatures and hardware roots of trust, \
-             TLS 1.3 with PQC profiles, PKI modernization and crypto-agility).",
+             2026-10-08. NSA Press Release Article 4662430 (2026-12-02) directs National \
+             Security Systems to prioritize CNSA 2.0 but lists no algorithms; its companion \
+             advisory and NSA's FAQ were not read, and no transition date is recorded.",
     members: &[
         Member {
             id: "ml-kem-1024",
