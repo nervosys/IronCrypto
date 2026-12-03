@@ -450,13 +450,13 @@ fn aes_gcm_decryption_matches_cavp() {
 
 // --- AES-CCM -----------------------------------------------------------------
 
-/// CCM under each key length this library has a type for. `None` for a
-/// length it has none for.
-fn ccm<T>(key: &[u8], f: impl FnOnce(&dyn GcmLike) -> T) -> Option<T> {
+/// CCM under each AES key length.
+fn ccm<T>(key: &[u8], f: impl FnOnce(&dyn GcmLike) -> T) -> T {
     match key.len() {
-        16 => Some(f(&cipher::Aes128Ccm::new(key).unwrap())),
-        32 => Some(f(&cipher::Aes256Ccm::new(key).unwrap())),
-        _ => None,
+        16 => f(&cipher::Aes128Ccm::new(key).unwrap()),
+        24 => f(&cipher::Aes192Ccm::new(key).unwrap()),
+        32 => f(&cipher::Aes256Ccm::new(key).unwrap()),
+        n => panic!("a {n}-byte AES key"),
     }
 }
 
@@ -499,7 +499,7 @@ fn aes_ccm_matches_cavp() {
                     Vec::new()
                 };
                 let mut made = vec![0u8; tlen];
-                let ran = ccm(&key, |c| {
+                let (seal, open) = ccm(&key, |c| {
                     let seal = if pass {
                         Some(c.seal(&nonce, &aad, &mut sealed, &mut made))
                     } else {
@@ -507,10 +507,6 @@ fn aes_ccm_matches_cavp() {
                     };
                     (seal, c.open(&nonce, &aad, &mut opened, tag))
                 });
-                let Some((seal, open)) = ran else {
-                    count(&mut tally, format!("{bits}-bit key: no CCM type"));
-                    continue;
-                };
                 if pass {
                     seal.unwrap().unwrap_or_else(|e| panic!("{at}: {e:?}"));
                     assert_eq!(hex(&sealed), hex(ct), "{at}");
@@ -540,10 +536,9 @@ fn aes_ccm_matches_cavp() {
         ("VTT", 70),
         ("DVPT", 80),
     ] {
-        assert_eq!(tally[&format!("{test}: matched")], 2 * n, "{test}");
+        assert_eq!(tally[&format!("{test}: matched")], 3 * n, "{test}");
     }
-    assert_eq!(tally["DVPT: Fail refused"], 2 * 160);
-    assert_eq!(tally["192-bit key: no CCM type"], 330 + 70 + 250 + 70 + 240);
+    assert_eq!(tally["DVPT: Fail refused"], 3 * 160);
 }
 
 // --- AES-CMAC ----------------------------------------------------------------

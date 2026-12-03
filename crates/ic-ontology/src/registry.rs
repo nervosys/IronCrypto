@@ -1333,7 +1333,7 @@ const CCM_P: [Param; 3] = [
         min: 16,
         max: 32,
         recommended: 32,
-        note: "16 or 32 bytes.",
+        note: "16, 24 or 32 bytes.",
     },
     Param {
         name: "nonce",
@@ -1396,6 +1396,19 @@ const SIV_512_P: [Param; 3] = [
     SIV_256_P[2],
 ];
 
+const SIV_384_P: [Param; 3] = [
+    Param {
+        name: "key",
+        unit: Unit::Bytes,
+        min: 48,
+        max: 48,
+        recommended: 48,
+        note: "Two AES-192 keys back to back: the CMAC key, then the CTR key.",
+    },
+    SIV_256_P[1],
+    SIV_256_P[2],
+];
+
 const OCB3_P: [Param; 3] = [
     Param {
         name: "key",
@@ -1403,7 +1416,7 @@ const OCB3_P: [Param; 3] = [
         min: 16,
         max: 32,
         recommended: 32,
-        note: "16 or 32 bytes.",
+        note: "16, 24 or 32 bytes.",
     },
     Param {
         name: "nonce",
@@ -4389,6 +4402,32 @@ pub static REGISTRY: &[Entry] = &[
         notes: "See aes-256-ccm. The key size every CCM deployment in the field uses.",
     },
     Entry {
+        id: "aes-192-ccm",
+        name: "AES-192-CCM",
+        aliases: &["aes192ccm"],
+        summary: "AES-CCM at the 192-bit key size.",
+        class: Class::Aead,
+        family: "AES-CCM",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(192),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38C"],
+        params: &CCM_P,
+        constraints: &[UNIQUE_NONCE, NONCE_COUNTER, CCM_OFFLINE],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-192" },
+            Edge { relation: Relation::SupersededBy, target: "aes-192-gcm" },
+        ],
+        performance: Performance::Slow,
+        rust_path: "ic_cipher::Aes192Ccm",
+        example: "let c = ic_cipher::Aes192Ccm::new(key)?;",
+        notes: "See aes-256-ccm. SP 800-38C defines CCM over any approved 128-bit block \
+                cipher, AES-192 included; RFC 3610 and SP 800-38C's examples use AES-128 \
+                only. Checked against every AES-192 record of NIST CAVP's CCM files and \
+                Wycheproof's 192-bit CCM cases.",
+    },
+    Entry {
         id: "aes-siv-512",
         name: "AES-SIV-512",
         aliases: &["aes-siv", "siv"],
@@ -4420,8 +4459,8 @@ pub static REGISTRY: &[Entry] = &[
         performance: Performance::Slow,
         rust_path: if_built("ic_cipher::AesSiv512"),
         example: if_built("let c = ic_cipher::AesSiv512::new(key)?; // 64 bytes: CMAC key then CTR key\nc.seal_ads(&[header, nonce], &mut buf, &mut tag)?;"),
-        notes: "RFC 5297. The key is two AES keys, so 512 bits is AES-256 and 256 bits is \
-                AES-128; the 384-bit form is not provided. seal_ads takes RFC 5297's vector of \
+        notes: "RFC 5297. The key is two AES keys, so 512 bits is AES-256, 384 bits AES-192 \
+                and 256 bits AES-128. seal_ads takes RFC 5297's vector of \
                 associated-data strings, up to 126, with the nonce as the last one; the Aead \
                 trait takes [aad, nonce]. Deterministic mode, with no nonce at all, is seal_ads \
                 with the one string. The tag is the synthetic IV and sits in front of the \
@@ -4463,6 +4502,43 @@ pub static REGISTRY: &[Entry] = &[
         rust_path: if_built("ic_cipher::AesSiv256"),
         example: if_built("let c = ic_cipher::AesSiv256::new(key)?; // 32 bytes\nc.seal_ads(&[header], &mut buf, &mut tag)?;"),
         notes: "See aes-siv-512. RFC 5297's own examples use this size.",
+    },
+    Entry {
+        id: "aes-siv-384",
+        name: "AES-SIV-384",
+        aliases: &[],
+        summary: "AES-SIV with a 384-bit key: two AES-192 keys.",
+        class: Class::Aead,
+        family: "AES-SIV",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication],
+        strength: Strength { classical: 192, quantum: 96 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 5297", "SP 800-38B"],
+        params: &SIV_384_P,
+        constraints: &[
+            NONCE_MISUSE_RESISTANT,
+            Constraint {
+                id: "equal-plaintexts-are-visible",
+                requirement: "Accept that two identical messages under the same key, associated \
+                              data and nonce produce identical ciphertexts.",
+                consequence: "Encryption is deterministic by design. That is the trade for \
+                              misuse resistance, and it does leak equality.",
+                severity: Severity::Advisory,
+            },
+            SIV_TWO_PASS,
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-192" },
+            Edge { relation: Relation::BuiltOn, target: "cmac-aes-192" },
+            Edge { relation: Relation::SupersededBy, target: "aes-siv-512" },
+        ],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_cipher::AesSiv384"),
+        example: if_built("let c = ic_cipher::AesSiv384::new(key)?; // 48 bytes\nc.seal_ads(&[header], &mut buf, &mut tag)?;"),
+        notes: "See aes-siv-512. RFC 5297 sections 2.2 and 2.6 take a 384-bit key, and \
+                section 6.2 registers AEAD_AES_SIV_CMAC_384; the RFC prints no example at \
+                this size. Checked against Wycheproof's 384-bit SIV-CMAC cases.",
     },
     Entry {
         id: "aes-256-ocb3",
@@ -4511,6 +4587,31 @@ pub static REGISTRY: &[Entry] = &[
         rust_path: if_built("ic_cipher::Aes128Ocb3"),
         example: if_built("let c = ic_cipher::Aes128Ocb3::new(key)?;"),
         notes: "See aes-256-ocb3.",
+    },
+    Entry {
+        id: "aes-192-ocb3",
+        name: "AES-192-OCB3",
+        aliases: &[],
+        summary: "AES-OCB3 at the 192-bit key size.",
+        class: Class::Aead,
+        family: "AES-OCB",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(192),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 7253"],
+        params: &OCB3_P,
+        constraints: &[UNIQUE_NONCE, NONCE_COUNTER],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-192" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-ocb3" },
+        ],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_cipher::Aes192Ocb3"),
+        example: if_built("let c = ic_cipher::Aes192Ocb3::new(key)?;"),
+        notes: "See aes-256-ocb3. RFC 7253 section 3.1 defines AEAD_AES_192_OCB_TAGLEN128, \
+                96 and 64; appendix A's iterated check covers AES-192 at all three tag \
+                lengths, and the self-test is its 128-bit-tag output.",
     },
     Entry {
         id: "aes-256-xts",

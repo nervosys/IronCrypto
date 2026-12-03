@@ -32,7 +32,7 @@
 //! vectors of RFC 3610 section 8, and Project Wycheproof's `aes_ccm_test.json`;
 //! see `docs/FIPS.md`.
 
-use crate::aes::{Aes128, Aes256, BLOCK_LEN};
+use crate::aes::{Aes128, Aes192, Aes256, BLOCK_LEN};
 use crate::modes::ctr_xor;
 use ic_core::traits::{Aead, Algorithm, BlockCipher, SelfTest};
 use ic_core::{ensure, Result, Zeroize};
@@ -379,6 +379,21 @@ ccm!(
     b"7162015b",
     b"4dac255d",
     "NIST SP 800-38C appendix C.1"
+);
+
+ccm!(
+    Aes192Ccm,
+    Aes192,
+    24,
+    "aes-192-ccm",
+    "AES-192-CCM",
+    b"d49b255aed8be1c02eb6d8ae2bac6dcd7901f1f61df3bbf5",
+    b"1af29e721c98e81fb6286370",
+    b"64f8a0eee5487a4958a489ed35f1327e2096542c1bdb2134fb942ca91804c274",
+    b"062eafb0cd09d26e65108c0f56fcc7a305f31c34e0f3a24c",
+    b"721344e2fd05d2ee50713531052d75e4071103ab0436f65f",
+    b"0af2a663da51bac626c9f4128ba5ec0b",
+    "NIST CAVP ccmtestvectors VNT192.rsp, Count 50 (SP 800-38C has no AES-192 example)"
 );
 
 ccm!(
