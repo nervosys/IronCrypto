@@ -7,6 +7,29 @@ all of them.
 
 ### Changed
 
+- **`ic-mldsa`: the AVX2 NTT, inverse NTT and pointwise products are
+  generated assembly with proof maps.** `scripts/gen_mldsa_avx2.py` writes
+  them (`ic-mldsa/src/avx2_kernels.rs`) as six straight-line `asm!` blocks
+  of integer-domain AVX2, by the method of `gen_f51x4.py` and with
+  `gen_nist_ifma.py`'s scheduler, allocator and simulator, extended for
+  AVX2 without changing either older script's output. Every value is
+  bounded by interval arithmetic and an overflow refused; the emitted
+  instructions are simulated against the portable code's integers, bit for
+  bit, and against the arithmetic modulo q. Results are unchanged, byte for
+  byte: tests compare the assembly with the replaced intrinsics (kept as a
+  test-only oracle) and the portable code at and inside every input bound
+  and past them, and the ACVP and Wycheproof ML-DSA vectors pass through the
+  assembly, the intrinsics and the portable code alike. A proof map per
+  block (`scripts/mldsa_avx2_proof_map/`) is there for IronProof's
+  functional targets; IronProof has no result for these kernels yet. The
+  four `ct_mldsa_avx2_*` probes now compile to calls into the blocks, with
+  no counter loop left to excuse (two, three, one and one before). Speed is
+  at parity: the kernels timed in one process match the intrinsics, and
+  ML-DSA-44/65/87 key generation, signing and verification against
+  integrate-vg2, six alternating rounds on a shared Ryzen 9 9900X, are
+  within the run-to-run spread (medians 1 percent faster to 5 percent
+  slower).
+
 - **Intel's MCDT mitigation around the operations that need it.**
   `ic_core::mcdt::Guard` saves MXCSR, loads `0x1FBF` and fences on entry, and
   fences and restores the saved value on drop, on every way out, unless the

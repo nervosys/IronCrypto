@@ -1484,6 +1484,32 @@ Not probed: whether the transforms leave coefficients in their stack arrays,
 which the gate does not look at; signing's stack scrub covers them in `std`
 builds, the only builds that run them.
 
+### Generated assembly, 2026-12-03
+
+The four routines are now generated `asm!` blocks
+(`ic-mldsa/src/avx2_kernels.rs`, from `scripts/gen_mldsa_avx2.py`), as the
+f51x4 and NIST IFMA kernels are: six straight-line blocks of integer-domain
+AVX2 (`vpaddd`, `vpsubd`, `vpmuldq`, `vpsubq`, `vpsrlq`, `vpblendd`,
+`vpunpck*`, `vperm2i128`, `vmovdqu`), no `vmovaps`, `vxorps` or `vpmulld`,
+nothing spilled, values crossing between blocks only through the
+polynomial. `ic-mldsa/src/avx2.rs` calls them: `ntt_top` on each of the
+four register groups and `ntt_bottom` on each of the four blocks with that
+block's zeta table, the inverse likewise, each product one call over the
+whole polynomial. The intrinsics stay, test-only, as a second oracle
+beside the portable code (`avx2_oracle.rs`): they wrap where the portable
+code panics in a debug build, so the assembly is compared with them past
+the input bounds as well as inside them.
+
+The probes now compile to calls into those blocks and nothing else: LLVM
+writes the transforms' four-trip loops out. Counter loops excused, before
+and after: `ct_mldsa_avx2_ntt` 2 and 0, `ct_mldsa_avx2_inv_ntt` 3 and 0,
+`ct_mldsa_avx2_pointwise` 1 and 0, `ct_mldsa_avx2_pointwise_acc` 1 and 0;
+their `X86_EXCUSE_CEILINGS` entries are gone. The generator also writes a
+proof map per block (`scripts/mldsa_avx2_proof_map/`: the scheduled graph,
+the meaning of every node, every `vpmuldq` with its operands, each lane's
+coefficient and the bounds the generator proved) for IronProof's
+functional targets. IronProof has no result for these kernels yet.
+
 ## AES-GCM on x86-64, 2026-10-13
 
 The 128- and 256-bit fused AES-GCM kernels became assembly
@@ -2653,7 +2679,7 @@ surveyed.
 | Argon2 on AVX2 (`argon2::avx2::compress`) | `vpmuludq` (32), BlaMka's products | password-derived blocks | guard in `fill_segment`, on each thread that fills |
 | ML-KEM on AVX2 (`ic-mlkem/src/avx2.rs`) | `vpmullw`, `vpmulhw`, `vpmaddwd`, `vpmulld` | `s`, `e`, `r`, `m` | guard per operation (`scheme::mcdt_and_wipe`) |
 | ML-KEM portable, as compiled | `pmullw`, `pmulhuw`, `pmaddwd`, `pmuludq`, vectorised by the compiler in `pke_decrypt`, `decapsulate`, `keygen_body`, the NTT and reductions | as above | the same guard |
-| ML-DSA | the AVX2 NTT, inverse NTT and pointwise products (`ic-mldsa/src/avx2.rs`, merged 2026-12-03): `vpmuldq`, `vpmulld`; at `x86-64-v4` also the compiler's in `sign_mu_core`'s helpers (`c_s1`, `c_s2`, `mul_acc`), `vpmullq` among them | `s1`, `s2`, `t0`, `y` | guard in `keygen_inner` and `sign_mu_core`, which every key generation and signature reaches |
+| ML-DSA | the AVX2 NTT, inverse NTT and pointwise products (`ic-mldsa/src/avx2_kernels.rs`, generated assembly since 2026-12-03; intrinsics before): `vpmuldq` (`vpmulld` too, in the intrinsics); at `x86-64-v4` also the compiler's in `sign_mu_core`'s helpers (`c_s1`, `c_s2`, `mul_acc`), `vpmullq` among them | `s1`, `s2`, `t0`, `y` | guard in `keygen_inner` and `sign_mu_core`, which every key generation and signature reaches |
 | AES-NI, VAES, PCLMULQDQ/VPCLMULQDQ GHASH and AES-GCM, ChaCha20 (AVX2, AVX-512), SHA-NI, SHA-512 schedule on AVX2, Keccak (AVX2, AVX-512, AVX-512VL), BLAKE3, the P-256 and Ed25519 table scans, RSA's selects, the MULX/ADX field code | none, in all three builds | | nothing |
 | Ed25519 point decompression (`vpmuludq`, at v3), certificate time formatting in `ic-pkix` (`pmuludq`), ML-DSA verification (at v3) | listed | public data | nothing |
 

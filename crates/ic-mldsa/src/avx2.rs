@@ -1,463 +1,67 @@
 //! The NTT, its inverse and pointwise multiplication with AVX2, eight
-//! coefficients to a register.
+//! coefficients to a register: the calls into the generated kernels of
+//! [`crate::avx2_kernels`].
 //!
 //! # Bit for bit, not merely equivalent
 //!
 //! Every function here computes exactly the integers its scalar counterpart
 //! in [`crate::poly`] does, in every coefficient, not just the same values
 //! modulo `q`, so the tests demand equality with the portable code on every
-//! input rather than agreement after normalisation.
+//! input rather than agreement after normalisation. How the kernels do it,
+//! and how that is checked before they are written, is in
+//! `scripts/gen_mldsa_avx2.py`.
 //!
-//! Montgomery multiplication is the scalar one split across the halves of a
-//! 64-bit product. The scalar form computes `t = low32(a * b) * q^-1` and
-//! then `(a * b - t * q) >> 32`. `vpmuldq` gives the full signed product of
-//! the even lanes, so `a * b` and `t * q` are formed exactly, for the even
-//! lanes and then for the odd ones shifted down; their low halves are equal
-//! by construction, so the difference shifted right is the scalar result.
-//! `t` itself is `vpmulld`, the low half of a product, which is all the
-//! scalar form keeps of it. For a multiplication by a fixed zeta, `t` is
-//! `low32(a * low32(zeta * q^-1))`, the same integer, with the companion
-//! constant computed once.
+//! # The calls
 //!
-//! The butterflies are the scalar butterflies, one layer after another, and
-//! within a layer each butterfly depends only on its own two inputs, so the
-//! order the registers are visited in changes nothing.
-//!
-//! # The last three layers
-//!
-//! The first five layers pair coefficients eight or more apart: whole
-//! registers. The last three pair coefficients four, two and one apart,
-//! inside a register. For those, each block of eight registers (64
-//! coefficients) is transposed as an 8 by 8 matrix of 32-bit words, so that
-//! coefficient `8i + j` of the block moves to lane `i` of register `j`:
-//! pairs inside a register become pairs of registers, with a different zeta
-//! in each lane, read from tables laid out to match. The block is
-//! transposed back afterwards, so the result is in the standard order and
-//! nothing outside this file knows. The tables are built by `const fn`s
-//! from [`crate::poly::ZETAS`] rather than restated.
+//! The forward transform's first three layers pair whole registers 128, 64
+//! and 32 coefficients apart: `ntt_top` runs them on one group of eight
+//! registers `i, i + 4, .., i + 28`, called once for each `i < 4`. The other
+//! five pair coefficients inside a block of eight registers: `ntt_bottom`
+//! runs them on one block, called once for each of the four with that
+//! block's zeta table, so that no zeta is indexed at run time. The inverse is
+//! the same in reverse, its scaling in `inv_ntt_top`; the products are one
+//! call each, over the whole polynomial. Each kernel is one straight-line
+//! `asm!` block, so the loops are here, over public counts, and a proof of a
+//! kernel covers every call.
 //!
 //! # Safety
 //!
-//! Every function is `unsafe` because `#[target_feature]` requires it: the
-//! caller must have established that the CPU supports AVX2, as
-//! [`crate::poly`] does once through `avx2()`. The loads and stores are
-//! unaligned and stay within the 256-coefficient arrays the references point
-//! to: every offset is `8 * r` for `r < 32`.
+//! The kernels need AVX2, which [`crate::poly`] establishes once through
+//! `avx2()` before calling any of these. Every pointer handed to a kernel
+//! points into the 256-coefficient arrays the references name, with as many
+//! coefficients after it as the kernel's `# Safety` section asks for: a
+//! group at `8 i` reaches `8 i + 232 <= 256`, a block at `64 b` reaches
+//! `64 b + 64 <= 256`, and the products take the whole arrays.
 //!
 //! # Constant time
 //!
-//! No branch and no memory index here depends on a coefficient. The
-//! multiplications, additions, shifts, blends and shuffles are single
-//! instructions whose timing does not depend on their operands.
+//! No branch and no memory index here or in the kernels depends on a
+//! coefficient: the loops run a fixed number of times and every address is a
+//! pointer plus a constant. The kernels' instructions are integer-domain
+//! AVX2 ones whose timing does not depend on their operands. The vector
+//! registers they leave behind are cleared by the caller's
+//! `ic_core::vregs::Wipe`, held for each whole key generation and signature
+//! (`crate::scheme::mcdt_and_wipe`), not here.
 
-use core::arch::x86_64::*;
-
-use crate::poly::{N, Q, QINV, ZETAS};
-
-/// `2^64 / 256 mod q`, the inverse transform's scaling, as the scalar code
-/// has it.
-const INV_SCALE: i32 = 41978;
-
-/// `x * q^-1 mod 2^32`, the companion a Montgomery multiplication by `x`
-/// needs.
-const fn qinv_of(x: i32) -> i32 {
-    x.wrapping_mul(QINV)
-}
-
-/// Eight lanes of zetas and their companions.
-#[derive(Clone, Copy)]
-struct Lanes {
-    z: [i32; 8],
-    zq: [i32; 8],
-}
-
-const fn lanes(z: [i32; 8]) -> Lanes {
-    let mut zq = [0i32; 8];
-    let mut i = 0;
-    while i < 8 {
-        zq[i] = qinv_of(z[i]);
-        i += 1;
-    }
-    Lanes { z, zq }
-}
-
-/// The zetas the transposed layers of block `b` take, forward: for the
-/// layer pairing coefficients four apart, one table; two apart, two (for
-/// register pairs starting at 0 and 1, then 4 and 5); one apart, four (for
-/// pairs starting at 0, 2, 4 and 6). Lane `i` is the block's original
-/// register `i`, coefficients `64b + 8i ..`.
-///
-/// A coefficient `c` sits in group `c / 8` of the four-apart layer, whose
-/// zeta is `ZETAS[32 + c / 8]`; in group `c / 4` of the two-apart layer,
-/// `ZETAS[64 + c / 4]`; in group `c / 2` of the one-apart layer,
-/// `ZETAS[128 + c / 2]`. The inverse transform walks the zeta index down
-/// from 256 and negates, so its group `g` of those layers takes
-/// `-ZETAS[63 - g]`, `-ZETAS[127 - g]` and `-ZETAS[255 - g]`.
-///
-/// The block also carries the broadcast zetas of its 16-apart and 8-apart
-/// layers, so that no zeta is indexed by the block number at run time: an
-/// index computed in the loop is a bounds check, a branch the constant-time
-/// gate rejects, and a panic path in code that must have none.
-const fn block_tables(b: usize, inverse: bool) -> Block {
-    let mut out = [Lanes {
-        z: [0; 8],
-        zq: [0; 8],
-    }; 7];
-    // (layer table index, zeta base, groups per original register, which group)
-    let mut t = 0;
-    while t < 7 {
-        let (base, per, which) = match t {
-            0 => (32, 1, 0),
-            1 => (64, 2, 0),
-            2 => (64, 2, 1),
-            3 => (128, 4, 0),
-            4 => (128, 4, 1),
-            5 => (128, 4, 2),
-            _ => (128, 4, 3),
-        };
-        let mut z = [0i32; 8];
-        let mut i = 0;
-        while i < 8 {
-            let g = per * (8 * b + i) + which;
-            z[i] = if inverse {
-                -ZETAS[2 * base - 1 - g]
-            } else {
-                ZETAS[base + g]
-            };
-            i += 1;
-        }
-        out[t] = lanes(z);
-        t += 1;
-    }
-    // 16 apart: group 2b + h, h = j / 4; 8 apart: group 4b + q, q = j / 2.
-    // Forward from ZETAS[8 ..] and ZETAS[16 ..]; inverse negated from
-    // ZETAS[15 - g] and ZETAS[31 - g].
-    let mut z16 = [0i32; 2];
-    let mut h = 0;
-    while h < 2 {
-        let g = 2 * b + h;
-        z16[h] = if inverse {
-            -ZETAS[15 - g]
-        } else {
-            ZETAS[8 + g]
-        };
-        h += 1;
-    }
-    let mut z8 = [0i32; 4];
-    let mut q = 0;
-    while q < 4 {
-        let g = 4 * b + q;
-        z8[q] = if inverse {
-            -ZETAS[31 - g]
-        } else {
-            ZETAS[16 + g]
-        };
-        q += 1;
-    }
-    Block {
-        lanes: out,
-        z16,
-        z8,
-    }
-}
-
-/// What one block of 64 coefficients needs after the first three layers:
-/// the transposed layers' per-lane zetas, and the zetas of the two layers
-/// before the transposition.
-#[derive(Clone, Copy)]
-struct Block {
-    lanes: [Lanes; 7],
-    z16: [i32; 2],
-    z8: [i32; 4],
-}
-
-const FORWARD: [Block; 4] = [
-    block_tables(0, false),
-    block_tables(1, false),
-    block_tables(2, false),
-    block_tables(3, false),
-];
-const INVERSE: [Block; 4] = [
-    block_tables(0, true),
-    block_tables(1, true),
-    block_tables(2, true),
-    block_tables(3, true),
-];
-
-/// A zeta broadcast to every lane, with its companion.
-#[derive(Clone, Copy)]
-struct Zeta {
-    z: __m256i,
-    zq: __m256i,
-}
-
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// These touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn broadcast(z: i32) -> Zeta {
-    Zeta {
-        z: _mm256_set1_epi32(z),
-        zq: _mm256_set1_epi32(qinv_of(z)),
-    }
-}
-
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// Every register read or written lies inside the array (see `load8`).
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn load_lanes(l: &Lanes) -> Zeta {
-    // SAFETY: both arrays are eight i32s, 32 bytes.
-    unsafe {
-        Zeta {
-            z: _mm256_loadu_si256(l.z.as_ptr().cast()),
-            zq: _mm256_loadu_si256(l.zq.as_ptr().cast()),
-        }
-    }
-}
-
-/// The scalar `montgomery_reduce` of `a * b` in each lane, given
-/// `t = low32(a * b * q^-1)`.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// These touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn mont_finish(a: __m256i, b: __m256i, t: __m256i) -> __m256i {
-    let q = _mm256_set1_epi32(Q);
-    let prod_even = _mm256_mul_epi32(a, b);
-    let prod_odd = _mm256_mul_epi32(_mm256_srli_epi64(a, 32), _mm256_srli_epi64(b, 32));
-    let tq_even = _mm256_mul_epi32(t, q);
-    let tq_odd = _mm256_mul_epi32(_mm256_srli_epi64(t, 32), q);
-    // The low halves cancel exactly; each result is the high half.
-    let r_even = _mm256_srli_epi64(_mm256_sub_epi64(prod_even, tq_even), 32);
-    let r_odd = _mm256_sub_epi64(prod_odd, tq_odd);
-    _mm256_blend_epi32(r_even, r_odd, 0b1010_1010)
-}
-
-/// `montgomery_reduce(zeta * a)` in each lane.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// These touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn mul_zeta(a: __m256i, z: Zeta) -> __m256i {
-    // SAFETY: AVX2, as the caller guarantees.
-    unsafe { mont_finish(a, z.z, _mm256_mullo_epi32(a, z.zq)) }
-}
-
-/// `montgomery_reduce(a * b)` in each lane.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// These touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn mul_mont(a: __m256i, b: __m256i) -> __m256i {
-    // SAFETY: AVX2, as the caller guarantees.
-    unsafe {
-        let t = _mm256_mullo_epi32(_mm256_mullo_epi32(a, b), _mm256_set1_epi32(QINV));
-        mont_finish(a, b, t)
-    }
-}
-
-/// The forward butterfly on registers `x[i]` and `x[j]`.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// These touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn ct_butterfly(x: &mut [__m256i; 8], i: usize, j: usize, z: Zeta) {
-    // SAFETY: AVX2, as the caller guarantees.
-    unsafe {
-        let t = mul_zeta(x[j], z);
-        x[j] = _mm256_sub_epi32(x[i], t);
-        x[i] = _mm256_add_epi32(x[i], t);
-    }
-}
-
-/// The inverse butterfly on registers `x[i]` and `x[j]`, `z` already
-/// negated.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// These touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn gs_butterfly(x: &mut [__m256i; 8], i: usize, j: usize, z: Zeta) {
-    // SAFETY: AVX2, as the caller guarantees.
-    unsafe {
-        let t = x[i];
-        x[i] = _mm256_add_epi32(t, x[j]);
-        x[j] = mul_zeta(_mm256_sub_epi32(t, x[j]), z);
-    }
-}
-
-/// Transpose eight registers as an 8 by 8 matrix of 32-bit words. Its own
-/// inverse.
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// These touch no memory; they are register arithmetic on their arguments.
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn transpose(x: &mut [__m256i; 8]) {
-    let t0 = _mm256_unpacklo_epi32(x[0], x[1]);
-    let t1 = _mm256_unpackhi_epi32(x[0], x[1]);
-    let t2 = _mm256_unpacklo_epi32(x[2], x[3]);
-    let t3 = _mm256_unpackhi_epi32(x[2], x[3]);
-    let t4 = _mm256_unpacklo_epi32(x[4], x[5]);
-    let t5 = _mm256_unpackhi_epi32(x[4], x[5]);
-    let t6 = _mm256_unpacklo_epi32(x[6], x[7]);
-    let t7 = _mm256_unpackhi_epi32(x[6], x[7]);
-    let u0 = _mm256_unpacklo_epi64(t0, t2);
-    let u1 = _mm256_unpackhi_epi64(t0, t2);
-    let u2 = _mm256_unpacklo_epi64(t1, t3);
-    let u3 = _mm256_unpackhi_epi64(t1, t3);
-    let u4 = _mm256_unpacklo_epi64(t4, t6);
-    let u5 = _mm256_unpackhi_epi64(t4, t6);
-    let u6 = _mm256_unpacklo_epi64(t5, t7);
-    let u7 = _mm256_unpackhi_epi64(t5, t7);
-    x[0] = _mm256_permute2x128_si256(u0, u4, 0x20);
-    x[1] = _mm256_permute2x128_si256(u1, u5, 0x20);
-    x[2] = _mm256_permute2x128_si256(u2, u6, 0x20);
-    x[3] = _mm256_permute2x128_si256(u3, u7, 0x20);
-    x[4] = _mm256_permute2x128_si256(u0, u4, 0x31);
-    x[5] = _mm256_permute2x128_si256(u1, u5, 0x31);
-    x[6] = _mm256_permute2x128_si256(u2, u6, 0x31);
-    x[7] = _mm256_permute2x128_si256(u3, u7, 0x31);
-}
-
-/// Load registers `first, first + stride, ..` (eight of them).
-///
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// Every register read or written lies inside the array (see `load8`).
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn load8(c: &[i32; N], first: usize, stride: usize) -> [__m256i; 8] {
-    let mut x = [_mm256_setzero_si256(); 8];
-    for (m, v) in x.iter_mut().enumerate() {
-        // SAFETY: `first + 7 * stride < 32` at every call, so each load
-        // reads eight in-bounds coefficients.
-        *v = unsafe { _mm256_loadu_si256(c.as_ptr().add(8 * (first + m * stride)).cast()) };
-    }
-    x
-}
-
-/// # Safety
-///
-/// The CPU must have AVX2, which `poly::avx2()` establishes before every call.
-/// Every register read or written lies inside the array (see `load8`).
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn store8(c: &mut [i32; N], first: usize, stride: usize, x: &[__m256i; 8]) {
-    for (m, v) in x.iter().enumerate() {
-        // SAFETY: as in `load8`.
-        unsafe { _mm256_storeu_si256(c.as_mut_ptr().add(8 * (first + m * stride)).cast(), *v) };
-    }
-}
+use crate::avx2_kernels as k;
+use crate::poly::N;
 
 /// The forward NTT, as [`crate::poly::Poly::ntt`].
 ///
 /// # Safety
 ///
 /// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
 pub(crate) unsafe fn ntt(c: &mut [i32; N]) {
-    // SAFETY: AVX2, as the caller guarantees; the loads and stores are in
-    // bounds (see `load8`).
+    let p = c.as_mut_ptr();
+    // SAFETY: AVX2, as the caller guarantees. `ntt_top` reads and writes 232
+    // coefficients from its pointer, `8 i + 232 <= 256`; `ntt_bottom` 64,
+    // `64 b + 64 <= 256`, and reads its table, a whole `ZetaTable`.
     unsafe {
-        // Layers pairing 128, 64 and 32 apart, on the eight registers
-        // `i, i + 4, .., i + 28`: register `i + 4m` holds coefficients
-        // `8i + 32m ..`. The 128-apart layer pairs `m` with `m + 4` (zeta
-        // index 1), the 64-apart one `m` with `m + 2` within each half
-        // (index 2 + m / 4), the 32-apart one `m` with `m + 1` (index
-        // 4 + m / 2).
-        let z1 = broadcast(ZETAS[1]);
-        let z2 = [broadcast(ZETAS[2]), broadcast(ZETAS[3])];
-        let z4 = [
-            broadcast(ZETAS[4]),
-            broadcast(ZETAS[5]),
-            broadcast(ZETAS[6]),
-            broadcast(ZETAS[7]),
-        ];
         for i in 0..4 {
-            let mut x = load8(c, i, 4);
-            ct_butterfly(&mut x, 0, 4, z1);
-            ct_butterfly(&mut x, 1, 5, z1);
-            ct_butterfly(&mut x, 2, 6, z1);
-            ct_butterfly(&mut x, 3, 7, z1);
-            ct_butterfly(&mut x, 0, 2, z2[0]);
-            ct_butterfly(&mut x, 1, 3, z2[0]);
-            ct_butterfly(&mut x, 4, 6, z2[1]);
-            ct_butterfly(&mut x, 5, 7, z2[1]);
-            ct_butterfly(&mut x, 0, 1, z4[0]);
-            ct_butterfly(&mut x, 2, 3, z4[1]);
-            ct_butterfly(&mut x, 4, 5, z4[2]);
-            ct_butterfly(&mut x, 6, 7, z4[3]);
-            store8(c, i, 4, &x);
+            k::ntt_top(p.add(8 * i));
         }
-        // The rest, a block of eight registers (64 coefficients) at a time.
-        // Register `j` of block `b` holds coefficients `64b + 8j ..`; the
-        // 16-apart layer pairs `j` with `j + 2` (index 8 + 2b + j / 4), the
-        // 8-apart one `j` with `j + 1` (index 16 + 4b + j / 2), and the
-        // rest run transposed.
-        for (b, block) in FORWARD.iter().enumerate() {
-            let tables = &block.lanes;
-            let mut x = load8(c, 8 * b, 1);
-            let z16 = [broadcast(block.z16[0]), broadcast(block.z16[1])];
-            ct_butterfly(&mut x, 0, 2, z16[0]);
-            ct_butterfly(&mut x, 1, 3, z16[0]);
-            ct_butterfly(&mut x, 4, 6, z16[1]);
-            ct_butterfly(&mut x, 5, 7, z16[1]);
-            let z8 = [
-                broadcast(block.z8[0]),
-                broadcast(block.z8[1]),
-                broadcast(block.z8[2]),
-                broadcast(block.z8[3]),
-            ];
-            ct_butterfly(&mut x, 0, 1, z8[0]);
-            ct_butterfly(&mut x, 2, 3, z8[1]);
-            ct_butterfly(&mut x, 4, 5, z8[2]);
-            ct_butterfly(&mut x, 6, 7, z8[3]);
-            transpose(&mut x);
-            let t = load_lanes(&tables[0]);
-            ct_butterfly(&mut x, 0, 4, t);
-            ct_butterfly(&mut x, 1, 5, t);
-            ct_butterfly(&mut x, 2, 6, t);
-            ct_butterfly(&mut x, 3, 7, t);
-            let t = [load_lanes(&tables[1]), load_lanes(&tables[2])];
-            ct_butterfly(&mut x, 0, 2, t[0]);
-            ct_butterfly(&mut x, 1, 3, t[0]);
-            ct_butterfly(&mut x, 4, 6, t[1]);
-            ct_butterfly(&mut x, 5, 7, t[1]);
-            let t = [
-                load_lanes(&tables[3]),
-                load_lanes(&tables[4]),
-                load_lanes(&tables[5]),
-                load_lanes(&tables[6]),
-            ];
-            ct_butterfly(&mut x, 0, 1, t[0]);
-            ct_butterfly(&mut x, 2, 3, t[1]);
-            ct_butterfly(&mut x, 4, 5, t[2]);
-            ct_butterfly(&mut x, 6, 7, t[3]);
-            transpose(&mut x);
-            store8(c, 8 * b, 1, &x);
+        for (b, z) in k::NTT_ZETAS.iter().enumerate() {
+            k::ntt_bottom(p.add(64 * b), z.0.as_ptr());
         }
     }
 }
@@ -467,85 +71,15 @@ pub(crate) unsafe fn ntt(c: &mut [i32; N]) {
 /// # Safety
 ///
 /// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
 pub(crate) unsafe fn inv_ntt(c: &mut [i32; N]) {
-    // SAFETY: AVX2, as the caller guarantees; the loads and stores are in
-    // bounds (see `load8`).
+    let p = c.as_mut_ptr();
+    // SAFETY: as in `ntt`, the same extents.
     unsafe {
-        // The forward transform's blocks in reverse: transposed layers
-        // first, then 8 apart (group 4b + j / 2 of that layer takes
-        // -ZETAS[31 - g]) and 16 apart (group 2b + j / 4, -ZETAS[15 - g]).
-        for (b, block) in INVERSE.iter().enumerate() {
-            let tables = &block.lanes;
-            let mut x = load8(c, 8 * b, 1);
-            transpose(&mut x);
-            let t = [
-                load_lanes(&tables[3]),
-                load_lanes(&tables[4]),
-                load_lanes(&tables[5]),
-                load_lanes(&tables[6]),
-            ];
-            gs_butterfly(&mut x, 0, 1, t[0]);
-            gs_butterfly(&mut x, 2, 3, t[1]);
-            gs_butterfly(&mut x, 4, 5, t[2]);
-            gs_butterfly(&mut x, 6, 7, t[3]);
-            let t = [load_lanes(&tables[1]), load_lanes(&tables[2])];
-            gs_butterfly(&mut x, 0, 2, t[0]);
-            gs_butterfly(&mut x, 1, 3, t[0]);
-            gs_butterfly(&mut x, 4, 6, t[1]);
-            gs_butterfly(&mut x, 5, 7, t[1]);
-            let t = load_lanes(&tables[0]);
-            gs_butterfly(&mut x, 0, 4, t);
-            gs_butterfly(&mut x, 1, 5, t);
-            gs_butterfly(&mut x, 2, 6, t);
-            gs_butterfly(&mut x, 3, 7, t);
-            transpose(&mut x);
-            let z8 = [
-                broadcast(block.z8[0]),
-                broadcast(block.z8[1]),
-                broadcast(block.z8[2]),
-                broadcast(block.z8[3]),
-            ];
-            gs_butterfly(&mut x, 0, 1, z8[0]);
-            gs_butterfly(&mut x, 2, 3, z8[1]);
-            gs_butterfly(&mut x, 4, 5, z8[2]);
-            gs_butterfly(&mut x, 6, 7, z8[3]);
-            let z16 = [broadcast(block.z16[0]), broadcast(block.z16[1])];
-            gs_butterfly(&mut x, 0, 2, z16[0]);
-            gs_butterfly(&mut x, 1, 3, z16[0]);
-            gs_butterfly(&mut x, 4, 6, z16[1]);
-            gs_butterfly(&mut x, 5, 7, z16[1]);
-            store8(c, 8 * b, 1, &x);
+        for (b, z) in k::INV_NTT_ZETAS.iter().enumerate() {
+            k::inv_ntt_bottom(p.add(64 * b), z.0.as_ptr());
         }
-        // 32 apart (group m / 2, -ZETAS[7 - g]), 64 apart (group m / 4,
-        // -ZETAS[3 - g]) and 128 apart (-ZETAS[1]), then the scaling.
-        let z4 = [
-            broadcast(-ZETAS[7]),
-            broadcast(-ZETAS[6]),
-            broadcast(-ZETAS[5]),
-            broadcast(-ZETAS[4]),
-        ];
-        let z2 = [broadcast(-ZETAS[3]), broadcast(-ZETAS[2])];
-        let z1 = broadcast(-ZETAS[1]);
-        let f = broadcast(INV_SCALE);
         for i in 0..4 {
-            let mut x = load8(c, i, 4);
-            gs_butterfly(&mut x, 0, 1, z4[0]);
-            gs_butterfly(&mut x, 2, 3, z4[1]);
-            gs_butterfly(&mut x, 4, 5, z4[2]);
-            gs_butterfly(&mut x, 6, 7, z4[3]);
-            gs_butterfly(&mut x, 0, 2, z2[0]);
-            gs_butterfly(&mut x, 1, 3, z2[0]);
-            gs_butterfly(&mut x, 4, 6, z2[1]);
-            gs_butterfly(&mut x, 5, 7, z2[1]);
-            gs_butterfly(&mut x, 0, 4, z1);
-            gs_butterfly(&mut x, 1, 5, z1);
-            gs_butterfly(&mut x, 2, 6, z1);
-            gs_butterfly(&mut x, 3, 7, z1);
-            for v in x.iter_mut() {
-                *v = mul_zeta(*v, f);
-            }
-            store8(c, i, 4, &x);
+            k::inv_ntt_top(p.add(8 * i));
         }
     }
 }
@@ -555,16 +89,11 @@ pub(crate) unsafe fn inv_ntt(c: &mut [i32; N]) {
 /// # Safety
 ///
 /// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
 pub(crate) unsafe fn pointwise(out: &mut [i32; N], a: &[i32; N], b: &[i32; N]) {
-    for r in 0..N / 8 {
-        // SAFETY: AVX2, as the caller guarantees; `8 * r + 8 <= N`.
-        unsafe {
-            let x = _mm256_loadu_si256(a.as_ptr().add(8 * r).cast());
-            let y = _mm256_loadu_si256(b.as_ptr().add(8 * r).cast());
-            _mm256_storeu_si256(out.as_mut_ptr().add(8 * r).cast(), mul_mont(x, y));
-        }
-    }
+    // SAFETY: AVX2, as the caller guarantees; each pointer is a whole array of
+    // 256 coefficients, and `out` is a distinct array from `a` and `b`, as
+    // `&mut` guarantees.
+    unsafe { k::pointwise(out.as_mut_ptr(), a.as_ptr(), b.as_ptr()) };
 }
 
 /// `acc += a o b`, as [`crate::poly::Poly::pointwise_acc`].
@@ -572,15 +101,168 @@ pub(crate) unsafe fn pointwise(out: &mut [i32; N], a: &[i32; N], b: &[i32; N]) {
 /// # Safety
 ///
 /// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
 pub(crate) unsafe fn pointwise_acc(acc: &mut [i32; N], a: &[i32; N], b: &[i32; N]) {
-    for r in 0..N / 8 {
-        // SAFETY: AVX2, as the caller guarantees; `8 * r + 8 <= N`.
-        unsafe {
-            let x = _mm256_loadu_si256(a.as_ptr().add(8 * r).cast());
-            let y = _mm256_loadu_si256(b.as_ptr().add(8 * r).cast());
-            let p = acc.as_mut_ptr().add(8 * r).cast();
-            _mm256_storeu_si256(p, _mm256_add_epi32(_mm256_loadu_si256(p), mul_mont(x, y)));
+    // SAFETY: as in `pointwise`.
+    unsafe { k::pointwise_acc(acc.as_mut_ptr(), a.as_ptr(), b.as_ptr()) };
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use crate::avx2_oracle as oracle;
+    use crate::poly::{Poly, Q};
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        /// A value in `[-b, b]`.
+        fn within(&mut self, b: i32) -> i32 {
+            (self.next() % (2 * b as u64 + 1)) as i32 - b
+        }
+    }
+
+    /// Polynomials at the edges of the bound `b` and inside it: every
+    /// coefficient `b`, every one `-b`, alternating, zero, the two edges and
+    /// zero at random, and random values in `[-b, b]`; then, past every
+    /// bound, values anywhere in `i32`.
+    fn inputs(rng: &mut Rng, b: i32, random: usize, wide: usize) -> Vec<[i32; N]> {
+        let mut out = vec![
+            [b; N],
+            [-b; N],
+            core::array::from_fn(|i| if i % 2 == 0 { b } else { -b }),
+            [0; N],
+        ];
+        out.push(core::array::from_fn(|_| {
+            [b, -b, 0][(rng.next() % 3) as usize]
+        }));
+        for _ in 0..random {
+            out.push(core::array::from_fn(|_| rng.within(b)));
+        }
+        for _ in 0..wide {
+            out.push(core::array::from_fn(|_| rng.next() as i32));
+        }
+        out
+    }
+
+    /// The generated kernels against the intrinsics they replaced and the
+    /// portable code, every coefficient equal: the transforms over inputs at
+    /// and inside `q - 1` in magnitude (the forward transform's input, and
+    /// the inverse's, the reduced products), the products over operands at
+    /// and inside `9q - 1` with accumulators at and inside `8q` (the bounds
+    /// `scripts/gen_mldsa_avx2.py` proves the kernels for), all of them at
+    /// every coefficient being `q - 1`, its negative, and alternating. Then
+    /// over values anywhere in `i32`, where the sums wrap, against the
+    /// intrinsics, which wrap as the assembly does, and the portable
+    /// products, which cannot overflow.
+    #[test]
+    fn the_assembly_matches_the_intrinsics_and_the_portable_code() {
+        if !crate::poly::avx2() {
+            return;
+        }
+        let mut rng = Rng(0x6d6c_6473_6176_7832);
+        let mut checked = 0;
+        for (n, c) in inputs(&mut rng, Q - 1, 200, 50).into_iter().enumerate() {
+            let wide = n >= 205;
+            let (mut asm, mut old, mut slow) = (c, c, Poly { c });
+            // SAFETY: the CPU has AVX2, tested above.
+            unsafe {
+                ntt(&mut asm);
+                oracle::ntt(&mut old);
+            }
+            assert_eq!(asm, old, "ntt, input {n}");
+            if !wide {
+                slow.ntt_portable();
+                assert_eq!(asm, slow.c, "ntt, input {n}");
+            }
+            let (mut asm, mut old, mut slow) = (c, c, Poly { c });
+            // SAFETY: as above.
+            unsafe {
+                inv_ntt(&mut asm);
+                oracle::inv_ntt(&mut old);
+            }
+            assert_eq!(asm, old, "inv_ntt, input {n}");
+            if !wide {
+                slow.inv_ntt_portable();
+                assert_eq!(asm, slow.c, "inv_ntt, input {n}");
+            }
+            checked += 1;
+        }
+        let a = inputs(&mut rng, 9 * Q - 1, 100, 25);
+        let b = inputs(&mut rng, 9 * Q - 1, 100, 25);
+        let acc = inputs(&mut rng, 8 * Q, 100, 25);
+        for (n, ((x, y), z)) in a.iter().zip(b.iter().rev()).zip(acc.iter()).enumerate() {
+            let wide = n >= 105;
+            let (mut asm, mut old) = ([0; N], [0; N]);
+            // SAFETY: as above.
+            unsafe {
+                pointwise(&mut asm, x, y);
+                oracle::pointwise(&mut old, x, y);
+            }
+            assert_eq!(asm, old, "pointwise, input {n}");
+            assert_eq!(
+                asm,
+                Poly { c: *x }.pointwise_portable(&Poly { c: *y }).c,
+                "pointwise, input {n}"
+            );
+            let (mut asm, mut old, mut slow) = (*z, *z, Poly { c: *z });
+            // SAFETY: as above.
+            unsafe {
+                pointwise_acc(&mut asm, x, y);
+                oracle::pointwise_acc(&mut old, x, y);
+            }
+            assert_eq!(asm, old, "pointwise_acc, input {n}");
+            if !wide {
+                slow.pointwise_acc_portable(&Poly { c: *x }, &Poly { c: *y });
+                assert_eq!(asm, slow.c, "pointwise_acc, input {n}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 255 + 130, "the comparison did not run");
+    }
+
+    /// The whole multiplication through the kernels against schoolbook
+    /// multiplication: the check that the transform is the right one, not
+    /// only the same as another.
+    #[test]
+    fn the_assembly_multiplies_correctly() {
+        if !crate::poly::avx2() {
+            return;
+        }
+        let mut rng = Rng(0x0204_0608_0a0c_0e10);
+        for round in 0..4 {
+            let a: [i32; N] = core::array::from_fn(|_| (rng.next() % Q as u64) as i32);
+            let b: [i32; N] = core::array::from_fn(|_| (rng.next() % Q as u64) as i32);
+            let mut want = [0i64; N];
+            for i in 0..N {
+                for j in 0..N {
+                    let p = a[i] as i64 * b[j] as i64;
+                    if i + j < N {
+                        want[i + j] += p;
+                    } else {
+                        want[i + j - N] -= p;
+                    }
+                }
+            }
+            let (mut fa, mut fb, mut got) = (a, b, [0; N]);
+            // SAFETY: the CPU has AVX2, tested above.
+            unsafe {
+                ntt(&mut fa);
+                ntt(&mut fb);
+                pointwise(&mut got, &fa, &fb);
+                inv_ntt(&mut got);
+            }
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert_eq!(
+                    (*g as i64).rem_euclid(Q as i64),
+                    w.rem_euclid(Q as i64),
+                    "round {round}"
+                );
+            }
         }
     }
 }
