@@ -280,8 +280,13 @@ impl Keys {
                     target_feature = "aes"
                 )
             ))]
-            // SAFETY: this variant is only constructed after a feature check.
-            Keys::Aesni(k) => unsafe { x86::encrypt_blocks(k, data) },
+            Keys::Aesni(k) => {
+                // The kernel leaves round keys and blocks in the vector
+                // registers; cleared after it (`ic_core::vregs`).
+                let _wipe = ic_core::vregs::Wipe::new();
+                // SAFETY: this variant is only constructed after a feature check.
+                unsafe { x86::encrypt_blocks(k, data) }
+            }
             #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
             Keys::Armv8(k) => {
                 // PSTATE.DIT for the kernel; see ic_core::dit.
@@ -383,6 +388,9 @@ macro_rules! aes_variant {
                     )
                 ))]
                 if let Keys::Aesni(keys) = &self.0 {
+                    // Round keys and keystream left in the vector registers
+                    // are cleared after the kernel (`ic_core::vregs`).
+                    let _wipe = ic_core::vregs::Wipe::new();
                     // SAFETY: this variant is only constructed after a feature check.
                     unsafe { x86::ctr32_xor(keys, counter, data) };
                     return Ok(());
@@ -450,6 +458,53 @@ aes_variant!(
 mod tests {
     use super::*;
     use ic_core::codec::{hex, unhex};
+
+    /// AES-NI's batch and CTR kernels leave nothing in the vector registers
+    /// but their output (`ic_core::vregs`), read by one asm block straight
+    /// after each returns. Round keys would otherwise stay there.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_aesni_bulk_paths_leave_no_vector_residue() {
+        use crate::gcm::Ctr32;
+        if !aesni_available() {
+            println!("no AES-NI; the bulk paths were not exercised");
+            return;
+        }
+        std::thread_local! {
+            static OUT: core::cell::RefCell<[u8; 256]> = const { core::cell::RefCell::new([0; 256]) };
+        }
+        extern "sysv64" fn blocks(_: *mut ()) {
+            let c = Aes256::new(&[7u8; 32]).unwrap();
+            let mut data = [0x5au8; 160];
+            c.encrypt_blocks(&mut data).unwrap();
+            OUT.with(|o| o.borrow_mut()[..160].copy_from_slice(&data));
+        }
+        extern "sysv64" fn ctr(_: *mut ()) {
+            let c = Aes256::new(&[7u8; 32]).unwrap();
+            let mut data = [0x5au8; 200];
+            let mut counter = [1u8; 16];
+            c.ctr32_xor(&mut counter, &mut data).unwrap();
+            OUT.with(|o| {
+                let mut o = o.borrow_mut();
+                o[..200].copy_from_slice(&data);
+                o[200..216].copy_from_slice(&counter);
+            });
+        }
+        for (name, run) in [
+            ("encrypt_blocks", blocks as extern "sysv64" fn(*mut ())),
+            ("ctr32_xor", ctr),
+        ] {
+            let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+                return;
+            };
+            let out = OUT.with(|o| *o.borrow());
+            let stray = ic_core::vregs::stray_words(&regs, &[&out]);
+            assert!(
+                stray.is_empty(),
+                "{name} left in vector registers: {stray:x?}"
+            );
+        }
+    }
 
     fn enc<C: BlockCipher>(key: &str, pt: &str) -> String {
         let c = C::new(&unhex(key).unwrap()).unwrap();

@@ -613,6 +613,10 @@ fn run(
     out: &mut [u8],
 ) -> Result<()> {
     ic_core::module::operational()?;
+    // The segments clear the vector registers of the thread they run on
+    // (`fill_segment`); this clears this thread's after the final block's
+    // XOR and hash, which move password-derived words through them too.
+    let _wipe = ic_core::vregs::Wipe::new();
     ensure!(
         out.len() >= 4 && u32::try_from(out.len()).is_ok(),
         InvalidLength,
@@ -957,6 +961,14 @@ fn fill_segment<O: Outside>(
     segment: &mut [u64],
     outside: &O,
 ) {
+    // On AVX2, `G`'s `vpmuludq` (BlaMka's 32-by-32-bit products of
+    // password-derived words) is on Intel's MCDT list, so the segment runs
+    // under the mitigation (`ic_core::mcdt`), and the vector registers, which
+    // the kernel leaves holding block words, are cleared after it
+    // (`ic_core::vregs`). Here, per segment, because MXCSR and the registers
+    // are per thread and the threaded fill runs segments on several.
+    let _wipe = ic_core::vregs::Wipe::new();
+    let _mcdt = ic_core::mcdt::Guard::enter();
     let seg_start = slice * g.segment_len;
     let independent = g.variant.independent(pass, slice);
     let mut addresses = [0u64; BLOCK_WORDS];
@@ -1079,6 +1091,53 @@ mod tests {
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     pub(super) fn scalar_only() -> bool {
         SCALAR.load(Ordering::Relaxed)
+    }
+
+    /// One-lane Argon2id on AVX2 leaves nothing in the vector registers but
+    /// its tag (`ic_core::vregs`), read by one asm block straight after it
+    /// returns; and its segments take Intel's MCDT mitigation, for `G`'s
+    /// `vpmuludq` (counted in debug builds).
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn avx2_argon2_leaves_no_vector_residue() {
+        if !have_avx2() {
+            return;
+        }
+        std::thread_local! {
+            static OUT: core::cell::Cell<[u8; 32]> = const { core::cell::Cell::new([0; 32]) };
+        }
+        fn hash() -> [u8; 32] {
+            let params = Argon2Params {
+                memory_kib: 64,
+                passes: 2,
+                lanes: 1,
+            };
+            let mut out = [0u8; 32];
+            argon2(
+                Variant::Argon2id,
+                &params,
+                b"password",
+                b"saltsalt",
+                &mut out,
+            )
+            .unwrap();
+            out
+        }
+        extern "sysv64" fn run(_: *mut ()) {
+            let out = hash();
+            OUT.with(|o| o.set(out));
+        }
+        let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+            return;
+        };
+        let out = OUT.with(|o| o.get());
+        let stray = ic_core::vregs::stray_words(&regs, &[&out]);
+        assert!(stray.is_empty(), "left in vector registers: {stray:x?}");
+        if cfg!(debug_assertions) {
+            let before = ic_core::mcdt::taken();
+            let _ = hash();
+            assert!(ic_core::mcdt::taken() > before);
+        }
     }
 
     /// The AVX2 compression against the scalar definition, block for block,

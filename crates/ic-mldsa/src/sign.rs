@@ -46,6 +46,64 @@ crate::scheme::ml_dsa!(6, 5, 4, ETA4_BITS, 49, 1 << 19, GAMMA2_32, 55, 48);
 mod tests {
     use super::*;
 
+    /// Key generation and signing leave nothing in the vector registers but
+    /// their outputs (`ic_core::vregs`), read by one asm block straight after
+    /// each returns, and take Intel's MCDT mitigation (counted in debug
+    /// builds). The default build has no instruction on Intel's list here;
+    /// a build for `x86-64-v3` or later has (`crate::scheme::mcdt_and_wipe`).
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn operations_leave_no_vector_residue() {
+        use core::cell::RefCell;
+        struct Io {
+            pk: [u8; PUBLIC_KEY_LEN],
+            sk: [u8; SECRET_KEY_LEN],
+            sig: [u8; SIGNATURE_LEN],
+        }
+        std::thread_local! {
+            static IO: RefCell<Io> = const { RefCell::new(Io {
+                pk: [0; PUBLIC_KEY_LEN],
+                sk: [0; SECRET_KEY_LEN],
+                sig: [0; SIGNATURE_LEN],
+            }) };
+        }
+        extern "sysv64" fn keygen_run(_: *mut ()) {
+            IO.with(|io| {
+                let io = &mut *io.borrow_mut();
+                assert!(keygen(&[5; 32], &mut io.pk, &mut io.sk));
+            });
+        }
+        extern "sysv64" fn sign_run(_: *mut ()) {
+            IO.with(|io| {
+                let io = &mut *io.borrow_mut();
+                assert!(sign_deterministic(&io.sk, b"message", b"", &mut io.sig));
+            });
+        }
+        // Key generation takes two guards, its own and its consistency
+        // probe's signature's; a signature one.
+        for (name, run, guards) in [
+            ("keygen", keygen_run as extern "sysv64" fn(*mut ()), 2),
+            ("sign", sign_run, 1),
+        ] {
+            let before = ic_core::mcdt::taken();
+            let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+                return;
+            };
+            let taken = ic_core::mcdt::taken() - before;
+            IO.with(|io| {
+                let io = io.borrow();
+                let stray = ic_core::vregs::stray_words(&regs, &[&io.pk, &io.sk, &io.sig]);
+                assert!(
+                    stray.is_empty(),
+                    "{name} left in vector registers: {stray:x?}"
+                );
+            });
+            if cfg!(debug_assertions) {
+                assert_eq!(taken, guards, "{name}: MCDT guards taken");
+            }
+        }
+    }
+
     fn key(seed: u8) -> ([u8; PUBLIC_KEY_LEN], [u8; SECRET_KEY_LEN]) {
         let mut xi = [0u8; 32];
         for (i, b) in xi.iter_mut().enumerate() {

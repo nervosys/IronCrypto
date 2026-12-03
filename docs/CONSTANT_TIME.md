@@ -2355,3 +2355,275 @@ apart, there is no loop, the counter is zero and the flags carry `PARENT`.
 Its inputs are the key and chaining values derived from the keyed input. No
 branch at all; in `X86_WIPED`. The same `cmp`/`je` on a key word, in this
 block, fails it as `ct_blake3_parents8: je`.
+
+## MXCSR configuration dependent timing, 2026-12-03
+
+Intel, "MXCSR Configuration Dependent Timing",
+<https://www.intel.com/content/www/us/en/developer/articles/technical/software-security-guidance/best-practices/mxcsr-configuration-dependent-timing.html>,
+read 2026-12-03 (the page carries no date). What it says:
+
+- Some vector instructions that are otherwise on Intel's data operand
+  independent timing list can, depending on the MXCSR configuration, delay
+  retirement by at most one cycle for specific data values. The page says
+  this may be too small to observe in practice.
+- The instructions: `PMADDUBSW`, `PMADDWD`, `PMULDQ`, `PMULHRSW`, `PMULHUW`,
+  `PMULHW`, `PMULLD`, `PMULLW`, `PMULUDQ`, their VEX/EVEX forms (`VPMADDWD`,
+  `VPMULUDQ`, ...), and `VPMULLQ`, `VPMADD52LUQ`, `VPMADD52HUQ`, `VPLZCNTD`,
+  `VPLZCNTQ`. Integer multiplies and leading-zero counts; no AES, carry-less
+  multiply, add, logic, shift, rotate, shuffle or blend.
+- Affected processors: Table 1 lists Intel Core and Xeon parts from Skylake to
+  Alder Lake and Rocket Lake, among them Ice Lake (client and server), Tiger
+  Lake and Rocket Lake, which have AVX-512 IFMA. The prose says Core parts
+  before Ice Lake do not exhibit it, which contradicts the table's Skylake
+  rows; neither is resolved here. A limited number of unlisted future parts
+  may be affected; a part that enumerates `MCDT_NO`
+  (`CPUID.(EAX=7,ECX=2):EDX[5]`) is not. Sapphire Rapids and later are not
+  named. Atom parts before Gracemont are not affected. Nothing is said about
+  AMD.
+- Mitigation: load MXCSR with `0x1FBF` before the affected code, with
+  `STMXCSR save; LDMXCSR 0x1FBF; LFENCE` before and `LFENCE; LDMXCSR save`
+  after. `0x1FBF` is the default `0x1F80` with the six exception status flags
+  set; the page does not say why it works. It adds that an application which
+  does not otherwise depend on MXCSR can set it once at start-up, and that
+  some environments may judge the channel minor.
+
+verified-garbage (read-only clone at 95c56cc, `src/mcdt.rs`,
+`crates/verified-garbage-asm-x86_64/src/mcdt.rs`,
+`crates/verified-garbage-cpu/src/lib.rs`, `ci/check_mcdt.py`; data only, none
+of it run): on x86-64 every generated dispatcher of a function containing a
+listed instruction first calls `vg_mcdt_enter`, which ORs the six status
+flags into MXCSR, keeps the control bits, runs `LFENCE`, and does not restore
+MXCSR afterwards; the dispatcher panics if MXCSR is then not `0x1FBF`, that
+is, if the caller's control bits were not the default. Poly1305 and
+ChaCha20-Poly1305 call it only on their long-input vector paths and fall back
+to scalar code instead of panicking. On 32-bit x86 the generated code uses
+Intel's save/restore sequence around each region. `ci/check_mcdt.py` checks,
+on the generated assembly, that every listed instruction is inside such a
+region or in a function reached only after `vg_mcdt_enter`.
+
+### Which kernels run listed instructions on secrets
+
+Method: release builds of the library crates for `x86_64-unknown-linux-gnu`
+with `--emit=asm`, LTO off and one codegen unit, so that each function's
+compiled body can be read; a script lists every function whose body holds a
+listed mnemonic. Three builds: the default target (`x86-64`, SSE2), and
+`-C target-cpu=x86-64-v3` and `x86-64-v4`, which let the compiler vectorise
+portable code with AVX2 and AVX-512. A text scan of pre-LTO code, per crate:
+the fat-LTO release build may inline across crates and was not re-read, and
+`ic-rustls`, which only adapts these crates, was not built. 32-bit x86 was not
+surveyed.
+
+| Code | Listed instructions, default build | Secret operands | Done |
+|---|---|---|---|
+| X25519 and Ed25519 on AVX-512 IFMA (`f51x4_kernels`) | `vpmadd52luq`, `vpmadd52huq` (80 each in `ladder_step`), `vpmullq` | ladder state, signing's nonce multiple | guard in `f51x4::Ifma::x25519_ladder` and `ed25519::mul_basepoint` |
+| Ed25519 basepoint multiplication, every field | `pmullw` (16 in `TableField::mul_base`, 8 in `mul_basepoint_compressed`): the compiler's per-byte split of the scalar into digits | the secret scalar or nonce | guard in `ed25519::mul_basepoint` |
+| P-256/P-384 on IFMA (`nist::ifma_kernels`) | `vpmadd52luq`, `vpmadd52huq`, `vpmullq` | coordinates of secret multiples | guard in `mul_scalar`, `comb_mul`, `table_mul`, beside `Cleared` |
+| RSA on IFMA (`uint::ifma`) | `vpmadd52luq`, `vpmadd52huq` (102 each in `Modulus::pow`) | private exponentiation; encryption's padded message | guard in `ifma::pow` and `ifma::pow_public` |
+| Poly1305 on AVX2 (`poly_avx2::absorb`) | `vpmuludq` (70) | powers of `r`, the accumulator | guard around `absorb` in `Poly1305::update` |
+| Argon2 on AVX2 (`argon2::avx2::compress`) | `vpmuludq` (32), BlaMka's products | password-derived blocks | guard in `fill_segment`, on each thread that fills |
+| ML-KEM on AVX2 (`ic-mlkem/src/avx2.rs`) | `vpmullw`, `vpmulhw`, `vpmaddwd`, `vpmulld` | `s`, `e`, `r`, `m` | guard per operation (`scheme::mcdt_and_wipe`) |
+| ML-KEM portable, as compiled | `pmullw`, `pmulhuw`, `pmaddwd`, `pmuludq`, vectorised by the compiler in `pke_decrypt`, `decapsulate`, `keygen_body`, the NTT and reductions | as above | the same guard |
+| ML-DSA | none; at `x86-64-v3`/`v4`, `vpmuldq`, `vpmuludq` and `vpmullq` in `sign_mu_core`, `Poly::pointwise`, `Poly::inv_ntt` | `s1`, `s2`, `t0`, `y` | guard in `keygen_inner` and `sign_mu_core` |
+| AES-NI, VAES, PCLMULQDQ/VPCLMULQDQ GHASH and AES-GCM, ChaCha20 (AVX2, AVX-512), SHA-NI, SHA-512 schedule on AVX2, Keccak (AVX2, AVX-512, AVX-512VL), BLAKE3, the P-256 and Ed25519 table scans, RSA's selects, the MULX/ADX field code | none, in all three builds | | nothing |
+| Ed25519 point decompression (`vpmuludq`, at v3), certificate time formatting in `ic-pkix` (`pmuludq`), ML-DSA verification (at v3) | listed | public data | nothing |
+
+Whether the "integer-domain" assembly avoids the listed instructions: it does
+not, and was not meant to. That change (see "Keccak four-way on AVX-512VL",
+"Integer domain") replaced the compiler's float-domain copies and XORs
+(`vmovaps`, `vxorps`), which are absent from Intel's data operand independent
+timing list, with their integer forms, which are on it. The MCDT list is a
+subset of that integer list. The IFMA kernels are integer-domain assembly and
+are made of `vpmadd52luq` and `vpmadd52huq`. The kernels that run no listed
+instruction avoid them by what they compute (AES rounds, carry-less products,
+additions, rotations, selects), not by the domain of their moves.
+
+### The guard
+
+`ic_core::mcdt::Guard`: `enter` runs Intel's prologue unless the CPU
+enumerates `MCDT_NO` (cached CPUID) or MXCSR already holds `0x1FBF`; its
+`Drop` runs the epilogue with the saved value, status flags included, so a
+caller's control bits (flush-to-zero, say) and flags come back exactly, on
+every way out of the scope. Unlike verified-garbage's, it restores MXCSR,
+accepts any control bits, and never panics. It is applied on AMD too, which
+never enumerates `MCDT_NO`; Intel's page does not cover AMD and the guard does
+not decide on a vendor string. Every guard is in the Rust wrapper around a
+kernel or around a whole operation, none inside a kernel IronProof has proved
+(`f51x4_kernels`, `nist::ifma_kernels`, RSA's `mul_block`). MXCSR is per
+thread, so Argon2 takes the guard in each segment, on the thread that fills
+it. Elsewhere (aarch64, 32-bit x86, x86-64 without SSE) it does nothing.
+
+Cost, on the development machine (AMD Ryzen 9 9900X, where the guard
+applies because AMD does not enumerate `MCDT_NO`), 2026-12-03:
+
+- Per call, from `ic-core`'s ignored `cost_of_a_guard_and_a_clear` (release,
+  best of seven runs of two million, five runs): a guard entered and dropped
+  15.6 to 16.2 ns; one inside another 4.5 to 4.7 ns; `vregs::clear` 0.9 to
+  1.5 ns. Against the cheapest guarded operation measured, ML-KEM-768
+  encapsulation with the key held at about 2.8 us, that is about 0.6 per
+  cent; Ed25519 signing at 4.7 us, about 0.3 per cent. ChaCha20-Poly1305
+  below Poly1305's vector threshold takes only the clear.
+- End to end, `bench/` (`vg-aead`, `vg-ec`, `vg-pq`, `vg-kdf`, `vg-rsa`), the
+  parent commit and this change built as two binaries and run alternately,
+  seven rounds, order swapped each round: every one of the 79 rows' ranges
+  overlapped between the two, so parity. The machine was loaded, 85 to 100
+  per cent CPU at the samples, by other work; the spread is wide (Argon2 with
+  four lanes ran from 61 to 1144 ms), and an effect of the size above is far
+  inside it.
+
+None of the asm blocks is `nomem`, `readonly` or `pure`, so each is a compiler
+barrier: a kernel's loads cannot move above the prologue nor its stores below
+the epilogue, and the compiler cannot delete either. Compiler-generated
+arithmetic is ordered by its data dependence on those loads and stores; a
+value the compiler kept in a register across the epilogue and multiplied
+after it would escape, and nothing checks for that.
+
+Checks:
+
+- `ic-core`: the guard sets `0x1FBF` where wanted, nests, and restores the
+  exact prior value after a normal exit, an early return, and a panic caught
+  by `catch_unwind`, including non-default control bits.
+- Each guarded operation's test counts the guards it took
+  (`ic_core::mcdt::taken`, compiled in debug builds with `std` only), since
+  MXCSR inside an operation cannot be seen from outside: X25519 on IFMA,
+  Ed25519's basepoint multiplication, the three NIST multiplications, RSA's
+  two IFMA exponentiations, Poly1305 on AVX2, Argon2id, ML-KEM-768's three
+  operations, ML-DSA-65's key generation and signing.
+- Mutations, each restored, each failing its test: the guard removed from
+  `x25519_ladder`, `mul_basepoint`, `mul_scalar`, `Poly1305::update`,
+  `fill_segment`, `ifma::pow`, ML-KEM's key generation, encapsulation and
+  decapsulation, ML-DSA's `keygen_inner` and `sign_mu_core`; `enter` that
+  does not load MXCSR; `Drop` that does not restore it. ML-DSA's key
+  generation takes two guards, its own and its consistency probe's
+  signature's, and its test asserts the exact count: with `taken() > 0`,
+  removing the first went unnoticed.
+
+Not established:
+
+- **That any of this changes a timing anywhere.** The development machine is
+  an AMD Ryzen 9 9900X, which Intel's page does not cover; nothing here ran on
+  an affected Intel part, and no timing difference was measured with or
+  without the guard. It follows Intel's published mitigation on Intel's word.
+- **Coverage beyond the survey.** No gate re-reads the compiled code for new
+  listed instructions: a compiler upgrade, a target CPU flag, or new code can
+  put one where no guard is. verified-garbage checks that mechanically; this
+  does not.
+- **32-bit x86**, where the guard is inert, and fat-LTO code, which was not
+  re-read.
+
+## Vector registers after the remaining kernels, 2026-12-03
+
+Extends "Registers and stack after a kernel" above, which covered the AES-GCM
+assembly, the IFMA and RSA kernels, the table reads, ChaCha20's AVX-512
+group, the eight-state Keccak and BLAKE3. Hardening, as there.
+
+`ic_core::vregs::clear` is one asm block: `vzeroall` where the CPU has AVX and
+the OS saves its state, otherwise an `xorps` of each of `xmm0`..`xmm15`, all
+sixteen declared clobbered, neither `pure` nor `nomem`, always inlined.
+`ic_core::vregs::Wipe` runs it on drop, so it runs on every way out of the
+scope it guards. It does not touch `zmm16`..`zmm31` or the mask registers,
+which the kernels below do not write.
+
+| Kernel | What it left | Cleared where | How often |
+|---|---|---|---|
+| X25519 on IFMA (`f51x4`, proved kernels ending in `vzeroupper`) | low halves of `xmm0`..`xmm15`: radix-2^51 limbs of the ladder state | `Ifma::x25519_ladder` | once per ladder |
+| Ed25519 basepoint multiplication and compression | IFMA limbs; the compression's coordinates | `mul_basepoint_compressed` | once per multiplication |
+| RSA IFMA `pow_public` | product limbs | `ifma::pow_public` (`pow_fixed` already cleared) | once |
+| ChaCha20 on AVX2 (eight-block kernel and tail) | keystream, key-bearing state rows | `xor_keystream` | once per message |
+| ChaCha20-Poly1305's short path | keystream, the one-time Poly1305 key | `short` | once per message |
+| Poly1305 on AVX2 | powers of `r`, accumulator limbs | around `absorb` | once per `update` that reaches it |
+| AES-NI `encrypt_blocks`, `ctr32_xor` | round keys, blocks | the dispatcher in `aes.rs` | once per call |
+| Argon2 on AVX2 | block words | `fill_segment` (each thread) and `run` (the final block and hash) | once per segment and per hash |
+| ML-KEM, AVX2 and portable | polynomial coefficients | `scheme::mcdt_and_wipe` | once per operation |
+| ML-DSA key generation and signing | polynomial coefficients | `keygen`, `keygen_inner`, `sign_mu_core` | once per operation |
+
+What IronProof's results say about these registers (IronProof
+`docs/RESULTS.md`, read 2026-12-03). Its hygiene obligation is that the
+stack pointer and the callee-saved registers come back; caller-saved
+registers holding secret-derived values at return are listed "as
+information", not as a finding, unless a target sets `wipe_vectors`, in
+which case the obligation is that `zmm0`..`zmm15` are zero (to the width
+set) at return. So "hygiene proved" alone does not mean a kernel leaves
+nothing behind. Kernel by kernel:
+
+- Already shown clean at return, and not given a clear here: the ChaCha20
+  AVX-512 group ("`zmm0`..`zmm15` and the 1 088-byte scratch frame hold
+  nothing secret at return"), the eight-state Keccak ("`zmm0`..`zmm15` zero
+  at return"), the P-256 and P-384 IFMA kernels' wrappers, RSA's
+  `pow_fixed` and the AVX2 selects, the Ed25519 `fe64` scans, and the AES-GCM
+  assembly kernels, each "wipe N bits checked". `xor_keystream`'s clear also
+  runs after the AVX-512 group, where it removes nothing more.
+- Shown to leave secrets: the AVX2 eight-block ChaCha20 and the four-way
+  Keccak "end in `vzeroupper`, not a wipe ... all sixteen `ymm` registers ...
+  hold secret-dependent values at return". The first is cleared here, in
+  `xor_keystream`; the second inside ML-KEM and ML-DSA only.
+- Hygiene proved with no wipe checked, so nothing said about the vector
+  registers: the f51x4 IFMA kernels ("not in X86_WIPED"), AES-NI
+  `encrypt_blocks` and `ctr32_xor`, Argon2's AVX2 `compress`, the ML-KEM
+  AVX2 kernels, and Poly1305's AVX2 `step` and `finish`. These are the
+  kernels whose wrappers now clear, and the tests below found residue after
+  each before its clear went in.
+
+Every clear here is in a wrapper outside the probed kernels. The ct-audit
+harness was compiled before and after this change for x86-64 (187 probes)
+and aarch64 (65): no probe's compiled body changed, so no IronProof result
+is made stale by it.
+
+How it is checked: `ic_core::vregs::residue_after` runs a function from one
+asm block that zeroes the sixteen `ymm` registers with `vzeroall`, calls the
+function under the System V convention (every vector register caller-saved,
+on Windows too), and stores the sixteen registers as it finds them on return,
+with no compiler-generated code between the return and the stores.
+`stray_words` then reports every nonzero 64-bit word that is not eight bytes
+of the operation's own output and not an address on the thread's stack (the
+compiler moves slice pointers through vector registers too). Tests in
+`ic-core` (a function that fills every register in both halves, with and
+without `clear`), `ic-ec` (the ladder, the basepoint multiplication),
+`ic-cipher` (keystream, Poly1305, ChaCha20-Poly1305 at 100 and 1000 bytes,
+AES `encrypt_blocks` and `ctr32_xor`), `ic-kdf` (Argon2id), `ic-mlkem`
+(ML-KEM-768 key generation, encapsulation, decapsulation), `ic-mldsa`
+(ML-DSA-65 key generation and signing) and `ic-rsa` (both IFMA
+exponentiations) assert there are none.
+
+Mutations, each restored, each failing its test with the words it left
+listed: the clear removed from `x25519_ladder` (limbs in `xmm3`..`xmm5`),
+`mul_basepoint_compressed`, `xor_keystream`, around `absorb`, `short` (the
+ChaCha20 constant and state rows), both AES dispatchers (round-key-derived
+blocks in `xmm2`..`xmm4`), Argon2's `run`, ML-KEM's key generation,
+encapsulation and decapsulation, ML-DSA's signing and the clear around its
+key generation's consistency probe, and `pow_public`; `clear` with `vzeroall` replaced by a `nop`;
+and `clear` taking the `xorps` path on a CPU with AVX, which leaves the upper
+halves. Removing the clear from Argon2's `fill_segment` fails nothing: with
+one lane the segment runs on the calling thread, whose registers `run` clears
+anyway. It is kept for the threaded fill's worker threads, which no test
+reads.
+
+On Windows `xmm6`..`xmm15` are callee-saved: a function of the Windows
+convention that uses them reloads its caller's values before it returns, so
+there a kernel's values in those ten never outlive the enclosing Rust
+function, and the test can only see `xmm0`..`xmm5` and the upper halves. On
+the System V targets all sixteen are visible, and cleared.
+
+Not cleared, and why:
+
+- **AES one block at a time** (`encrypt_block`, `decrypt_block`, which the
+  modes in `ccm.rs`, `ocb3.rs`, `siv.rs`, `xts.rs`, `gcm_siv.rs`,
+  `keywrap.rs`, `modes.rs` and `ic-mac`'s CMAC call block by block). A clear
+  per block is paid per block; the round keys are in memory in the key object
+  anyway, wiped on drop.
+- **AES key setup.** In the compiled `Aes256::new` (default build) the
+  480-byte `Keys` value is copied out of `Keys::load` with `memcpy`, which
+  common C libraries implement with vector registers, and the first sixteen
+  bytes of the raw key pass through `xmm0`; a clear inside setup would be
+  undone by those copies. That is the general limit: compiled Rust copies keys
+  and secrets through vector registers outside any kernel, and none of these
+  clears reaches what it does after them.
+- **GHASH's intrinsic paths, SHA-NI, the SHA-512 schedule on AVX2, Keccak and
+  BLAKE2 outside ML-KEM and ML-DSA** (HMAC, HKDF, KMAC, SHAKE): per-call
+  primitives inside longer operations, whose owning operations are where a
+  clear would go. Not done in this change.
+- **Stack spills**, which `ic_core::stack_scrub` addresses for SHA-3's keyed
+  uses and nothing here does.
+
+Nothing here is proved. verified-garbage proves for each of its functions
+that it leaves no secret in registers, flags or its stack; this is a set of
+clears placed by reading, and tests that read the registers after each.

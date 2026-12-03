@@ -155,6 +155,26 @@ impl PreHash {
     }
 }
 
+/// Held for each whole ML-DSA key generation and signature: Intel's MCDT
+/// mitigation (`ic_core::mcdt`) and a vector-register clear when it drops
+/// (`ic_core::vregs`), on every way out.
+///
+/// The default x86-64 build compiles no instruction on Intel's MCDT list
+/// into ML-DSA. A build for `x86-64-v3` or later (`-C target-cpu=native` on
+/// a recent CPU) does: the compiler vectorises the NTT's and the pointwise
+/// product's 32-by-32-bit multiplications into `vpmuldq` and `vpmuludq`
+/// (`vpmullq` on AVX-512), on `s1`, `s2`, `t0` and `y` in signing and on
+/// `s1` in key generation (docs/CONSTANT_TIME.md, "MXCSR configuration
+/// dependent timing"). Once per operation, tens of cycles against a key
+/// generation's or a signature's tens of microseconds.
+///
+/// The tuple drops in order, so the mitigation ends before the clear.
+#[inline(always)]
+pub(crate) fn mcdt_and_wipe() -> (ic_core::mcdt::Guard, ic_core::vregs::Wipe) {
+    let wipe = ic_core::vregs::Wipe::new();
+    (ic_core::mcdt::Guard::enter(), wipe)
+}
+
 /// Instantiate ML-DSA for one parameter set, in the module that invokes it.
 macro_rules! ml_dsa {
     ($k:literal, $l:literal, $eta:literal, $eta_bits:ident, $tau:literal, $gamma1:expr, $gamma2:ident, $omega:literal, $c_tilde:literal) => {
@@ -519,6 +539,10 @@ macro_rules! ml_dsa {
             if ic_core::module::in_error_state() {
                 return false;
             }
+            // The consistency probe's signature and verification below run
+            // outside `keygen_inner`'s guards, on values derived from the new
+            // secret key: the vector registers are cleared after them too.
+            let _wipe = ic_core::vregs::Wipe::new();
             keygen_inner(xi, pk, sk);
 
             // Sign a fixed message and verify it. For a signature scheme that is the
@@ -547,6 +571,9 @@ macro_rules! ml_dsa {
         /// consistency probe, rather than sitting under the signing frame.
         #[inline(never)]
         fn keygen_inner(xi: &[u8; SEED_LEN], pk: &mut [u8; PUBLIC_KEY_LEN], sk: &mut [u8; SECRET_KEY_LEN]) {
+            // Intel's MCDT mitigation and a vector-register clear, for the
+            // whole operation: see `crate::scheme::mcdt_and_wipe`.
+            let _guards = crate::scheme::mcdt_and_wipe();
             // The k and l bytes are part of the hash input: two parameter sets with the
             // same seed must not share an expansion.
             let mut expanded = [0u8; 128];
@@ -899,6 +926,9 @@ macro_rules! ml_dsa {
             rnd: &[u8; 32],
             sig: &mut [u8; SIGNATURE_LEN],
         ) -> bool {
+            // Intel's MCDT mitigation and a vector-register clear, for the
+            // whole operation: see `crate::scheme::mcdt_and_wipe`.
+            let _guards = crate::scheme::mcdt_and_wipe();
             if !secrets_in_range(sk) {
                 return false;
             }

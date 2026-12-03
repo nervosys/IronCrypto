@@ -245,6 +245,38 @@ mod tests {
     use super::*;
     use ic_core::codec::{hex, unhex};
 
+    /// The ladder, on whichever field this CPU selects, leaves nothing in the
+    /// vector registers but its own output: the four-lane kernels end with
+    /// `vzeroupper`, which keeps the low halves, and `Ifma::x25519_ladder`
+    /// clears them (`ic_core::vregs`). The registers are read by one asm
+    /// block straight after the call returns.
+    #[cfg(all(feature = "std", target_arch = "x86_64", target_feature = "sse2"))]
+    #[test]
+    fn the_ladder_leaves_no_vector_residue() {
+        std::thread_local! {
+            static OUT: core::cell::Cell<[u8; 32]> = const { core::cell::Cell::new([0; 32]) };
+        }
+        extern "sysv64" fn run(_: *mut ()) {
+            let mut sk = [0u8; 32];
+            clamp(&[0x77u8; 32], &mut sk);
+            let out = ladder(&sk, &BASEPOINT);
+            OUT.with(|o| o.set(out));
+        }
+        let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+            return;
+        };
+        let out = OUT.with(|o| o.get());
+        let stray = ic_core::vregs::stray_words(&regs, &[&out]);
+        assert!(stray.is_empty(), "left in vector registers: {stray:x?}");
+        // And the four-lane ladder, whose kernels use instructions on Intel's
+        // MCDT list, takes the mitigation (counted in debug builds).
+        if cfg!(debug_assertions) && crate::f51x4::Ifma::get().is_some() {
+            let before = ic_core::mcdt::taken();
+            let _ = ladder(&[0x40; 32], &BASEPOINT);
+            assert!(ic_core::mcdt::taken() > before);
+        }
+    }
+
     /// RFC 7748 §5.2, first scalar-multiplication vector.
     #[test]
     fn rfc7748_scalar_mult_vector_1() {

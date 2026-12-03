@@ -79,6 +79,81 @@ impl ic_core::traits::MlKem768 for MlKem768 {
 mod tests {
     use super::*;
 
+    /// Key generation, encapsulation and decapsulation leave nothing in the
+    /// vector registers but their outputs (`ic_core::vregs`), read by one asm
+    /// block straight after each returns; and each takes Intel's MCDT
+    /// mitigation (counted in debug builds), on whichever arithmetic this CPU
+    /// runs.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn operations_leave_no_vector_residue() {
+        use core::cell::RefCell;
+        struct Io {
+            ek: [u8; ENCAPS_KEY_LEN],
+            dk: [u8; DECAPS_KEY_LEN],
+            ct: [u8; CIPHERTEXT_LEN],
+            sent: [u8; 32],
+            received: [u8; 32],
+        }
+        std::thread_local! {
+            static IO: RefCell<Io> = const { RefCell::new(Io {
+                ek: [0; ENCAPS_KEY_LEN],
+                dk: [0; DECAPS_KEY_LEN],
+                ct: [0; CIPHERTEXT_LEN],
+                sent: [0; 32],
+                received: [0; 32],
+            }) };
+        }
+        extern "sysv64" fn keygen(_: *mut ()) {
+            IO.with(|io| {
+                let io = &mut *io.borrow_mut();
+                MlKem768::keygen_deterministic(&[1; 32], &[2; 32], &mut io.ek, &mut io.dk).unwrap();
+            });
+        }
+        extern "sysv64" fn encapsulate(_: *mut ()) {
+            IO.with(|io| {
+                let io = &mut *io.borrow_mut();
+                MlKem768::encapsulate_deterministic(&[3; 32], &io.ek, &mut io.ct, &mut io.sent)
+                    .unwrap();
+            });
+        }
+        extern "sysv64" fn decapsulate(_: *mut ()) {
+            IO.with(|io| {
+                let io = &mut *io.borrow_mut();
+                MlKem768::decapsulate(&io.dk, &io.ct, &mut io.received).unwrap();
+            });
+        }
+        for (name, run) in [
+            ("keygen", keygen as extern "sysv64" fn(*mut ())),
+            ("encapsulate", encapsulate),
+            ("decapsulate", decapsulate),
+        ] {
+            let before = ic_core::mcdt::taken();
+            let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+                return;
+            };
+            let taken = ic_core::mcdt::taken() - before;
+            IO.with(|io| {
+                let io = io.borrow();
+                let stray = ic_core::vregs::stray_words(
+                    &regs,
+                    &[&io.ek, &io.dk, &io.ct, &io.sent, &io.received],
+                );
+                assert!(
+                    stray.is_empty(),
+                    "{name} left in vector registers: {stray:x?}"
+                );
+            });
+            if cfg!(debug_assertions) {
+                assert!(taken > 0, "{name} took no MCDT guard");
+            }
+        }
+        IO.with(|io| {
+            let io = io.borrow();
+            assert_eq!(io.sent, io.received);
+        });
+    }
+
     /// The adapter trait reaches the same operations: keys and secrets agree
     /// through it, a tampered ciphertext is implicitly rejected rather than
     /// refused, and an encapsulation key that fails FIPS 203 §7.2's modulus

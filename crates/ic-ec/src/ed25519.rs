@@ -813,7 +813,15 @@ pub(crate) fn prepare_tables() {
 /// Every basepoint multiplication in this module goes through here rather than
 /// calling `mul_scalar` on the basepoint directly, so the two paths cannot
 /// drift apart and a caller cannot accidentally take the slow one.
+///
+/// Runs under Intel's MCDT mitigation (`ic_core::mcdt`): the IFMA path's
+/// kernels use `vpmadd52luq`, `vpmadd52huq` and `vpmullq`, and on x86-64 the
+/// compiler splits the secret scalar into signed digits with `pmullw` on its
+/// bytes, on every field. docs/CONSTANT_TIME.md, "MXCSR configuration
+/// dependent timing". The vector registers are cleared by the caller,
+/// [`mul_basepoint_compressed`], after the compression too.
 fn mul_basepoint<F: Curve>(scalar: &[u8; 32]) -> Ext<F> {
+    let _mcdt = ic_core::mcdt::Guard::enter();
     #[cfg(feature = "std")]
     {
         basepoint_table::mul::<F>(scalar)
@@ -826,7 +834,13 @@ fn mul_basepoint<F: Curve>(scalar: &[u8; 32]) -> Ext<F> {
 
 /// `scalar * B`, compressed, on the field this CPU selects: what signing and
 /// key derivation want, and the one place they choose the field.
+///
+/// Clears the vector registers when done, on every way out
+/// (`ic_core::vregs`): the IFMA kernels end with `vzeroupper`, which keeps
+/// the low halves, and the compression's inversion leaves secret-derived
+/// coordinates in them.
 fn mul_basepoint_compressed(scalar: &[u8; 32]) -> [u8; 32] {
+    let _wipe = ic_core::vregs::Wipe::new();
     fn on<F: Curve>(scalar: &[u8; 32]) -> [u8; 32] {
         mul_basepoint::<F>(scalar).compress()
     }
@@ -1721,6 +1735,37 @@ impl SelfTest for Ed25519 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A basepoint multiplication, on whichever field this CPU selects,
+    /// leaves nothing in the vector registers but its own output; see
+    /// `mul_basepoint` and `ic_core::vregs`.
+    #[cfg(all(feature = "std", target_arch = "x86_64", target_feature = "sse2"))]
+    #[test]
+    fn the_basepoint_multiplication_leaves_no_vector_residue() {
+        std::thread_local! {
+            static OUT: core::cell::Cell<[u8; 32]> = const { core::cell::Cell::new([0; 32]) };
+        }
+        extern "sysv64" fn run(_: *mut ()) {
+            let mut s = [0x77u8; 32];
+            s[31] = 0x07;
+            let out = mul_basepoint_compressed(&s);
+            OUT.with(|o| o.set(out));
+        }
+        // Built first, so that the run measures the multiplication.
+        prepare_tables();
+        let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+            return;
+        };
+        let out = OUT.with(|o| o.get());
+        let stray = ic_core::vregs::stray_words(&regs, &[&out]);
+        assert!(stray.is_empty(), "left in vector registers: {stray:x?}");
+        // And it takes Intel's MCDT mitigation (counted in debug builds).
+        if cfg!(debug_assertions) {
+            let before = ic_core::mcdt::taken();
+            let _ = mul_basepoint_compressed(&[0x11; 32]);
+            assert!(ic_core::mcdt::taken() > before);
+        }
+    }
 
     /// The curve on the portable field, which these tests were written for.
     type P = Ext<Fe>;

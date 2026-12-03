@@ -679,12 +679,26 @@ fn clears<C: TestCurve>() {
     let comb = Comb::new(&g);
     C::prepare_generator_table();
     cleared_probe::take();
+    let mcdt = ic_core::mcdt::taken();
     mul_scalar(t, &g, &k);
     assert_eq!(cleared_probe::take(), 1, "mul_scalar");
+    let mcdt = mcdt_taken(mcdt, "mul_scalar");
     comb_mul(t, comb.windows(), &k);
     assert_eq!(cleared_probe::take(), 1, "comb_mul");
+    let mcdt = mcdt_taken(mcdt, "comb_mul");
     Point::<C>::mul_generator(&k);
     assert_eq!(cleared_probe::take(), 1, "table_mul");
+    mcdt_taken(mcdt, "table_mul");
+}
+
+/// That one more MCDT guard (`ic_core::mcdt`) was taken since `before`, in a
+/// build that counts them (debug assertions); the count now.
+fn mcdt_taken(before: usize, what: &str) -> usize {
+    let now = ic_core::mcdt::taken();
+    if cfg!(debug_assertions) {
+        assert_eq!(now, before + 1, "{what}: MCDT guards taken");
+    }
+    now
 }
 
 #[test]

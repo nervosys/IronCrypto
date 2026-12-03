@@ -7,6 +7,28 @@ all of them.
 
 ### Changed
 
+- **Intel's MCDT mitigation around the operations that need it.**
+  `ic_core::mcdt::Guard` saves MXCSR, loads `0x1FBF` and fences on entry, and
+  fences and restores the saved value on drop, on every way out, unless the
+  CPU enumerates `MCDT_NO` or MXCSR already holds `0x1FBF`. It is held by
+  X25519 and Ed25519 on AVX-512 IFMA, every Ed25519 basepoint multiplication,
+  the P-256/P-384 IFMA multiplications, RSA's IFMA exponentiations, Poly1305
+  on AVX2, each Argon2 segment, every ML-KEM key generation, encapsulation and
+  decapsulation, and ML-DSA key generation and signing: the code a survey of
+  the compiled crates found running instructions on Intel's list on secrets
+  (`docs/CONSTANT_TIME.md`, "MXCSR configuration dependent timing"). Not run
+  on an affected Intel processor; no timing difference was measured.
+
+- **Vector registers cleared after more kernels.** `ic_core::vregs::Wipe`
+  zeroes `xmm0`..`xmm15` (`vzeroall` with AVX) when dropped, after the X25519
+  IFMA ladder (whose proved kernels end with `vzeroupper` and kept limbs in
+  the low halves), Ed25519's basepoint multiplication, RSA's public IFMA
+  exponentiation, ChaCha20 on AVX2, ChaCha20-Poly1305's short path, Poly1305
+  on AVX2, AES-NI's batch and CTR kernels, Argon2, ML-KEM and ML-DSA. Tests
+  read the sixteen registers straight after each operation returns. Per-block
+  AES, SHA-2, HMAC and KMAC are not cleared (`docs/CONSTANT_TIME.md`, "Vector
+  registers after the remaining kernels").
+
 - **Arm data-independent timing is held around the ARMv8 kernels.**
   `ic_core::dit::Guard` sets `PSTATE.DIT` on a core that implements FEAT_DIT
   around each AES, PMULL GHASH and SHA-2 kernel call, and on drop clears it

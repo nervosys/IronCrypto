@@ -507,6 +507,9 @@ fn doublings<C: LaneCurve>(t: Ifma, acc: &mut Pair<C::V, 1>, s: &mut C::S) {
 /// additions, with the same argument for the incomplete ones, in lanes.
 pub(crate) fn mul_scalar<C: LaneCurve>(t: Ifma, p: &Point<C>, scalar: &C::Scalar) -> Point<C> {
     let _cleared = Cleared(t);
+    // Intel's MCDT mitigation: the kernels' `vpmadd52luq`, `vpmadd52huq`
+    // and `vpmullq` are on its list. Dropped before `_cleared`.
+    let _mcdt = ic_core::mcdt::Guard::enter();
     let bytes = scalar.to_bytes();
     let digits = signed_digits_w(bytes.as_ref(), WIDTH);
     let n = digit_count(bytes.as_ref().len(), WIDTH);
@@ -627,6 +630,9 @@ pub(crate) fn comb_mul<C: LaneCurve>(
     scalar: &C::Scalar,
 ) -> Point<C> {
     let _cleared = Cleared(t);
+    // Intel's MCDT mitigation: the kernels' `vpmadd52luq`, `vpmadd52huq`
+    // and `vpmullq` are on its list. Dropped before `_cleared`.
+    let _mcdt = ic_core::mcdt::Guard::enter();
     let bytes = scalar.to_bytes();
     let digits = signed_digits_w(bytes.as_ref(), WIDTH);
     let n = digit_count(C::SCALAR_BYTES, WIDTH);
@@ -715,6 +721,9 @@ pub(crate) fn table_mul<C: LaneCurve, const E: usize>(
     scalar: &C::Scalar,
 ) -> Point<C> {
     let _cleared = Cleared(t);
+    // Intel's MCDT mitigation: the kernels' `vpmadd52luq`, `vpmadd52huq`
+    // and `vpmullq` are on its list. Dropped before `_cleared`.
+    let _mcdt = ic_core::mcdt::Guard::enter();
     let window = |i| super::gentable::window(windows, i);
     let width = super::gentable::width::<E>();
     let bytes = scalar.to_bytes();
