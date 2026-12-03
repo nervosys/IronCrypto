@@ -1123,7 +1123,9 @@ mod tests {
             // instantiations, each of which has its own CAST. PBKDF2 and
             // SP 800-108 were on this list with that reason and no SHA-256
             // CAST behind it, so two approved KDFs ran untested; both have
-            // one now.
+            // one now. HMAC_DRBG over SHA-512 is what ic_drbg::Rng runs since
+            // CNSA 2.0 became the default: the HMAC_DRBG code is the SHA-256
+            // CAST's, generic over the HMAC, and HMAC-SHA-512 has its own.
             let exempt = matches!(
                 e.id,
                 "aes-cbc"
