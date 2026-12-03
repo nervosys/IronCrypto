@@ -95,10 +95,13 @@ release profile; this is not the workspace binary's overflow-checked profile.
   `ct_p521_fn_invert`). They exist on 64-bit targets only, and x86-64 is
   the 64-bit target the gate reads. See "P-384 specialised to its prime"
   below.
-- On x86-64 only, ChaCha20's sixteen-block AVX-512 keystream group
-  (`ct_chacha20_zmm_group`), and Poly1305's four-lane AVX2 step and the
+- On x86-64 only, ChaCha20's sixteen-block AVX-512 keystream over one
+  group and over two (`ct_chacha20_zmm_group`, `ct_chacha20_zmm_groups2`),
+  Poly1305's four-lane AVX2 step and the
   lanes' final multiplication and folding (`ct_poly1305_avx2_step`,
-  `ct_poly1305_avx2_finish`). See "ChaCha20 and Poly1305 on x86-64" below.
+  `ct_poly1305_avx2_finish`), and its eight-lane AVX-512 IFMA run
+  (`ct_poly1305_ifma`). See "ChaCha20 and Poly1305 on x86-64" and
+  "Poly1305 on AVX-512 IFMA" below.
 - On x86-64 only, RSA at 2048 bits: the windowed exponentiation's table
   read (`ct_rsa_select_2048`, and from 32 entries `ct_rsa_select32_2048`),
   and the three Montgomery products -- on MULX/ADCX/ADOX by one level of
@@ -2491,6 +2494,85 @@ Its inputs are the key and chaining values derived from the keyed input. No
 branch at all; in `X86_WIPED`. The same `cmp`/`je` on a key word, in this
 block, fails it as `ct_blake3_parents8: je`.
 
+## Poly1305 on AVX-512 IFMA, 2026-12-03
+
+`ct_poly1305_ifma` is Poly1305 over four 128-byte groups on eight lanes in
+radix `2^44` (`ic-cipher/src/chacha/poly_ifma.rs`), from the accumulator,
+`r` and its powers to the three lane sums carried back to radix `2^26`. It
+is one `asm!` block: `r^5`..`r^8` from one vector multiplication, the
+first group, a loop of multiplication by `r^8` and addition over the
+others, and the last multiplication by each lane's own power with the sum
+of the lanes. The instructions are `vpmadd52luq`/`vpmadd52huq`,
+`vpsllq`/`vpsrlq`, `vpandq` with a broadcast mask, `vporq`, `vpaddq`,
+`vpunpck{l,h}qdq`, `vpxorq`, `vpbroadcastq`, `vextracti64x4`/`vextracti128`
+(the lane fold), moves and `vzeroall`; the
+carries are shifts, masks and adds with no comparison. The only branch is
+the back edge over the groups after the first, `dec`/`jnz` on a counter
+written nowhere else: "counter loop". The loop runs `groups - 1` times
+and the library hands it at least two groups, so no branch skips it; a
+first form that skipped the loop with `jz` for a single group was failed by
+the gate on that `je`, and was rewritten rather than excused. The
+conversions into and out of radix `2^44` around it are straight-line
+integer code. The table of powers is wiped on drop and the block ends with
+`vzeroall`; the probe is in `X86_WIPED`.
+
+The keystream kernel behind `ct_chacha20_zmm_group` now runs its own loop
+over a message's groups, with the transposes in registers, so that probe
+also has one "counter loop" back edge. The AEAD's Poly1305 key and the
+last blocks of a message are computed in one group of that kernel with each
+lane at its own counter; the counters are public.
+
+Intel documents that `VPMADD52LUQ`/`VPMADD52HUQ` can take time that depends
+on the MXCSR configuration (MCDT) on some processors. When this was
+written, neither this kernel nor the library's other IFMA code set MXCSR
+around it. Since the merge with integrate-vg2 it runs under
+`ic_core::mcdt::Guard`, with a register clear, in its wrapper: see "Adding a
+SIMD path: the MCDT guard and the register clear" and the tables of "Which
+kernels run listed instructions on secrets" and "Vector registers after the
+remaining kernels".
+
+Probe count: one more on x86-64.
+
+## ChaCha20's AVX-512 loop over two groups, 2026-12-03
+
+`ct_chacha20_zmm_groups2` runs the keystream kernel over two groups, 2048
+bytes, beside `ct_chacha20_zmm_group`'s one. One group never takes the
+loop's back edge, so the pointer's advance by 1024, the counter's step by
+16 in the scratch buffer and the second pass through the rounds are only
+in the new probe. Both probes inline the kernel's `asm!` block, so the
+trip count reaches it as a constant: `movl $1, %r8d` and `movl $2, %r8d`
+just before `#APP`. In the library, `run` passes `data.len() / 1024`, a
+run-time value. The kernel sees whole groups only: a tail that is not a
+whole group is the caller's, in `xor_keystream` and in the AEAD's
+scattered group, each of which runs one whole group into a scratch buffer
+and XORs as much of it as the message needs. The back edge is `decq`/`jne`
+on that count, written nowhere else in the loop: "counter loop", ceiling
+1, and the probe is in `X86_WIPED`.
+
+Both pass. A `cmp`/`je` on the first word of the starting state, put
+between the pointer's advance and the `dec`, fails both probes on that
+`je`; restored, both pass.
+
+Probe count: one more on x86-64, 189.
+
+## ChaCha20's AVX-512 group straight-line again, 2026-12-03
+
+The keystream kernel is again one `asm!` block per group, with no branch:
+the twenty rounds, the transposes in registers, the XOR into the data,
+`vzeroall` and the wipe of its 192-byte scratch. The loop over a message's
+groups is Rust's, around it, and steps the counter by 16 and the pointer
+by 1024; its count is the message length, which is public. So a proof of
+the one block covers every length, as the proof of the earlier block did.
+Measured against the loop inside the block, under the same load, the
+straight-line form is within the spread at 1 KiB and above.
+
+`ct_chacha20_zmm_group` is that block alone. In `ct_chacha20_zmm_groups2`
+the compiler unrolls the two-group loop into two copies of the block, the
+second's pointer `leaq 1024(%rcx)` and its counter word `addl $16` on the
+first's, so the probe holds the step between groups without a branch.
+Neither needs an excuse now; their "counter loop" ceilings are removed.
+Both pass, and both are in `X86_WIPED`.
+
 ## MXCSR configuration dependent timing, 2026-12-03
 
 Intel, "MXCSR Configuration Dependent Timing",
@@ -2555,6 +2637,7 @@ surveyed.
 | P-256/P-384 on IFMA (`nist::ifma_kernels`) | `vpmadd52luq`, `vpmadd52huq`, `vpmullq` | coordinates of secret multiples | guard in `mul_scalar`, `comb_mul`, `table_mul`, beside `Cleared` |
 | RSA on IFMA (`uint::ifma`) | `vpmadd52luq`, `vpmadd52huq` (102 each in `Modulus::pow`) | private exponentiation; encryption's padded message | guard in `ifma::pow` and `ifma::pow_public` |
 | Poly1305 on AVX2 (`poly_avx2::absorb`) | `vpmuludq` (70) | powers of `r`, the accumulator | guard around `absorb` in `Poly1305::update` |
+| Poly1305 on AVX-512 IFMA (`poly_ifma::lanes`, merged 2026-12-03) | `vpmadd52luq`, `vpmadd52huq` (9 each in the text, in a loop over groups) | powers of `r`, the accumulator | guard around `poly_ifma::absorb` in `Poly1305::update` (`update_on`), beside the AVX2 one; at most one of the two runs per call |
 | Argon2 on AVX2 (`argon2::avx2::compress`) | `vpmuludq` (32), BlaMka's products | password-derived blocks | guard in `fill_segment`, on each thread that fills |
 | ML-KEM on AVX2 (`ic-mlkem/src/avx2.rs`) | `vpmullw`, `vpmulhw`, `vpmaddwd`, `vpmulld` | `s`, `e`, `r`, `m` | guard per operation (`scheme::mcdt_and_wipe`) |
 | ML-KEM portable, as compiled | `pmullw`, `pmulhuw`, `pmaddwd`, `pmuludq`, vectorised by the compiler in `pke_decrypt`, `decapsulate`, `keygen_body`, the NTT and reductions | as above | the same guard |
@@ -2679,6 +2762,8 @@ of the scope it guards.
 | ChaCha20 on AVX2 (eight-block kernel and tail) | keystream, key-bearing state rows | `xor_keystream` | once per message |
 | ChaCha20-Poly1305's short path | keystream, the one-time Poly1305 key | `short` | once per message |
 | Poly1305 on AVX2 | powers of `r`, accumulator limbs | around `absorb` | once per `update` that reaches it |
+| Poly1305 on AVX-512 IFMA (the kernel ends in `vzeroall`; the compiled conversions around it do not) | accumulator limbs (the residue test found two 26-bit limbs in `xmm1` with the clear deleted, default build) | around `poly_ifma::absorb` | once per `update` that reaches it |
+| ChaCha20-Poly1305's scattered group on AVX-512 (the group ends in `vzeroall`; the XOR of its keystream is compiled Rust) | nothing found; cleared all the same, as `xor_keystream` is | `ChaCha20Poly1305::scattered` | once per message that is not whole kilobytes |
 | Poly1305 `finalize`, as an `x86-64-v4` build compiles it | accumulator limbs | `finalize` | once per message |
 | AES-NI `encrypt_blocks`, `ctr32_xor` | round keys, blocks | the dispatcher in `aes.rs` | once per call |
 | AES-NI mode kernels: `decrypt_blocks`, `cbc_encrypt`, `cbc_decrypt`, `cbc_mac` (CMAC, CCM, SIV), `ctr_xor_with`, `xts_blocks`, `ocb_blocks` | round keys, blocks, tweaks, offsets, the checksum | each one's dispatcher in `aes.rs` | once per call |
@@ -2897,11 +2982,12 @@ compiled body must not change for this.
 5. **Record it** in the tables of "Which kernels run listed instructions on
    secrets" and "Vector registers after the remaining kernels".
 
-Two branches in flight when this was written will need it: an eight-lane
+Two branches in flight when this was written needed it: an eight-lane
 IFMA Poly1305 (`vpmadd52*`: guard and clear, beside the AVX2 `absorb`'s in
-`Poly1305::update`), and AVX2 NTT and pointwise products for ML-DSA
-(`vpmuludq`/`vpmuldq`: already inside `mcdt_and_wipe`'s scope if they run
-under `keygen_inner` and `sign_mu_core`; extend the test to the new path).
+`Poly1305::update`; done at the merge, see below), and AVX2 NTT and
+pointwise products for ML-DSA (`vpmuludq`/`vpmuldq`: they run under
+`keygen_inner` and `sign_mu_core`, inside `mcdt_and_wipe`'s scope; the
+residue test asserts two guards for key generation and one for signing).
 
 ## P-521 on a 58-bit field, 2026-12-03
 
@@ -2959,3 +3045,52 @@ with rustc 1.100.0.
 Verification's joint chain (`Curve::mul_double_vartime_fast`) runs on the
 same field and is variable time by design, on public values only; it has
 no probe.
+
+## The IFMA Poly1305 under the guard and the clear, 2026-12-03
+
+By the recipe above. Step 1: `poly_ifma::lanes` is made of `vpmadd52luq`
+and `vpmadd52huq` on powers of `r` and the accumulator, so it takes the
+guard. Step 2: the kernel ends in `vzeroall`, but the conversions into and
+out of radix `2^44` around it are compiled Rust, so it takes the clear.
+Step 3: both are taken in `Poly1305::update_on`, in the branch that calls
+`poly_ifma::absorb`, `Wipe` first, so dropped last. The AVX2 branch beside
+it has its own pair. At most one of the two runs per call, because what the
+IFMA branch leaves is under 128 bytes, the AVX2 minimum. ChaCha20's AVX-512
+group ends in `vzeroall` and runs no listed instruction. So the scattered
+group's wrapper takes a clear, for the compiled XOR of its keystream, and no
+guard; this does not change a guard count.
+
+Step 4: `chacha::tests::the_vector_paths_leave_no_vector_residue` now also
+runs the IFMA and AVX2 Poly1305s by name, each `update` alone read before
+`finalize`'s clear could hide it, sealing at 2048 bytes and opening at 1000.
+It asserts exact guard counts in debug builds:
+- one per `update` that reaches a vector kernel: AVX2 at 1000 bytes, IFMA at
+  1000 and 2047, and the IFMA path at 200, which the AVX2 kernel takes;
+- none at 100 bytes or on the scalar path;
+- two for three `update`s of which one is short;
+- one per AEAD message from 1000 to 2100 bytes, none at 100.
+It passes in the default build and at `-C target-cpu=x86-64-v4`, on a CPU
+with IFMA. With the IFMA guard deleted, both builds fail on the count, 0 for
+1. With the IFMA clear deleted, the default build fails: "poly1305 ifma,
+update left in vector registers", two limbs in `xmm1`. The `x86-64-v4`
+build compiles the conversions without leaving anything and still passes.
+With the scattered group's clear deleted, both builds pass: the compiled XOR
+left nothing the test reads.
+
+Two things the test works around, which `finalize`'s clear covers for a
+whole MAC:
+- in an `x86-64-v4` build, `Poly1305::new` leaves the key's powers in
+  vector registers, so the `Poly1305` is built outside the window;
+- the portable code that absorbs a tail under 64 bytes, once vectorised,
+  leaves limbs.
+
+Probes: the guard and the clear change no probe's compiled body. The x86-64
+harness was compared after normalising crate hashes and local labels, with
+every function reachable from each probe. Against perf-chacha's 623d502,
+the ChaCha20 and Poly1305 probes are identical: `ct_poly1305_ifma`, both
+`ct_chacha20_zmm_*`, the AVX2 keystream and Poly1305 probes, and
+`ct_poly1305_short`. Of its other probes, four differ, and each matches
+24b0e93: integrate-vg2's own changes. Against 24b0e93, of its 206 probes,
+only `ct_chacha20_zmm_group` differs, which is perf-chacha's straight-line
+rewrite. `ct_poly1305_ifma` and `ct_chacha20_zmm_groups2` are new. 208
+probes, 0 failures.

@@ -2,9 +2,10 @@
 //! `PMULL` GHASH backends, for `scripts/ct-audit` to inspect after LTO. Not API, not covered by semver; behind the
 //! `ct-probes` feature.
 //!
-//! The ChaCha20 and Poly1305 ones are each one straight-line piece: a
-//! sixteen-block keystream group, one four-lane Poly1305 step, and the lanes'
-//! final multiplication and folding. The AES-GCM ones are the 128- and
+//! The ChaCha20 and Poly1305 ones are a sixteen-block keystream group, one
+//! four-lane Poly1305 step, the lanes' final multiplication and folding, and
+//! the eight-lane IFMA Poly1305 over four groups; the last loops over its
+//! groups, as the keystream's kernel does over its, on a public count. The AES-GCM ones are the 128- and
 //! 256-bit bulk loops over a fixed count of groups. What the library composes
 //! from them adds only loops and choices over the message length, which is
 //! public. Never executed: they need AVX-512F, AVX2, VAES or AES-NI, and are
@@ -872,7 +873,7 @@ mod gcm {
 
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use crate::chacha::{avx2, poly64, poly_avx2, zmm};
+    use crate::chacha::{avx2, poly64, poly_avx2, poly_ifma, zmm};
     use core::arch::x86_64::*;
     use core::mem::ManuallyDrop;
 
@@ -892,6 +893,24 @@ mod x86 {
         let start = ManuallyDrop::new(zmm::Start::new(key, nonce, counter));
         // SAFETY: as the caller guarantees.
         unsafe { zmm::group(&start, data) }
+    }
+
+    /// Thirty-two ChaCha20 blocks from `counter`, xored into `data`: two
+    /// groups, so the kernel's loop runs its back edge once.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F.
+    pub unsafe fn chacha20_zmm_groups2(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        counter: u32,
+        data: &mut [u8; 2 * zmm::STRIDE],
+    ) {
+        // As above.
+        let start = ManuallyDrop::new(zmm::Start::new(key, nonce, counter));
+        // SAFETY: as the caller guarantees.
+        unsafe { zmm::groups2(&start, data) }
     }
 
     /// # Safety
@@ -937,6 +956,28 @@ mod x86 {
         let last = poly_avx2::Mul::lanes([&powers[0], &powers[1], &powers[2], &powers[3]]);
         // SAFETY: AVX2, as the caller guarantees.
         unsafe { poly_avx2::finish(&limbs(h), &last) }
+    }
+
+    /// Poly1305's eight-lane AVX-512 IFMA run over four 128-byte groups
+    /// from the accumulator `acc`, under `r` and `r^2`, `r^3`, `r^4`: the
+    /// table's conversions, the powers' multiplication, three steps, the last
+    /// multiplication by a different power in each lane and the lane sums,
+    /// and their carry back to radix `2^26`. The table's wipe on drop, a
+    /// loop over fixed counts, is left out by `ManuallyDrop`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F and AVX-512 IFMA.
+    pub unsafe fn poly1305_ifma(
+        acc: &[u32; 5],
+        r: &[u32; 5],
+        powers: &[[u32; 5]; 3],
+        data: &[u8; 512],
+    ) -> [u64; 5] {
+        let mut t = ManuallyDrop::new(poly_ifma::Table::new(acc, r, powers));
+        // SAFETY: as the caller guarantees; `data` is four groups.
+        let s = unsafe { poly_ifma::lanes(&mut t, data.as_ptr(), 4) };
+        poly_ifma::from_lanes(s)
     }
 
     /// Two ChaCha20 blocks on AVX2, side by side in each register: the short

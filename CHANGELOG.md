@@ -38,6 +38,21 @@ all of them.
   sampler reads only public data and takes neither a guard nor a clear of
   its own.
 
+- **Faster ChaCha20-Poly1305 on AVX-512**, measured against
+  pyca/verified-garbage with `bench/`'s `vg-chacha` rows on a loaded
+  machine, so the figures are indicative, not controlled:
+  - Poly1305 runs eight lanes of radix 2^44 on AVX-512 IFMA from 256 bytes
+    up: about 2.8-2.9x faster alone from 16 KiB. It runs under the MCDT
+    guard, with a register clear, as the AVX2 path does. It has no
+    IronProof result.
+  - ChaCha20's sixteen-block AVX-512 group keeps its transposes in
+    registers, and takes per-lane counters. The AEAD computes its Poly1305
+    key and a message's last blocks in one group. The group is one
+    straight-line asm block, with the loop over groups in Rust. IronProof's
+    result is for the earlier block; its re-proof is pending.
+  - An empty Poly1305 `update` returns at once.
+  - Sealing is about 1.5-1.7x faster from 1 KiB up, and about 2x at 256 B.
+
 - **Faster X25519 key generation, ECDSA verification, P-521 and Ed448
   signing**, measured against pyca/verified-garbage with `bench/`'s `vg-ec`
   rows on a loaded machine, so the figures are indicative, not controlled:
