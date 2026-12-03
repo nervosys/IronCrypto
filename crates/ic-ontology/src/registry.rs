@@ -3317,9 +3317,10 @@ pub static REGISTRY: &[Entry] = &[
         example: if_built("let digest = ic_hash::Blake3::hash(b\"message\")?;"),
         notes: "Blake3::hash, keyed_hash with a 32-byte key, and derive_key under a \
                 hard-coded context string, each with an extendable output through \
-                finalize_xof. This is the portable serial form, transcribed from the authors' \
-                reference implementation: the same tree as the SIMD and multi-threaded \
-                implementations, without their speed on large inputs. No standards body \
+                finalize_xof. Transcribed from the authors' reference implementation; on \
+                x86-64 with AVX2, whole chunks and parent nodes are compressed eight at a \
+                time by blocks of integer-domain assembly, about six times the portable \
+                speed on large inputs, without threads. No standards body \
                 specifies it and it is not approved; under a FIPS policy use SHA-2 or SHA-3. \
                 Checked against the BLAKE3 team's vectors, 35 input lengths to 100 KiB in all \
                 three modes to 131 bytes of output.",
