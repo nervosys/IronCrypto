@@ -4,7 +4,9 @@ use crate::field_ops::Field;
 use ic_core::traits::{Algorithm, KeyAgreement, SelfTest};
 use ic_core::{ensure, Result};
 
-/// The RFC 7748 base point, `u = 9`.
+/// The RFC 7748 base point, `u = 9`. Under `std` the public key comes from
+/// the Ed25519 basepoint table instead, and this is the tests' reference.
+#[cfg_attr(all(feature = "std", not(test)), allow(dead_code))]
 const BASEPOINT: [u8; 32] = {
     let mut b = [0u8; 32];
     b[0] = 9;
@@ -51,6 +53,24 @@ fn ladder(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
         }
     }
     ladder_in::<crate::field::Fe>(scalar, u)
+}
+
+/// `scalar * 9`, X25519's public key, for a clamped `scalar`.
+///
+/// Under `std` this is the Ed25519 basepoint table's constant-time scan,
+/// mapped to `u` (`crate::ed25519::x25519_public_key`): 64 additions against
+/// the ladder's 255 steps. `no_std` has no table and runs the ladder. The
+/// test `the_basepoint_table_agrees_with_the_ladder` holds every table path
+/// to the ladder.
+fn mul_basepoint(scalar: &[u8; 32]) -> [u8; 32] {
+    #[cfg(feature = "std")]
+    {
+        crate::ed25519::x25519_public_key(scalar)
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        ladder(scalar, &BASEPOINT)
+    }
 }
 
 /// The Montgomery ladder over the field `F`.
@@ -181,7 +201,7 @@ impl KeyAgreement for X25519 {
         ensure!(out.len() == 32, InvalidLength, "x25519 public key buffer");
         let mut k = [0u8; 32];
         clamp(private_key, &mut k);
-        out.copy_from_slice(&ladder(&k, &BASEPOINT));
+        out.copy_from_slice(&mul_basepoint(&k));
         Ok(())
     }
 
@@ -235,6 +255,20 @@ impl SelfTest for X25519 {
         )?;
         let mut got = [0u8; 32];
         <Self as KeyAgreement>::public_key(&sk, &mut got)?;
+        ensure!(ic_core::ct::verify(&want, &got), SelfTestFailed, "x25519");
+        // The same section's shared secret with Bob's public key. Under
+        // `std` the public key above comes from the basepoint table and this
+        // is what reaches the ladder.
+        let mut bob = [0u8; 32];
+        ic_core::codec::hex_decode(
+            b"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+            &mut bob,
+        )?;
+        ic_core::codec::hex_decode(
+            b"4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+            &mut want,
+        )?;
+        <Self as KeyAgreement>::agree(&sk, &bob, &mut got)?;
         ensure!(ic_core::ct::verify(&want, &got), SelfTestFailed, "x25519");
         Ok(())
     }
@@ -492,6 +526,64 @@ mod tests {
             }
         }
         assert!(checked >= 1200, "only {checked} comparisons");
+    }
+
+    /// The public key through every basepoint-table path against the
+    /// ladder, on scalars a ladder sees as the same once clamped: RFC 7748's
+    /// clamping edges (all zeros and all ones, which clamp to 2^254 and
+    /// 2^255 - 8, the least and greatest clamped scalars; each bit clamping
+    /// clears or sets, alone; a scalar one step of 8 above the least) and
+    /// hundreds from a counter, half of them left unclamped for
+    /// `public_key`'s own clamping. Each path is compared on the clamped
+    /// scalar, and `public_key` on the raw one.
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_basepoint_table_agrees_with_the_ladder() {
+        use ic_core::traits::internal::Digest;
+        let paths = crate::ed25519::x25519_public_key_paths();
+        let mut scalars: std::vec::Vec<[u8; 32]> = std::vec![[0u8; 32], [0xffu8; 32]];
+        for (byte, bit) in [(0usize, 0u8), (0, 1), (0, 2), (31, 6), (31, 7)] {
+            let mut k = [0u8; 32];
+            k[byte] = 1 << bit;
+            scalars.push(k);
+            let mut k = [0xffu8; 32];
+            k[byte] &= !(1 << bit);
+            scalars.push(k);
+        }
+        let mut least_plus_8 = [0u8; 32];
+        least_plus_8[0] = 8;
+        least_plus_8[31] = 0x40;
+        scalars.push(least_plus_8);
+        for i in 0u32..512 {
+            let mut k = ic_hash::Sha256::digest(&i.to_le_bytes());
+            if i % 2 == 0 {
+                let raw = k;
+                clamp(&raw, &mut k);
+            }
+            scalars.push(k);
+        }
+        let mut checked = 0;
+        for raw in &scalars {
+            let mut k = [0u8; 32];
+            clamp(raw, &mut k);
+            let want = ladder_rfc_in::<crate::field::Fe>(&k, &BASEPOINT);
+            assert_eq!(
+                ladder(&k, &BASEPOINT),
+                want,
+                "dispatched ladder, k={k:02x?}"
+            );
+            for (name, f) in &paths {
+                assert_eq!(f(&k), want, "{name} differs from the ladder for k={k:02x?}");
+                checked += 1;
+            }
+            let mut pk = [0u8; 32];
+            X25519::public_key(raw, &mut pk).unwrap();
+            assert_eq!(
+                pk, want,
+                "public_key differs from the ladder for {raw:02x?}"
+            );
+        }
+        assert!(checked >= 3 * scalars.len(), "only {checked} comparisons");
     }
 
     /// On a CPU with BMI2 and ADX the dispatch must pick the four-limb

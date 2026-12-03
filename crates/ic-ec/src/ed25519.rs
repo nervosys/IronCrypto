@@ -833,6 +833,88 @@ fn mul_basepoint_compressed(scalar: &[u8; 32]) -> [u8; 32] {
     dispatch!(on(scalar))
 }
 
+/// The Montgomery `u` of `scalar * B`: X25519's public key for a clamped
+/// scalar, through the basepoint table rather than the ladder.
+///
+/// RFC 7748 section 4.1 maps Ed25519's twisted Edwards curve to Curve25519
+/// by `u = (1 + y) / (1 - y)`, and takes the Edwards basepoint to `u = 9`;
+/// the map is a group isomorphism, so `u(k * B)` is the ladder's
+/// `X25519(k, 9)`. In projective coordinates `y = Y / Z`, so
+/// `u = (Z + Y) / (Z - Y)`: one inversion, as the ladder ends with.
+///
+/// The ladder walks 255 bits with a doubling and an addition at each; the
+/// table is 64 additions and four doublings, the same constant-time scan
+/// that Ed25519 key derivation already runs on a clamped secret of the same
+/// shape. `Z - Y` is zero only at the identity, which a clamped scalar never
+/// reaches: it is a nonzero multiple of 8 below 2^255, so it would have to be
+/// a multiple of `8l`, which exceeds 2^255. Were it reached anyway,
+/// `invert(0) = 0` makes the result 0, as the ladder's would be.
+#[cfg(feature = "std")]
+pub(crate) fn x25519_public_key(scalar: &[u8; 32]) -> [u8; 32] {
+    dispatch!(montgomery_u_of_base(scalar))
+}
+
+/// [`x25519_public_key`] on the field `F`.
+#[cfg(feature = "std")]
+fn montgomery_u_of_base<F: Curve>(scalar: &[u8; 32]) -> [u8; 32] {
+    montgomery_u(&mul_basepoint::<F>(scalar))
+}
+
+/// `u = (Z + Y) / (Z - Y)`, the Montgomery `u` of an Edwards point, in
+/// constant time: the inversion is the field's, as the ladder's is.
+#[cfg(feature = "std")]
+fn montgomery_u<F: EdField>(p: &Ext<F>) -> [u8; 32] {
+    let num = p.z.add(&p.y);
+    let den = p.z.sub(&p.y);
+    num.mul(&den.invert()).to_bytes()
+}
+
+/// A basepoint multiplication mapped to `u`.
+#[cfg(all(test, feature = "std"))]
+pub(crate) type X25519PublicKeyPath = fn(&[u8; 32]) -> [u8; 32];
+
+/// Every basepoint multiplication this build has, each mapped to `u` as
+/// [`x25519_public_key`] maps the dispatched one: for the X25519 tests to
+/// hold each to the ladder.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn x25519_public_key_paths() -> std::vec::Vec<(&'static str, X25519PublicKeyPath)> {
+    let mut v: std::vec::Vec<(&'static str, X25519PublicKeyPath)> = std::vec![
+        ("dispatched", x25519_public_key),
+        ("table, portable field", montgomery_u_of_base::<Fe>),
+        ("generic table walk, portable field", |s| {
+            montgomery_u(&basepoint_table::mul_generic::<Fe>(s))
+        }),
+    ];
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    if crate::fe64::available() {
+        v.push(("generic table walk, four-limb field", |s| {
+            montgomery_u(&basepoint_table::mul_generic::<crate::fe64::Fe64>(s))
+        }));
+        v.push(("one block per operation, four-limb field", |s| {
+            montgomery_u(&fast::mul_base_narrow(s))
+        }));
+        if crate::fe64::edwards::Avx2::get().is_some() {
+            v.push((
+                "radix-32 windows, AVX2",
+                |s| match crate::fe64::edwards::Avx2::get() {
+                    Some(t) => montgomery_u(&fast::mul_base_wide(t, s)),
+                    None => unreachable!("checked above"),
+                },
+            ));
+        }
+        if crate::f51x4::Ifma::get().is_some() {
+            v.push(("four lanes, IFMA", |s| match crate::f51x4::Ifma::get() {
+                Some(t) => montgomery_u(&vector::mul_base(t, s)),
+                None => unreachable!("checked above"),
+            }));
+        }
+    }
+    v
+}
+
 /// `[k]A + [s]B`, in one pass, variable time in both scalars.
 ///
 /// Verification needs two scalar multiplications and then compares the
