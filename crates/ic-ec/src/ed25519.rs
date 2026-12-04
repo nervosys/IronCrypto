@@ -2083,6 +2083,52 @@ mod tests {
         }
     }
 
+    /// Every y field of p or more, p + k for k in 0..19, with either sign
+    /// bit, fails to decode: as a point, as either half of a paired
+    /// decompression, as a verifying key, and as the public key and the R of
+    /// a one-shot verification. Among them are aliases of small-order points
+    /// (p reduces to y = 0, of order 4, and p + 1 to y = 1, the identity), so
+    /// a screen of canonical small-order encodings alone would miss them; the
+    /// refusal of y >= p covers all nineteen by construction.
+    #[test]
+    fn every_y_at_or_above_p_fails_to_decode() {
+        // The canonical forms of the first two are small-order points.
+        assert!(P::decompress(&[0u8; 32]).expect("y = 0").has_small_order());
+        let mut one = [0u8; 32];
+        one[0] = 1;
+        assert!(P::decompress(&one).expect("y = 1").has_small_order());
+
+        let seed = [0x24u8; 32];
+        let key = Ed25519Key::from_seed(&seed).unwrap();
+        let message = b"alias";
+        let mut good = [0u8; 64];
+        Ed25519::sign(&seed, message, &mut good).unwrap();
+        assert!(Ed25519::verify(&key.public, message, &good).is_ok());
+        for k in 0u8..19 {
+            for sign in [0u8, 0x80] {
+                // p = 2^255 - 19 is ed ff .. ff 7f little-endian; adding
+                // k <= 18 changes only the low byte.
+                let mut alias = [0xffu8; 32];
+                alias[0] = 0xed + k;
+                alias[31] = 0x7f | sign;
+                let what = format!("y = p + {k}, sign {sign:#x}");
+                assert!(P::decompress(&alias).is_none(), "{what}");
+                let (a, b) = P::decompress_pair(&alias, &one);
+                assert!(a.is_none() && b.is_some(), "{what}, first of a pair");
+                let (a, b) = P::decompress_pair(&one, &alias);
+                assert!(a.is_some() && b.is_none(), "{what}, second of a pair");
+                assert!(Ed25519VerifyKey::from_bytes(&alias).is_err(), "{what}");
+                assert!(Ed25519::verify(&alias, message, &good).is_err(), "{what}");
+                let mut sig = good;
+                sig[..32].copy_from_slice(&alias);
+                assert!(
+                    Ed25519::verify(&key.public, message, &sig).is_err(),
+                    "{what}, as R"
+                );
+            }
+        }
+    }
+
     #[test]
     fn decompression_rejects_non_curve_points() {
         // A y value with no corresponding x.
