@@ -2067,11 +2067,17 @@ mod tests {
             );
         }
         for intent in Intent::ALL {
-            assert!(
-                recommend(*intent, Policy::DEFAULT.compat()).is_ok(),
-                "{}",
-                intent.id()
-            );
+            let outcome = recommend(*intent, Policy::DEFAULT.compat());
+            // As above: the compat ranking has no messaging protocol to offer
+            // in an approved-only build either.
+            if cfg!(ic_approved_only) && *intent == Intent::E2eeMessaging {
+                assert_eq!(
+                    outcome.unwrap_err(),
+                    NoRecommendation::NothingSatisfiesPolicy
+                );
+                continue;
+            }
+            assert!(outcome.is_ok(), "{}", intent.id());
         }
     }
 
