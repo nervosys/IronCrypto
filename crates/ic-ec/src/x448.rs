@@ -105,9 +105,33 @@ impl Ladder {
     }
 }
 
-/// RFC 7748 section 5's Montgomery ladder: `scalar * u`. `scalar` must be
-/// clamped. The loop is a fixed 448 iterations.
+// The ladder on MULX/ADCX/ADOX, each step one block of assembly, where the
+// CPU has BMI2 and ADX; the gates are `crate::fe64`'s.
+#[cfg(all(
+    target_arch = "x86_64",
+    not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+))]
+#[allow(unsafe_code)]
+mod adx;
+
+/// RFC 7748 section 5's Montgomery ladder: `scalar * u`, for a clamped
+/// `scalar`, on the fastest form of the field this CPU runs. The assembly
+/// ladder (`adx`) takes the same steps in the same order, and the tests hold
+/// the two to the same answers.
 fn ladder(scalar: &[u8; LEN], u: &[u8; LEN]) -> [u8; LEN] {
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    if let Some(out) = adx::ladder(scalar, u) {
+        return out;
+    }
+    ladder_portable(scalar, u)
+}
+
+/// RFC 7748 section 5's Montgomery ladder on the portable field: `scalar *
+/// u`. `scalar` must be clamped. The loop is a fixed 448 iterations.
+fn ladder_portable(scalar: &[u8; LEN], u: &[u8; LEN]) -> [u8; LEN] {
     let x1 = decode_u(u);
     let mut l = Ladder {
         x1,
@@ -130,10 +154,18 @@ fn ladder(scalar: &[u8; LEN], u: &[u8; LEN]) -> [u8; LEN] {
 #[cfg(feature = "ct-probes")]
 #[doc(hidden)]
 pub mod probes {
-    /// RFC 7748's ladder: `scalar * u` for a clamped `scalar`.
+    /// RFC 7748's ladder on the portable field: `scalar * u` for a clamped
+    /// `scalar`.
     pub fn ladder(scalar: &[u8; super::LEN], u: &[u8; super::LEN]) -> [u8; super::LEN] {
-        super::ladder(scalar, u)
+        super::ladder_portable(scalar, u)
     }
+
+    /// The ladder on MULX/ADX, its step, and the field's product and square.
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    pub use super::adx::probes as adx;
 }
 
 impl KeyAgreement for X448 {
@@ -389,5 +421,231 @@ mod tests {
     #[test]
     fn self_test_passes() {
         X448::self_test().unwrap();
+    }
+
+    /// The assembly ladder's step against the portable one: the same swap
+    /// and formulas, from states of random and extreme coordinates, under
+    /// both swaps, 2000 steps chained.
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    /// One step from every combination of words that make the additions'
+    /// and subtractions carry or borrow through every word and out of the
+    /// top: a sum whose low word ends all ones when the carry out of the top
+    /// folds back in, a difference that borrows all the way. Random states
+    /// almost never do; a dropped carry in those chains passes them.
+    #[test]
+    fn the_assembly_step_carries_through_every_word() {
+        use super::adx::to_fe;
+        if !adx::available() {
+            return;
+        }
+        let vals: [[u64; 7]; 10] = [
+            [0; 7],
+            [1, 0, 0, 0, 0, 0, 0],
+            [0, 1, 0, 0, 0, 0, 0],
+            [u64::MAX; 7],
+            [
+                0,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+            ],
+            [
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX >> 1,
+            ],
+            // p and p + 1.
+            [
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                0xffff_fffe_ffff_ffff,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+            ],
+            [0, 0, 0, 0xffff_ffff_0000_0000, u64::MAX, u64::MAX, u64::MAX],
+            [0, 0, 0, 1 << 32, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 1 << 63],
+        ];
+        let canon = |w: &[u64]| to_fe(&w.try_into().unwrap()).to_bytes();
+        let x1 = [9u64, 0, 0, 0, 0, 0, 0];
+        for a in &vals {
+            for b in &vals {
+                for c in &vals {
+                    for d in &vals {
+                        for bit in 0..2u64 {
+                            let mut ws = [0u64; 128];
+                            for (slot, v) in [0usize, 8, 16, 24, 32].iter().zip([&x1, a, b, c, d]) {
+                                ws[*slot..*slot + 7].copy_from_slice(v);
+                            }
+                            let mut l = Ladder {
+                                x1: to_fe(&x1),
+                                x2: to_fe(a),
+                                z2: to_fe(b),
+                                x3: to_fe(c),
+                                z3: to_fe(d),
+                                swap: 0,
+                            };
+                            l.step(bit);
+                            adx::test_step(&mut ws, bit.wrapping_neg());
+                            assert_eq!(canon(&ws[8..15]), l.x2.to_bytes());
+                            assert_eq!(canon(&ws[16..23]), l.z2.to_bytes());
+                            assert_eq!(canon(&ws[24..31]), l.x3.to_bytes());
+                            assert_eq!(canon(&ws[32..39]), l.z3.to_bytes());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_assembly_step_agrees_with_the_portable_step() {
+        use super::adx::to_fe;
+        if !adx::available() {
+            return;
+        }
+        let edges: [[u64; 7]; 6] = [
+            [0; 7],
+            [1, 0, 0, 0, 0, 0, 0],
+            [u64::MAX; 7],
+            // p and p + 1.
+            [
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+                0xffff_fffe_ffff_ffff,
+                u64::MAX,
+                u64::MAX,
+                u64::MAX,
+            ],
+            [0, 0, 0, 0xffff_ffff_0000_0000, u64::MAX, u64::MAX, u64::MAX],
+            [0, 0, 0, 1 << 32, 0, 0, 0],
+        ];
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = || {
+            let mut w = [0u64; 7];
+            for x in w.iter_mut() {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                *x = s;
+            }
+            w
+        };
+        let canon = |w: &[u64]| to_fe(&w.try_into().unwrap()).to_bytes();
+        for round in 0..40 {
+            let mut start = [rnd(), rnd(), rnd(), rnd(), rnd()];
+            if round < 30 {
+                for (i, v) in start.iter_mut().enumerate() {
+                    if (round + i) % 3 == 0 {
+                        *v = edges[(round * 5 + i) % edges.len()];
+                    }
+                }
+            }
+            let mut ws = [0u64; 128];
+            for (slot, v) in [0usize, 8, 16, 24, 32].iter().zip(start.iter()) {
+                ws[*slot..*slot + 7].copy_from_slice(v);
+            }
+            let mut l = Ladder {
+                x1: to_fe(&start[0]),
+                x2: to_fe(&start[1]),
+                z2: to_fe(&start[2]),
+                x3: to_fe(&start[3]),
+                z3: to_fe(&start[4]),
+                swap: 0,
+            };
+            for i in 0..50u64 {
+                let bit = ((i * 7 + round as u64) % 3) & 1;
+                let swap = l.swap ^ bit;
+                l.step(bit);
+                adx::test_step(&mut ws, swap.wrapping_neg());
+                assert_eq!(
+                    canon(&ws[8..15]),
+                    l.x2.to_bytes(),
+                    "x2, round {round} step {i}"
+                );
+                assert_eq!(
+                    canon(&ws[16..23]),
+                    l.z2.to_bytes(),
+                    "z2, round {round} step {i}"
+                );
+                assert_eq!(
+                    canon(&ws[24..31]),
+                    l.x3.to_bytes(),
+                    "x3, round {round} step {i}"
+                );
+                assert_eq!(
+                    canon(&ws[32..39]),
+                    l.z3.to_bytes(),
+                    "z3, round {round} step {i}"
+                );
+                assert_eq!(canon(&ws[0..7]), l.x1.to_bytes());
+            }
+        }
+    }
+
+    /// The two ladders agree on random scalars and on u-coordinates at the
+    /// edges: zero, one, p - 1, p, p + 1, 2^448 - 1, 2^224 and random ones.
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    #[test]
+    fn the_ladders_agree() {
+        if !adx::available() {
+            return;
+        }
+        let mut us = vec![[0u8; LEN], BASEPOINT, p(), [0xffu8; LEN]];
+        let mut one = [0u8; LEN];
+        one[0] = 1;
+        us.push(one);
+        let mut pm1 = p();
+        pm1[0] = 0xfe;
+        us.push(pm1);
+        let mut pp1 = p();
+        pp1[0] = 0;
+        pp1[28] = 0xff;
+        for b in &mut pp1[1..28] {
+            *b = 0;
+        }
+        us.push(pp1);
+        let mut two224 = [0u8; LEN];
+        two224[28] = 1;
+        us.push(two224);
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut byte = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s as u8
+        };
+        for _ in 0..8 {
+            us.push(core::array::from_fn(|_| byte()));
+        }
+        for u in &us {
+            for _ in 0..4 {
+                let raw: [u8; LEN] = core::array::from_fn(|_| byte());
+                let mut k = [0u8; LEN];
+                clamp(&raw, &mut k);
+                assert_eq!(
+                    adx::ladder(&k, u).unwrap(),
+                    ladder_portable(&k, u),
+                    "u = {}",
+                    hex(u)
+                );
+            }
+        }
     }
 }

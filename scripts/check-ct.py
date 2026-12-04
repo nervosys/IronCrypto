@@ -258,6 +258,18 @@ X86_ONLY = (
     "ct_p384_ifma_double", "ct_p384_ifma_add", "ct_p384_ifma_madd", "ct_p384_ifma_madd4",
     "ct_p384_ifma_from_fp", "ct_p384_ifma_to_fp", "ct_p384_ifma_to_fp4",
     "ct_p384_ifma_select", "ct_p384_ifma_from_limbs",
+    # X448's ladder on MULX/ADCX/ADOX (scripts/gen_adx_521_448.py): the step,
+    # one straight-line block over the workspace, the ladder of 448 of them
+    # around it, and the field's product and square that the step is made of.
+    "ct_x448_adx_step", "ct_x448_adx_ladder", "ct_p448_adx_mul", "ct_p448_adx_sqr",
+    # Ed448 verification's doubling and addition on the same field, each one
+    # straight-line block over the workspace.
+    "ct_ed448_adx_double", "ct_ed448_adx_add",
+    # P-521's doubling and mixed addition on MULX/ADX, each one straight-line
+    # block over a workspace; the field's product and square, which push rbx
+    # and rbp; and the ECDH multiplication that runs the blocks.
+    "ct_p521_adx_double", "ct_p521_adx_add_affine", "ct_p521_adx_mul",
+    "ct_p521_adx_sqr", "ct_p521_adx_mul_scalar",
 )
 SYMBOLS += X86_ONLY
 # The ARMv8 backends behind ic-cipher's and ic-hash's `aarch64-crypto`
@@ -339,6 +351,26 @@ X86_EXCUSE_CEILINGS = {
     "ct_ed448_reduce": {"counter loop": 1},
     "ct_ed448_mul_add": {"counter loop": 5, "unconditional jump": 3},
     "ct_x448_ladder": {"counter loop": 4},
+    # The ladder on MULX/ADX: its 448 steps around the out-of-line step,
+    # then the portable inversion's three squaring chains. The step itself,
+    # and the product and square on their own, are straight-line and may not
+    # loop.
+    # X448's ladder on MULX/ADX: the 448 steps (`addq $-1, %rbx; jb` around
+    # the call to the out-of-line step), the clearing of the workspace
+    # afterwards (`addq $64, %rbp; cmpq $1024, %rbp; jne`), and the portable
+    # inversion's three chains, as ct_x448_ladder. The memset zeroes the
+    # workspace before the first step: 968 bytes at a constant offset from
+    # rsp. Read on 2026-12-03, rustc 1.100.0.
+    "ct_x448_adx_ladder": {"counter loop": 5, "constant memset": 1},
+    # P-521's ECDH multiplication on MULX/ADX: ct_p521_58_mul_scalar's seven
+    # loops (the scalar's 66 bytes, the 525 digit bits, the window's two, the
+    # sixteen entries of the table read, the digits around the out-of-line
+    # step, and `Fp`'s product in the complete addition at the end), and the
+    # clearing of the workspace afterwards (`cmpq $1240, %rax; jne`). The
+    # doubling and the mixed addition are straight-line blocks. The memset
+    # zeroes the workspace before the first digit, at a constant offset from
+    # rsp. Read on 2026-12-03, rustc 1.100.0.
+    "ct_p521_adx_mul_scalar": {"counter loop": 8, "constant memset": 1},
     # P-521's ECDH multiplication on the 58-bit field. Its own body: the
     # scalar's 66 bytes into words (`cmpq $66`), the recoding's 105 windows
     # (`cmpq $525` on the bit offset), and the digits (`decq %rbx; jne`

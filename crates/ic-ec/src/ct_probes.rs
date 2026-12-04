@@ -369,6 +369,14 @@ pub mod p521_58 {
     pub fn mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
         crate::nist::p521_58::probes::mul_scalar(p, k)
     }
+    /// The doubling, the mixed addition and the multiplication on
+    /// MULX/ADX, each formula one block of assembly, and the field's
+    /// product and square on their own.
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    pub use crate::nist::p521_58::adx::probes as adx;
 }
 
 /// P-521's two inversions by divsteps: the field's, on ECDH's and every

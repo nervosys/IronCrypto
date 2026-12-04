@@ -35,6 +35,15 @@ use super::gentable::{digit_count, WIDTH};
 use super::point::{AffinePoint, Point};
 use crate::p521::{Fn, Fp, P521};
 
+// The doubling and the mixed addition on MULX/ADCX/ADOX, each one block of
+// assembly, where the CPU has BMI2 and ADX; the gates are `crate::fe64`'s.
+#[cfg(all(
+    target_arch = "x86_64",
+    not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+))]
+#[allow(unsafe_code)]
+pub(crate) mod adx;
+
 const M58: u64 = (1 << 58) - 1;
 const M57: u64 = (1 << 57) - 1;
 
@@ -634,8 +643,22 @@ pub(crate) fn mul_scalar(p: &Point<P521>, scalar: &Fn) -> Point<P521> {
     mul_scalar_bytes(p, &scalar.to_bytes())
 }
 
-/// [`mul_scalar`] from the scalar's 66 bytes, big-endian.
+/// [`mul_scalar`] from the scalar's 66 bytes, big-endian, on the fastest
+/// form of the field this CPU runs: `adx`'s blocks take the same steps in
+/// the same order, and the tests hold the two to the same answers.
 fn mul_scalar_bytes(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> {
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    if let Some(r) = adx::mul_scalar_bytes(p, scalar) {
+        return r;
+    }
+    mul_scalar_bytes_portable(p, scalar)
+}
+
+/// [`mul_scalar_bytes`] on the portable field.
+fn mul_scalar_bytes_portable(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> {
     let digits = digits5(scalar);
     let base = Jac::from_point(p);
     let mut xs = [Fe::ONE; 16];
@@ -682,14 +705,26 @@ pub(crate) fn mul_double_vartime(
     let (gn, qn) = (g.len(), q.len());
     convert(&g[..gn], &mut gt[..gn]);
     convert(&q[..qn], &mut qt[..qn]);
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    if let Some(r) = adx::joint(&gt[..gn], &qt[..qn], g_naf, q_naf) {
+        return Some(r);
+    }
+    Some(joint_portable(&gt[..gn], &qt[..qn], g_naf, q_naf))
+}
 
+/// [`mul_double_vartime`]'s chain on the portable field, over the converted
+/// tables. **Variable time**, as that.
+fn joint_portable(gt: &[(Fe, Fe)], qt: &[(Fe, Fe)], g_naf: &[i8], q_naf: &[i8]) -> Point<P521> {
     let mut acc = Jac::identity();
     let mut started = false;
     for i in (0..g_naf.len()).rev() {
         if started {
             acc = acc.double();
         }
-        for (naf, table) in [(g_naf, &gt[..gn]), (q_naf, &qt[..qn])] {
+        for (naf, table) in [(g_naf, gt), (q_naf, qt)] {
             let digit = naf[i];
             if digit != 0 {
                 let Some(&(x, y)) = table.get((digit.unsigned_abs() >> 1) as usize) else {
@@ -701,7 +736,7 @@ pub(crate) fn mul_double_vartime(
             }
         }
     }
-    Some(acc.to_point())
+    acc.to_point()
 }
 
 /// Words in and out, for the compiled-code gate (`scripts/check-ct.py`):
@@ -742,7 +777,7 @@ pub(crate) mod probes {
 
     pub(crate) fn mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
         let p = Point::<P521>::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]));
-        let r = super::mul_scalar_bytes(&p, k);
+        let r = super::mul_scalar_bytes_portable(&p, k);
         [r.x().0, r.y().0, r.z().0]
     }
 }

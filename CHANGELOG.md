@@ -245,6 +245,44 @@ all of them.
   sizes, which property tests cover instead (docs/FIPS.md). `ic-sig` and
   `ic-rustls` take 8192-bit keys and certificates.
 
+### Changed
+
+- **`ic-ec`: P-521's doubling and mixed addition on MULX/ADX.** The same
+  generator writes them as one block each, and ECDH's multiplication and
+  verification's chain run on them where the CPU has BMI2 and ADX. A
+  doubling takes about 20 percent less time than the portable one, timed
+  alternately in one process, and the mixed addition is at parity; ECDH,
+  signing and verification are at parity end to end (six alternating
+  `vg-ec` rounds against integrate-vg2 at 100 percent load: ECDH 251 us
+  [197..280] against 233 [225..350], verify 282 [260..328] against 261
+  [252..344]). Results are unchanged: tests hold the kernels to the
+  portable field over every pairing of 300 operands, the blocks to the
+  portable formulas, the multiplication and the chain to the portable
+  ones; the `vg-ec` cross-check passes. Five new `ct_p521_adx_*` probes.
+
+- **`ic-ec`: X448 and Ed448 verification run on MULX/ADX where the CPU
+  has BMI2 and ADX.** `scripts/gen_adx_521_448.py` writes X448's ladder
+  step and Ed448's doubling and addition each as one straight-line `asm!`
+  block over a workspace of saturated 64-bit words, with a proof map per
+  block (`scripts/adx_521_448_proof_map/`); it simulates every
+  instruction, flags included, against the formulas modulo p before
+  writing. One field operation at a time the saturated form is no faster
+  than the portable field on a Zen 5 core (a square is slower); a whole
+  formula as one block is. Against integrate-vg2, six alternating rounds
+  of `vg-ec` on a shared Ryzen 9 9900X at 100 percent load: X448 agree
+  108 us median [100..177] against 152 [143..177], verified-garbage's time
+  over ours 1.13 against 0.82; Ed448 verify 182 us [158..236] against 216
+  [184..284], 0.97 against 0.82; Ed448 signing unchanged. The portable
+  paths remain for other CPUs and are what the existing probes read,
+  unchanged. Results are unchanged: tests hold the kernels' products and
+  squares to the portable field over every pairing of 300 operands, the
+  blocks to the portable formulas, the ladders and chains to the portable
+  ones, and an X448 step to the portable one from every combination of
+  carry-provoking words; RFC 7748 (the million-iteration check included),
+  RFC 8032 and the Wycheproof X448 vectors pass, and the `vg-ec`
+  cross-check against verified-garbage passes byte for byte. Six new
+  `ct_*_adx_*` probes; docs/CONSTANT_TIME.md has the section.
+
 ### Fixed
 
 - **RSA-OAEP decryption accepted a ciphertext of 0, 1 or n - 1.** SP 800-56B
@@ -256,6 +294,22 @@ all of them.
   (tcIds 376, 385, 392), which it marks acceptable and which constructed
   labels make decrypt: they are now refused, and leaving the check out fails
   that test.
+
+- **`ic-cipher`: the AES-NI kernels no longer leave copies of secrets on
+  the stack.** Written with intrinsics, AES-256's fifteen round keys and
+  eight blocks did not fit in sixteen registers, and the compiled kernels
+  kept copies of round keys, and XTS's tweaks, OCB's offsets and OCB's
+  plaintext, in their stack frames and left them there; IronProof found a
+  copy of round key 0 in `ct_aes256_aesni_ctr8`'s frame. On x86-64 every
+  AES-NI kernel (single and batched blocks, CBC, CBC-MAC, the three counter
+  forms, XTS, OCB3) is now legacy-SSE inline assembly that reads each round
+  key from the caller's `Keys`, which is wiped on drop, and touches no stack;
+  the counter modes' zeroized tail buffer is the only stack they use. They
+  need only SSE2 and AES-NI, and were run under QEMU on Westmere. `Keys`'
+  wipe is one volatile store per round key. OCB refuses a block number that
+  would wrap. AES-GCM's own AES-NI path and the key expansion are intrinsics
+  still, and still store to the stack (`docs/CONSTANT_TIME.md`, "AES-NI
+  kernels without stack copies"). 32-bit x86 is unchanged.
 
 ## 0.5.0
 
@@ -479,22 +533,6 @@ change, so others are not ruled out.
 
 ### Fixed
 
-- **`ic-cipher`: the AES-NI kernels no longer leave copies of secrets on
-  the stack.** Written with intrinsics, AES-256's fifteen round keys and
-  eight blocks did not fit in sixteen registers, and the compiled kernels
-  kept copies of round keys, and XTS's tweaks, OCB's offsets and OCB's
-  plaintext, in their stack frames and left them there; IronProof found a
-  copy of round key 0 in `ct_aes256_aesni_ctr8`'s frame. On x86-64 every
-  AES-NI kernel (single and batched blocks, CBC, CBC-MAC, the three counter
-  forms, XTS, OCB3) is now legacy-SSE inline assembly that reads each round
-  key from the caller's `Keys`, which is wiped on drop, and touches no stack;
-  the counter modes' zeroized tail buffer is the only stack they use. They
-  need only SSE2 and AES-NI, and were run under QEMU on Westmere. `Keys`'
-  wipe is one volatile store per round key. OCB refuses a block number that
-  would wrap. AES-GCM's own AES-NI path and the key expansion are intrinsics
-  still, and still store to the stack (`docs/CONSTANT_TIME.md`, "AES-NI
-  kernels without stack copies"). 32-bit x86 is unchanged.
-
 - **`ic_mldsa` signed under semi-expanded private keys whose `s1` or `s2`
   was out of range.** An encoding above `2 * eta` decodes to a coefficient
   outside [-eta, eta], which no key generation produces; `sign` and
@@ -608,8 +646,8 @@ change, so others are not ruled out.
 
 - **ECDSA P-521 with SHA-512 in `ic-rustls`**, signed and verified
   (`ecdsa_secp521r1_sha512`, 0x0603), in TLS 1.3 and in the TLS 1.2 ECDSA
-  suites. Only the matched pairing, as for P-256 and P-384. RSA takes 2048
-  to 8192 bits, the range `ic_rsa` takes (see "RSA to 8192 bits" below).
+  suites. Only the matched pairing, as for P-256 and P-384. RSA stays at 2048
+  to 4096 bits, the range `ic_rsa` takes; RSA-8192 certificates are refused.
 
 - **A session ticketer in `ic-rustls`**, `ic_rustls::ticketer::Ticketer`, for
   `ServerConfig::ticketer`. AES-256-GCM under keys drawn from
