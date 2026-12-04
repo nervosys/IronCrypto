@@ -5,6 +5,10 @@
 //! every protocol string is IronCrypto's own, and the deviations below are
 //! deliberate.
 //!
+//! **Not yet externally reviewed.** No external review of this crate has
+//! taken place. IronChat will not carry real messages over it until one has,
+//! and the same is advised for any other use.
+//!
 //! Two suites ([`Suite`]): **CNSA 2.0** ([`Suite::Cnsa2`], the default for new
 //! identities, stores and sessions) runs PQXDH and the ratchets on ML-KEM-1024
 //! with ECDH P-384, ECDSA P-384, SHA-512 and AES-256-GCM, following the
@@ -178,8 +182,8 @@
 //! Not carried over, and stated rather than argued: the published proofs
 //! were done for X25519 and XEdDSA. Nobody has re-run CryptoVerif or ProVerif
 //! with P-384 and ECDSA. The argument above is that each assumption the
-//! proofs make is one the substitutes meet; that needs external review before
-//! release, like the rest of this crate. Authentication stays classical in
+//! proofs make is one the substitutes meet; that needs external review, like
+//! the rest of this crate, which has not had one yet. Authentication stays classical in
 //! both suites (PQXDH 4.8: not designed for active quantum adversaries), and
 //! CNSA 2.0 names ML-DSA-87 for signatures where this suite uses ECDSA P-384
 //! (owner decision D3, "ECDSA P-384 for now").

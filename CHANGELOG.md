@@ -218,6 +218,9 @@ The self-tests number 142 (`TEST_COUNT`), 89 in an approved-only build;
   three Signal documents in the standards knowledgebase, a CAST, the
   SBOM, the facade (`ironcrypto::ratchet`), the hostile-input suite and the
   compiled examples.
+  **Not yet externally reviewed.** It is released without an external
+  review, and says so in its documentation; IronChat will not carry real
+  messages over it until one has been done.
 
 - **`ic-ratchet`: a CNSA 2.0 suite, and the default.** Following the
   recommendations of CNSA 2.0 (CSA PP-26-4956), new identities, prekey stores

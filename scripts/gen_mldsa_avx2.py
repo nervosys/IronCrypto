@@ -774,7 +774,13 @@ QM = Q - 1
 # forward transform's input below q in magnitude, the inverse's (pointwise
 # products, reduced) likewise, the products' operands below 9q (what a
 # forward transform's output keeps) and an accumulator's below 8q (seven
-# products, ML-DSA-87's l, each below q). The block kernels' inputs are the
+# products, ML-DSA-87's l, each below q). That last bound holds across a row
+# by an argued induction, which nothing checks: one `pointwise_acc` is proved
+# for an accumulator inside +-8q, and its output (up to +-72558059) is not
+# inside +-8q again. Every caller starts at zero and makes l <= 7 calls, each
+# adding a product bounded by 5514723, so the accumulator stays within
+# 6 * 5514723 before a call and 7 * 5514723 = 38603061 < 8q after the last
+# (docs/CONSTANT_TIME.md, "ML-DSA on AVX2"). The block kernels' inputs are the
 # outputs of the kernels before them, bounded below by what the graph proves.
 # The integers are the portable code's on every input, these bounds or not:
 # past them a sum wraps, in the portable code as in the instructions.

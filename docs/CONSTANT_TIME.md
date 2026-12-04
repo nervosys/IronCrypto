@@ -1641,7 +1641,35 @@ their `X86_EXCUSE_CEILINGS` entries are gone. The generator also writes a
 proof map per block (`scripts/mldsa_avx2_proof_map/`: the scheduled graph,
 the meaning of every node, every `vpmuldq` with its operands, each lane's
 coefficient and the bounds the generator proved) for IronProof's
-functional targets. IronProof has no result for these kernels yet.
+functional targets.
+
+IronProof has since proved all six blocks (`ntt_top`, `ntt_bottom`,
+`inv_ntt_top`, `inv_ntt_bottom`, `pointwise`, `pointwise_acc`), as built from
+IronCrypto 054f2c2, at IronProof f16b27e (its `docs/RESULTS.md`, "ML-DSA AVX2
+blocks at IronCrypto 054f2c2"). `avx2_kernels.rs` and the six blocks' maps are
+unchanged on this branch. Each block is functional (every output lane is the
+map's exact integer expression through the Montgomery product, and every
+output register is inside its stated bound, for every input inside the
+preconditions), constant time, register-clean and memory safe. The results
+are uncertified: the bound compositions treat each product as an
+uninterpreted function bounded by a proved interval lemma (IronProof's
+`abstraction` flag, where a sat answer is `unknown`, never `refuted`), the
+inverse transforms are proved in stages joined at cuts, and no run used
+`--certify`.
+
+One step is argued, not proved: chaining `pointwise_acc` along a row.
+IronProof proves one call for an accumulator inside `+-8q` (`+-67043336`),
+and reports that the output, up to `+-72558059`, is not inside that bound
+again. The library never relies on that. Both callers in `scheme.rs`
+(`row_times`, and signing's `w = A*y`) start each accumulator at
+`Poly::ZERO` and make exactly `l` calls, at most 7 (ML-DSA-87's `l`). Each
+call adds one Montgomery product, which IronProof bounds by `5514723` (the
+`pointwise` output). So before call `j` the accumulator is within
+`(j - 1) * 5514723 <= 6 * 5514723 = 33088338`, inside the precondition. After
+the last call it is within `7 * 5514723 = 38603061 < 8q`, which is what
+`reduce` takes. The generator checks the same inequality (`7 products ->
+pointwise_acc accumulator` in `scripts/gen_mldsa_avx2.py`). The induction
+over the calls is this argument; no tool checked it.
 
 ### Signing's rounding and bound checks, 2026-12-03
 

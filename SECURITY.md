@@ -405,7 +405,8 @@ below. Each is quoted, with this library's bearing on it.
   `ic_fips::disable_assumption` cuts off a weakened assumption family at run
   time, and `Policy::without` and `ic recommend --without` carry the exclusion
   into algorithm selection. The category-5 hybrids (`MLKEM1024-P384` for key
-  establishment, `id-MLDSA87-Ed448-SHAKE256` for signatures) and SLH-DSA keep a
+  establishment, `id-MLDSA87-ECDSA-P384-SHA512` for signatures, with
+  `id-MLDSA87-Ed448-SHAKE256` as the post-quantum fallback) and SLH-DSA keep a
   second assumption family in reserve.
 - *"Track and report quantum-vulnerable systems in accordance with applicable
   requirements."* The ontology marks which algorithms rest on assumptions a
@@ -480,7 +481,7 @@ as an interim, the CNSA 1.0 ones.
    footnote "2K may be required for legacy support in certain instances."
    `ic_pkix::cert` issues X.509 certificates signed with ECDSA P-384 and
    SHA-384 or with ML-DSA-87 (RFC 9881). **It cannot issue an RSA-signed
-   certificate**: `ic_rsa::generate` makes 3072- and 4096-bit keys and
+   certificate**: `ic_rsa::generate` makes keys from 2048 to 8192 bits and
    `ic_rsa` signs with them, but `ic_pkix::cert::SignatureAlgorithm` has no RSA
    variant. Running a CA, and a root's key custody, belong to IronPKI and
    IronKeys and to the operator.
@@ -525,10 +526,13 @@ IronProof's results for this library's post-quantum code cover constant time,
 register hygiene and memory, for individual routines on the tested build:
 - 11 ML-KEM AVX2 targets;
 - 12 scalar ML-KEM targets (compression, packing, reduction and sampling);
-- 4 ML-DSA rounding targets.
+- 4 ML-DSA rounding targets;
+- the 6 ML-DSA AVX2 transform and product blocks, which also have uncertified
+  functional proofs (IronProof f16b27e; [docs/GRAVIOLA.md](docs/GRAVIOLA.md)).
 
 Hygiene there covers registers and the stack pointer, not secrets left in memory.
-No ML-KEM or ML-DSA routine has a functional proof. No result covers a whole KEM
+No ML-KEM routine, and no ML-DSA routine beyond those six blocks, has a
+functional proof. No result covers a whole KEM
 or signature, a hybrid key exchange, or a protocol's negotiation policy. An
 assessment needs other evidence for those, starting with the known-answer tests
 and vectors in `docs/FIPS.md`. See IronProof's `SECURITY.md`, "Evidence for
