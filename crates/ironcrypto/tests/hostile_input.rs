@@ -1098,6 +1098,10 @@ fn hammered_here() -> Vec<&'static str> {
         "hpke-p384-sha384",
         "x-wing",
         "mlkem1024-p384",
+        "mlkem768-ecdh-p256-sha3-256",
+        "mlkem768-ecdh-p384-sha3-256",
+        "mlkem1024-ecdh-p384-sha3-256",
+        "mlkem1024-ecdh-p521-sha3-256",
         "hss-lms",
         "xmss",
         "slh-dsa",
@@ -1748,6 +1752,78 @@ fn mlkem1024_p384_is_total_on_hostile_input() {
     // A genuine key still works afterwards, both ways.
     hk::decapsulate(&sk, &good, &mut secret).unwrap();
     assert_eq!(sent, secret);
+}
+
+/// Composite ML-KEM is total on hostile ciphertexts, private keys and
+/// public keys, at every length near each real one.
+///
+/// A ciphertext whose ECDH half is a genuine point decapsulates to a secret
+/// whatever its ML-KEM half holds, by implicit rejection; a random one is
+/// almost never a point and is refused. Random public keys fail ML-KEM's
+/// modulus check or the point's validation; random private keys fail the
+/// `ECPrivateKey` framing. Nothing panics, and a genuine key works after.
+#[test]
+fn composite_kem_is_total_on_hostile_input() {
+    use hpke::composite_kem::{self as ck, CompositeKem};
+    let mut rng = Rng::new(0xc0de);
+    let mut drbg = drbg::Rng::from_entropy(&[0x5bu8; 32], b"hostile-input composite kem").unwrap();
+    for alg in CompositeKem::ALL {
+        let mut sk = vec![0u8; alg.private_key_len()];
+        let mut pk = vec![0u8; alg.public_key_len()];
+        ck::generate(alg, &mut drbg, &mut sk, &mut pk).unwrap();
+        let mut good = vec![0u8; alg.ciphertext_len()];
+        let mut sent = [0u8; 32];
+        ck::encapsulate(alg, &mut drbg, &pk, &mut good, &mut sent).unwrap();
+        let point = 1 + 2 * alg.scalar_len();
+        let mut secret = [0u8; 32];
+
+        for _ in 0..8 {
+            let mut ct = good.clone();
+            let pq = ct.len() - point;
+            rng.fill(&mut ct[..pq]);
+            ck::decapsulate(alg, &sk, &ct, &mut secret)
+                .expect("a hostile ML-KEM half must decapsulate to a secret");
+            assert_ne!(secret, sent);
+        }
+        for len in [
+            0,
+            1,
+            alg.ciphertext_len() - 1,
+            alg.ciphertext_len(),
+            alg.ciphertext_len() + 1,
+        ] {
+            for bad in hostile_inputs(&mut rng, len, 4) {
+                let _ = ck::decapsulate(alg, &sk, &bad, &mut secret);
+            }
+        }
+        for len in [
+            0,
+            64,
+            alg.private_key_len() - 1,
+            alg.private_key_len(),
+            alg.private_key_len() + 1,
+        ] {
+            for bad in hostile_inputs(&mut rng, len, 4) {
+                assert!(ck::decapsulate(alg, &bad, &good, &mut secret).is_err());
+                let mut out = vec![0u8; alg.public_key_len()];
+                assert!(ck::public_key(alg, &bad, &mut out).is_err());
+            }
+        }
+        for len in [
+            0,
+            alg.public_key_len() - 1,
+            alg.public_key_len(),
+            alg.public_key_len() + 1,
+        ] {
+            for bad in hostile_inputs(&mut rng, len, 4) {
+                assert!(ck::validate_public_key(alg, &bad).is_err());
+                let mut ct = vec![0u8; alg.ciphertext_len()];
+                assert!(ck::encapsulate(alg, &mut drbg, &bad, &mut ct, &mut secret).is_err());
+            }
+        }
+        ck::decapsulate(alg, &sk, &good, &mut secret).unwrap();
+        assert_eq!(secret, sent, "{}", alg.name());
+    }
 }
 
 /// HSS/LMS verification is total on everything it is handed.

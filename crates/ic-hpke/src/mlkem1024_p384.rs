@@ -125,19 +125,25 @@ fn expand(seed: &[u8; DECAPS_KEY_LEN]) -> Result<Expanded> {
     Ok(out)
 }
 
-/// `C2PRICombiner(ss_PQ, ss_T, ct_T, ek_T, label)`.
-fn combine(
+/// `C2PRICombiner(ss_PQ, ss_T, ct_T, ek_T, label)`:
+/// `SHA3-256(ss_PQ || ss_T || ct_T || ek_T || label)`.
+///
+/// Also the `KemCombiner` of draft-ietf-lamps-pq-composite-kem-23 section
+/// 3.4, `SHA3-256(mlkemSS || tradSS || tradCT || tradPK || Label)`: the same
+/// inputs in the same order, so [`crate::composite_kem`] calls this one.
+pub(crate) fn c2pri_combine(
     ss_pq: &[u8; 32],
-    ss_t: &[u8; T_SCALAR],
-    ct_t: &[u8; T_PUB],
-    ek_t: &[u8; T_PUB],
+    ss_t: &[u8],
+    ct_t: &[u8],
+    ek_t: &[u8],
+    label: &[u8],
 ) -> [u8; 32] {
     let mut h = Sha3_256::new();
     h.update(ss_pq);
     h.update(ss_t);
     h.update(ct_t);
     h.update(ek_t);
-    h.update(&LABEL);
+    h.update(label);
     let digest = h.finalize();
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_ref());
@@ -202,7 +208,7 @@ pub fn encapsulate_derand(
     let mut ss_pq = Zeroizing::new([0u8; 32]);
     MlKem1024::encapsulate_deterministic(&m, &ek_pq, &mut ct_pq, &mut ss_pq)?;
 
-    *shared = combine(&ss_pq, &ss_t, &ct_t, &ek_t);
+    *shared = c2pri_combine(&ss_pq, &ss_t[..], &ct_t, &ek_t, &LABEL);
     ct[..mlkem::CIPHERTEXT_LEN].copy_from_slice(&ct_pq);
     ct[mlkem::CIPHERTEXT_LEN..].copy_from_slice(&ct_t);
     Ok(())
@@ -242,7 +248,7 @@ pub fn decapsulate(
     let mut ss_t = Zeroizing::new([0u8; T_SCALAR]);
     <EcdhP384 as KeyAgreement>::agree(&e.dk_t[..], &ct_t, &mut ss_t[..])?;
 
-    *shared = combine(&ss_pq, &ss_t, &ct_t, &e.ek_t);
+    *shared = c2pri_combine(&ss_pq, &ss_t[..], &ct_t, &e.ek_t, &LABEL);
     Ok(())
 }
 

@@ -207,6 +207,22 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             (alg, sk, pk, sig)
         })
         .collect();
+    // Each composite KEM: a private key, its public key, a ciphertext.
+    let composite_kems: Vec<_> = hpke::composite_kem::CompositeKem::ALL
+        .into_iter()
+        .map(|alg| {
+            use hpke::composite_kem as ck;
+            let mut seeded =
+                ironcrypto::drbg::Rng::from_entropy(&[0x5e; 48], b"composite kem").unwrap();
+            let mut sk = vec![0u8; alg.private_key_len()];
+            let mut pk = vec![0u8; alg.public_key_len()];
+            ck::generate(alg, &mut seeded, &mut sk, &mut pk).unwrap();
+            let mut ct = vec![0u8; alg.ciphertext_len()];
+            let mut ss = [0u8; ck::SHARED_SECRET_LEN];
+            ck::encapsulate(alg, &mut seeded, &pk, &mut ct, &mut ss).unwrap();
+            (alg, sk, pk, ct)
+        })
+        .collect();
 
     macro_rules! ecdh {
         ($scheme:ty) => {{
@@ -1833,6 +1849,54 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "mlkem1024-p384: no key written"
     );
     assert_eq!(hk_ss, [0u8; 32], "mlkem1024-p384: no shared secret written");
+
+    // Composite ML-KEM: no key generated or derived, no validation, no
+    // encapsulation either way, no decapsulation, and nothing written.
+    for (alg, sk, pk, ct) in &composite_kems {
+        use hpke::composite_kem as ck;
+        let id = alg.id();
+        let mut out_sk = vec![0u8; alg.private_key_len()];
+        let mut out_pk = vec![0u8; alg.public_key_len()];
+        let mut out_ct = vec![0u8; alg.ciphertext_len()];
+        let mut ss = [0u8; ck::SHARED_SECRET_LEN];
+        seen.refused(
+            id,
+            "generate",
+            ck::generate(*alg, &mut rng, &mut out_sk, &mut out_pk),
+        );
+        seen.refused(id, "public_key", ck::public_key(*alg, sk, &mut out_pk));
+        seen.refused(id, "validate_public_key", ck::validate_public_key(*alg, pk));
+        seen.refused(
+            id,
+            "private_key_from_parts",
+            ck::private_key_from_parts(
+                *alg,
+                &[1u8; 64],
+                &sk[71..71 + alg.scalar_len()],
+                &mut out_sk,
+            ),
+        );
+        seen.refused(
+            id,
+            "encapsulate",
+            ck::encapsulate(*alg, &mut rng, pk, &mut out_ct, &mut ss),
+        );
+        let scalar = &sk[71..71 + alg.scalar_len()];
+        seen.refused(
+            id,
+            "encapsulate_derand",
+            ck::encapsulate_derand(*alg, pk, &[9u8; 32], scalar, &mut out_ct, &mut ss),
+        );
+        seen.refused(id, "decapsulate", ck::decapsulate(*alg, sk, ct, &mut ss));
+        seen.refused(id, "self_test", ck::self_test(*alg));
+        assert!(
+            out_sk.iter().all(|b| *b == 0)
+                && out_pk.iter().all(|b| *b == 0)
+                && out_ct.iter().all(|b| *b == 0),
+            "{id}: nothing written"
+        );
+        assert_eq!(ss, [0u8; 32], "{id}: no shared secret written");
+    }
     assert_eq!(out, [0u8; 64], "nothing above wrote to the shared buffer");
     assert_eq!(block, [0u8; 16]);
 

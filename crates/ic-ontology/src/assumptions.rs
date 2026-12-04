@@ -554,6 +554,8 @@ mod tests {
             "ml-dsa-65",
             "mldsa44-ed25519-sha512",
             "mldsa65-ed25519-sha512",
+            "mlkem768-ecdh-p256-sha3-256",
+            "mlkem768-ecdh-p384-sha3-256",
         ] {
             let e = crate::get(id).unwrap();
             let c = e
@@ -567,6 +569,8 @@ mod tests {
         for id in [
             "ml-kem-1024",
             "mlkem1024-p384",
+            "mlkem1024-ecdh-p384-sha3-256",
+            "mlkem1024-ecdh-p521-sha3-256",
             "ml-dsa-87",
             "mldsa87-ed448-shake256",
         ] {
@@ -809,8 +813,12 @@ mod tests {
                 "mldsa87-ed448-shake256",
                 // MLKEM1024-P384 rests on ML-KEM-1024 and P-384, and X-Wing on
                 // ML-KEM-768 and X25519, in the same way: a lattice break
-                // leaves the curve half standing.
+                // leaves the curve half standing. So do the composite KEMs.
+                "mlkem1024-ecdh-p384-sha3-256",
+                "mlkem1024-ecdh-p521-sha3-256",
                 "mlkem1024-p384",
+                "mlkem768-ecdh-p256-sha3-256",
+                "mlkem768-ecdh-p384-sha3-256",
                 "x-wing",
             ]
         );
