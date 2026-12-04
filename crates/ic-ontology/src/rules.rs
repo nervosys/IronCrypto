@@ -36,6 +36,9 @@ pub const RULES: &[Rule] = &[
         why: "Under GCM a repeated nonce leaks the authentication subkey and allows forgery; \
               under ChaCha20-Poly1305 it XORs the two plaintexts.",
         instead: "ic_cipher::Sealer chooses each nonce and ic_cipher::Opener refuses replays. \
+                  For a store that can be restored from a backup or cloned, use \
+                  ic_cipher::Sealer::derive: a fresh salt gives each opening of the store its \
+                  own key, so a restored copy cannot repeat a nonce. \
                   Through MCP, omit crypto_seal's nonce and one is drawn; a nonce you pass \
                   is refused unless you also set protocol_nonce: true, for a protocol that \
                   dictates it.",

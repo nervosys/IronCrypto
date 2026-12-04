@@ -52,7 +52,10 @@
 //! to a client when it connects, and `ic rules` prints them.
 //!
 //! * **Never reuse a (key, nonce) pair.** Use [`ic_cipher::Sealer`], which
-//!   chooses each nonce, and [`ic_cipher::Opener`], which refuses replays.
+//!   chooses each nonce, and [`ic_cipher::Opener`], which refuses replays. For a
+//!   store that can be restored from a backup or cloned, use
+//!   `Sealer::derive`, a fresh salt and so a fresh key per opening, rather
+//!   than persisting a counter.
 //! * **Never use an unauthenticated mode alone.** CBC and CTR need a MAC;
 //!   prefer an AEAD.
 //! * **Never compare tags or MACs with ==.** Use [`ic_core::ct::verify`].

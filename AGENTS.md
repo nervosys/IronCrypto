@@ -58,7 +58,9 @@ them with reasons. A test fails if this list and that one disagree.
 - **Never reuse a `(key, nonce)` pair.** Under GCM this leaks the
   authentication subkey; under ChaCha20-Poly1305 it XORs plaintexts. Use
   `ic_cipher::Sealer`, which chooses each nonce itself, and `Opener`, which
-  refuses replays. Pass a nonce by hand only where a protocol dictates it.
+  refuses replays. For a store that can be restored from a backup or cloned,
+  use `Sealer::derive` (a fresh salt, so a fresh key, per opening) rather than
+  persisting a counter. Pass a nonce by hand only where a protocol dictates it.
   Through MCP, omit `crypto_seal`'s nonce and one is drawn for you; a nonce you
   pass is refused unless you also set `protocol_nonce: true`, for a protocol
   that dictates it.
