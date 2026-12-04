@@ -2090,6 +2090,13 @@ mod tests {
     /// (p reduces to y = 0, of order 4, and p + 1 to y = 1, the identity), so
     /// a screen of canonical small-order encodings alone would miss them; the
     /// refusal of y >= p covers all nineteen by construction.
+    ///
+    /// The predicate is the re-encoding check in `Decompression::start`: after
+    /// it the sign bit is the only freedom left. This test enumerates the
+    /// aliases only as a regression net around it. Do not replace the check
+    /// with a table of the values listed here: a table standing in for the
+    /// predicate, tested only on what it lists, is how this class of bug
+    /// ships (TUNDRA's D-123).
     #[test]
     fn every_y_at_or_above_p_fails_to_decode() {
         // The canonical forms of the first two are small-order points.
