@@ -242,9 +242,12 @@ fn squeeze_block(
         }
         Task::Mask { gamma1, slot, .. } => {
             // FIPS 204's BitUnpack with `b = gamma1`, as `encode::bit_unpack`
-            // computes it, a byte at a time: bits are taken least significant
-            // first, and each `bits`-bit value `v` becomes `gamma1 - v`. A
-            // value is at least 18 bits, so a byte completes at most one.
+            // computes it, four bytes at a time: bits are taken least
+            // significant first, and each `bits`-bit value `v` becomes
+            // `gamma1 - v`. A value is 18 or 20 bits and fewer than that are
+            // held between words, so a word completes at most two, and the
+            // window never holds more than 51 bits. How many a word
+            // completes depends on the counts alone, never on the bits.
             let bits = z_bits(gamma1);
             let need = packed_len(bits);
             let take = need.saturating_sub(lane.got).min(RATE_256);
@@ -253,10 +256,18 @@ fn squeeze_block(
             lane.got += take;
             let mask = (1u64 << bits) - 1;
             if let Some(out) = polys.get_mut(slot) {
-                for &b in &block[..take] {
-                    lane.window |= u64::from(b) << lane.held;
-                    lane.held += 8;
-                    if lane.held >= bits {
+                // Every block is a whole number of words: 136 bytes, and
+                // the last of 640 or 576 takes 96 or 32. A tail of bytes,
+                // which no parameter set has, would be taken one at a time.
+                let words = block[..take].chunks_exact(4);
+                let tail = words.remainder();
+                let words = words
+                    .map(|w| (u32::from_le_bytes([w[0], w[1], w[2], w[3]]), 32))
+                    .chain(tail.iter().map(|&b| (u32::from(b), 8)));
+                for (w, n) in words {
+                    lane.window |= u64::from(w) << lane.held;
+                    lane.held += n;
+                    while lane.held >= bits {
                         if let Some(c) = out.c.get_mut(lane.filled) {
                             *c = gamma1 - (lane.window & mask) as i32;
                         }

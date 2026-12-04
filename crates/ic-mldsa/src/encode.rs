@@ -35,6 +35,7 @@
 
 use crate::poly::{Poly, N, Q};
 use crate::rounding::{bucket_count, D};
+use ic_core::Zeroize;
 
 /// Bits needed to represent `x`, i.e. `floor(log2(x)) + 1`, with `bitlen(0) = 0`.
 pub const fn bitlen(x: u32) -> u32 {
@@ -83,6 +84,23 @@ pub fn simple_bit_pack(p: &Poly, bits: u32, out: &mut [u8]) {
     assert_eq!(out.len(), packed_len(bits), "output length");
     assert!(bits > 0 && bits <= 32, "width out of range");
 
+    if let Some((g, gb)) = group(bits) {
+        // A group of coefficients at a time into one 128-bit word: the
+        // same bytes as the loop below, which is what every width without
+        // a whole-byte group takes. Signing packs `w1` this way on every
+        // attempt.
+        let mask = (1u128 << bits) - 1;
+        for (o, c) in out.chunks_exact_mut(gb).zip(p.c.chunks_exact(g)) {
+            let mut acc = 0u128;
+            for (i, &x) in c.iter().enumerate() {
+                debug_assert!(x >= 0, "simple_bit_pack takes unsigned coefficients");
+                acc |= ((x as u32 as u128) & mask) << (bits as usize * i);
+            }
+            o.copy_from_slice(&acc.to_le_bytes()[..gb]);
+        }
+        return;
+    }
+
     let mask = if bits == 32 {
         u64::MAX
     } else {
@@ -107,10 +125,40 @@ pub fn simple_bit_pack(p: &Poly, bits: u32, out: &mut [u8]) {
     debug_assert_eq!(at, out.len());
 }
 
+/// The whole-byte groups [`simple_bit_pack`] and [`simple_bit_unpack`]
+/// work in for `bits`: `g` coefficients filling `gb` bytes, at most 128
+/// bits. Eight coefficients are always a whole number of bytes; four are
+/// for an even width, which is what fits the wider ones (18 and 20, `z`)
+/// into a word.
+const fn group(bits: u32) -> Option<(usize, usize)> {
+    if bits * 8 <= 128 {
+        Some((8, bits as usize))
+    } else if bits.is_multiple_of(2) && bits * 4 <= 128 {
+        Some((4, bits as usize / 2))
+    } else {
+        None
+    }
+}
+
 /// FIPS 204 Algorithm 18. The inverse of [`simple_bit_pack`].
 pub fn simple_bit_unpack(data: &[u8], bits: u32, p: &mut Poly) {
     assert_eq!(data.len(), packed_len(bits), "input length");
     assert!(bits > 0 && bits <= 32, "width out of range");
+
+    if let Some((g, gb)) = group(bits) {
+        // As in `simple_bit_pack`: a group at a time, the same values.
+        let mask = (1u128 << bits) - 1;
+        let mut word = [0u8; 16];
+        for (c, d) in p.c.chunks_exact_mut(g).zip(data.chunks_exact(gb)) {
+            word[..gb].copy_from_slice(d);
+            let acc = u128::from_le_bytes(word);
+            for (i, x) in c.iter_mut().enumerate() {
+                *x = ((acc >> (bits as usize * i)) & mask) as u32 as i32;
+            }
+        }
+        word.zeroize();
+        return;
+    }
 
     let mask = if bits == 32 {
         u64::MAX

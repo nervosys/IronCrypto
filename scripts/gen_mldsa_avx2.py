@@ -353,6 +353,71 @@ class GraphBackend:
     def shuffle(self, op, a, b, imm=None):
         return self._new(op, [a, b], imm=imm, d=G.AVX2_SHUFFLES[op](a.bounds[0], b.bounds[0], imm))
 
+    # -- the rounding kernels' instructions (`ROUND_KERNELS`)
+    def c(self, v):
+        """`v` in every lane, from the constant table."""
+        return self.cvec([v] * NW)
+
+    def cr(self, v):
+        """`v` in every lane, held in a register."""
+        return self.creg([v] * NW)
+
+    def srad(self, a, k):
+        return self._new("srad", [a], imm=k, d=[(x[0] >> k, x[1] >> k) for x in a.bounds[0]])
+
+    def srld(self, a, k):
+        # Only ever applied to a value known non-negative, or by 31 to read a sign.
+        d = []
+        for x in a.bounds[0]:
+            d.append((x[0] >> k, x[1] >> k) if x[0] >= 0 else (0, M32 >> k))
+        return self._new("srld", [a], imm=k, d=d)
+
+    def slld(self, a, k):
+        return self._new("slld", [a], imm=k, d=[fit32((x[0] << k, x[1] << k), "vpslld")
+                                               for x in a.bounds[0]])
+
+    def mulld(self, a, b):
+        d = []
+        for x, y in zip(a.bounds[0], b.bounds[0]):
+            ps = [x[0] * y[0], x[0] * y[1], x[1] * y[0], x[1] * y[1]]
+            d.append(fit32((min(ps), max(ps)), "vpmulld"))
+        return self._new("mulld", [a, b], d=d)
+
+    @staticmethod
+    def _and_iv(x, y):
+        """`x & y`: in `[0, h]` if either is non-negative with `h` its top."""
+        tops = [v[1] for v in (x, y) if v[0] >= 0]
+        return (0, min(tops)) if tops else I32
+
+    @staticmethod
+    def _or_iv(x, y):
+        if x[0] >= 0 and y[0] >= 0:
+            return (0, (1 << max(x[1], y[1]).bit_length()) - 1)
+        return I32
+
+    def pand(self, a, b):
+        return self._new("pand", [a, b], d=[self._and_iv(x, y) for x, y in zip(a.bounds[0], b.bounds[0])])
+
+    def pandn(self, a, b):
+        """`~a & b`."""
+        return self._new("pandn", [a, b], d=[self._and_iv(I32, y) for y in b.bounds[0]])
+
+    def por(self, a, b):
+        return self._new("por", [a, b], d=[self._or_iv(x, y) for x, y in zip(a.bounds[0], b.bounds[0])])
+
+    def pxor(self, a, b):
+        return self._new("pxor", [a, b], d=[self._or_iv(x, y) for x, y in zip(a.bounds[0], b.bounds[0])])
+
+    def tighten(self, n, d):
+        """Replace `n`'s lane bounds by `d`, computed exactly by case analysis
+        on the value (`exact_*` below) where interval arithmetic, which
+        forgets that two operands are the same value, is looser. Each must
+        lie inside the interval bound it replaces."""
+        for (lo, hi), iv in zip(d, n.bounds[0]):
+            assert iv[0] <= lo <= hi <= iv[1], (d, n.bounds[0])
+        n.bounds = (list(d), None)
+        return n
+
     # -- the formula's operations
     def inp(self, base, off):
         lo, hi = self.spec["in"][base]
@@ -509,6 +574,45 @@ class ExactBackend:
     @staticmethod
     def transpose(x):
         return [[x[i][j] for i in range(NW)] for j in range(NW)]
+
+    # -- the rounding kernels, lane by lane as the instructions compute
+    def c(self, v):
+        return [v] * NW
+
+    cr = c
+
+    def srad(self, a, k):
+        return [s32(x) >> k for x in a]
+
+    def srld(self, a, k):
+        return [s32((x & M32) >> k) for x in a]
+
+    def slld(self, a, k):
+        return [s32(x << k) for x in a]
+
+    def mulld(self, a, b):
+        return [s32(x * y) for x, y in zip(a, b)]
+
+    def pand(self, a, b):
+        return [s32(x & y) for x, y in zip(a, b)]
+
+    def pandn(self, a, b):
+        return [s32(~x & y) for x, y in zip(a, b)]
+
+    def por(self, a, b):
+        return [s32(x | y) for x, y in zip(a, b)]
+
+    def pxor(self, a, b):
+        return [s32(x ^ y) for x, y in zip(a, b)]
+
+    def tighten(self, n, d):
+        return n
+
+    def tag(self, n, t):
+        pass
+
+    def next(self, k):
+        return 0
 
 
 class ModBackend(ExactBackend):
@@ -688,16 +792,428 @@ KERNELS = [
 
 
 # ---------------------------------------------------------------------------
+# The rounding kernels: what signing does with the products, eight lanes at
+# a time
+# ---------------------------------------------------------------------------
+#
+# Signing rounds and bounds every polynomial of every attempt: `reduce32`
+# before each inverse transform, `caddq` and `Decompose` (FIPS 204
+# Algorithm 36) on `w` for `w1`, `reduce32` and the bound check on
+# `z = y + c s1`, `Decompose` and the bound check on `w - c s2`, and on the
+# attempt that passes those, `reduce32`, the bound check and `MakeHint`
+# (Algorithm 39) on `c t0`. In `crate::rounding` each is a scalar loop, and
+# together they took more than half of an attempt. These kernels are the
+# same integers as those loops, lane for lane: each step below is the
+# portable code's own expression (`reduce32`, `caddq`, `reduce_q`,
+# `decompose`, `exceeds`, `make_hint`), with its multiplications as
+# `vpmulld` and its sign masks as `vpsrad` by 31.
+#
+# Bounds. Interval arithmetic forgets that the two operands of
+# `x + ((x >> 31) & q)` are one value, so where a step is a conditional
+# addition or subtraction, or `reduce32`'s `x - ((x + 2^22) >> 23) q`, its
+# result's bound is computed exactly instead, by splitting the input interval
+# where the condition (or `t`) changes, and the graph's looser bound is
+# replaced by that (`tighten`; `exact_*` here). That is what shows `reduce32`
+# leaves what `pointwise_acc` produces inside the inverse transform's input
+# bound, and `caddq . reduce32` and `reduce_q` land in `[0, q)`.
+#
+# Checks. A bound check is `x = (k - v) | (v + k)` with `k = bound - 1`:
+# negative exactly when `|v| >= bound`, as `Poly::exceeds` decides for any
+# `v` past which neither expression overflows. A kernel ORs every `x` into
+# one register and that into its flag vector `f`, so `f` has a lane below
+# zero when any coefficient failed, and says nothing of which; the caller
+# reads it once an attempt has been checked whole. The hint is `0` or `1` in
+# each lane, `high(b + a) != high(b)` (Algorithm 39 with `z = -a` and
+# `r = b + a`, as `scheme.rs` calls it).
+#
+# Tags (`ROUND_TAGS`): `R<n>.x`, `.t`, `.r` the input, quotient and result of
+# a `reduce32`; `N<n>.r` the result of `caddq`; `M<n>.x`, `.r` the input and
+# result of a `reduce_q`; `D<n>.r1`, `.r0` the parts of a `Decompose` of
+# `M<n>.r`; `C<n>.v`, `.x` a checked value and its violation word; `F.s` the
+# flags accumulated, `F.o` the flag vector stored; `H<n>.h` a hint.
+
+M23 = (1 << 23) - 1
+
+
+def exact_reduce32(iv):
+    """The exact range of `x - ((x + 2^22) >> 23) q` over `x` in `iv`."""
+    lo, hi = iv
+    out = []
+    for t in range((lo + (1 << 22)) >> 23, ((hi + (1 << 22)) >> 23) + 1):
+        a = max(lo, (t << 23) - (1 << 22))
+        b = min(hi, ((t + 1) << 23) - (1 << 22) - 1)
+        out.append((a - t * Q, b - t * Q))
+    return (min(x[0] for x in out), max(x[1] for x in out))
+
+
+def exact_cond(iv, at, c):
+    """The exact range of `x - c` where `x >= at`, `x` elsewhere, over `x` in
+    `iv` (`c` negative adds)."""
+    lo, hi = iv
+    parts = []
+    if lo < at:
+        parts.append((lo, min(hi, at - 1)))
+    if hi >= at:
+        parts.append((max(lo, at) - c, hi - c))
+    return (min(p[0] for p in parts), max(p[1] for p in parts))
+
+
+def r_reduce32(bk, x):
+    """`poly::reduce32`: `x - ((x + 2^22) >> 23) q`."""
+    n = bk.next("R")
+    t = bk.srad(bk.add(x, bk.c(1 << 22)), 23)
+    r = bk.sub(x, bk.mulld(t, bk.cr(Q)))
+    if isinstance(bk, GraphBackend):
+        bk.tighten(r, [exact_reduce32(iv) for iv in x.bounds[0]])
+    for v, tg in ((x, "x"), (t, "t"), (r, "r")):
+        bk.tag(v, f"R{n}.{tg}")
+    return r
+
+
+def r_cadd_neg(bk, x):
+    """`x + ((x >> 31) & q)`: `poly::caddq`, and `reduce_q`'s first fold."""
+    r = bk.add(x, bk.pand(bk.srad(x, 31), bk.cr(Q)))
+    if isinstance(bk, GraphBackend):
+        bk.tighten(r, [_cadd_iv(iv) for iv in x.bounds[0]])
+    return r
+
+
+def _cadd_iv(iv):
+    lo, hi = iv
+    parts = []
+    if lo < 0:
+        parts.append((lo + Q, min(hi, -1) + Q))
+    if hi >= 0:
+        parts.append((max(lo, 0), hi))
+    return (min(p[0] for p in parts), max(p[1] for p in parts))
+
+
+def r_caddq(bk, x):
+    r = r_cadd_neg(bk, x)
+    bk.tag(r, f"N{bk.next('N')}.r")
+    return r
+
+
+def r_reduce_q(bk, x):
+    """`rounding::reduce_q`: `x mod q` in `[0, q)` for every `i32`."""
+    n = bk.next("M")
+    r = bk.add(bk.pand(x, bk.c(M23)), bk.mulld(bk.srad(x, 23), bk.c((1 << 13) - 1)))
+    r = r_cadd_neg(bk, r)
+    r2 = bk.sub(r, bk.pandn(bk.srad(bk.sub(r, bk.cr(Q)), 31), bk.cr(Q)))
+    if isinstance(bk, GraphBackend):
+        bk.tighten(r2, [exact_cond(iv, Q, Q) for iv in r.bounds[0]])
+    bk.tag(x, f"M{n}.x")
+    bk.tag(r2, f"M{n}.r")
+    return r2, n
+
+
+def r_decompose(bk, x, gamma2, want_r0=True):
+    """`rounding::decompose`, constant-time form, for `gamma2` (q-1)/32 or
+    (q-1)/88: `(r1, r0)`, `r0` only if asked."""
+    r, n = r_reduce_q(bk, x)
+    a = bk.srad(bk.add(r, bk.c(127)), 7)
+    if gamma2 == GAMMA2_32:
+        r1 = bk.pand(bk.srad(bk.add(bk.mulld(a, bk.c(1025)), bk.c(1 << 21)), 22), bk.c(15))
+    else:
+        r1 = bk.srad(bk.add(bk.mulld(a, bk.c(11275)), bk.c(1 << 23)), 24)
+        r1 = bk.pxor(r1, bk.pand(bk.srad(bk.sub(bk.c(43), r1), 31), r1))
+    bk.tag(r1, f"D{n}.r1")
+    if not want_r0:
+        return r1, None
+    r0 = bk.sub(r, bk.mulld(r1, bk.c(2 * gamma2)))
+    half = (Q - 1) // 2
+    r0c = bk.sub(r0, bk.pand(bk.srad(bk.sub(bk.c(half), r0), 31), bk.cr(Q)))
+    if isinstance(bk, GraphBackend):
+        bk.tighten(r0c, [exact_cond(iv, half + 1, Q) for iv in r0.bounds[0]])
+    bk.tag(r0c, f"D{n}.r0")
+    return r1, r0c
+
+
+def r_violation(bk, v, k):
+    """Negative in a lane exactly when `|v| > k` there."""
+    n = bk.next("C")
+    x = bk.por(bk.sub(k, v), bk.add(v, k))
+    bk.tag(v, f"C{n}.v")
+    bk.tag(x, f"C{n}.x")
+    return x
+
+
+def r_flags(bk, acc, x):
+    s = x if acc is None else bk.por(acc, x)
+    bk.tag(s, "F.s")
+    return s
+
+
+def r_flags_out(bk, acc):
+    f = bk.por(bk.inp("f", 0), acc)
+    bk.tag(f, "F.o")
+    bk.out("f", 0, f)
+
+
+GAMMA2_32 = (Q - 1) // 32
+GAMMA2_88 = (Q - 1) // 88
+
+
+def k_reduce(bk):
+    """`a = reduce32(a)` in place, every coefficient: for `Poly::reduce`,
+    before each inverse transform of a sum of products."""
+    for r in range(32):
+        bk.out("a", 32 * r, r_reduce32(bk, bk.inp("a", 32 * r)))
+
+
+def make_w1(gamma2):
+    def k_w1(bk):
+        """`a = caddq(reduce32(a))` in place and `o = HighBits(a)`, every
+        coefficient: for `w`, after its inverse transform, as signing
+        normalises it and takes `w1`."""
+        for r in range(32):
+            w = r_caddq(bk, r_reduce32(bk, bk.inp("a", 32 * r)))
+            bk.out("a", 32 * r, w)
+            r1, _ = r_decompose(bk, w, gamma2, want_r0=False)
+            bk.out("o", 32 * r, r1)
+    k_w1.__doc__ = k_w1.__doc__.replace("HighBits", f"HighBits_{(Q - 1) // gamma2}")
+    return k_w1
+
+
+def k_z(bk):
+    """`o = reduce32(o + a)` in place, every coefficient, and `f |= ` the
+    violation of `|o| <= k` (`k` in every lane of the vector at `k`): for
+    `z = y + c s1` and its bound check, `k = gamma1 - beta - 1`."""
+    k = bk.inp("k", 0)
+    acc = None
+    for r in range(32):
+        z = r_reduce32(bk, bk.add(bk.inp("o", 32 * r), bk.inp("a", 32 * r)))
+        bk.out("o", 32 * r, z)
+        acc = r_flags(bk, acc, r_violation(bk, z, k))
+    r_flags_out(bk, acc)
+
+
+def make_r0(gamma2):
+    def k_r0(bk):
+        """`o = o - a` in place, every coefficient, and `f |= ` the violation
+        of `|LowBits(o)| <= k` (`k` in every lane of the vector at `k`): for
+        `w - c s2` and its bound check, `k = gamma2 - beta - 1`."""
+        k = bk.inp("k", 0)
+        acc = None
+        for r in range(32):
+            d = bk.sub(bk.inp("o", 32 * r), bk.inp("a", 32 * r))
+            bk.out("o", 32 * r, d)
+            _, r0 = r_decompose(bk, d, gamma2)
+            acc = r_flags(bk, acc, r_violation(bk, r0, k))
+        r_flags_out(bk, acc)
+    k_r0.__doc__ = k_r0.__doc__.replace("LowBits", f"LowBits_{(Q - 1) // gamma2}")
+    return k_r0
+
+
+def make_hint(gamma2):
+    def k_hint(bk):
+        """`o = MakeHint(-a, b + a)`, `0` or `1`, every coefficient, and `f |= `
+        the violation of `|reduce32(a)| < gamma2`: for `c t0` (`a`) against
+        `w - c s2` (`b`), on an attempt that passed the other checks."""
+        k = bk.cr(gamma2 - 1)
+        zero = bk.c(0)
+        acc = None
+        for r in range(32):
+            sh = bk.inp("a", 32 * r)
+            wp = bk.inp("b", 32 * r)
+            acc = r_flags(bk, acc, r_violation(bk, r_reduce32(bk, sh), k))
+            h1, _ = r_decompose(bk, bk.add(wp, sh), gamma2, want_r0=False)
+            h0, _ = r_decompose(bk, wp, gamma2, want_r0=False)
+            x = bk.sub(h1, h0)
+            h = bk.srld(bk.por(x, bk.sub(zero, x)), 31)
+            bk.tag(h, f"H{bk.next('H')}.h")
+            bk.out("o", 32 * r, h)
+        r_flags_out(bk, acc)
+    k_hint.__doc__ = k_hint.__doc__.replace("MakeHint", f"MakeHint_{(Q - 1) // gamma2}")
+    return k_hint
+
+
+# The portable code, transcribed from `crate::poly` and `crate::rounding`
+# independently of the formulas above: what the kernels must equal.
+
+def p_reduce32(a):
+    return a - ((a + (1 << 22)) >> 23) * Q
+
+
+def p_caddq(a):
+    return a + ((a >> 31) & Q)
+
+
+def p_reduce_q(r):
+    hi = r >> 23
+    lo = r & M23
+    r = lo + hi * ((1 << 13) - 1)
+    r = r + ((r >> 31) & Q)
+    return r - (Q & ~((r - Q) >> 31))
+
+
+def p_decompose(r, gamma2):
+    r = p_reduce_q(r)
+    a = (r + 127) >> 7
+    if gamma2 == GAMMA2_32:
+        r1 = ((a * 1025 + (1 << 21)) >> 22) & 15
+    else:
+        r1 = (a * 11275 + (1 << 23)) >> 24
+        r1 = r1 ^ (((43 - r1) >> 31) & r1)
+    r0 = r - r1 * 2 * gamma2
+    return r1, r0 - ((((Q - 1) // 2 - r0) >> 31) & Q)
+
+
+def fips_decompose(r, gamma2):
+    """FIPS 204 Algorithm 36 as written, with division: what `p_decompose`
+    means."""
+    alpha = 2 * gamma2
+    r = r % Q
+    r0 = r % alpha
+    if r0 > alpha // 2:
+        r0 -= alpha
+    if r - r0 == Q - 1:
+        return 0, r0 - 1
+    return (r - r0) // alpha, r0
+
+
+def p_exceeds_lane(c, bound):
+    """`Poly::exceeds`'s test of one coefficient."""
+    ab = c - ((c >> 31) & (2 * c))
+    return (bound - ab - 1) >> 31 != 0
+
+
+def _regs(mem, base):
+    return [mem[(base, 32 * r)] for r in range(32)]
+
+
+def _flag_ref(mem, values, k):
+    f = list(mem[("f", 0)])
+    for v in values:
+        for i in range(NW):
+            f[i] |= (k[i] - v[i]) | (v[i] + k[i])
+    return [s32(x) for x in f]
+
+
+def _meaning_flags(mem, got, values, bound):
+    """The flag vector says whether any coefficient fails, as `exceeds`
+    decides, or the flags were set on entry."""
+    want = any(x < 0 for x in mem[("f", 0)]) or any(
+        p_exceeds_lane(c, b) for v in values for c, b in zip(v, bound))
+    assert want == any(x < 0 for x in got[("f", 0)]), "flag disagrees with exceeds"
+
+
+def ref_reduce(mem):
+    return {("a", 32 * r): [p_reduce32(x) for x in v] for r, v in enumerate(_regs(mem, "a"))}
+
+
+def ref_w1(gamma2):
+    def ref(mem):
+        out = {}
+        for r, v in enumerate(_regs(mem, "a")):
+            w = [p_caddq(p_reduce32(x)) for x in v]
+            out[("a", 32 * r)] = w
+            out[("o", 32 * r)] = [p_decompose(x, gamma2)[0] for x in w]
+        return out
+
+    def meaning(mem, got):
+        for r in range(32):
+            for x, w, h in zip(mem[("a", 32 * r)], got[("a", 32 * r)], got[("o", 32 * r)]):
+                assert 0 <= w < Q and (w - x) % Q == 0
+                assert h == fips_decompose(w, gamma2)[0]
+    return ref, meaning
+
+
+def ref_z(mem):
+    out = {}
+    zs = []
+    for r in range(32):
+        z = [p_reduce32(y + c) for y, c in zip(mem[("o", 32 * r)], mem[("a", 32 * r)])]
+        out[("o", 32 * r)] = z
+        zs.append(z)
+    out[("f", 0)] = _flag_ref(mem, zs, mem[("k", 0)])
+    return out
+
+
+def meaning_z(mem, got):
+    _meaning_flags(mem, got, [got[("o", 32 * r)] for r in range(32)], [k + 1 for k in mem[("k", 0)]])
+
+
+def ref_r0(gamma2):
+    def ref(mem):
+        out = {}
+        r0s = []
+        for r in range(32):
+            d = [w - c for w, c in zip(mem[("o", 32 * r)], mem[("a", 32 * r)])]
+            out[("o", 32 * r)] = d
+            r0s.append([p_decompose(x, gamma2)[1] for x in d])
+        out[("f", 0)] = _flag_ref(mem, r0s, mem[("k", 0)])
+        return out
+
+    def meaning(mem, got):
+        r0s = []
+        for r in range(32):
+            r0s.append([fips_decompose(x, gamma2)[1] for x in got[("o", 32 * r)]])
+        _meaning_flags(mem, got, r0s, [k + 1 for k in mem[("k", 0)]])
+    return ref, meaning
+
+
+def ref_hint(gamma2):
+    def ref(mem):
+        out = {}
+        probes = []
+        for r in range(32):
+            a, b = mem[("a", 32 * r)], mem[("b", 32 * r)]
+            probes.append([p_reduce32(x) for x in a])
+            # `make_hint(z, r)` with `z = -a`, `r = b + a`, as `scheme.rs`
+            # calls it: high(r) != high(reduce_q(r + z)).
+            out[("o", 32 * r)] = [int(p_decompose(y + x, gamma2)[0] != p_decompose(p_reduce_q(y + x - x), gamma2)[0])
+                                  for x, y in zip(a, b)]
+        out[("f", 0)] = _flag_ref(mem, probes, [gamma2 - 1] * NW)
+        return out
+
+    def meaning(mem, got):
+        probes = [[p_reduce32(x) for x in mem[("a", 32 * r)]] for r in range(32)]
+        _meaning_flags(mem, got, probes, [gamma2] * NW)
+        for r in range(32):
+            for x, y, h in zip(mem[("a", 32 * r)], mem[("b", 32 * r)], got[("o", 32 * r)]):
+                assert h == int(fips_decompose(y + x, gamma2)[0] != fips_decompose(y, gamma2)[0])
+    return ref, meaning
+
+
+Y_BOUND = (-(1 << 19) + 1, 1 << 19)
+K_BOUND = (0, 1 << 19)
+ROUND_KERNELS = [
+    ("reduce", k_reduce, {"in": {"a": "pointwise_acc"}, "inplace": ("a",),
+                          "ref": ref_reduce, "meaning": None}, None),
+    ("w1_32", make_w1(GAMMA2_32), {"in": {"a": "inv_ntt_top"}, "inplace": ("a",),
+                                   "ref": ref_w1(GAMMA2_32)[0], "meaning": ref_w1(GAMMA2_32)[1]}, None),
+    ("w1_88", make_w1(GAMMA2_88), {"in": {"a": "inv_ntt_top"}, "inplace": ("a",),
+                                   "ref": ref_w1(GAMMA2_88)[0], "meaning": ref_w1(GAMMA2_88)[1]}, None),
+    ("z", k_z, {"in": {"o": Y_BOUND, "a": "inv_ntt_top", "f": I32, "k": K_BOUND},
+                "inplace": ("o", "f"), "ref": ref_z, "meaning": meaning_z}, None),
+    ("r0_32", make_r0(GAMMA2_32), {"in": {"o": "w1_32.a", "a": "inv_ntt_top", "f": I32, "k": K_BOUND},
+                                   "inplace": ("o", "f"), "ref": ref_r0(GAMMA2_32)[0],
+                                   "meaning": ref_r0(GAMMA2_32)[1]}, None),
+    ("r0_88", make_r0(GAMMA2_88), {"in": {"o": "w1_88.a", "a": "inv_ntt_top", "f": I32, "k": K_BOUND},
+                                   "inplace": ("o", "f"), "ref": ref_r0(GAMMA2_88)[0],
+                                   "meaning": ref_r0(GAMMA2_88)[1]}, None),
+    ("hint_32", make_hint(GAMMA2_32), {"in": {"a": "inv_ntt_top", "b": "r0_32.o", "f": I32},
+                                       "inplace": ("f",), "ref": ref_hint(GAMMA2_32)[0],
+                                       "meaning": ref_hint(GAMMA2_32)[1]}, None),
+    ("hint_88", make_hint(GAMMA2_88), {"in": {"a": "inv_ntt_top", "b": "r0_88.o", "f": I32},
+                                       "inplace": ("f",), "ref": ref_hint(GAMMA2_88)[0],
+                                       "meaning": ref_hint(GAMMA2_88)[1]}, None),
+]
+
+
+# ---------------------------------------------------------------------------
 # Build and check
 # ---------------------------------------------------------------------------
 
 
-def resolve_specs():
+def resolve_specs(kernels=None):
     """Replace each input bound named after a kernel with the widest bound
-    the graph proved for that kernel's outputs."""
+    the graph proved for that kernel's outputs (`name`), or for its outputs
+    through one pointer (`name.base`)."""
     done = {}
     out = []
-    for name, fn, spec, table in KERNELS:
+    for name, fn, spec, table in kernels or KERNELS + ROUND_KERNELS:
         spec = dict(spec, **{"in": dict(spec["in"])})
         for base, iv in spec["in"].items():
             if isinstance(iv, str):
@@ -708,8 +1224,31 @@ def resolve_specs():
         lo = min(iv[0] for (_, _, n) in g.outputs for iv in n.bounds[0])
         hi = max(iv[1] for (_, _, n) in g.outputs for iv in n.bounds[0])
         done[name] = (lo, hi)
+        for b in {b for (b, _, _) in g.outputs}:
+            done[f"{name}.{b}"] = (min(iv[0] for (bb, _, n) in g.outputs if bb == b for iv in n.bounds[0]),
+                                   max(iv[1] for (bb, _, n) in g.outputs if bb == b for iv in n.bounds[0]))
         out.append((name, fn, spec, table))
+    check_chain(done)
     return out
+
+
+def check_chain(done):
+    """Each kernel's outputs inside the inputs of the kernel the Rust code
+    calls next on them: what the proof maps' preconditions need of their
+    callers. `ntt_top` into `ntt_bottom` and `inv_ntt_bottom` into
+    `inv_ntt_top` are so by construction (`resolve_specs`); here, the
+    forward transform's output inside the products' operands, `l <= 7`
+    products inside an accumulator's input, an accumulated sum `reduce`d
+    inside the inverse transform's input, and one product inside it."""
+    def inside(a, b, what):
+        assert b[0] <= a[0] and a[1] <= b[1], f"{what}: {a} not inside {b}"
+    prod_in = (-9 * Q + 1, 9 * Q - 1)
+    inside(done["ntt_bottom"], prod_in, "ntt out -> pointwise in")
+    lo, hi = done["pointwise"]
+    inside((7 * lo, 7 * hi), (-8 * Q, 8 * Q), "7 products -> pointwise_acc accumulator")
+    inside(done["pointwise"], (-QM, QM), "one product -> inv_ntt_bottom in")
+    if "reduce" in done:
+        inside(done["reduce"], (-QM, QM), "reduce out -> inv_ntt_bottom in")
 
 
 class MapAlloc(G.Alloc):
@@ -793,7 +1332,7 @@ def shadow(g, al, prog):
             assert sorted(got) == sorted(want), (i, op, got, want)
         else:
             assert got == want, (i, op, got, want)
-        if op == "muldq":
+        if op in ("muldq", "mulld"):
             ops = []
             for s, nid in zip(srcs, got):
                 o = {"node": nid}
@@ -824,7 +1363,9 @@ def lanes_in(rng, iv, mode, wide):
     if mode == 4:
         return [0] * NW
     if mode == 5:
-        return [rng.choice((lo, hi, 0, 1, -1)) for _ in range(NW)]
+        # Inside the bounds: for a bound that is not symmetric about zero,
+        # -1 (or 0 and 1) may not be.
+        return [rng.choice(tuple(v for v in (lo, hi, 0, 1, -1) if lo <= v <= hi)) for _ in range(NW)]
     return [rng.randint(lo, hi) for _ in range(NW)]
 
 
@@ -856,6 +1397,24 @@ def check(name, fn, spec, table, g, bk, prog, trials):
         tb = t % len(tmems)
         full = {**mem, **tmems[tb]}
         got = sim_kernel(prog, full)
+        if "ref" in spec:
+            # A rounding kernel: the instructions' semantics on any input,
+            # and inside the bounds, the portable code's integers, what
+            # they mean, and the bounds the graph proved.
+            ex = ExactBackend(mem)
+            fn(ex)
+            for key, want in ex.out_.items():
+                assert got[key] == want, f"{name}: trial {t} {key} differs from its formula"
+            if not wide:
+                for key, want in spec["ref"](mem).items():
+                    assert got[key] == want, (
+                        f"{name}: trial {t} {key} differs from the portable integers:"
+                        f" {got[key]} {want}")
+                    for x, iv in zip(got[key], bounds_out[key]):
+                        assert iv[0] <= x <= iv[1], f"{name}: trial {t} {key} {x} outside {iv}"
+                if spec["meaning"] is not None:
+                    spec["meaning"](mem, got)
+            continue
         ex = ExactBackend(mem, TABLES[table][tb] if table is not None else None)
         fn(ex)
         md = ModBackend(mem, ex.table)
@@ -983,6 +1542,12 @@ def check_whole(progs, trials):
 _HERE = os.path.dirname(os.path.abspath(__file__))
 MAP_DIR = os.path.join(_HERE, "mldsa_avx2_proof_map")
 RUST_PATH = os.path.join(_HERE, "..", "crates", "ic-mldsa", "src", "avx2_kernels.rs")
+ROUND_RUST_PATH = os.path.join(_HERE, "..", "crates", "ic-mldsa", "src", "avx2_round.rs")
+ROUND_MAP_ABOUT = ("Proof map of the ML-DSA AVX2 rounding kernel `%s`: the scheduled graph, what each node "
+                   "means, the instruction and register defining each node, every vpmulld with the nodes "
+                   "it multiplies, the coefficient each input and output lane holds with the bounds assumed "
+                   "and proved, and the constant table. Generated by scripts/gen_mldsa_avx2.py for "
+                   "IronProof's functional targets; edit that, not this.")
 MAP_ABOUT = ("Proof map of the ML-DSA AVX2 kernel `%s`: the scheduled graph, what each node means, "
              "the instruction and register defining each node, every vpmuldq with the nodes it "
              "multiplies, the coefficient each input and output lane holds with the bounds assumed "
@@ -1027,7 +1592,7 @@ def proof_map(name, spec, table, g, bk, al, prog, consts):
                 "bounds": [list(iv) for iv in n.bounds[0]]}
 
     m = {
-        "about": MAP_ABOUT % name,
+        "about": (ROUND_MAP_ABOUT if "ref" in spec else MAP_ABOUT) % name,
         "kernel": name,
         "nodes": nodes,
         "inputs": [vec(b, o, n) for (b, o, n) in bk.inputs],
@@ -1073,33 +1638,59 @@ def map_text(m):
 FEATURES = "AVX2"
 
 
-def kernel_consts(results):
-    """One table of 32-byte constants for every kernel, in kernel order."""
+def kernel_consts(results, kernels=None):
+    """One table of 32-byte constants for every kernel of a group, in kernel
+    order: the transforms' (`KERNELS`) and the rounding kernels'
+    (`ROUND_KERNELS`) are separate tables, so that adding to one leaves the
+    other's text and proof maps as they were."""
     consts = G.Consts()
-    for name, *_ in KERNELS:
+    for name, *_ in kernels or KERNELS:
         G.register_consts(results[name][3], consts)
     words = consts.layout()
     return consts, words
 
 
-def write_rust(path, results):
-    consts, words = kernel_consts(results)
+ROUND_HEADER = """//! ML-DSA's rounding and bound checks on AVX2, each kernel one `asm!`
+//! block: `reduce32` before an inverse transform, `w1`, the checks on `z`
+//! and on `w - c s2`, and `MakeHint`.
+//!
+//! GENERATED by `scripts/gen_mldsa_avx2.py`; edit that, not this. The
+//! script's notes ("The rounding kernels") say what each computes, why the
+//! integers are the portable code's, and how the emitted instructions are
+//! checked before they are written; `scripts/mldsa_avx2_proof_map/` holds
+//! the proof maps.
+//!
+//! A register is eight coefficients, `i32`, in order. Every kernel reads
+//! and writes through the pointers it is given and reads constants from
+//! its table; nothing branches, every address is one of those registers
+//! plus a constant, and every instruction is an integer-domain AVX2 one.
+//! `crate::avx2` makes the calls."""
+
+
+def write_rust(path, results, kernels=None):
+    rounding = kernels is not None
+    kernels = kernels or KERNELS
+    consts, words = kernel_consts(results, kernels)
     _, tw = table_layout()
     out = []
     w = out.append
-    w("//! ML-DSA's number-theoretic transform, its inverse and the pointwise")
-    w("//! products on AVX2, each kernel one `asm!` block.")
-    w("//!")
-    w("//! GENERATED by `scripts/gen_mldsa_avx2.py`; edit that, not this. The")
-    w("//! script's notes say why these are assembly, how the formulas are lowered")
-    w("//! and bounded, and how the emitted instructions are checked before they")
-    w("//! are written; `scripts/mldsa_avx2_proof_map/` holds the proof maps.")
-    w("//!")
-    w("//! A register is eight coefficients, `i32`, in order. Every kernel reads")
-    w("//! and writes through the pointers it is given and reads constants from")
-    w("//! its tables; nothing branches, every address is one of those registers")
-    w("//! plus a constant, and every instruction is an integer-domain AVX2 one.")
-    w("//! `crate::avx2` makes the calls.")
+    if rounding:
+        for line in ROUND_HEADER.splitlines():
+            w(line)
+    else:
+        w("//! ML-DSA's number-theoretic transform, its inverse and the pointwise")
+        w("//! products on AVX2, each kernel one `asm!` block.")
+        w("//!")
+        w("//! GENERATED by `scripts/gen_mldsa_avx2.py`; edit that, not this. The")
+        w("//! script's notes say why these are assembly, how the formulas are lowered")
+        w("//! and bounded, and how the emitted instructions are checked before they")
+        w("//! are written; `scripts/mldsa_avx2_proof_map/` holds the proof maps.")
+        w("//!")
+        w("//! A register is eight coefficients, `i32`, in order. Every kernel reads")
+        w("//! and writes through the pointers it is given and reads constants from")
+        w("//! its tables; nothing branches, every address is one of those registers")
+        w("//! plus a constant, and every instruction is an integer-domain AVX2 one.")
+        w("//! `crate::avx2` makes the calls.")
     w("")
     w("#![allow(clippy::missing_safety_doc)]")
     w("")
@@ -1109,7 +1700,7 @@ def write_rust(path, results):
     w("#[repr(C, align(32))]")
     w("struct ConstTable<const K: usize>([u64; K]);")
     w("")
-    spill = max(results[name][4] for name, *_ in KERNELS)
+    spill = max(results[name][4] for name, *_ in kernels)
     assert spill == 0, "a kernel spills; the Rust side provides no spill space"
     w("#[rustfmt::skip]")
     w(f"static CONSTS: ConstTable<{len(words)}> = ConstTable([")
@@ -1117,6 +1708,16 @@ def write_rust(path, results):
         w("    " + ", ".join(f"0x{x:016x}" for x in words[i:i + 4]) + ",")
     w("]);")
     w("")
+    if not rounding:
+        write_zeta_tables(w, tw)
+    for name, fn, spec, table in kernels:
+        write_kernel(w, results, name, fn, spec, consts)
+    open(path, "w", newline="\n").write("\n".join(out))
+    import subprocess
+    subprocess.run(["rustfmt", "--edition", "2021", path], check=True)
+
+
+def write_zeta_tables(w, tw):
     w("/// One block's zeta table, for `ntt_bottom` or `inv_ntt_bottom`: what")
     w("/// `scripts/gen_mldsa_avx2.py` documents as `ENTRIES`, checked in")
     w("/// `crate::avx2_oracle`'s tests against the tables the intrinsics")
@@ -1136,38 +1737,53 @@ def write_rust(path, results):
             w("    ]),")
         w("];")
         w("")
-    for name, fn, spec, table in KERNELS:
+
+
+def write_kernel(w, results, name, fn, spec, consts):
+    if True:
         g, bk, al, prog, nspill = results[name]
         text = G.to_text(prog, consts)
         used = set()
         for line in text:
-            for r in ("a", "b", "o", "z", "t", "c"):
+            for r in ("a", "b", "o", "z", "t", "c", "f", "k"):
                 if "{" + r + "}" in line:
                     used.add(r)
         for line in (fn.__doc__ or "").strip().splitlines():
             w(f"/// {line.strip()}" if line.strip() else "///")
         n_mul = sum(1 for q in prog if q[0] == "muldq")
+        n_mulld = sum(1 for q in prog if q[0] == "mulld")
         w("///")
-        w(f"/// {len(prog)} instructions, {n_mul} of them `vpmuldq`; nothing spilled.")
+        if n_mulld:
+            w(f"/// {len(prog)} instructions, {n_mulld} of them `vpmulld`; nothing spilled.")
+        else:
+            w(f"/// {len(prog)} instructions, {n_mul} of them `vpmuldq`; nothing spilled.")
         w("///")
         w("/// # Safety")
         w("///")
         ext = G.access_extents(text)
         written = {imm[0] for op, _, _, imm in prog if op == "store"}
         parts = []
-        for base in ("o", "a", "b", "z"):
+        for base in ("o", "a", "b", "z", "f", "k"):
             if base in ext:
                 verb = "readable and writable" if base in written and base in spec["in"] else (
                     "writable" if base in written else "readable")
                 parts.append(f"`{base}` must be {verb} for {ext[base] // 4} `i32`s")
         safety = f"The CPU must have {FEATURES}. " + "; ".join(parts) + "."
-        if "o" in ext:
+        if "o" in ext and "f" not in ext:
             safety += " `o` must not overlap `a` or `b`."
+        if "f" in ext:
+            # The rounding kernels: no written vector may overlap another.
+            others = " or ".join(f"`{x}`" for x in ("a", "b", "k") if x in ext)
+            if "o" in ext:
+                safety += f" `o` must not overlap {others} or `f`;"
+                safety += f" `f` must not overlap {others}."
+            else:
+                safety += f" `f` must not overlap {others}."
         for line in textwrap.wrap(safety, 76):
             w(f"/// {line}")
         w("#[inline(never)]")
         params = []
-        for r in ("o", "a", "b", "z"):
+        for r in ("o", "a", "b", "z", "f", "k"):
             if r in used:
                 ty = "*mut i32" if r in written else "*const i32"
                 params.append(f"{r}: {ty}")
@@ -1183,7 +1799,7 @@ def write_rust(path, results):
         for line in text:
             w(f'            "{line}",')
         w('            "vzeroupper",')
-        for r in ("o", "a", "b", "z"):
+        for r in ("o", "a", "b", "z", "f", "k"):
             if r in used:
                 w(f"            {r} = in(reg) {r},")
         if "c" in used:
@@ -1195,17 +1811,16 @@ def write_rust(path, results):
         w("    }")
         w("}")
         w("")
-    open(path, "w", newline="\n").write("\n".join(out))
-    import subprocess
-    subprocess.run(["rustfmt", "--edition", "2021", path], check=True)
 
 
-def proof_maps(results):
-    consts, words = kernel_consts(results)
+def proof_maps(results, kernels=None):
+    rounding = kernels is not None
+    kernels = kernels or KERNELS
+    consts, words = kernel_consts(results, kernels)
     words32 = [x for wd in words for x in ((wd & M32), wd >> 32)]
     words32 = [s32(x) for x in words32]
     out = {}
-    for name, fn, spec, table in KERNELS:
+    for name, fn, spec, table in kernels:
         g, bk, al, prog, _ = results[name]
         m = proof_map(name, spec, table, g, bk, al, prog, words32)
         # The text with the shared table's offsets, as the Rust file has it.
@@ -1218,11 +1833,12 @@ def compare_committed(results):
     import tempfile
     bad = []
     with tempfile.TemporaryDirectory() as d:
-        tmp = os.path.join(d, "avx2_kernels.rs")
-        write_rust(tmp, results)
-        if not os.path.exists(RUST_PATH) or open(tmp, newline="").read() != open(RUST_PATH, newline="").read():
-            bad.append(os.path.normpath(RUST_PATH))
-    for fname, text in proof_maps(results).items():
+        for path, kernels in ((RUST_PATH, None), (ROUND_RUST_PATH, ROUND_KERNELS)):
+            tmp = os.path.join(d, os.path.basename(path))
+            write_rust(tmp, results, kernels)
+            if not os.path.exists(path) or open(tmp, newline="").read() != open(path, newline="").read():
+                bad.append(os.path.normpath(path))
+    for fname, text in {**proof_maps(results), **proof_maps(results, ROUND_KERNELS)}.items():
         path = os.path.join(MAP_DIR, fname)
         if not os.path.exists(path) or open(path, newline="").read() != text:
             bad.append(path)
@@ -1262,8 +1878,10 @@ def main():
         compare_committed(results)
         return
     write_rust(sys.argv[1], results)
+    write_rust(os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "avx2_round.rs"), results,
+               ROUND_KERNELS)
     os.makedirs(MAP_DIR, exist_ok=True)
-    for fname, text in proof_maps(results).items():
+    for fname, text in {**proof_maps(results), **proof_maps(results, ROUND_KERNELS)}.items():
         open(os.path.join(MAP_DIR, fname), "w", newline="\n").write(text)
 
 

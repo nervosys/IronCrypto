@@ -52,6 +52,7 @@
 
 use crate::poly::{Poly, N, Q};
 use core::hint::black_box;
+use ic_core::Zeroize;
 
 /// Hide both the input's range and the sign mask's range. A barrier only on
 /// the output still lets LLVM compute the mask with a comparison and branch.
@@ -272,6 +273,146 @@ pub fn use_hint_poly(hints: &[bool; N], r: &Poly, gamma2: i32) -> Poly {
     out
 }
 
+/// What an attempt's bound checks found: a lane below zero once any
+/// checked coefficient failed. Which coefficient, which polynomial and
+/// which check are not recorded, so reading it once the attempt is checked
+/// whole says only whether the attempt is rejected, which the retry makes
+/// public anyway. Eight lanes, as the AVX2 kernels accumulate it; the
+/// portable path uses the first.
+#[repr(C, align(32))]
+pub(crate) struct Flags(pub(crate) [i32; 8]);
+
+impl Flags {
+    /// Nothing failed yet.
+    pub(crate) const CLEAR: Flags = Flags([0; 8]);
+
+    /// Marks a failure if `failed`, without a branch on it.
+    fn mark(&mut self, failed: bool) {
+        self.0[0] |= -(failed as i32);
+    }
+
+    /// Whether any check failed.
+    pub(crate) fn failed(&self) -> bool {
+        let mut any = 0;
+        for x in self.0 {
+            any |= x;
+        }
+        any < 0
+    }
+}
+
+/// [`Poly::reduce`] for a sum of at most seven pointwise products, the
+/// input bound of the AVX2 kernel (`scripts/gen_mldsa_avx2.py`, `reduce`):
+/// what is reduced before each inverse transform of such a sum. The same
+/// integers either way.
+#[allow(unsafe_code)]
+pub(crate) fn reduce_sum(p: &mut Poly) {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if crate::poly::avx2() {
+        // SAFETY: `avx2()` is the feature test `avx2::reduce` requires.
+        unsafe { crate::avx2::reduce(&mut p.c) };
+        return;
+    }
+    p.reduce();
+}
+
+/// `w = caddq(reduce32(w))` (as [`Poly::normalize`]) and `w1` its high
+/// bits ([`decompose_poly`]'s first part), for `w` the inverse transform of
+/// a reduced sum: signing's commitment, before it is packed. The same
+/// integers on every path.
+#[allow(unsafe_code)]
+pub(crate) fn normalize_high(w: &mut Poly, w1: &mut Poly, gamma2: i32) {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if crate::poly::avx2() && (gamma2 == GAMMA2_32 || gamma2 == GAMMA2_88) {
+        // SAFETY: `avx2()` is the feature test `avx2::w1` requires.
+        unsafe { crate::avx2::w1(gamma2 == GAMMA2_32, &mut w.c, &mut w1.c) };
+        return;
+    }
+    w.normalize();
+    for (h, c) in w1.c.iter_mut().zip(w.c.iter()) {
+        *h = decompose(*c, gamma2).0;
+    }
+}
+
+/// `z = reduce32(z + cs1)`, marking `f` if `|z| >= bound`: signing's `z`
+/// (`y` given in `z`) and its first bound check, as `Poly::add_assign`,
+/// [`Poly::reduce`] and [`Poly::exceeds`] compute them.
+#[allow(unsafe_code)]
+pub(crate) fn form_z(z: &mut Poly, cs1: &Poly, bound: i32, f: &mut Flags) {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if crate::poly::avx2() {
+        let k = crate::avx2::Bound([bound - 1; 8]);
+        // SAFETY: `avx2()` is the feature test `avx2::z` requires.
+        unsafe { crate::avx2::z(&mut z.c, &cs1.c, f, &k) };
+        return;
+    }
+    z.add_assign(cs1);
+    z.reduce();
+    f.mark(z.exceeds(bound));
+}
+
+/// `w = w - cs2`, marking `f` if `|LowBits(w)| >= bound`: signing's second
+/// bound check, as `Poly::sub_assign`, [`decompose_poly`] and
+/// [`Poly::exceeds`] compute it.
+#[allow(unsafe_code)]
+pub(crate) fn low_check(w: &mut Poly, cs2: &Poly, gamma2: i32, bound: i32, f: &mut Flags) {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if crate::poly::avx2() && (gamma2 == GAMMA2_32 || gamma2 == GAMMA2_88) {
+        let k = crate::avx2::Bound([bound - 1; 8]);
+        // SAFETY: `avx2()` is the feature test `avx2::r0` requires.
+        unsafe { crate::avx2::r0(gamma2 == GAMMA2_32, &mut w.c, &cs2.c, f, &k) };
+        return;
+    }
+    w.sub_assign(cs2);
+    let (_, r0) = decompose_poly(w, gamma2);
+    f.mark(r0.exceeds(bound));
+}
+
+/// The hints of `ct0 = c*t0` against `w = w - c*s2`, as a bitmap with its
+/// weight, marking `f` if `|reduce32(ct0)| >= gamma2`: signing's last
+/// checks, `MakeHint(-ct0, w + ct0)` ([`make_hint_poly`]) in every
+/// coefficient.
+#[allow(unsafe_code)]
+pub(crate) fn hint_bits(
+    ct0: &Poly,
+    w: &Poly,
+    gamma2: i32,
+    f: &mut Flags,
+) -> (crate::encode::HintRow, usize) {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if crate::poly::avx2() && (gamma2 == GAMMA2_32 || gamma2 == GAMMA2_88) {
+        let mut row = [0u8; N / 8];
+        let mut weight = 0usize;
+        let mut h = Poly::ZERO;
+        // SAFETY: `avx2()` is the feature test `avx2::hint` requires.
+        unsafe { crate::avx2::hint(gamma2 == GAMMA2_32, &mut h.c, &ct0.c, &w.c, f) };
+        for (j, &b) in h.c.iter().enumerate() {
+            row[j / 8] |= (b as u8) << (j % 8);
+            weight += b as usize;
+        }
+        h.zeroize();
+        return (row, weight);
+    }
+    let mut probe = *ct0;
+    probe.reduce();
+    f.mark(probe.exceeds(gamma2));
+    // The hint answers "does subtracting c*t0 move the bucket", so the
+    // shift passed in is negated while the point it is measured at
+    // already includes it.
+    let mut negated = Poly::ZERO;
+    for (o, c) in negated.c.iter_mut().zip(ct0.c.iter()) {
+        *o = -*c;
+    }
+    let mut target = *w;
+    target.add_assign(ct0);
+    let (bits, weight) = make_hint_poly(&negated, &target, gamma2);
+    let row = crate::encode::hint_row(&bits);
+    probe.zeroize();
+    negated.zeroize();
+    target.zeroize();
+    (row, weight)
+}
+
 // Bounded proofs for Kani; see the module.
 #[cfg(kani)]
 mod proofs;
@@ -279,6 +420,31 @@ mod proofs;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `hint_bits` refuses `c t0` at `|c t0| = gamma2` and accepts it one
+    /// below, on either sign and for both `gamma2`, on whichever path this
+    /// CPU takes. Random signing almost never reaches this check, so the
+    /// vectors do not exercise it.
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_ct0_check_refuses_at_gamma2() {
+        for gamma2 in [GAMMA2_32, GAMMA2_88] {
+            for (v, refused) in [
+                (gamma2 - 1, false),
+                (gamma2, true),
+                (1 - gamma2, false),
+                (-gamma2, true),
+            ] {
+                for at in [0, 131, N - 1] {
+                    let mut ct0 = Poly::ZERO;
+                    ct0.c[at] = v;
+                    let mut f = Flags::CLEAR;
+                    let _ = hint_bits(&ct0, &Poly::ZERO, gamma2, &mut f);
+                    assert_eq!(f.failed(), refused, "gamma2={gamma2} v={v} at={at}");
+                }
+            }
+        }
+    }
 
     /// `mod±` as FIPS 204 section 2.3 states it, with the branch.
     fn mod_pm_branching(r: i32, a: i32) -> i32 {

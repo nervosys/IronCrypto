@@ -44,7 +44,9 @@
 //! (`crate::scheme::mcdt_and_wipe`), not here.
 
 use crate::avx2_kernels as k;
+use crate::avx2_round as r;
 use crate::poly::N;
+use crate::rounding::Flags;
 
 /// The forward NTT, as [`crate::poly::Poly::ntt`].
 ///
@@ -104,6 +106,93 @@ pub(crate) unsafe fn pointwise(out: &mut [i32; N], a: &[i32; N], b: &[i32; N]) {
 pub(crate) unsafe fn pointwise_acc(acc: &mut [i32; N], a: &[i32; N], b: &[i32; N]) {
     // SAFETY: as in `pointwise`.
     unsafe { k::pointwise_acc(acc.as_mut_ptr(), a.as_ptr(), b.as_ptr()) };
+}
+
+/// Eight lanes of `bound - 1`, the vector the rounding kernels' bound
+/// checks read at `k`.
+#[repr(C, align(32))]
+pub(crate) struct Bound(pub(crate) [i32; 8]);
+
+/// `c = reduce32(c)`, as [`crate::poly::Poly::reduce`], for a sum of at
+/// most seven products from `pointwise_acc`, the input bound the
+/// generator's `reduce` takes.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn reduce(c: &mut [i32; N]) {
+    // SAFETY: AVX2, as the caller guarantees; the whole array.
+    unsafe { r::reduce(c.as_mut_ptr()) };
+}
+
+/// `w = caddq(reduce32(w))` and `w1 = HighBits(w)`, for `gamma2`
+/// `(q - 1) / 32` (`wide`) or `(q - 1) / 88`, `w` an inverse transform's
+/// output.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn w1(wide: bool, w: &mut [i32; N], w1: &mut [i32; N]) {
+    // SAFETY: AVX2, as the caller guarantees; two distinct whole arrays, as
+    // `&mut` guarantees.
+    unsafe {
+        if wide {
+            r::w1_32(w1.as_mut_ptr(), w.as_mut_ptr())
+        } else {
+            r::w1_88(w1.as_mut_ptr(), w.as_mut_ptr())
+        }
+    };
+}
+
+/// `z = reduce32(z + cs1)`, and `f` marked if any `|z| > k`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn z(z: &mut [i32; N], cs1: &[i32; N], f: &mut Flags, k: &Bound) {
+    // SAFETY: AVX2, as the caller guarantees; whole arrays and vectors,
+    // `z` and `f` distinct from everything else, as `&mut` guarantees.
+    unsafe { r::z(z.as_mut_ptr(), cs1.as_ptr(), f.0.as_mut_ptr(), k.0.as_ptr()) };
+}
+
+/// `w = w - cs2`, and `f` marked if any `|LowBits(w)| > k`, for `gamma2`
+/// as in [`w1`].
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn r0(wide: bool, w: &mut [i32; N], cs2: &[i32; N], f: &mut Flags, k: &Bound) {
+    // SAFETY: as in `z`.
+    unsafe {
+        if wide {
+            r::r0_32(w.as_mut_ptr(), cs2.as_ptr(), f.0.as_mut_ptr(), k.0.as_ptr())
+        } else {
+            r::r0_88(w.as_mut_ptr(), cs2.as_ptr(), f.0.as_mut_ptr(), k.0.as_ptr())
+        }
+    };
+}
+
+/// `h = MakeHint(-ct0, w + ct0)`, `0` or `1` in each coefficient, and `f`
+/// marked if any `|reduce32(ct0)| >= gamma2`, for `gamma2` as in [`w1`].
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+pub(crate) unsafe fn hint(
+    wide: bool,
+    h: &mut [i32; N],
+    ct0: &[i32; N],
+    w: &[i32; N],
+    f: &mut Flags,
+) {
+    // SAFETY: as in `z`.
+    unsafe {
+        if wide {
+            r::hint_32(h.as_mut_ptr(), ct0.as_ptr(), w.as_ptr(), f.0.as_mut_ptr())
+        } else {
+            r::hint_88(h.as_mut_ptr(), ct0.as_ptr(), w.as_ptr(), f.0.as_mut_ptr())
+        }
+    };
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -223,6 +312,146 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 255 + 130, "the comparison did not run");
+    }
+
+    /// The rounding kernels (`crate::avx2_round`) against the portable
+    /// code in `crate::rounding` and `crate::poly`, every coefficient
+    /// equal and every flag the same: over inputs at and inside the bounds
+    /// `scripts/gen_mldsa_avx2.py` proves each kernel for, and for `w1`
+    /// and the check on `w - c s2`, over every value of `[0, q)`, which
+    /// covers each of `Decompose`'s buckets and its fold.
+    #[test]
+    fn the_rounding_kernels_match_the_portable_code() {
+        use crate::rounding::{decompose, decompose_poly, make_hint_poly, GAMMA2_32, GAMMA2_88};
+        if !crate::poly::avx2() {
+            return;
+        }
+        // The bounds the generator states: an inverse transform's output,
+        // `w` normalised, `y`, and a sum of seven products.
+        const INV: i32 = 4_211_177;
+        let mut rng = Rng(0x726f_756e_6469_6e67);
+        let mut checked = 0;
+
+        // reduce, on sums of products.
+        for c in inputs(&mut rng, 8 * Q, 60, 0) {
+            let (mut asm, mut slow) = (c, Poly { c });
+            // SAFETY: the CPU has AVX2, tested above.
+            unsafe { reduce(&mut asm) };
+            slow.reduce();
+            assert_eq!(asm, slow.c, "reduce");
+            assert!(asm.iter().all(|x| x.abs() < Q), "reduce: past q");
+            checked += 1;
+        }
+
+        for (gamma2, wide) in [(GAMMA2_32, true), (GAMMA2_88, false)] {
+            // w1 over inverse-transform outputs.
+            for c in inputs(&mut rng, INV, 60, 0) {
+                let (mut asm, mut hi) = (c, [0; N]);
+                // SAFETY: as above.
+                unsafe { w1(wide, &mut asm, &mut hi) };
+                let mut slow = Poly { c };
+                slow.normalize();
+                assert_eq!(asm, slow.c, "w1: normalised w");
+                assert_eq!(hi, decompose_poly(&slow, gamma2).0.c, "w1: high bits");
+                checked += 1;
+            }
+            // Every value in [0, q), through w1 and the low-bits check.
+            let k = Bound([gamma2 - 196 - 1; 8]);
+            let mut start = 0;
+            while start < Q {
+                let c: [i32; N] = core::array::from_fn(|i| (start + i as i32).min(Q - 1));
+                let (mut asm, mut hi) = (c, [0; N]);
+                // SAFETY: as above.
+                unsafe { w1(wide, &mut asm, &mut hi) };
+                assert_eq!(asm, c, "w1 moved a normalised value");
+                for (h, x) in hi.iter().zip(c.iter()) {
+                    assert_eq!(*h, decompose(*x, gamma2).0, "w1 at {x}");
+                }
+                let (mut d, mut f) = (c, Flags::CLEAR);
+                // SAFETY: as above.
+                unsafe { r0(wide, &mut d, &[0; N], &mut f, &k) };
+                assert_eq!(d, c);
+                let r0s = decompose_poly(&Poly { c }, gamma2).1;
+                assert_eq!(f.failed(), r0s.exceeds(k.0[0] + 1), "r0 check from {start}");
+                start += N as i32;
+            }
+            // The low-bits check on w - c s2, at its bounds.
+            let ws = inputs(&mut rng, (Q - 1) / 2, 60, 0);
+            let cs = inputs(&mut rng, INV, 60, 0);
+            for (n, (w, cs2)) in ws.iter().zip(cs.iter().rev()).enumerate() {
+                let w: [i32; N] = core::array::from_fn(|i| w[i] + (Q - 1) / 2);
+                for bound in [gamma2 - 78, gamma2 - 196, 1, 1 << 19] {
+                    let k = Bound([bound - 1; 8]);
+                    let (mut asm, mut f) = (w, Flags::CLEAR);
+                    // SAFETY: as above.
+                    unsafe { r0(wide, &mut asm, cs2, &mut f, &k) };
+                    let mut slow = Poly { c: w };
+                    slow.sub_assign(&Poly { c: *cs2 });
+                    assert_eq!(asm, slow.c, "r0: w - c s2, input {n}");
+                    let want = decompose_poly(&slow, gamma2).1.exceeds(bound);
+                    assert_eq!(f.failed(), want, "r0: flag, input {n}, bound {bound}");
+                    checked += 1;
+                }
+            }
+            // The hints, c t0 against w - c s2.
+            let ct0s = inputs(&mut rng, INV, 60, 0);
+            let wps = inputs(&mut rng, 8_391_385, 60, 0);
+            for (n, (ct0, wp)) in ct0s.iter().zip(wps.iter().rev()).enumerate() {
+                // Inside the bound `r0` proves for its output.
+                let wp: [i32; N] = core::array::from_fn(|i| wp[i] + 4_200_208);
+                let (mut h, mut f) = ([0; N], Flags::CLEAR);
+                // SAFETY: as above.
+                unsafe { hint(wide, &mut h, ct0, &wp, &mut f) };
+                let negated = Poly {
+                    c: core::array::from_fn(|i| -ct0[i]),
+                };
+                let mut target = Poly { c: wp };
+                target.add_assign(&Poly { c: *ct0 });
+                let (bits, weight) = make_hint_poly(&negated, &target, gamma2);
+                for (x, b) in h.iter().zip(bits.iter()) {
+                    assert_eq!(*x, *b as i32, "hint, input {n}");
+                }
+                assert_eq!(h.iter().sum::<i32>() as usize, weight);
+                let mut probe = Poly { c: *ct0 };
+                probe.reduce();
+                assert_eq!(f.failed(), probe.exceeds(gamma2), "hint: flag, input {n}");
+                checked += 1;
+            }
+        }
+
+        // z = y + c s1 and its check.
+        let ys = inputs(&mut rng, (1 << 19) - 1, 60, 0);
+        let cs = inputs(&mut rng, INV, 60, 0);
+        for (n, (y, cs1)) in ys.iter().zip(cs.iter().rev()).enumerate() {
+            for bound in [(1 << 19) - 196, (1 << 17) - 78, 1, 1 << 19] {
+                let k = Bound([bound - 1; 8]);
+                let (mut asm, mut f) = (*y, Flags::CLEAR);
+                // SAFETY: as above.
+                unsafe { z(&mut asm, cs1, &mut f, &k) };
+                let mut slow = Poly { c: *y };
+                slow.add_assign(&Poly { c: *cs1 });
+                slow.reduce();
+                assert_eq!(asm, slow.c, "z, input {n}");
+                assert_eq!(
+                    f.failed(),
+                    slow.exceeds(bound),
+                    "z: flag, input {n}, bound {bound}"
+                );
+                checked += 1;
+            }
+        }
+        // A flag already set stays set.
+        let mut f = Flags::CLEAR;
+        f.0[3] = -1;
+        let mut y = [0; N];
+        // SAFETY: as above.
+        unsafe { z(&mut y, &[0; N], &mut f, &Bound([100; 8])) };
+        assert!(f.failed(), "z cleared a flag");
+        assert_eq!(
+            checked,
+            65 + 2 * (65 + 4 * 65 + 65) + 4 * 65,
+            "the comparison did not run"
+        );
     }
 
     /// The whole multiplication through the kernels against schoolbook
