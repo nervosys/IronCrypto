@@ -176,10 +176,21 @@ rather than against a value, and each was broken on purpose to see it fail
 - `ic_ontology::select`'s `the_default_answers_are_the_cnsa_2_0_profiles_choices`
   compares every no-flag answer, under `DEFAULT`, `POST_QUANTUM`, `detected()`
   and `default()`, with `profile::CNSA_2_0.choose`; `no_default_answer_is_classical_or_lattice_alone`
-  and `under_fips_the_cnsa_ranking_declines_rather_than_going_classical` hold
-  the two rules. Setting `DEFAULT.prefer` to `Compat` fails five tests;
-  putting X-Wing ahead of MLKEM1024-P384 fails two; adding ML-DSA-87 alone to
-  the approved-mode signing candidates fails two.
+  holds the two rules outside FIPS. Setting `DEFAULT.prefer` to `Compat`
+  fails five tests; putting X-Wing ahead of MLKEM1024-P384 fails two; adding
+  ML-DSA-87 alone to the approved-mode signing candidates fails two.
+- Under a FIPS policy, by the owner's decision of 2026-12-03, key agreement
+  and signing answer ECDH and ECDSA on P-384, flagged not quantum-safe.
+  `under_fips_the_cnsa_ranking_answers_p384_flagged_not_quantum_safe` holds
+  the answer, the flag, the rationale's pairing text, the entry's pairing
+  constraint, the absence of anything weaker, and the refusal when P-384 is
+  ruled out; the CLI and MCP tests hold the JSON `quantumSafe` field and the
+  printed flag, and the approved-only build runs the ontology test too.
+  Answering P-256 under `--fips`, for either intent, fails the ontology test
+  and three CLI and MCP tests; dropping the flag from `quantum_safe()`, from
+  the rationale, from the entry's constraint, from the JSON, or from the
+  printed line each fails a test (measured, each file restored byte for
+  byte).
 - `ic_drbg::Rng` runs HMAC\_DRBG over SHA-512. `the_generator_runs_hmac_drbg_over_sha512`
   compares `Rng::from_entropy`'s output with `HmacDrbgSha512` instantiated
   the same way and with the SHA-256 DRBG; aliasing SHA-256 in for SHA-512
@@ -235,9 +246,10 @@ rustdocflags = ["--cfg", "ic_approved_only"]
 - **The ontology agrees.** Each of those entries reports `excluded` with no
   Rust path, `ic_ontology::runtime::has("approved-only")` is true, and
   `recommend` answers every policy as `FIPS_APPROVED` does: under the CNSA
-  2.0 default that means no answer for key agreement or signing, since
-  neither hybrid is in this build and the default answers with neither half
-  alone; `Policy::compat` answers ECDH and ECDSA on P-256. An entry that is
+  2.0 default that means ECDH and ECDSA on P-384 for key agreement and
+  signing, flagged not quantum-safe, since neither hybrid is in this build
+  and the default answers with no lattice half alone; `Policy::compat`
+  answers ECDH and ECDSA on P-256. An entry that is
   not approved takes its status from one constant, and a test that runs only
   in this build fails if any entry not approved still says `available`.
 - **The self-tests agree.** The CAST table drops the same twenty-one entries:

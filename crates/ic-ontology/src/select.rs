@@ -39,9 +39,13 @@
 //! classical scheme alone, nor with ML-KEM or ML-DSA alone (`no-lattice-alone`).
 //!
 //! Neither hybrid is approved-mode, and an approved-only build leaves both out,
-//! so under a FIPS policy key agreement and signatures have no answer:
-//! [`NoRecommendation::NothingSatisfiesPolicy`], explained by
-//! [`decline_reason`], rather than the lattice half or a classical curve.
+//! so under a FIPS policy key agreement and signatures are answered with ECDH
+//! and ECDSA on P-384, approved and CNSA 1.0's (Table II), flagged not
+//! quantum-safe ([`Recommendation::quantum_safe`] is `false`), with the
+//! reason and the way to reach CNSA 2.0 ([`decline_reason`]'s text) in the
+//! rationale and a serious constraint on each entry. Never the lattice half
+//! alone, and nothing weaker than P-384; where the policy also rules out
+//! P-384, the answer is [`NoRecommendation::NothingSatisfiesPolicy`].
 //! [`Policy::compat`] opts back to the rankings this library used before,
 //! which answer those with ECDH and ECDSA on P-256.
 
@@ -323,6 +327,16 @@ impl Recommendation {
     pub fn rejected(&self) -> impl Iterator<Item = &Rejected> {
         self.rejected.iter().flatten()
     }
+
+    /// Whether the answer resists a quantum adversary: `false` for a
+    /// classical key agreement or signature, which Shor's algorithm breaks.
+    /// Under a FIPS policy the CNSA 2.0 ranking answers key agreement and
+    /// signing with ECDH and ECDSA on P-384, flagged this way, because
+    /// neither hybrid is approved-mode; the rationale and the entry's
+    /// constraints say how to reach CNSA 2.0 from there.
+    pub fn quantum_safe(&self) -> bool {
+        self.primary.strength.quantum > 0
+    }
 }
 
 /// Why no algorithm could satisfy the request.
@@ -425,38 +439,51 @@ fn rank(intent: Intent, policy: Policy, base: Query) -> Result<Recommendation, N
     }
 }
 
-/// Why `recommend(intent, policy)` declines where the reason is particular
-/// to the CNSA 2.0 ranking, for a caller to show beside
-/// [`NoRecommendation::NothingSatisfiesPolicy`]; `None` where it has no more
-/// to say than that variant.
+/// Why the CNSA 2.0 answer for key agreement is not a hybrid under a FIPS
+/// policy, and how to reach CNSA 2.0 from ECDH on P-384.
+macro_rules! agree_pairing {
+    () => {
+        "Neither hybrid key agreement is approved-mode: MLKEM1024-P384, the CNSA 2.0 \
+         answer, is left out of FIPS answers and of an approved-only build, and the default \
+         never answers with ML-KEM-1024 alone (no-lattice-alone). To reach CNSA 2.0, pair \
+         ECDH on P-384 with ML-KEM-1024 and derive the key from both secrets with an \
+         approved KDF (SP 800-56C combination); in TLS, SecP384r1MLKEM1024 does this inside \
+         HKDF-SHA-384. For ECDH on P-256, opt back with Policy::compat (ic recommend \
+         --compat)."
+    };
+}
+
+/// As [`agree_pairing`], for signatures.
+macro_rules! sign_pairing {
+    () => {
+        "Neither hybrid signature is approved-mode: the ML-DSA-87 + ECDSA P-384 composite, \
+         the CNSA 2.0 answer, is left out of FIPS answers and of an approved-only build, and \
+         the default never answers with ML-DSA-87 alone (no-lattice-alone). To reach CNSA \
+         2.0, sign with ML-DSA-87 and with ECDSA P-384 and require both to verify. For \
+         ECDSA P-256, opt back with Policy::compat (ic recommend --compat)."
+    };
+}
+
+/// Why the CNSA 2.0 ranking cannot answer key agreement or signatures with a
+/// hybrid, and how to reach CNSA 2.0 anyway, where that is particular to the
+/// ranking; `None` where there is no more to say.
 ///
 /// The case it covers: key agreement or signatures under a FIPS policy, or in
-/// an approved-only build. The CNSA 2.0 answer there is a hybrid, neither
-/// hybrid is approved-mode, and the selector does not fall back to the
-/// lattice half (`no-lattice-alone`) or to a classical scheme alone.
+/// an approved-only build. Neither hybrid is approved-mode, and the selector
+/// does not fall back to the lattice half (`no-lattice-alone`), so it answers
+/// ECDH or ECDSA on P-384, flagged not quantum-safe
+/// ([`Recommendation::quantum_safe`]), with this text in the rationale. If
+/// the policy rules P-384 out too, it declines with
+/// [`NoRecommendation::NothingSatisfiesPolicy`], and this is the reason to
+/// show beside it.
 pub fn decline_reason(intent: Intent, policy: Policy) -> Option<&'static str> {
     let fips = policy.require_fips || cfg!(ic_approved_only);
     if policy.prefer != Preference::Cnsa2 || !fips {
         return None;
     }
     match intent {
-        Intent::AgreeKey => Some(
-            "No approved hybrid key agreement is in the registry. The CNSA 2.0 answer is \
-             MLKEM1024-P384, which is not approved-mode and is left out of an approved-only \
-             build, and the default never answers with ML-KEM-1024 alone or with a classical \
-             curve alone. In approved mode, run ML-KEM-1024 and ECDH on P-384 and derive the \
-             key from both secrets with an approved KDF (SP 800-56C); in TLS, \
-             SecP384r1MLKEM1024 does this inside HKDF-SHA-384. For the earlier answer, ECDH \
-             on P-256 alone, opt back with Policy::compat (ic recommend --compat).",
-        ),
-        Intent::SignData => Some(
-            "No approved hybrid signature is in the registry. The CNSA 2.0 answer is the \
-             ML-DSA-87 + ECDSA P-384 composite, which is not approved-mode and is left out of \
-             an approved-only build, and the default never answers with ML-DSA-87 alone or \
-             with a classical signature alone. In approved mode, sign with ML-DSA-87 and with \
-             ECDSA P-384 separately and require both to verify. For the earlier answer, \
-             ECDSA P-256 alone, opt back with Policy::compat (ic recommend --compat).",
-        ),
+        Intent::AgreeKey => Some(agree_pairing!()),
+        Intent::SignData => Some(sign_pairing!()),
         _ => None,
     }
 }
@@ -597,9 +624,32 @@ fn cnsa(intent: Intent, policy: Policy, base: Query) -> Result<Recommendation, N
                 None,
             ],
         ),
-        // A hybrid or nothing. ML-KEM-1024 alone is never the answer, nor is
-        // a classical curve alone, and neither hybrid is approved-mode, so a
-        // FIPS policy declines here; see `decline_reason`.
+        // A hybrid, never ML-KEM-1024 alone. Outside FIPS, never a classical
+        // curve alone either. Neither hybrid is approved-mode, so under a
+        // FIPS policy the answer is ECDH on P-384, approved and CNSA 1.0's
+        // curve, flagged not quantum-safe, with how to pair it; nothing
+        // weaker than P-384. See `decline_reason`.
+        Intent::AgreeKey if fips => (
+            &["mlkem1024-p384", "ecdh-p384"],
+            [
+                r(
+                    "ml-kem-1024",
+                    "CNSA 2.0's key-establishment algorithm, but only as one half of a hybrid. \
+                     Alone it bets everything on Module-LWE (no-lattice-alone). Pair it with \
+                     ECDH on P-384 under an approved KDF.",
+                ),
+                r(
+                    "mlkem1024-p384",
+                    "The CNSA 2.0 answer, but not approved-mode: its combiner is SHA3-256 \
+                     over an IRTF draft.",
+                ),
+                r(
+                    "ecdh-p256",
+                    "Approved, but weaker than CNSA 1.0's P-384, so the CNSA 2.0 ranking \
+                     does not answer it; ask with --compat for it.",
+                ),
+            ],
+        ),
         Intent::AgreeKey => (
             &["mlkem1024-p384", "x-wing"],
             [
@@ -625,9 +675,31 @@ fn cnsa(intent: Intent, policy: Policy, base: Query) -> Result<Recommendation, N
         // The composite, then the composites on EdDSA, which are the
         // post-quantum fallback, and SLH-DSA, which rests on no lattice, where
         // the policy leaves no composite. Never ML-DSA alone, never a
-        // classical signature alone. SLH-DSA is approved-mode, but it is not
-        // CNSA 2.0's, so a FIPS policy does not reach it: it declines, as for
-        // key agreement.
+        // classical signature alone. Under a FIPS policy, where the composite
+        // is not approved-mode, ECDSA P-384, flagged not quantum-safe, as for
+        // key agreement. SLH-DSA is approved-mode, but it is not CNSA 2.0's,
+        // so a FIPS policy does not reach it.
+        Intent::SignData if fips => (
+            &["mldsa87-ecdsa-p384-sha512", "ecdsa-p384-sha384"],
+            [
+                r(
+                    "ml-dsa-87",
+                    "CNSA 2.0's signature algorithm, but only beside a classical signature that \
+                     must also verify. Alone it bets everything on Module-LWE and Module-SIS \
+                     (no-lattice-alone). Sign with it and with ECDSA P-384, and require both.",
+                ),
+                r(
+                    "mldsa87-ecdsa-p384-sha512",
+                    "The CNSA 2.0 answer, but not approved-mode: a composite from an \
+                     Internet-Draft.",
+                ),
+                r(
+                    "ecdsa-p256-sha256",
+                    "Approved, but weaker than CNSA 1.0's P-384, so the CNSA 2.0 ranking \
+                     does not answer it; ask with --compat for it.",
+                ),
+            ],
+        ),
         Intent::SignData => (
             if fips {
                 &["mldsa87-ecdsa-p384-sha512"]
@@ -766,6 +838,22 @@ fn cnsa_rationale(id: &str) -> &'static str {
              composite, with ECDSA P-384, is ruled out by this policy, and Ed448 is outside \
              CNSA 2.0."
         }
+        // Reached only under a FIPS policy, where neither hybrid is
+        // approved-mode.
+        "ecdh-p384" => concat!(
+            "Not quantum-safe. ECDH on P-384, approved and CNSA 1.0's curve (Table II), is the \
+             strongest approved key agreement the registry has, and nothing weaker is offered. \
+             Shor's algorithm breaks it, so traffic recorded now could be decrypted by a future \
+             quantum computer. ",
+            agree_pairing!()
+        ),
+        "ecdsa-p384-sha384" => concat!(
+            "Not quantum-safe. ECDSA on P-384 with SHA-384, approved and CNSA 1.0's signature \
+             (Table II), is the strongest approved signature the registry has, and nothing \
+             weaker is offered. Shor's algorithm breaks it, so a future quantum computer could \
+             forge signatures that must still verify then. ",
+            sign_pairing!()
+        ),
         "slh-dsa" => {
             "No composite satisfies this policy. SLH-DSA rests on hash functions alone, so no \
              lattice or curve result touches it, and it is approved under FIPS 205; it is not \
@@ -1452,17 +1540,65 @@ mod tests {
     /// not fall back to the lattice half or to a classical scheme alone. The
     /// symmetric intents still answer, approved.
     #[test]
-    fn under_fips_the_cnsa_ranking_declines_rather_than_going_classical() {
+    fn under_fips_the_cnsa_ranking_answers_p384_flagged_not_quantum_safe() {
         for policy in [Policy::FIPS_APPROVED, Policy::detected_fips()] {
-            for intent in [Intent::AgreeKey, Intent::SignData] {
-                assert_eq!(
-                    recommend(intent, policy).unwrap_err(),
-                    NoRecommendation::NothingSatisfiesPolicy,
+            for (intent, want, lattice, constraint) in [
+                (
+                    Intent::AgreeKey,
+                    "ecdh-p384",
+                    "ML-KEM-1024",
+                    "pair-with-ml-kem-1024",
+                ),
+                (
+                    Intent::SignData,
+                    "ecdsa-p384-sha384",
+                    "ML-DSA-87",
+                    "pair-with-ml-dsa-87",
+                ),
+            ] {
+                let r = recommend(intent, policy).unwrap();
+                assert_eq!(r.primary.id, want, "{}", intent.id());
+                assert!(r.primary.fips.permitted_in_approved_mode());
+                // Flagged: not quantum-safe, in the type and in the words.
+                assert!(!r.quantum_safe(), "{want} reported quantum-safe");
+                assert!(
+                    r.rationale.starts_with("Not quantum-safe."),
                     "{}",
-                    intent.id()
+                    r.rationale
                 );
-                let why = decline_reason(intent, policy).expect("a reason for the decline");
-                assert!(why.contains("compat") && why.contains("approved"), "{why}");
+                // Why, and how to reach CNSA 2.0: decline_reason's text.
+                let pairing = decline_reason(intent, policy).expect("the pairing text");
+                assert!(r.rationale.ends_with(pairing), "{}", r.rationale);
+                assert!(pairing.contains(lattice) && pairing.contains("approved-mode"));
+                assert!(pairing.contains("no-lattice-alone") && pairing.contains("compat"));
+                let c = r
+                    .must_observe
+                    .iter()
+                    .find(|c| c.id == constraint)
+                    .expect("the pairing constraint");
+                assert!(
+                    c.requirement.contains("not quantum-safe") && c.requirement.contains(lattice)
+                );
+                // Nothing weaker beside it.
+                assert!(r.alternative.is_none(), "{:?}", r.alternative.map(|a| a.id));
+                // And with P-384 ruled out, a refusal, never P-256.
+                let no_curves = policy.without(Assumption::EcDiscreteLog);
+                assert_eq!(
+                    recommend(intent, no_curves).unwrap_err(),
+                    NoRecommendation::NothingSatisfiesPolicy
+                );
+                // Above a quantum floor nothing approved remains: a refusal.
+                let pq = Policy {
+                    min_quantum_bits: 128,
+                    ..policy
+                };
+                assert_eq!(
+                    recommend(intent, pq).unwrap_err(),
+                    NoRecommendation::NothingSatisfiesPolicy
+                );
+                // The compat ranking keeps its P-256 answer, by name only.
+                let compat = recommend(intent, policy.compat()).unwrap();
+                assert!(compat.primary.id.contains("p256"), "{}", compat.primary.id);
             }
             for (intent, want) in [
                 (Intent::EncryptMessage, "aes-256-gcm"),
@@ -1521,6 +1657,15 @@ mod tests {
                     // bits against a quantum adversary, under the 128-bit
                     // floor, so that floor takes CNSA 2.0's alternative.
                     Intent::HashData if policy.min_quantum_bits > 96 => Some("sha2-512"),
+                    // In an approved-only build no hybrid exists, so the profile
+                    // has no choice, and the ranking answers P-384, flagged;
+                    // above a quantum floor, nothing.
+                    Intent::AgreeKey if cfg!(ic_approved_only) => {
+                        (policy.min_quantum_bits == 0).then_some("ecdh-p384")
+                    }
+                    Intent::SignData if cfg!(ic_approved_only) => {
+                        (policy.min_quantum_bits == 0).then_some("ecdsa-p384-sha384")
+                    }
                     _ => cnsa.choose(*intent).map(|e| e.id),
                 };
                 assert_eq!(ours, want, "{} under {policy:?}", intent.id());
@@ -1555,7 +1700,13 @@ mod tests {
             let e = crate::query::get(id).unwrap();
             e.strength.quantum == 0 || id.starts_with("ml-kem") || id.starts_with("ml-dsa")
         };
-        for policy in [Policy::DEFAULT, Policy::POST_QUANTUM, Policy::FIPS_APPROVED] {
+        // Not FIPS_APPROVED, nor anything in an approved-only build: there the
+        // answer is P-384, flagged, by the owner's decision (see
+        // `under_fips_the_cnsa_ranking_answers_p384_flagged_not_quantum_safe`).
+        if cfg!(ic_approved_only) {
+            return;
+        }
+        for policy in [Policy::DEFAULT, Policy::POST_QUANTUM] {
             for intent in [Intent::AgreeKey, Intent::SignData] {
                 let Ok(r) = recommend(intent, policy) else {
                     continue;
@@ -1623,7 +1774,8 @@ mod tests {
         if cfg!(ic_approved_only) {
             // Neither hybrid is in the build: under compat the pure schemes
             // come back, and `a_lattice_scheme_is_never_recommended_alone`
-            // holds them to the critical rule. The default declines.
+            // holds them to the critical rule. The default declines: at this
+            // quantum floor its approved P-384 answer does not qualify.
             let r = recommend(Intent::AgreeKey, pq).unwrap();
             assert_eq!(r.primary.id, "ml-kem-1024");
             let r = recommend(Intent::SignData, pq).unwrap();
@@ -1757,21 +1909,13 @@ mod tests {
         assert_eq!(r.primary.strength.quantum, 128);
     }
 
-    /// In an approved-only build every policy is a FIPS one, so key
-    /// agreement and signatures decline there, with a reason; everything
-    /// else resolves.
+    /// Every intent resolves under the default, in an approved-only build too,
+    /// where key agreement and signatures are answered with P-384, flagged
+    /// not quantum-safe.
     #[test]
     fn every_intent_resolves_under_the_default_policy() {
         for intent in Intent::ALL {
             let outcome = recommend(*intent, Policy::DEFAULT);
-            if cfg!(ic_approved_only) && matches!(intent, Intent::AgreeKey | Intent::SignData) {
-                assert_eq!(
-                    outcome.unwrap_err(),
-                    NoRecommendation::NothingSatisfiesPolicy
-                );
-                assert!(decline_reason(*intent, Policy::DEFAULT).is_some());
-                continue;
-            }
             assert!(
                 outcome.is_ok(),
                 "{} produced no recommendation: {:?}",
@@ -2025,10 +2169,11 @@ mod exclusion_tests {
     }
 
     /// `POST_QUANTUM`, except in an approved-only build. There the CNSA 2.0
-    /// ranking answers neither key agreement nor signing at all, since no
-    /// hybrid is in the build and it answers with neither half alone, so the
-    /// exclusion is tested on the compat ranking, which names ML-KEM-1024
-    /// and ML-DSA-87 with the rule to pair them.
+    /// ranking answers neither key agreement nor signing at a quantum floor:
+    /// no hybrid is in the build, it answers with no lattice half alone, and
+    /// P-384, its approved answer, is not quantum-safe. So the exclusion is
+    /// tested on the compat ranking, which names ML-KEM-1024 and ML-DSA-87
+    /// with the rule to pair them.
     fn post_quantum_with_an_answer() -> Policy {
         if cfg!(ic_approved_only) {
             assert_eq!(

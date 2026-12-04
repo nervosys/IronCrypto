@@ -731,7 +731,11 @@ fn render_recommendation(r: &Json) -> String {
     let s = |k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or("");
     match s("status") {
         "ok" => {
-            let mut out = format!("use: {}\n  {}\n", s("recommended"), s("rationale"));
+            let flag = match r.get("quantumSafe") {
+                Some(Json::Bool(false)) => " (not quantum-safe)",
+                _ => "",
+            };
+            let mut out = format!("use: {}{flag}\n  {}\n", s("recommended"), s("rationale"));
             out.push_str(&format!("  call: {}\n", s("rustPath")));
             if let Some(Json::Array(items)) = r.get("mustObserve") {
                 if !items.is_empty() {
@@ -1008,13 +1012,39 @@ mod tests {
 
     #[test]
     fn recommend_declines_rather_than_substituting() {
-        // Under the CNSA 2.0 default a FIPS policy has no approved hybrid
-        // signature, and declines rather than answering ML-DSA-87 alone or a
-        // classical curve.
+        // Under the CNSA 2.0 default a FIPS policy has no approved hybrid, so
+        // it answers P-384, flagged not quantum-safe with how to pair it,
+        // rather than ML-DSA-87 or ML-KEM-1024 alone or P-256.
         let out = run(&["recommend", "sign-data", "--fips"]).unwrap();
+        assert!(
+            out.starts_with("use: ecdsa-p384-sha384 (not quantum-safe)\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("sign with ML-DSA-87 and with ECDSA P-384"),
+            "{out}"
+        );
+        // The entry's constraint says it too, under "must observe".
+        assert!(out.contains("Alone this is not quantum-safe."), "{out}");
+        // P-256 is listed as passed over, never answered.
+        assert!(!out.contains("use: ecdsa-p256"), "{out}");
+        assert!(
+            out.contains("ecdsa-p256-sha256: Approved, but weaker"),
+            "{out}"
+        );
+        let out = run(&["recommend", "agree-key", "--fips"]).unwrap();
+        assert!(
+            out.starts_with("use: ecdh-p384 (not quantum-safe)\n"),
+            "{out}"
+        );
+        assert!(out.contains("SP 800-56C"), "{out}");
+        // A quantum-safe answer carries no flag.
+        let out = run(&["recommend", "encrypt-message", "--fips"]).unwrap();
+        assert!(out.starts_with("use: aes-256-gcm\n"), "{out}");
+        // Above a quantum floor nothing approved is left, and it declines.
+        let out = run(&["recommend", "sign-data", "--fips", "--post-quantum"]).unwrap();
         assert!(out.contains("no recommendation"), "{out}");
         assert!(out.contains("--compat"), "{out}");
-        assert!(!out.contains("use:"), "{out}");
 
         // With --compat an approved implementation is present, and the FIPS
         // policy selects it.

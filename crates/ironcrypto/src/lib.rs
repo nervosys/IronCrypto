@@ -44,9 +44,12 @@
 //! with PBKDF2-HMAC-SHA-512 and HMAC_DRBG over SHA-512 (which
 //! `ic_drbg::Rng` runs) for the two intents the profile does not name. The
 //! post-quantum hybrids on X25519, Ed25519 and Ed448 are the fallback, and
-//! key agreement and signatures are never answered classical-only or
-//! lattice-only. [`Policy::compat`] opts back to the rankings before. This
-//! follows the profile; it is not a validation of it.
+//! key agreement and signatures are never answered lattice-only, nor
+//! classical-only outside a FIPS policy. Under one, where neither hybrid is
+//! approved-mode, they are answered with ECDH and ECDSA on P-384, flagged
+//! not quantum-safe (`Recommendation::quantum_safe`), with how to reach CNSA
+//! 2.0. [`Policy::compat`] opts back to the rankings before. This follows the
+//! profile; it is not a validation of it.
 //!
 //! ## The four entry points
 //!

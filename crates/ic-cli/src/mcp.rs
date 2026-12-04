@@ -1577,8 +1577,8 @@ mod tests {
     #[test]
     fn recommend_tool_declines_rather_than_substituting() {
         // Under the CNSA 2.0 default a FIPS policy has no approved hybrid
-        // signature: the tool says so, rather than naming ML-DSA-87 alone or
-        // a classical curve.
+        // signature: the tool answers ECDSA P-384, flagged not quantum-safe,
+        // rather than naming ML-DSA-87 alone or P-256.
         let r = call(
             "crypto_recommend",
             Json::object([
@@ -1587,10 +1587,12 @@ mod tests {
             ]),
         );
         let b = body(&r);
-        assert_eq!(b.get("status").unwrap().as_str(), Some("impossible"));
-        assert!(b
-            .get("recommended")
-            .is_some_and(|v| matches!(v, Json::Null)));
+        assert_eq!(b.get("status").unwrap().as_str(), Some("ok"));
+        assert_eq!(
+            b.get("recommended").unwrap().as_str(),
+            Some("ecdsa-p384-sha384")
+        );
+        assert_eq!(b.get("quantumSafe"), Some(&Json::Bool(false)));
 
         // Under compat, a FIPS policy must yield the approved scheme, not the
         // convenient one.

@@ -315,6 +315,10 @@ pub fn recommend_json(
             ("status", Json::str("ok")),
             ("preference", preference),
             ("recommended", Json::str(r.primary.id)),
+            // False for a classical answer: under a FIPS policy the CNSA 2.0
+            // ranking answers key agreement and signing with P-384, flagged,
+            // because neither hybrid is approved-mode.
+            ("quantumSafe", Json::Bool(r.quantum_safe())),
             ("rustPath", Json::str(r.primary.rust_path)),
             ("example", Json::str(r.primary.example)),
             ("rationale", Json::str(r.rationale)),
@@ -1384,13 +1388,35 @@ mod tests {
         assert_eq!(ok.get("recommended").unwrap().as_str(), Some("aes-256-gcm"));
         assert_eq!(ok.get("preference").unwrap().as_str(), Some("cnsa-2.0"));
 
-        // Under a FIPS policy the CNSA 2.0 ranking has no approved hybrid
-        // signature, and says so rather than answering ML-DSA-87 alone or a
-        // classical curve.
-        let signing = recommend_json("sign-data", true, false, false, false, &[]).unwrap();
+        assert_eq!(ok.get("quantumSafe"), Some(&Json::Bool(true)));
+
+        // Under a FIPS policy the CNSA 2.0 ranking has no approved hybrid, so
+        // it answers P-384, approved, flagged not quantum-safe, with how to
+        // pair it; never ML-DSA-87 or ML-KEM-1024 alone, never P-256.
+        for (intent, want, lattice) in [
+            ("sign-data", "ecdsa-p384-sha384", "ML-DSA-87"),
+            ("agree-key", "ecdh-p384", "ML-KEM-1024"),
+        ] {
+            let r = recommend_json(intent, true, false, false, false, &[]).unwrap();
+            assert_eq!(r.get("status").unwrap().as_str(), Some("ok"));
+            assert_eq!(r.get("recommended").unwrap().as_str(), Some(want));
+            assert_eq!(r.get("quantumSafe"), Some(&Json::Bool(false)));
+            let why = r.get("rationale").unwrap().as_str().unwrap();
+            assert!(why.starts_with("Not quantum-safe."), "{why}");
+            assert!(
+                why.contains(lattice) && why.contains("approved-mode"),
+                "{why}"
+            );
+        }
+        // With a quantum floor as well, nothing approved is left: impossible,
+        // with the reason.
+        let signing = recommend_json("sign-data", true, true, false, false, &[]).unwrap();
         assert_eq!(signing.get("status").unwrap().as_str(), Some("impossible"));
         let why = signing.get("explanation").unwrap().as_str().unwrap();
-        assert!(why.contains("No approved hybrid signature"), "{why}");
+        assert!(
+            why.contains("Neither hybrid signature is approved-mode"),
+            "{why}"
+        );
 
         // Under compat the approved scheme is chosen, never the
         // available-but-unapproved Ed25519.

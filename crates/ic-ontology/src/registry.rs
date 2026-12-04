@@ -150,6 +150,26 @@ const VALIDATE_WEIERSTRASS_PEER_KEY: Constraint = Constraint {
     severity: Severity::Critical,
 };
 
+const PAIR_ECDH_P384_WITH_MLKEM: Constraint = Constraint {
+    id: "pair-with-ml-kem-1024",
+    requirement: "Alone this is not quantum-safe. To reach CNSA 2.0, pair it with ML-KEM-1024 \
+                  and derive the key from both secrets with an approved KDF (SP 800-56C \
+                  combination); in TLS, use SecP384r1MLKEM1024.",
+    consequence: "Shor's algorithm breaks elliptic-curve Diffie-Hellman, so traffic recorded \
+                  now could be decrypted by a future quantum computer.",
+    severity: Severity::Serious,
+};
+
+const PAIR_ECDSA_P384_WITH_MLDSA: Constraint = Constraint {
+    id: "pair-with-ml-dsa-87",
+    requirement: "Alone this is not quantum-safe. To reach CNSA 2.0, sign with ML-DSA-87 as \
+                  well and require both signatures to verify, or use the ML-DSA-87 + ECDSA \
+                  P-384 composite where approved mode is not required.",
+    consequence: "Shor's algorithm breaks ECDSA, so a future quantum computer could forge \
+                  signatures that must still verify then.",
+    severity: Severity::Serious,
+};
+
 const HASH_TRANSCRIPT: Constraint = Constraint {
     id: "bind-shared-secret-to-transcript",
     requirement: "Run the raw shared secret through a KDF together with both public keys.",
@@ -3839,7 +3859,11 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         status: ImplStatus::Available,
         standards: &["SP 800-56A", "SP 800-186"],
         params: &P384_KA_P,
-        constraints: &[VALIDATE_WEIERSTRASS_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[
+            VALIDATE_WEIERSTRASS_PEER_KEY,
+            HASH_TRANSCRIPT,
+            PAIR_ECDH_P384_WITH_MLKEM,
+        ],
         edges: &[
             Edge { relation: Relation::PairsWith, target: "hkdf-sha2-384" },
             Edge { relation: Relation::Supersedes, target: "ecdh-p256" },
@@ -3896,6 +3920,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                               hash be presented as over another of the same width.",
                 severity: Severity::Serious,
             },
+            PAIR_ECDSA_P384_WITH_MLDSA,
         ],
         edges: &[
             Edge { relation: Relation::BuiltOn, target: "sha2-384" },

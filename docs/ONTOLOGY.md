@@ -107,8 +107,10 @@ post-quantum fallback: `EncryptMessage` resolves to `aes-256-gcm` on any CPU,
 the ML-DSA-87 + ECDSA P-384 composite, and no answer is a lattice scheme or a
 classical key agreement alone. A test holds every no-flag answer to
 `ic_ontology::profile::CNSA_2_0.choose`. Under `require_fips: true`, where
-neither hybrid is approved, `AgreeKey` and `SignData` return
-`NothingSatisfiesPolicy`, and `select::decline_reason` says why.
+neither hybrid is approved, `AgreeKey` answers `ecdh-p384` and `SignData`
+`ecdsa-p384-sha384`, with `quantum_safe()` false and a rationale that says
+so and how to reach CNSA 2.0 (`select::decline_reason`'s text); nothing
+weaker than P-384.
 
 `Policy::DEFAULT.compat()` (`ic recommend --compat`) is the earlier ranking,
 which is context-sensitive: without AES hardware the portable AES backend is

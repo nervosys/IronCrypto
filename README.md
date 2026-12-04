@@ -71,22 +71,39 @@ codebase uses an algorithm the ontology marks `disallowed`.
 
 Never substitute something the caller did not ask for. That has two halves, and
 the first is refusing to trade a stated requirement for availability. The
-default answers from CNSA 2.0 and never with a lattice scheme or a classical
-signature alone, and no hybrid signature is approved, so under `--fips` it
-declines:
+default answers from CNSA 2.0 and never with a lattice scheme alone, and no
+hybrid signature is approved, so under `--fips` it answers the strongest
+approved signature, says that it is not quantum-safe, and says how to reach
+CNSA 2.0 from there:
 
 ```console
 $ ic recommend sign-data --fips
-no recommendation.
-No approved hybrid signature is in the registry. The CNSA 2.0 answer is the
-ML-DSA-87 + ECDSA P-384 composite, which is not approved-mode and is left out
-of an approved-only build, and the default never answers with ML-DSA-87 alone
-or with a classical signature alone. In approved mode, sign with ML-DSA-87 and
-with ECDSA P-384 separately and require both to verify. For the earlier
-answer, ECDSA P-256 alone, opt back with Policy::compat (ic recommend
---compat).
+use: ecdsa-p384-sha384 (not quantum-safe)
+  Not quantum-safe. ECDSA on P-384 with SHA-384, approved and CNSA 1.0's
+  signature (Table II), is the strongest approved signature the registry has,
+  and nothing weaker is offered. Shor's algorithm breaks it, so a future
+  quantum computer could forge signatures that must still verify then.
+  Neither hybrid signature is approved-mode: the ML-DSA-87 + ECDSA P-384
+  composite, the CNSA 2.0 answer, is left out of FIPS answers and of an
+  approved-only build, and the default never answers with ML-DSA-87 alone
+  (no-lattice-alone). To reach CNSA 2.0, sign with ML-DSA-87 and with ECDSA
+  P-384 and require both to verify. For ECDSA P-256, opt back with
+  Policy::compat (ic recommend --compat).
+  call: ic_ec::p384::EcdsaP384Sha384
+
+considered and rejected:
+  ml-dsa-87: CNSA 2.0's signature algorithm, but only beside a classical
+    signature that must also verify. Alone it bets everything on Module-LWE
+    and Module-SIS (no-lattice-alone). Sign with it and with ECDSA P-384, and
+    require both.
+  mldsa87-ecdsa-p384-sha512: The CNSA 2.0 answer, but not approved-mode: a
+    composite from an Internet-Draft.
+  ecdsa-p256-sha256: Approved, but weaker than CNSA 1.0's P-384, so the CNSA
+    2.0 ranking does not answer it; ask with --compat for it.
 ```
 
+`--json` carries the flag as `"quantumSafe": false`, and the entry's
+constraints, which this sample leaves out, add a serious one saying the same.
 Ask for the earlier, classical ranking by name and it answers, still without
 trading the requirement away:
 
@@ -242,9 +259,12 @@ ones (see the [changelog](CHANGELOG.md), Unreleased).
   under that policy's 128-bit floor. Password hashing is PBKDF2 over SHA-512
   because CNSA 2.0 names the SHA-2 family; Argon2id stays implemented.
 - **Under `--fips`, or in an approved-only build,** the symmetric, hash,
-  password and random answers stand. Key agreement and signing decline,
-  because neither hybrid is an approved-mode algorithm, and say how to run
-  the two approved halves together instead.
+  password and random answers stand. Neither hybrid is an approved-mode
+  algorithm, so key agreement answers ECDH P-384 and signing ECDSA P-384
+  with SHA-384, approved and CNSA 1.0's, flagged **not quantum-safe**
+  (`"quantumSafe": false`), with how to reach CNSA 2.0: pair it with
+  ML-KEM-1024 or ML-DSA-87. Nothing weaker than P-384 is answered;
+  `--fips --compat` gives the earlier P-256 answers.
 - **TLS** still *verifies* classical certificates and handshake signatures,
   for the public web PKI; signatures are not open to
   harvest-now-decrypt-later. Servers stay post-quantum only. Clients may
@@ -340,7 +360,7 @@ complies with any of them. **IronCrypto is not CMVP validated.**
 | ONCD/NSA/CISA joint statement | Its assessment is that "recent SI advances do not present an immediate and widespread threat to that cryptography"; it calls on industry and government "to expeditiously upgrade our digital infrastructure". | Recorded in `Assumption::findings()` on `rsa`, `ec-discrete-log`, `ff-discrete-log`, `module-lwe` and `module-sis`, each with `reaches_implemented_parameters: false`. What the library offers toward that upgrade is in the CIRG row below. |
 | CISA alert | Nothing about cryptography. Its measures, such as "Implement effective patch management", "Use principles of least privilege" and "Segment networks", are for whoever runs services. | Those measures belong to operators, not to a library. The project's own practices bear on the same risks without being CISA requirements: no third-party dependencies (`scripts/no-third-party.sh`), RustSec advisory floors (`scripts/advisories.sh`), legacy primitives refused under policy, and authentication building blocks (OPAQUE, Argon2id, Ed25519, ECDSA and ML-DSA). ([mapping](SECURITY.md#the-cisa-alert), [what belongs to the rest of the stack](SECURITY.md#what-belongs-to-the-rest-of-the-stack)) |
 | Anthropic's lattice paper | A result, not a request. Its authors state the algorithms are not practical for ML-KEM's and ML-DSA's parameter sets, whose ring degree is 256; the formalization proves its statements from degree 2^29 or 2^30. | Recorded, with its bounds and sources, in `Assumption::findings()` on `module-lwe` and `module-sis`, with `reaches_implemented_parameters: false`. Nothing implemented here is broken by it. |
-| CIRG assessment | "We recommend continuing the transition to post-quantum cryptography." "We recommend that those adopting the current NIST standards choose the highest security level each application can support." "We also encourage hybrids that combine schemes based on different mathematical foundations", "and we recommend designing agile systems so that individual schemes can be replaced quickly if the need arises." | **Hybrids:** `ic recommend`, with no flags, answers key agreement with MLKEM1024-P384 (`ic_hpke::mlkem1024_p384`), with X-Wing (`ic_hpke::xwing`) as the post-quantum fallback, and signing with the ML-DSA-87 + ECDSA P-384 composite, with SLH-DSA as the alternative that rests on no lattice; under `--fips`, where neither hybrid is approved, it declines and says to run ML-KEM-1024 or ML-DSA-87 beside the P-384 scheme. Every ML-KEM and ML-DSA entry carries the critical constraint `deploy-post-quantum-in-a-hybrid`, and the rule `no-lattice-alone` ("Never deploy ML-KEM or ML-DSA alone.") is in `ic rules`. `ic-rustls` offers RFC 10024's hybrid groups and no ML-KEM-only group. **Highest level:** post-quantum answers are at category 5, and ML-KEM-512 and -768, X-Wing, ML-DSA-44 and -65 and their composites carry `prefer-the-highest-security-level` (serious). **Agility:** `ic_fips::disable_assumption` refuses everything resting on one hardness assumption at run time, hybrids included, and `Policy::without` and `ic recommend --without` carry that into selection. ([mapping](SECURITY.md#research-results-and-expert-assessments-2026-11-30)) |
+| CIRG assessment | "We recommend continuing the transition to post-quantum cryptography." "We recommend that those adopting the current NIST standards choose the highest security level each application can support." "We also encourage hybrids that combine schemes based on different mathematical foundations", "and we recommend designing agile systems so that individual schemes can be replaced quickly if the need arises." | **Hybrids:** `ic recommend`, with no flags, answers key agreement with MLKEM1024-P384 (`ic_hpke::mlkem1024_p384`), with X-Wing (`ic_hpke::xwing`) as the post-quantum fallback, and signing with the ML-DSA-87 + ECDSA P-384 composite, with SLH-DSA as the alternative that rests on no lattice; under `--fips`, where neither hybrid is approved, it answers the P-384 scheme flagged not quantum-safe and says to run ML-KEM-1024 or ML-DSA-87 beside it. Every ML-KEM and ML-DSA entry carries the critical constraint `deploy-post-quantum-in-a-hybrid`, and the rule `no-lattice-alone` ("Never deploy ML-KEM or ML-DSA alone.") is in `ic rules`. `ic-rustls` offers RFC 10024's hybrid groups and no ML-KEM-only group. **Highest level:** post-quantum answers are at category 5, and ML-KEM-512 and -768, X-Wing, ML-DSA-44 and -65 and their composites carry `prefer-the-highest-security-level` (serious). **Agility:** `ic_fips::disable_assumption` refuses everything resting on one hardness assumption at run time, hybrids included, and `Policy::without` and `ic recommend --without` carry that into selection. ([mapping](SECURITY.md#research-results-and-expert-assessments-2026-11-30)) |
 
 ### Beyond the advisories: built for agents
 

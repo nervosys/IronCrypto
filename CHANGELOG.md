@@ -38,13 +38,21 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   quantum adversary, under that policy's 128-bit floor. The rejected
   alternatives name X-Wing (X25519MLKEM768) and the ML-DSA + EdDSA composites
   as the post-quantum fallback, not the default.
-- **Under `FIPS_APPROVED`, or in an approved-only build, agree-key and
-  sign-data decline** (`NothingSatisfiesPolicy`, `status: impossible`),
-  because neither hybrid is approved-mode and the default answers with
-  neither a lattice scheme nor a curve alone. The new
-  `ic_ontology::select::decline_reason` gives the text, which says how to run
-  the approved halves together. The other intents answer as before, with
-  CNSA 2.0's choices.
+- **Under `FIPS_APPROVED`, or in an approved-only build, agree-key answers
+  ECDH P-384 and sign-data ECDSA P-384 with SHA-384**, approved and CNSA
+  1.0's (Table II), flagged not quantum-safe, where 0.5.0 answered P-256.
+  Neither hybrid is approved-mode and the default never answers a lattice
+  scheme alone. The rationale says so and how to reach CNSA 2.0: pair with
+  ML-KEM-1024 (an SP 800-56C combination, such as SecP384r1MLKEM1024 in
+  TLS) or ML-DSA-87 (sign with both, require both); the new
+  `ic_ontology::select::decline_reason` returns that text, and the two
+  entries gain the serious constraints `pair-with-ml-kem-1024` and
+  `pair-with-ml-dsa-87`. `Recommendation::quantum_safe()` and the JSON
+  field `quantumSafe` carry the flag; `ic recommend` prints
+  `(not quantum-safe)` after the name. The status stays `ok`. Nothing
+  weaker than P-384 is answered: with P-384 ruled out, or under a quantum
+  floor, it is `impossible`. The other intents answer as before, with CNSA
+  2.0's choices.
 - **`ic_drbg::Rng` runs HMAC\_DRBG over SHA-512**, not SHA-256, so that what
   `ic recommend generate-random` names is what `Rng::from_os` runs. Output
   for a given seed changes; nothing that seeds from the OS can tell.
@@ -90,7 +98,8 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
 - To keep 0.5.0's answers: `Policy::DEFAULT.compat()` (or
   `FIPS_APPROVED.compat()`, `POST_QUANTUM.compat()`), `ic recommend
   <intent> --compat`. Code that read `FIPS_APPROVED`'s answer for agree-key or
-  sign-data must handle `NothingSatisfiesPolicy`, or ask with `.compat()`.
+  sign-data now gets P-384 rather than P-256; check `quantum_safe()`, or ask
+  with `.compat()` for P-256.
 - TLS clients that must reach servers without a hybrid group or TLS 1.3:
   `ic_rustls::client_provider()`, and check `diagnostics::assess` after each
   handshake. Servers that must accept classical clients:

@@ -477,8 +477,8 @@ as an interim, the CNSA 1.0 ones.
    P-384 composite (`ic_sig::composite`) is the default answer of `ic
    recommend sign-data`; the ML-DSA + EdDSA composites are the post-quantum
    fallback. The composite is not an approved-mode algorithm, so under
-   `--fips` `ic recommend` declines and says to sign with ML-DSA-87 and ECDSA
-   P-384 separately and require both. Re-signing packages and tracking
+   `--fips` `ic recommend` answers ECDSA P-384, flagged not quantum-safe, and
+   says to sign with ML-DSA-87 as well and require both. Re-signing packages and tracking
    certificate owners are the operator's.
 5. *"Update and upgrade software and firmware to enable PQC"*. **Both.** It
    asks: "After upgrading, configure the product to exclusively use the
@@ -582,7 +582,8 @@ CIRG's recommendations, quoted, with this library's bearing on each:
 - *"We recommend continuing the transition to post-quantum cryptography."*
   `ic recommend`, with no flags, answers key agreement and signing with
   post-quantum hybrids, and under `--fips`, where neither hybrid is approved,
-  declines and says to run the lattice scheme beside a P-384 curve scheme.
+  answers the P-384 curve scheme, flagged not quantum-safe, and says to run
+  the lattice scheme beside it.
 - *"We recommend that those adopting the current NIST standards choose the
   highest security level each application can support."* Post-quantum answers
   are at category 5, and the lower ML-KEM and ML-DSA sets carry
