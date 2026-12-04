@@ -27,6 +27,61 @@ all of them.
   `ic-cipher` gains `ic-kdf` and `ic-mac` as dev-dependencies, for its tests
   and documentation example; its own dependencies are unchanged.
 
+- **`ic_kdf::ssh`: the SSH key derivation (RFC 4253 section 7.2, SP 800-135
+  Rev. 1 section 5.2).** `derive(hash, k, h, letter, session_id, out)` over
+  `ic_kdf::Sha2` (SHA-224, -256, -384, -512; no SHA-1), writing any length
+  into the caller's buffer and extending past one digest as section 7.2
+  prescribes. `K` is taken as the key exchange encodes it, an `mpint` or a
+  `string` with its length prefix, because the two encodings hash
+  differently and only the protocol layer knows which its method uses; a
+  prefix that does not state the length of the rest, as a raw shared secret
+  would not, is refused with `MalformedEncoding`. Checked against every
+  SHA-2 record of NIST CAVP's SP 800-135 SSH vectors (80 records, 480 keys),
+  and the extension against NIST's 20 SHA-1 records through a test-only
+  SHA-1, the only published keys longer than a digest. Approved, with a
+  CAST (TEST_COUNT 124, 80 in an approved-only build) and an ontology entry,
+  `ssh-kdf`. For IronSecureShell, which takes its crypto from here.
+- **`ic_kdf::x963`: the ANSI X9.63 KDF (SP 800-135 Rev. 1 section 4.1).**
+  `derive(hash, z, shared_info, out)`: `HASH(Z || counter || SharedInfo)`
+  with a 32-bit big-endian counter from 1, over the same `ic_kdf::Sha2`, to
+  any length up to `hashlen * (2^32 - 1)`. CMS uses it for ECDH key
+  agreement (RFC 5753) and for X25519 and X448 (RFC 8418 section 2.1).
+  Checked against every SHA-2 record of NIST CAVP's SP 800-135 X9.63
+  vectors (80, up to five blocks) and an in-test transcription. Approved,
+  with a CAST (TEST_COUNT 125, 81 approved-only) and an ontology entry,
+  `x963-kdf` (standards RFC 5753 and RFC 8418 added). For IronSecureMail.
+- **`ic_cipher::openssh::ChaCha20Poly1305`: `chacha20-poly1305@openssh.com`,
+  SSH's ChaCha20-Poly1305 packet cipher.** `new(key)` takes the 64 bytes
+  the SSH KDF derives for one direction (the first 32 for the payload and
+  Poly1305 key, the second 32 for the length); `decrypt_length(seq,
+  [u8; 4])` reads a packet's length before the rest arrives, unauthenticated
+  as the protocol requires; `seal(seq, packet, &mut tag)` encrypts the whole
+  binary packet in place and writes the tag; `open(seq, packet, &tag)`
+  checks the tag in constant time before decrypting, and clears the packet
+  on a mismatch. The sequence number is the nonce and comes from the caller,
+  which keeps the count. It runs the library's one ChaCha20 under RFC 8439's
+  nonce `00000000 || seq_be64`, which equals djb's 64-bit-counter layout
+  for packets shorter than 2^32 blocks; a test shows the two agree below
+  that bound and differ at it. No standard vectors exist. It is checked
+  against the worked example of draft-ietf-sshm-chacha20-poly1305-04
+  Appendix A (also the CAST), an in-test transcription of djb's ChaCha20
+  and of OpenSSH's description at seven sequence numbers and eight packet
+  lengths, and the draft's intermediate matrices. Not approved: an
+  approved-only build leaves it out. Ontology entry
+  `chacha20-poly1305-openssh` (standard draft-ietf-sshm-chacha20-poly1305-04
+  added), TEST_COUNT 126 (81 in an approved-only build). For
+  IronSecureShell.
+- **AES Key Wrap at every key size, checked against NIST CAVP.** All six
+  of `ic_cipher::Aes{128,192,256}Kw` and `Aes{128,192,256}Kwp` now have a
+  CAST and an ontology entry: `aes-192-kw` (RFC 3394 section 4.4) and
+  `aes-128-kwp` (CAVP `KWP_AE_128` COUNT 0) are new, and `aes-256-kwp`'s
+  CAST, which was a round trip, is now CAVP `KWP_AE_256` COUNT 0
+  (TEST_COUNT 128, 83 in an approved-only build). Every record of the
+  twelve forward-cipher KW and KWP files of NIST CAVP's SP 800-38F vectors
+  is run: 3,000 wrapped and unwrapped, KWP's one-semiblock inputs (8 and 64
+  bits) among them, and 3,000 unwrapped, of which the 600 marked `FAIL` are
+  refused. CMS (RFC 3565, RFC 5649) uses all six. For IronSecureMail.
+
 ## 0.5.0
 
 0.5.0, not 0.4.1: it breaks compilation for code outside the workspace that

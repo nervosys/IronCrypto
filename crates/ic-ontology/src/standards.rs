@@ -1142,6 +1142,21 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "SP 800-135r1",
+        title: "Recommendation for Existing Application-Specific Key Derivation Functions",
+        body: Body::Nist,
+        scope: Scope::Algorithm,
+        year: 2011,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.6028/NIST.SP.800-135r1",
+        summary: "The KDFs of existing protocols that NIST approves for use within them: ANS \
+                  X9.63, IKE, SSH, TLS, SRTP, SNMP and TPM. Section 5.2 is SSH's (RFC 4253 \
+                  section 7.2). NIST announced on 2024-08-20 that it will revise the document. \
+                  CAVP's component tests carry its vectors.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "SP 800-132",
         title: "Recommendation for Password-Based Key Derivation",
         body: Body::Nist,
@@ -1659,6 +1674,49 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "RFC 4253",
+        title: "The Secure Shell (SSH) Transport Layer Protocol",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2006,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc4253",
+        summary: "SSH's binary packet protocol and key exchange. Section 7.2 derives the six \
+                  transport keys from K, H and the session identifier, the KDF SP 800-135 \
+                  section 5.2 approves.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 5753",
+        title: "Use of Elliptic Curve Cryptography (ECC) Algorithms in Cryptographic Message \
+                Syntax (CMS)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2010,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc5753",
+        summary: "ECDH key agreement and ECDSA in CMS. Key agreement derives its \
+                  key-encryption key with the ANS X9.63 KDF, SharedInfo being the DER of \
+                  ECC-CMS-SharedInfo (section 7.2).",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 8418",
+        title: "Use of the Elliptic Curve Diffie-Hellman Key Agreement Algorithm with X25519 \
+                and X448 in the Cryptographic Message Syntax (CMS)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2018,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc8418",
+        summary: "X25519 and X448 key agreement in CMS, deriving the key-encryption key with \
+                  the ANS X9.63 KDF (section 2.1) or HKDF (section 2.2).",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "RFC 8439",
         title: "ChaCha20 and Poly1305 for IETF Protocols",
         body: Body::Ietf,
@@ -1745,6 +1803,23 @@ pub static STANDARDS: &[Standard] = &[
                   normative; it is cited because nothing else defines the construction that \
                   libsodium, Go and Tink share. Sections 2.2.1 and A.3 carry the vectors this \
                   library is checked against.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "draft-ietf-sshm-chacha20-poly1305-04",
+        title: "Secure Shell (SSH) authenticated encryption cipher: chacha20-poly1305",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://datatracker.ietf.org/doc/draft-ietf-sshm-chacha20-poly1305/04/",
+        summary: "OpenSSH's chacha20-poly1305@openssh.com, written up by the SSHM working \
+                  group from OpenSSH's PROTOCOL.chacha20poly1305, which OpenSSH removed in its \
+                  favour in 2025. An Internet-Draft, so not normative. Appendix A is the worked \
+                  example this library is checked against. It names the two key halves K_1 \
+                  and K_2 the other way round from OpenSSH's file; the roles by position \
+                  agree.",
         requirements: &NO_REQS,
     },
     Standard {

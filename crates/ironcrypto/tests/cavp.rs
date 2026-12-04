@@ -1,5 +1,6 @@
-//! AES (ECB and CBC), AES-GCM, AES-CCM, AES-CMAC and RSA signature
-//! verification against NIST's CAVP response files.
+//! AES (ECB and CBC), AES-GCM, AES-CCM, AES-CMAC, RSA signature
+//! verification and the SP 800-135 SSH and X9.63 KDFs against NIST's CAVP
+//! response files.
 //!
 //! The files are NIST's, unchanged, under `testvectors/sources/`:
 //!
@@ -12,11 +13,14 @@
 //! - `nist-cavp-cmac/`: `cmactestvectors.zip`, the AES generate and verify
 //!   files;
 //! - `nist-cavp-rsa/`: `186-3rsatestvectors.zip`, `SigVer15_186-3.rsp` and
-//!   `SigVerPSS_186-3.rsp`.
+//!   `SigVerPSS_186-3.rsp`;
+//! - `nist-cavp-kdf135/`: the SP 800-135 component tests,
+//!   `800-135testvectors/ssh.zip`'s `ssh.rsp` and `ansx963_2001.zip`'s
+//!   `ansx963_2001.rsp`.
 //!
 //! Each archive came from
 //! `https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/`
-//! (`aes/`, `mac/` and `dss/`); `docs/FIPS.md` gives each archive's SHA-256,
+//! (`aes/`, `mac/`, `dss/` and `components/`); `docs/FIPS.md` gives each archive's SHA-256,
 //! and `testvectors/sources/SHA256SUMS` each file's, which the first test
 //! here checks, so a line-end conversion on checkout cannot pass unnoticed.
 //!
@@ -112,9 +116,10 @@ fn every_bundled_source_file_has_its_recorded_sha256() {
         assert_eq!(hex(got.as_ref()), want, "{path}");
         n += 1;
     }
-    // 36 AES, 6 GCM, 15 CCM, 6 CMAC, 2 RSA, the two XTS files, and the nine
-    // Wycheproof ML-DSA files.
-    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9);
+    // 36 AES, 6 GCM, 15 CCM, 6 CMAC, 2 RSA, the two XTS files, the nine
+    // Wycheproof ML-DSA files, the SP 800-135 SSH and X9.63 KDF files, and
+    // the twelve SP 800-38F KW and KWP files.
+    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9 + 2 + 12);
 }
 
 // --- AES: ECB and CBC --------------------------------------------------------
@@ -710,4 +715,242 @@ fn rsa_signature_verification_matches_cavp() {
     assert_eq!(tally["pkcs1 3072: P verified"], 9);
     // NIST's 3072-bit PSS salts are 0 and 24 bytes: none is this library's.
     assert_eq!(tally["pss 3072: P, other salt length, refused"], 9);
+}
+
+// --- SP 800-135 KDFs ----------------------------------------------------------
+
+/// Each record of a CAVP SP 800-135 file with the hash header in force
+/// (`SHA-1` .. `SHA-512`). The other headers state lengths that each record's
+/// own values already carry.
+fn kdf135_records(path: &str, key: &str) -> Vec<(String, Record)> {
+    let mut hash = String::new();
+    let mut out = Vec::new();
+    for item in parse_rsp(&source(path)) {
+        match item {
+            RspItem::Header(k, _) if k.starts_with("SHA-") => hash = k,
+            RspItem::Header(..) => {}
+            RspItem::Record(r) if r.contains_key(key) => out.push((hash.clone(), r)),
+            RspItem::Record(_) => {}
+        }
+    }
+    out
+}
+
+fn kdf_hash(name: &str) -> Option<ironcrypto::kdf::Sha2> {
+    use ironcrypto::kdf::Sha2;
+    match name {
+        "SHA-224" => Some(Sha2::Sha224),
+        "SHA-256" => Some(Sha2::Sha256),
+        "SHA-384" => Some(Sha2::Sha384),
+        "SHA-512" => Some(Sha2::Sha512),
+        _ => None,
+    }
+}
+
+/// NIST CAVP `ssh.rsp` (CAVS 14.1, from `800-135testvectors/ssh.zip`): every
+/// record, all six keys of each. `K` is given there as the key exchange
+/// encodes it, an `mpint` with its length prefix, which is what
+/// `ic_kdf::ssh::derive` takes. The SHA-1 records are counted here and run in
+/// `ic_kdf::ssh`'s own tests over a test-only SHA-1, since they are the only
+/// ones whose keys extend past one digest.
+#[test]
+fn ssh_kdf_matches_cavp() {
+    use ironcrypto::kdf::ssh::{derive, Letter};
+    const FIELDS: [(Letter, &str); 6] = [
+        (Letter::IvClientToServer, "Initial IV (client to server)"),
+        (Letter::IvServerToClient, "Initial IV (server to client)"),
+        (
+            Letter::KeyClientToServer,
+            "Encryption key (client to server)",
+        ),
+        (
+            Letter::KeyServerToClient,
+            "Encryption key (server to client)",
+        ),
+        (
+            Letter::MacClientToServer,
+            "Integrity key (client to server)",
+        ),
+        (
+            Letter::MacServerToClient,
+            "Integrity key (server to client)",
+        ),
+    ];
+    let mut tally = Tally::new();
+    for (hash, r) in kdf135_records("nist-cavp-kdf135/ssh.rsp", "K") {
+        let Some(alg) = kdf_hash(&hash) else {
+            count(&mut tally, format!("{hash}: no such hash here"));
+            continue;
+        };
+        let (k, h, sid) = (
+            hex_field(&r, "K"),
+            hex_field(&r, "H"),
+            hex_field(&r, "session_id"),
+        );
+        for (letter, field) in FIELDS {
+            let want = hex_field(&r, field);
+            let mut got = vec![0u8; want.len()];
+            derive(alg, &k, &h, letter, &sid, &mut got).unwrap();
+            assert_eq!(hex(&got), hex(&want), "{hash} COUNT {} {field}", r["COUNT"]);
+        }
+        count(&mut tally, format!("{hash}: six keys matched"));
+    }
+    println!("{tally:#?}");
+    // Two groups of ten records for each hash: 1024- and 2048-bit secrets.
+    for hash in ["SHA-224", "SHA-256", "SHA-384", "SHA-512"] {
+        assert_eq!(tally[&format!("{hash}: six keys matched")], 20, "{hash}");
+    }
+    assert_eq!(tally["SHA-1: no such hash here"], 20);
+    assert_eq!(tally.values().sum::<usize>(), 100);
+}
+
+/// NIST CAVP `ansx963_2001.rsp` (CAVS 12.0, from
+/// `800-135testvectors/ansx963_2001.zip`): every record. Each group of ten
+/// derives 128 bits with no SharedInfo, or 1024 bits under a 128-bit
+/// SharedInfo: five blocks under SHA-224, down to two under SHA-512. The
+/// SHA-512 group with SharedInfo has a 521-bit Z, a P-521 x-coordinate. The
+/// SHA-1 records are counted, as there is no SHA-1 here.
+#[test]
+fn x963_kdf_matches_cavp() {
+    let mut tally = Tally::new();
+    for (hash, r) in kdf135_records("nist-cavp-kdf135/ansx963_2001.rsp", "Z") {
+        let Some(alg) = kdf_hash(&hash) else {
+            count(&mut tally, format!("{hash}: no such hash here"));
+            continue;
+        };
+        let z = hex_field(&r, "Z");
+        // An empty SharedInfo is written as nothing after the `=`.
+        let info = hex_field(&r, "SharedInfo");
+        let want = hex_field(&r, "key_data");
+        let mut got = vec![0u8; want.len()];
+        ironcrypto::kdf::x963::derive(alg, &z, &info, &mut got).unwrap();
+        assert_eq!(hex(&got), hex(&want), "{hash} COUNT {}", r["COUNT"]);
+        let blocks = want.len().div_ceil(alg.output_len());
+        count(&mut tally, format!("{hash}: matched, {blocks} blocks"));
+    }
+    println!("{tally:#?}");
+    for (hash, long_blocks) in [
+        ("SHA-224", 5),
+        ("SHA-256", 4),
+        ("SHA-384", 3),
+        ("SHA-512", 2),
+    ] {
+        assert_eq!(tally[&format!("{hash}: matched, 1 blocks")], 10, "{hash}");
+        assert_eq!(
+            tally[&format!("{hash}: matched, {long_blocks} blocks")],
+            10,
+            "{hash}"
+        );
+    }
+    assert_eq!(tally["SHA-1: no such hash here"], 20);
+    assert_eq!(tally.values().sum::<usize>(), 100);
+}
+
+// --- AES Key Wrap --------------------------------------------------------------
+
+/// Wrap under a KEK of any AES length, chosen by its length.
+type WrapFn = fn(&[u8], &[u8], &mut [u8]) -> ic_core::Result<()>;
+/// Unwrap, returning the length recovered: KW's is the output's.
+type UnwrapFn = fn(&[u8], &[u8], &mut [u8]) -> ic_core::Result<usize>;
+
+fn kw_wrap(kek: &[u8], pt: &[u8], out: &mut [u8]) -> ic_core::Result<()> {
+    match kek.len() {
+        16 => cipher::Aes128Kw::wrap(kek, pt, out),
+        24 => cipher::Aes192Kw::wrap(kek, pt, out),
+        _ => cipher::Aes256Kw::wrap(kek, pt, out),
+    }
+}
+
+fn kw_unwrap(kek: &[u8], ct: &[u8], out: &mut [u8]) -> ic_core::Result<usize> {
+    let r = match kek.len() {
+        16 => cipher::Aes128Kw::unwrap(kek, ct, out),
+        24 => cipher::Aes192Kw::unwrap(kek, ct, out),
+        _ => cipher::Aes256Kw::unwrap(kek, ct, out),
+    };
+    r.map(|()| out.len())
+}
+
+fn kwp_wrap(kek: &[u8], pt: &[u8], out: &mut [u8]) -> ic_core::Result<()> {
+    match kek.len() {
+        16 => cipher::Aes128Kwp::wrap(kek, pt, out),
+        24 => cipher::Aes192Kwp::wrap(kek, pt, out),
+        _ => cipher::Aes256Kwp::wrap(kek, pt, out),
+    }
+}
+
+fn kwp_unwrap(kek: &[u8], ct: &[u8], out: &mut [u8]) -> ic_core::Result<usize> {
+    match kek.len() {
+        16 => cipher::Aes128Kwp::unwrap(kek, ct, out),
+        24 => cipher::Aes192Kwp::unwrap(kek, ct, out),
+        _ => cipher::Aes256Kwp::unwrap(kek, ct, out),
+    }
+}
+
+/// NIST CAVP `kwtestvectors.zip` (SP 800-38F): the twelve KW and KWP files
+/// that use the forward cipher, every record. Authenticated encryption
+/// (`*_AE_*`) wraps to NIST's ciphertext and unwraps back; authenticated
+/// decryption (`*_AD_*`) unwraps to NIST's plaintext or, for the 100 records
+/// a file marked `FAIL`, is refused as an authentication failure with the
+/// output buffer left as it was. KW lengths are
+/// 128, 192, 256, 320 and 4096 bits; KWP's 8, 64, 72, 248 and 4096, the
+/// first two taking RFC 5649's single-block path. The `_inv` files, which
+/// wrap with the inverse cipher as SP 800-38F permits, are left out: this
+/// library wraps with the forward cipher.
+#[test]
+fn aes_kw_and_kwp_match_cavp() {
+    let mut tally = Tally::new();
+    for mode in ["KW", "KWP"] {
+        let (wrap, unwrap): (WrapFn, UnwrapFn) = if mode == "KW" {
+            (kw_wrap, kw_unwrap)
+        } else {
+            (kwp_wrap, kwp_unwrap)
+        };
+        for bits in [128, 192, 256] {
+            for (_, r) in cases(&format!("nist-cavp-kw/{mode}_AE_{bits}.txt"), "K") {
+                let (k, p, c) = (hex_field(&r, "K"), hex_field(&r, "P"), hex_field(&r, "C"));
+                assert_eq!(k.len() * 8, bits);
+                let at = format!("{mode}_AE_{bits} COUNT {}", r["COUNT"]);
+                let mut got = vec![0u8; c.len()];
+                wrap(&k, &p, &mut got).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                assert_eq!(hex(&got), hex(&c), "{at}");
+                let mut back = vec![0u8; c.len() - 8];
+                let n = unwrap(&k, &c, &mut back).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                assert_eq!(hex(&back[..n]), hex(&p), "{at}");
+                count(
+                    &mut tally,
+                    format!("{mode} {bits} AE: wrapped and unwrapped"),
+                );
+            }
+            for (_, r) in cases(&format!("nist-cavp-kw/{mode}_AD_{bits}.txt"), "K") {
+                let (k, c) = (hex_field(&r, "K"), hex_field(&r, "C"));
+                let at = format!("{mode}_AD_{bits} COUNT {}", r["COUNT"]);
+                let mut back = vec![0xa5u8; c.len().saturating_sub(8).max(8)];
+                let got = unwrap(&k, &c, &mut back);
+                if r.contains_key("FAIL") {
+                    let err = got.expect_err(&at);
+                    assert_eq!(err.kind(), ErrorKind::AuthenticationFailed, "{at}");
+                    assert!(
+                        back.iter().all(|&b| b == 0xa5),
+                        "{at}: a refused unwrap wrote"
+                    );
+                    count(&mut tally, format!("{mode} {bits} AD: FAIL refused"));
+                } else {
+                    let n = got.unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                    assert_eq!(hex(&back[..n]), hex(&hex_field(&r, "P")), "{at}");
+                    count(&mut tally, format!("{mode} {bits} AD: unwrapped"));
+                }
+            }
+        }
+    }
+    println!("{tally:#?}");
+    for mode in ["KW", "KWP"] {
+        for bits in [128, 192, 256] {
+            assert_eq!(
+                tally[&format!("{mode} {bits} AE: wrapped and unwrapped")],
+                500
+            );
+            assert_eq!(tally[&format!("{mode} {bits} AD: unwrapped")], 400);
+            assert_eq!(tally[&format!("{mode} {bits} AD: FAIL refused")], 100);
+        }
+    }
 }

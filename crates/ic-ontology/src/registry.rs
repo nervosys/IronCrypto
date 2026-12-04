@@ -2732,6 +2732,86 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 vectors and all 315 of Project Wycheproof's cases. Not FIPS-approved, and \
                 blocked in approved mode.",
     },
+    Entry {
+        id: "chacha20-poly1305-openssh",
+        name: "chacha20-poly1305@openssh.com",
+        aliases: &["chacha20-poly1305@openssh.com", "ssh-chacha20-poly1305"],
+        summary: "SSH's ChaCha20-Poly1305 packet cipher: the length and the payload under \
+                  separate keys, the sequence number as the nonce. For SSH only.",
+        class: Class::Aead,
+        family: "ChaCha",
+        purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-ietf-sshm-chacha20-poly1305-04", "RFC 8439", "RFC 4253"],
+        params: &[
+            Param {
+                name: "key",
+                unit: Unit::Bytes,
+                min: 64,
+                max: 64,
+                recommended: 64,
+                note: "64 bytes from the SSH KDF: the first 32 key the payload and the \
+                       Poly1305 key, the second 32 the packet length.",
+            },
+            Param {
+                name: "sequence",
+                unit: Unit::Bytes,
+                min: 4,
+                max: 4,
+                recommended: 4,
+                note: "The SSH packet sequence number, a uint32, used as the nonce.",
+            },
+            P_TAG_16,
+        ],
+        constraints: &[
+            Constraint {
+                id: "unique-nonce-per-key",
+                requirement: "Never seal two packets under one key with the same sequence \
+                              number: rekey before the 32-bit counter wraps.",
+                consequence: "The same keystream encrypts both packets, XORing their \
+                              plaintexts, and the one-time Poly1305 key is used twice, which \
+                              lets an attacker forge tags.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "ssh-length-is-unauthenticated",
+                requirement: "Treat the result of decrypt_length as attacker-controlled until \
+                              open succeeds: bound it by the largest packet accepted and act on \
+                              nothing else.",
+                consequence: "The length is decrypted before the tag can be checked, by \
+                              design. Acting on it beyond reading that many bytes turns the \
+                              receiver into an oracle.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "ssh-strict-kex",
+                requirement: "Use it only with strict key exchange, which resets the sequence \
+                              numbers after every key exchange.",
+                consequence: "Without it, an attacker in the middle can delete packets at the \
+                              start of the connection undetected (Terrapin, CVE-2023-48795); \
+                              the draft requires both countermeasures.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "poly1305" },
+            Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
+            Edge { relation: Relation::PairsWith, target: "ssh-kdf" },
+        ],
+        performance: Performance::Fast,
+        rust_path: if_built("ic_cipher::openssh::ChaCha20Poly1305"),
+        example: if_built("let c = ic_cipher::openssh::ChaCha20Poly1305::new(key)?;\nc.seal(seq, &mut packet, &mut tag)?; // packet: the uint32 length, then the rest\nlet len = c.decrypt_length(seq, [packet[0], packet[1], packet[2], packet[3]])?;\nc.open(seq, &mut packet, &tag)?;"),
+        notes: "OpenSSH's PROTOCOL.chacha20poly1305, now draft-ietf-sshm-chacha20-poly1305. \
+                Not RFC 8439's AEAD: two keys, djb's 64-bit nonce (the sequence number) which \
+                is RFC 8439's 96-bit nonce with a zero first word while the block counter stays \
+                under 2^32, and a tag over the encrypted length and payload with no padding or \
+                length block. Runs ic_cipher's ChaCha20 and Poly1305. Checked against the \
+                draft's Appendix A worked example, every intermediate matrix included, and an \
+                independent transcription of the block function in djb's layout. Not \
+                FIPS-approved, and blocked in approved mode.",
+    },
     // -- KDFs ---------------------------------------------------------------
     Entry {
         id: "hkdf-sha2-256",
@@ -2817,6 +2897,152 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         example: "ic_kdf::kbkdf_counter::<ic_mac::HmacSha256>(kdk, b\"label\", ctx, &mut key)?;",
         notes: "Use when the input is already a uniform key. Use HKDF when it is a Diffie-Hellman \
                 shared secret or other non-uniform material.",
+    },
+    Entry {
+        id: "ssh-kdf",
+        name: "SSH KDF (SP 800-135, RFC 4253 section 7.2)",
+        aliases: &["sp800-135-ssh", "kdf-ssh", "rfc4253-kdf"],
+        summary: "Derives SSH's transport keys from the key exchange's shared secret and \
+                  exchange hash. For SSH only.",
+        class: Class::Kdf,
+        family: "SP 800-135",
+        purposes: &[Purpose::KeyDerivation],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-135r1", "RFC 4253"],
+        params: &[
+            Param {
+                name: "k",
+                unit: Unit::Bytes,
+                min: 5,
+                max: u64::MAX,
+                recommended: 37,
+                note: "The shared secret K in its SSH wire encoding, length prefix included: an \
+                       mpint for the DH and ECDH families (37 bytes at most for X25519), a \
+                       string for the post-quantum hybrids.",
+            },
+            Param {
+                name: "output",
+                unit: Unit::Bytes,
+                min: 1,
+                max: u64::MAX,
+                recommended: 32,
+                note: "Any length; past one digest the key is extended as RFC 4253 section 7.2 \
+                       prescribes. chacha20-poly1305@openssh.com takes 64.",
+            },
+        ],
+        constraints: &[
+            NOT_FOR_PASSWORDS,
+            Constraint {
+                id: "ssh-kdf-k-encoded",
+                requirement: "Pass K exactly as the key exchange method encodes it for the \
+                              exchange hash: an mpint for the DH and ECDH methods, a string for \
+                              the hybrid KEMs, length prefix included.",
+                consequence: "The two encodings hash differently, so the wrong one, or the raw \
+                              secret, derives keys the peer does not have. A raw secret is \
+                              refused; the wrong one of the two encodings cannot be detected \
+                              here.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "ssh-kdf-protocol-only",
+                requirement: "Use this only where SSH dictates it; derive keys anywhere else \
+                              with HKDF.",
+                consequence: "Nothing binds the output length, so a shorter key is a prefix of \
+                              a longer one, and keys are separated by one letter alone.",
+                severity: Severity::Advisory,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-512" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-224" },
+        ],
+        performance: Performance::Fast,
+        rust_path: "ic_kdf::ssh",
+        example: "ic_kdf::ssh::derive(ic_kdf::Sha2::Sha256, k, h, ic_kdf::ssh::Letter::KeyClientToServer, session_id, &mut key)?;",
+        notes: "K_1 = HASH(K || H || X || session_id), extended by HASH(K || H || K_1 || ...), \
+                where X is a letter A to F naming the key. The hash is the key exchange \
+                method's: SHA-256, SHA-384 or SHA-512 (SHA-224 too, as SP 800-135 lists it). \
+                SHA-1 is not offered. Checked against every SHA-2 record of NIST CAVP's \
+                SP 800-135 SSH vectors, and the extension past one digest against NIST's SHA-1 \
+                records through a test-only SHA-1, those being the only published values that \
+                reach it. Approved as SP 800-135 approves it, within SSH.",
+    },
+    Entry {
+        id: "x963-kdf",
+        name: "ANSI X9.63 KDF (SP 800-135)",
+        aliases: &["ansi-x963-kdf", "x9.63-kdf", "sp800-135-x963", "ansi-x9.63-kdf"],
+        summary: "Hashes an ECDH shared secret into a key-encryption key, as CMS key agreement \
+                  requires. For protocols that name it only.",
+        class: Class::Kdf,
+        family: "SP 800-135",
+        purposes: &[Purpose::KeyDerivation],
+        strength: Strength::symmetric(256),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-135r1", "RFC 5753", "RFC 8418"],
+        params: &[
+            Param {
+                name: "z",
+                unit: Unit::Bytes,
+                min: 1,
+                max: u64::MAX,
+                recommended: 32,
+                note: "The shared secret as the key agreement produced it: for ECDH the \
+                       x-coordinate as a fixed-length octet string, 32 bytes for X25519 and \
+                       P-256.",
+            },
+            Param {
+                name: "output",
+                unit: Unit::Bytes,
+                min: 1,
+                max: u64::MAX,
+                recommended: 32,
+                note: "Up to hashlen * (2^32 - 1) bytes, the most a 32-bit counter numbers.",
+            },
+        ],
+        constraints: &[
+            NOT_FOR_PASSWORDS,
+            Constraint {
+                id: "x963-kdf-bind-the-length",
+                requirement: "Put the output length in SharedInfo, as CMS does in \
+                              ECC-CMS-SharedInfo's suppPubInfo, when one secret may derive \
+                              keys of more than one length.",
+                consequence: "Nothing else binds it: a shorter key is a prefix of a longer one \
+                              under the same SharedInfo.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "x963-kdf-protocol-only",
+                requirement: "Use this only where a protocol names it; derive keys from a \
+                              shared secret anywhere else with HKDF.",
+                consequence: "It hashes the secret directly, without HKDF's extraction step, \
+                              which is what HKDF's security argument for non-uniform secrets \
+                              rests on.",
+                severity: Severity::Advisory,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-512" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-224" },
+            Edge { relation: Relation::PairsWith, target: "ecdh-p256" },
+            Edge { relation: Relation::PairsWith, target: "aes-256-kw" },
+        ],
+        performance: Performance::Fast,
+        rust_path: "ic_kdf::x963",
+        example: "ic_kdf::x963::derive(ic_kdf::Sha2::Sha256, z, shared_info, &mut kek)?;",
+        notes: "K_i = HASH(Z || i || SharedInfo) with i a 32-bit big-endian counter from 1, \
+                over SHA-224, SHA-256, SHA-384 or SHA-512; SHA-1 is not offered. CMS uses it \
+                for ECDH (RFC 5753, the dhSinglePass-stdDH-sha*kdf-scheme identifiers) and for \
+                X25519 and X448 (RFC 8418 section 2.1), with SharedInfo the DER of \
+                ECC-CMS-SharedInfo. Checked against every SHA-2 record of NIST CAVP's \
+                SP 800-135 ANS X9.63 vectors, which run to five blocks, and against an in-test \
+                transcription of SP 800-135 section 4.1.",
     },
     Entry {
         id: "pbkdf2-hmac-sha2-256",
@@ -4434,8 +4660,75 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         performance: Performance::Moderate,
         rust_path: "ic_cipher::Aes192Kwp",
         example: "ic_cipher::Aes192Kwp::wrap(kek, secret, &mut out)?;",
-        notes: "The parameter set RFC 5649's published vectors use, which is why this one carries \
-                the padded construction's known-answer test.",
+        notes: "The parameter set RFC 5649's published vectors use; its known-answer test is RFC \
+                5649's, and the other two padded forms' are NIST CAVP records.",
+    },
+    Entry {
+        id: "aes-192-kw",
+        name: "AES-192 Key Wrap",
+        aliases: &[],
+        summary: "Key wrapping under a 192-bit key-encryption key.",
+        class: Class::CipherMode,
+        family: "AES",
+        purposes: &[Purpose::Confidentiality, Purpose::Integrity],
+        strength: Strength { classical: 192, quantum: 96 },
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38F", "RFC 3394"],
+        params: &KEYWRAP_P,
+        constraints: &[
+            Constraint {
+                id: "not-a-general-purpose-aead",
+                requirement: "Use this for keys, and an AEAD for anything else.",
+                consequence: "There is no associated data and the integrity check is 64 bits \
+                              rather than 128. SP 800-38F scopes it to key wrapping and the \
+                              security argument is written for that use.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-192" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-kw" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: "ic_cipher::Aes192Kw",
+        example: "ic_cipher::Aes192Kw::wrap(kek, &key, &mut wrapped)?;",
+        notes: "See aes-256-kw. CMS names it id-aes192-wrap (RFC 3565); prefer the 256-bit form \
+                unless an existing interface fixes this one. Checked against RFC 3394 sections \
+                4.2 and 4.4 and every AES-192 record of NIST CAVP's SP 800-38F KW files.",
+    },
+    Entry {
+        id: "aes-128-kwp",
+        name: "AES-128 Key Wrap with Padding",
+        aliases: &[],
+        summary: "Padded key wrapping under a 128-bit key-encryption key.",
+        class: Class::CipherMode,
+        family: "AES",
+        purposes: &[Purpose::Confidentiality, Purpose::Integrity],
+        strength: Strength { classical: 128, quantum: 64 },
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["SP 800-38F", "RFC 5649"],
+        params: &KEYWRAP_P,
+        constraints: &[
+            Constraint {
+                id: "not-a-general-purpose-aead",
+                requirement: "Use this for keys, and an AEAD for anything else.",
+                consequence: "There is no associated data and the integrity check is 64 bits \
+                              rather than 128. SP 800-38F scopes it to key wrapping and the \
+                              security argument is written for that use.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-128" },
+            Edge { relation: Relation::SupersededBy, target: "aes-256-kwp" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: "ic_cipher::Aes128Kwp",
+        example: "let n = ic_cipher::Aes128Kwp::wrapped_len(secret.len());\nic_cipher::Aes128Kwp::wrap(kek, secret, &mut out[..n])?;",
+        notes: "See aes-256-kwp. Checked against every AES-128 record of NIST CAVP's SP 800-38F \
+                KWP files, among them one-byte inputs, which take the single-block path.",
     },
     Entry {
         id: "aes-256-gcm-siv",

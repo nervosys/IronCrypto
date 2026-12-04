@@ -107,6 +107,11 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     xchacha
         .seal_detached(&xnonce, b"", &mut xsealed, &mut xtag)
         .unwrap();
+    // chacha20-poly1305@openssh.com: a 64-byte key and a sequence number.
+    let openssh = cipher::openssh::ChaCha20Poly1305::new(&[5u8; 64]).unwrap();
+    let mut ssh_sealed = [0u8; 20];
+    let mut ssh_tag = [0u8; 16];
+    openssh.seal(3, &mut ssh_sealed, &mut ssh_tag).unwrap();
     // One sealed message per AEAD, so that opening is refused for a
     // ciphertext that would have opened.
     let mut sealed = [[0u8; 16]; 6];
@@ -447,6 +452,16 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "unwrap",
         cipher::Aes192Kwp::unwrap(&key32[..24], &[0u8; 16], &mut [0u8; 16]),
     );
+    seen.refused(
+        "aes-192-kw",
+        "wrap",
+        cipher::Aes192Kw::wrap(&key32[..24], &[1u8; 16], &mut [0u8; 24]),
+    );
+    seen.refused(
+        "aes-128-kwp",
+        "wrap",
+        cipher::Aes128Kwp::wrap(&key32[..16], &[1u8; 5], &mut [0u8; 16]),
+    );
 
     // AEADs: no new key, and a key made before seals and opens nothing.
     macro_rules! aead {
@@ -520,6 +535,25 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         );
         assert_eq!(
             ciphertext, xsealed,
+            "{id}: a refused open released no plaintext"
+        );
+    }
+    {
+        let id = "chacha20-poly1305-openssh";
+        seen.refused(
+            id,
+            "new",
+            cipher::openssh::ChaCha20Poly1305::new(&[5u8; 64]),
+        );
+        let mut data = [0u8; 20];
+        seen.refused(id, "seal", openssh.seal(4, &mut data, &mut tag));
+        assert_eq!(data, [0u8; 20], "{id}: a refused seal encrypted nothing");
+        let length = [ssh_sealed[0], ssh_sealed[1], ssh_sealed[2], ssh_sealed[3]];
+        seen.refused(id, "decrypt_length", openssh.decrypt_length(3, length));
+        let mut ciphertext = ssh_sealed;
+        seen.refused(id, "open", openssh.open(3, &mut ciphertext, &ssh_tag));
+        assert_eq!(
+            ciphertext, ssh_sealed,
             "{id}: a refused open released no plaintext"
         );
     }
@@ -780,6 +814,23 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "sp800-108-counter-hmac-sha2-256",
         "derive",
         kdf::kbkdf_counter::<mac::HmacSha256>(&key32, b"label", b"context", &mut out),
+    );
+    seen.refused(
+        "x963-kdf",
+        "derive",
+        kdf::x963::derive(kdf::Sha2::Sha256, &key32, b"info", &mut out),
+    );
+    seen.refused(
+        "ssh-kdf",
+        "derive",
+        kdf::ssh::derive(
+            kdf::Sha2::Sha256,
+            &[0, 0, 0, 1, 7],
+            &key32,
+            kdf::ssh::Letter::KeyClientToServer,
+            &key32,
+            &mut out,
+        ),
     );
     seen.refused(
         "pbkdf2-hmac-sha2-256",

@@ -124,11 +124,18 @@ static CASTS: &[Cast] = &[
         ic_cipher::XChaCha20Poly1305::self_test,
     ),
     #[cfg(not(ic_approved_only))]
+    (
+        "chacha20-poly1305-openssh",
+        ic_cipher::openssh::ChaCha20Poly1305::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
     ("aes-128-gcm-siv", ic_cipher::Aes128GcmSiv::self_test),
     #[cfg(not(ic_approved_only))]
     ("aes-256-gcm-siv", ic_cipher::Aes256GcmSiv::self_test),
     ("aes-128-kw", ic_cipher::Aes128Kw::self_test),
+    ("aes-192-kw", ic_cipher::Aes192Kw::self_test),
     ("aes-256-kw", ic_cipher::Aes256Kw::self_test),
+    ("aes-128-kwp", ic_cipher::Aes128Kwp::self_test),
     ("aes-192-kwp", ic_cipher::Aes192Kwp::self_test),
     ("aes-256-kwp", ic_cipher::Aes256Kwp::self_test),
     // KDFs
@@ -172,6 +179,8 @@ static CASTS: &[Cast] = &[
         "sp800-108-counter-hmac-sha2-256",
         sp800_108_counter_hmac_sha2_256_self_test,
     ),
+    ("ssh-kdf", ic_kdf::ssh::self_test),
+    ("x963-kdf", ic_kdf::x963::self_test),
     // Post-quantum
     ("ml-kem-512", ml_kem_512_self_test),
     ("ml-kem-768", ml_kem_768_self_test),
@@ -969,13 +978,13 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 129;
+pub const TEST_COUNT: usize = 134;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(ic_approved_only)]
-pub const TEST_COUNT: usize = 85;
+pub const TEST_COUNT: usize = 89;
 
 /// Run every known-answer test and summarize the results.
 ///
@@ -1074,11 +1083,11 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "f3a2818674573e3cd07191d42b2553696328247b4bb52310a009a60231953a41";
+const INTEGRITY_TAG: &str = "a95e810f266884e961b46e928fb88f19b1b21cb0c1d81842e069705cb1309931";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]
-const INTEGRITY_TAG: &str = "af1b2151f64d7bd4dc4e459235158bf07b5f1b5cc8ab6bb0b83729d571bc18d8";
+const INTEGRITY_TAG: &str = "50022488d8ae2a32c42e56b37935b0bb6dcf57ea05d6a02c1f6a507b4e5cae4d";
 
 #[cfg(test)]
 mod tests {

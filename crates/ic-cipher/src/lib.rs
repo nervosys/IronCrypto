@@ -140,6 +140,9 @@ mod mode_backend_tests;
 // AES-OCB3 (RFC 7253): an IETF mode, not an approved one.
 #[cfg(not(ic_approved_only))]
 pub mod ocb3;
+// chacha20-poly1305@openssh.com: SSH's packet cipher, not an approved one.
+#[cfg(not(ic_approved_only))]
+pub mod openssh;
 #[cfg(not(ic_approved_only))]
 pub mod polyval;
 pub mod sealer;
@@ -191,6 +194,8 @@ pub const AEAD_IDS: &[&str] = &[
     "chacha20-poly1305",
     #[cfg(not(ic_approved_only))]
     "xchacha20-poly1305",
+    #[cfg(not(ic_approved_only))]
+    "chacha20-poly1305-openssh",
 ];
 
 /// Ontology identifiers for the raw block ciphers this crate provides.

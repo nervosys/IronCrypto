@@ -506,6 +506,94 @@ impl SelfTest for Aes256Kw {
     }
 }
 
+impl SelfTest for Aes192Kw {
+    /// RFC 3394 section 4.4: a 192-bit key under a 192-bit KEK.
+    fn self_test() -> Result<()> {
+        let mut kek = [0u8; 24];
+        ic_core::codec::hex_decode(
+            b"000102030405060708090a0b0c0d0e0f1011121314151617",
+            &mut kek,
+        )?;
+        let mut key = [0u8; 24];
+        ic_core::codec::hex_decode(
+            b"00112233445566778899aabbccddeeff0001020304050607",
+            &mut key,
+        )?;
+        let mut want = [0u8; 32];
+        ic_core::codec::hex_decode(
+            b"031d33264e15d33268f24ec260743edce1c6c7ddee725a936ba814915c6762d2",
+            &mut want,
+        )?;
+
+        let mut got = [0u8; 32];
+        Aes192Kw::wrap(&kek, &key, &mut got)?;
+        ensure!(
+            ic_core::ct::verify(&want, &got),
+            SelfTestFailed,
+            "aes-192-kw"
+        );
+
+        let mut back = [0u8; 24];
+        Aes192Kw::unwrap(&kek, &want, &mut back)?;
+        ensure!(
+            ic_core::ct::verify(&key, &back),
+            SelfTestFailed,
+            "aes-192-kw"
+        );
+
+        let mut tampered = want;
+        tampered[0] ^= 1;
+        ensure!(
+            Aes192Kw::unwrap(&kek, &tampered, &mut back).is_err(),
+            SelfTestFailed,
+            "aes-192-kw"
+        );
+        Ok(())
+    }
+}
+
+impl SelfTest for Aes128Kwp {
+    /// NIST CAVP `kwtestvectors.zip`, `KWP_AE_128.txt`, `[PLAINTEXT LENGTH =
+    /// 72]` COUNT 0: nine bytes, padded to two semiblocks.
+    fn self_test() -> Result<()> {
+        let mut kek = [0u8; 16];
+        ic_core::codec::hex_decode(b"7865e20f3c21659ab4690b629cdf3cc4", &mut kek)?;
+        let mut key = [0u8; 9];
+        ic_core::codec::hex_decode(b"bd6843d420378dc896", &mut key)?;
+        let mut want = [0u8; 24];
+        ic_core::codec::hex_decode(
+            b"41eca956d4aa047eb5cf4efe659661e74db6f8c564e23500",
+            &mut want,
+        )?;
+
+        let mut got = [0u8; 24];
+        Aes128Kwp::wrap(&kek, &key, &mut got)?;
+        ensure!(
+            ic_core::ct::verify(&want, &got),
+            SelfTestFailed,
+            "aes-128-kwp"
+        );
+
+        let mut back = [0u8; 16];
+        let len = Aes128Kwp::unwrap(&kek, &want, &mut back)?;
+        ensure!(len == key.len(), SelfTestFailed, "aes-128-kwp");
+        ensure!(
+            ic_core::ct::verify(&key, &back[..len]),
+            SelfTestFailed,
+            "aes-128-kwp"
+        );
+
+        let mut tampered = want;
+        tampered[3] ^= 1;
+        ensure!(
+            Aes128Kwp::unwrap(&kek, &tampered, &mut back).is_err(),
+            SelfTestFailed,
+            "aes-128-kwp"
+        );
+        Ok(())
+    }
+}
+
 impl SelfTest for Aes192Kwp {
     /// RFC 5649 section 6: the twenty-byte published vector, which exercises
     /// padding across several blocks.
@@ -552,26 +640,43 @@ impl SelfTest for Aes192Kwp {
 }
 
 impl SelfTest for Aes256Kwp {
-    /// No published RFC 5649 vector uses a 256-bit KEK, so this checks the
-    /// round trip and the rejection of tampering at that size. The padded
-    /// construction itself is vector-tested through [`Aes192Kwp`], which shares
-    /// every line of it but the cipher.
+    /// NIST CAVP `kwtestvectors.zip`, `KWP_AE_256.txt`, `[PLAINTEXT LENGTH =
+    /// 248]` COUNT 0: thirty-one bytes, one short of four semiblocks.
     fn self_test() -> Result<()> {
-        let kek = [0x5au8; 32];
-        let secret = b"nineteen bytes here";
-        let mut wrapped = [0u8; 32];
-        Aes256Kwp::wrap(&kek, secret, &mut wrapped)?;
+        let mut kek = [0u8; 32];
+        ic_core::codec::hex_decode(
+            b"e9bb7f44c7baafbf392ab912589a2f8db53268106eafb74689bb1833136e6113",
+            &mut kek,
+        )?;
+        let mut secret = [0u8; 31];
+        ic_core::codec::hex_decode(
+            b"ffe952604834bff899e63658f34246815c91597eb40a21729e0a8a959b61f2",
+            &mut secret,
+        )?;
+        let mut want = [0u8; 40];
+        ic_core::codec::hex_decode(
+            b"15b9f06fbc765e5e3d55d6b824616f21921d2a6918ee7bf1406b524274e170b4a78333ca5ee92af5",
+            &mut want,
+        )?;
 
-        let mut out = [0u8; 24];
-        let len = Aes256Kwp::unwrap(&kek, &wrapped, &mut out)?;
-        ensure!(len == secret.len(), SelfTestFailed, "aes-256-kwp");
+        let mut wrapped = [0u8; 40];
+        Aes256Kwp::wrap(&kek, &secret, &mut wrapped)?;
         ensure!(
-            ic_core::ct::verify(secret, &out[..len]),
+            ic_core::ct::verify(&want, &wrapped),
             SelfTestFailed,
             "aes-256-kwp"
         );
 
-        let mut tampered = wrapped;
+        let mut out = [0u8; 32];
+        let len = Aes256Kwp::unwrap(&kek, &want, &mut out)?;
+        ensure!(len == secret.len(), SelfTestFailed, "aes-256-kwp");
+        ensure!(
+            ic_core::ct::verify(&secret, &out[..len]),
+            SelfTestFailed,
+            "aes-256-kwp"
+        );
+
+        let mut tampered = want;
         tampered[3] ^= 1;
         ensure!(
             Aes256Kwp::unwrap(&kek, &tampered, &mut out).is_err(),

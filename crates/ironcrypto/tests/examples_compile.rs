@@ -1069,6 +1069,82 @@ fn key_wrap_examples_compile_and_match() -> Result<()> {
         "aes-192-kwp",
         "ic_cipher::Aes192Kwp::wrap(kek, secret, &mut out)?;",
     );
+
+    let key = [0xddu8; 32];
+    let mut wrapped = [0u8; 40];
+    cipher::Aes192Kw::wrap(kek192, &key, &mut wrapped)?;
+    check_example(
+        "aes-192-kw",
+        "ic_cipher::Aes192Kw::wrap(kek, &key, &mut wrapped)?;",
+    );
+
+    let mut out = [0u8; 32];
+    let n = cipher::Aes128Kwp::wrapped_len(secret.len());
+    cipher::Aes128Kwp::wrap(kek128, secret, &mut out[..n])?;
+    assert_eq!(n, 32);
+    check_example(
+        "aes-128-kwp",
+        "let n = ic_cipher::Aes128Kwp::wrapped_len(secret.len());\nic_cipher::Aes128Kwp::wrap(kek, secret, &mut out[..n])?;",
+    );
+    Ok(())
+}
+
+/// The SSH KDF: one transport key from K, H and the session identifier.
+#[test]
+fn ssh_kdf_example_compiles_and_matches() -> Result<()> {
+    // K as an mpint, from a key exchange; H and the session identifier.
+    let k: &[u8] = &[0, 0, 0, 2, 0x12, 0x34];
+    let h: &[u8] = &[0x11u8; 32];
+    let session_id: &[u8] = h;
+    let mut key = [0u8; 64];
+    kdf::ssh::derive(
+        kdf::Sha2::Sha256,
+        k,
+        h,
+        kdf::ssh::Letter::KeyClientToServer,
+        session_id,
+        &mut key,
+    )?;
+    check_example(
+        "ssh-kdf",
+        "ic_kdf::ssh::derive(ic_kdf::Sha2::Sha256, k, h, ic_kdf::ssh::Letter::KeyClientToServer, session_id, &mut key)?;",
+    );
+    Ok(())
+}
+
+/// The X9.63 KDF: a key-encryption key from an ECDH secret.
+#[test]
+fn x963_kdf_example_compiles_and_matches() -> Result<()> {
+    let z: &[u8] = &[0x42u8; 32];
+    let shared_info: &[u8] = b"ECC-CMS-SharedInfo, DER";
+    let mut kek = [0u8; 32];
+    kdf::x963::derive(kdf::Sha2::Sha256, z, shared_info, &mut kek)?;
+    check_example(
+        "x963-kdf",
+        "ic_kdf::x963::derive(ic_kdf::Sha2::Sha256, z, shared_info, &mut kek)?;",
+    );
+    Ok(())
+}
+
+/// chacha20-poly1305@openssh.com: one packet sealed, its length read, opened.
+#[test]
+fn openssh_chacha20_poly1305_example_compiles_and_matches() -> Result<()> {
+    let key: &[u8] = &[0x33u8; 64];
+    let seq = 7u32;
+    // An SSH binary packet: uint32 length 12, padding length 4, a payload
+    // byte, then padding to sixteen bytes.
+    let mut packet = [0, 0, 0, 12, 4, 0x5e, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4];
+    let mut tag = [0u8; 16];
+    let c = cipher::openssh::ChaCha20Poly1305::new(key)?;
+    c.seal(seq, &mut packet, &mut tag)?; // packet: the uint32 length, then the rest
+    let len = c.decrypt_length(seq, [packet[0], packet[1], packet[2], packet[3]])?;
+    c.open(seq, &mut packet, &tag)?;
+    assert_eq!(len, [0, 0, 0, 12]);
+    assert_eq!(packet[5], 0x5e);
+    check_example(
+        "chacha20-poly1305-openssh",
+        "let c = ic_cipher::openssh::ChaCha20Poly1305::new(key)?;\nc.seal(seq, &mut packet, &mut tag)?; // packet: the uint32 length, then the rest\nlet len = c.decrypt_length(seq, [packet[0], packet[1], packet[2], packet[3]])?;\nc.open(seq, &mut packet, &tag)?;",
+    );
     Ok(())
 }
 
