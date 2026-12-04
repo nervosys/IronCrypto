@@ -24,10 +24,13 @@ previous result's name failed two tests; restoring it passed all eight.
 ## What it checks
 
 Forty-four exported probes call the actual implementations on every target,
-119 more on x86-64, seven more on aarch64, and Ed448's eleven on both 64-bit
-targets: 377 gating probe/target checks in all, 183 on x86-64, 62 on aarch64,
-and 44 on each of the three other targets. Their public sizes
-and algorithm parameters are fixed; secret inputs remain runtime arguments.
+186 more on x86-64, seven more on aarch64, and seventeen more on both 64-bit
+architectures: Ed448's twelve and the five of P-521's 58-bit field. That is
+247 on each x86-64 target (linux-gnu and Android), 68 on each aarch64
+target (linux-gnu, Android, iOS and the iOS simulator), and 44 on each of the
+three 32-bit targets: 898 gating probe/target checks over nine targets.
+Their public sizes and algorithm parameters are fixed; secret inputs remain
+runtime arguments.
 Release optimization with fat LTO exposes the called implementation inside
 each probe. Integer overflow checks are off, as in an ordinary consumer's
 release profile; this is not the workspace binary's overflow-checked profile.
@@ -3799,12 +3802,19 @@ Renaming local labels is cosmetic to the control-flow graph, which takes any
 | `aarch64-linux-android` | 68 | 0 |
 | `aarch64-apple-ios` | 68 | 0 |
 | `aarch64-apple-ios-sim` | 68 | 0 |
-| `x86_64-linux-android` | 226, 53 checked for cleared vector registers | 0 |
+| `x86_64-linux-android` | 247, 53 checked for cleared vector registers | 0 |
 
-No ceiling was raised. On the three aarch64 targets the excused branches
-are, per probe, exactly `AARCH64_EXCUSE_CEILINGS`, Ed448's, X448's and
-P-521's loops included. On x86-64 Android every probe is within
-`X86_EXCUSE_CEILINGS`.
+These are the counts after mobile-targets was merged into the 0.6.0
+integration branch. Read on that branch alone, x86-64 Android had 226
+probes, as x86-64 linux-gnu did there; the aarch64 counts were the same.
+
+No ceiling was raised. The excused branches are identical, probe by probe
+and rule by rule, to those of the linux-gnu target of the same
+architecture. On the three aarch64 targets that is exactly
+`AARCH64_EXCUSE_CEILINGS`, Ed448's, X448's and P-521's loops included. On
+x86-64 Android it is the same set as `x86_64-unknown-linux-gnu`'s, all
+within `X86_EXCUSE_CEILINGS`. All nine targets passed together in one run
+of `scripts/check-ct.py`.
 
 The three ARMv8 backend loops were read in `aarch64-apple-ios.elf.s`, since
 that code is compiled differently. They have the shapes recorded for

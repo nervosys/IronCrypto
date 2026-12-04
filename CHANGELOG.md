@@ -417,6 +417,32 @@ The self-tests number 142 (`TEST_COUNT`), 89 in an approved-only build;
 
 ### Changed
 
+- **iOS and Android are gated targets** (`docs/PLATFORMS.md`). The four
+  targets are `aarch64-linux-android`, `x86_64-linux-android`,
+  `aarch64-apple-ios` and `aarch64-apple-ios-sim`.
+  - **Build.** The workspace builds for each with `std`, and the
+    `ironcrypto` facade without it. The ARMv8 backends build on the
+    aarch64 ones, and the libraries pass clippy `-D warnings` there.
+    `scripts/check.sh` checks all of this in a new "phones" step.
+  - **Constant-time gate.** `scripts/check-ct.py` reads each target's
+    compiled probes on their own: 68 on each aarch64 target and 247 on
+    x86-64 Android, 0 failures; 898 probe/target checks over all nine
+    targets. The excused branches are identical, probe by probe and rule
+    by rule, to linux-gnu's for the same architecture, and no ceiling was
+    raised. The iOS targets' Mach-O assembly is translated for the checker
+    by `macho_to_elf`, which has seven tests.
+  - **OS entropy** comes from `SecRandomCopyBytes` on iOS, and from
+    `getrandom(2)` on Android through `syscall(2)`, so it works from API
+    level 21. Android falls back to `/dev/urandom` only on ENOSYS or EPERM.
+    Both used to read `/dev/urandom`, and macOS still does.
+  - **Android has not executed anywhere.** No emulator or device was used.
+    `scripts/android-test.sh` pushes the test binaries and `ic` to an
+    emulator or phone over adb and runs them there, the power-on self-test
+    included; it is written but not yet run.
+  - **iOS has not executed anywhere.** There was no Mac here.
+    `scripts/ios-sim-test.sh` runs the suite in an iOS simulator through
+    `xcrun simctl spawn`, and is written but not yet run.
+
 - **`ic-ec`: P-521's doubling and mixed addition on MULX/ADX.** The same
   generator writes them as one block each, and ECDH's multiplication and
   verification's chain run on them where the CPU has BMI2 and ADX. A
