@@ -4,19 +4,28 @@
 //! Read [`VERIFICATION`] before using any of this.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-// `deny` rather than `forbid`: the AVX2 module is allowed unsafe, for the
-// intrinsics, the AVX-512 one for its assembly, and so is each runtime-detected call into it, one
+// `deny` rather than `forbid`: the AVX2 modules are allowed unsafe, for the
+// intrinsics and the generated assembly, the AVX-512 one for its assembly, and so is each runtime-detected call into it, one
 // `#[allow(unsafe_code)]` function at a time. Unsafe anywhere else is a
 // compile error.
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
-// AVX2 NTT and base multiplication, behind runtime detection. See `avx2`.
+// AVX2 NTT and base multiplication, behind runtime detection. See `avx2`;
+// the kernels that see secrets are generated assembly, `avx2_kernels`.
 #[cfg(all(target_arch = "x86_64", any(feature = "std", feature = "ct-probes")))]
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
 #[allow(unsafe_code)]
 mod avx2;
+#[cfg(all(target_arch = "x86_64", any(feature = "std", feature = "ct-probes")))]
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
+#[allow(unsafe_code)]
+mod avx2_kernels;
+// The intrinsics the kernels replaced, a second oracle for the tests.
+#[cfg(all(test, target_arch = "x86_64", feature = "std"))]
+#[allow(unsafe_code)]
+mod avx2_oracle;
 
 // SampleNTT's rejection step on AVX-512, in assembly, behind runtime
 // detection. See `avx512`.

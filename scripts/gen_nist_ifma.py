@@ -2833,5 +2833,188 @@ def write_rust(path, fields, results):
     subprocess.run(["rustfmt", "--edition", "2021", path], check=True)
 
 
+# ---------------------------------------------------------------------------
+# AVX2 on 16-bit and 8-bit lanes, for `gen_mlkem_avx2.py`
+# ---------------------------------------------------------------------------
+#
+# One block, so that it merges cleanly beside other additions: it adds new
+# operations to the tables above, and wraps `to_text` and `Sim.run_lanes` so
+# that these operations, and only these, are handled here; every other one
+# goes to the code above as before, so no older generator's output changes
+# (their `--check` says so). The shifts by an immediate take no memory source
+# in AVX2 (position 9: none); `ldx` is `vmovdqu` of 16 bytes into an `xmm`,
+# zeroing the upper half; `insx` is `vinserti128` of 16 bytes from memory into
+# the upper half; `ldsxwd` is `vpmovsxwd` of eight 16-bit words from memory.
+# Those three read memory as `(base, off, 16)`, two 64-bit words, and take
+# `imm = (base, off)` as `ld` does. `sllq` is `sll` without the memory source.
+W16_LAT = {
+    "add16": 1, "sub16": 1, "mulhw": 5, "mullw": 5, "sraw": 1, "srlw": 1, "blendw": 1,
+    "slld": 1, "srld": 1, "mulld": 10, "sllq": 1, "pand": 1, "por": 1,
+    "add8": 1, "sub8": 1, "unpckl8": 1, "unpckh8": 1, "shufb": 1, "packusdw": 1,
+    "ldx": 4, "insx": 4, "ldsxwd": 4,
+}
+W16_CLASS = {
+    "add16": "alu", "sub16": "alu", "mulhw": "mul", "mullw": "mul", "sraw": "shift",
+    "srlw": "shift", "blendw": "alu", "slld": "shift", "srld": "shift", "mulld": "mul",
+    "sllq": "shift", "pand": "alu", "por": "alu", "add8": "alu", "sub8": "alu",
+    "unpckl8": "perm", "unpckh8": "perm", "shufb": "perm", "packusdw": "perm",
+    "ldx": "load", "insx": "load", "ldsxwd": "load",
+}
+W16_MNEMONIC = {
+    "add16": "vpaddw", "sub16": "vpsubw", "mulhw": "vpmulhw", "mullw": "vpmullw",
+    "sraw": "vpsraw", "srlw": "vpsrlw", "blendw": "vpblendw", "slld": "vpslld",
+    "srld": "vpsrld", "mulld": "vpmulld", "sllq": "vpsllq", "pand": "vpand", "por": "vpor",
+    "add8": "vpaddb", "sub8": "vpsubb", "unpckl8": "vpunpcklbw", "unpckh8": "vpunpckhbw",
+    "shufb": "vpshufb", "packusdw": "vpackusdw",
+}
+W16_IMM_SHIFTS = ("sraw", "srlw", "slld", "srld", "sllq")
+LAT.update(W16_LAT)
+CLASS.update(W16_CLASS)
+MNEMONIC.update(W16_MNEMONIC)
+MEM_POS.update({op: (9 if op in W16_IMM_SHIFTS else 1) for op in W16_MNEMONIC})
+MEM_POS.update(ldx=9, insx=9, ldsxwd=9)
+COMMUTES.update({op: (0, 1) for op in ("add16", "mulhw", "mullw", "mulld", "pand", "por", "add8")})
+NO_BCAST += tuple(W16_LAT)
+M16_ = (1 << 16) - 1
+
+
+def w16_bytes(v):
+    """Four 64-bit words as 32 bytes, low first."""
+    return [(w >> (8 * k)) & 255 for w in v for k in range(8)]
+
+
+def w16_from_bytes(b):
+    return [sum(b[8 * l + k] << (8 * k) for k in range(8)) for l in range(len(b) // 8)]
+
+
+def w16_words(v):
+    """Four 64-bit words as sixteen 16-bit lanes, unsigned, low first."""
+    return [(w >> (16 * k)) & M16_ for w in v for k in range(4)]
+
+
+def w16_from_words(x):
+    return [sum((x[4 * l + k] & M16_) << (16 * k) for k in range(4)) for l in range(len(x) // 4)]
+
+
+def _w16_sat_u16(x):
+    x = s32(x)
+    return 0 if x < 0 else min(x, M16_)
+
+
+def _w16_s16(x):
+    x &= M16_
+    return x - (1 << 16) if x >> 15 else x
+
+
+def _w16_vec(op, a, b, imm):
+    """`op` on whole vectors of four 64-bit words."""
+    if op in ("add16", "sub16", "mulhw", "mullw", "sraw", "srlw", "blendw"):
+        x = w16_words(a)
+        y = w16_words(b) if b is not None else None
+        if op == "add16":
+            r = [p + q for p, q in zip(x, y)]
+        elif op == "sub16":
+            r = [p - q for p, q in zip(x, y)]
+        elif op == "mulhw":
+            r = [(_w16_s16(p) * _w16_s16(q)) >> 16 for p, q in zip(x, y)]
+        elif op == "mullw":
+            r = [p * q for p, q in zip(x, y)]
+        elif op == "sraw":
+            r = [_w16_s16(p) >> min(imm, 15) for p in x]
+        elif op == "srlw":
+            r = [p >> imm if imm < 16 else 0 for p in x]
+        else:
+            r = [q if imm >> (i % 8) & 1 else p for i, (p, q) in enumerate(zip(x, y))]
+        return w16_from_words(r)
+    if op in ("slld", "srld", "mulld", "packusdw"):
+        x = dwords(a)
+        if op == "slld":
+            return words([(p << imm) & M32 if imm < 32 else 0 for p in x])
+        if op == "srld":
+            return words([p >> imm if imm < 32 else 0 for p in x])
+        y = dwords(b)
+        if op == "mulld":
+            return words([(p * q) & M32 for p, q in zip(x, y)])
+        r = []
+        for h in (0, 4):
+            r += [_w16_sat_u16(p) for p in x[h:h + 4]] + [_w16_sat_u16(q) for q in y[h:h + 4]]
+        return w16_from_words(r)
+    if op == "sllq":
+        return [(w << imm) & M64 if imm < 64 else 0 for w in a]
+    if op == "pand":
+        return [p & q for p, q in zip(a, b)]
+    if op == "por":
+        return [p | q for p, q in zip(a, b)]
+    x, y = w16_bytes(a), w16_bytes(b)
+    if op == "add8":
+        return w16_from_bytes([(p + q) & 255 for p, q in zip(x, y)])
+    if op == "sub8":
+        return w16_from_bytes([(p - q) & 255 for p, q in zip(x, y)])
+    if op in ("unpckl8", "unpckh8"):
+        r = []
+        for h in (0, 16):
+            base = h + (8 if op == "unpckh8" else 0)
+            for k in range(8):
+                r += [x[base + k], y[base + k]]
+        return w16_from_bytes(r)
+    if op == "shufb":
+        r = []
+        for h in (0, 16):
+            r += [0 if c & 0x80 else x[h + (c & 15)] for c in y[h:h + 16]]
+        return w16_from_bytes(r)
+    raise AssertionError(op)
+
+
+def _w16_run(self, ins):
+    op, dst, srcs, imm = ins
+    if op == "ldx":
+        self.r[dst] = list(self.mem[(imm[0], imm[1], 16)]) + [0, 0]
+    elif op == "insx":
+        self.r[dst] = self.read(srcs[0])[:2] + list(self.mem[(imm[0], imm[1], 16)])
+    elif op == "ldsxwd":
+        x = w16_words(list(self.mem[(imm[0], imm[1], 16)]) + [0, 0])[:8]
+        self.r[dst] = words([_w16_s16(p) & M32 for p in x])
+    else:
+        vals = [self.read(s) for s in srcs]
+        self.r[dst] = _w16_vec(op, vals[0], vals[1] if len(vals) > 1 else None, imm)
+
+
+_run_lanes_before_w16 = Sim.run_lanes
+
+
+def _run_lanes_w16(self, prog):
+    for ins in prog:
+        if ins[0] in W16_LAT:
+            _w16_run(self, ins)
+        else:
+            _run_lanes_before_w16(self, [ins])
+
+
+Sim.run_lanes = _run_lanes_w16
+_to_text_before_w16 = to_text
+
+
+def to_text(prog, consts):  # noqa: F811 -- the wrapper described above
+    out = []
+    for op, dst, srcs, imm in prog:
+        if op not in W16_LAT:
+            out += _to_text_before_w16([(op, dst, srcs, imm)], consts)
+        elif op in W16_IMM_SHIFTS:
+            out.append(f"{MNEMONIC[op]} ymm{dst}, {operand_text(srcs[0], consts)}, {imm}")
+        elif op == "blendw":
+            out.append(f"vpblendw ymm{dst}, {operand_text(srcs[0], consts)}, {operand_text(srcs[1], consts)}, {imm}")
+        elif op in ("ldx", "insx", "ldsxwd"):
+            a = f"xmmword ptr [{{{imm[0]}}} + {imm[1]}]" if imm[1] else f"xmmword ptr [{{{imm[0]}}}]"
+            if op == "ldx":
+                out.append(f"vmovdqu xmm{dst}, {a}")
+            elif op == "insx":
+                out.append(f"vinserti128 ymm{dst}, {operand_text(srcs[0], consts)}, {a}, 1")
+            else:
+                out.append(f"vpmovsxwd ymm{dst}, {a}")
+        else:
+            out.append(f"{MNEMONIC[op]} ymm{dst}, {operand_text(srcs[0], consts)}, {operand_text(srcs[1], consts)}")
+    return out
+
+
 if __name__ == "__main__":
     main()
