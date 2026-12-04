@@ -472,6 +472,42 @@ const XMSS_P: [Param; 2] = [
     },
 ];
 
+const HPKE_P256_P: [Param; 4] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "A P-256 scalar in [1, n - 1], big-endian; or none in this process, behind \
+               ic_hpke::DhPrivate, when the key is held in hardware.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 65,
+        max: 65,
+        recommended: 65,
+        note: "The recipient's P-256 public key, SEC1 uncompressed; compressed is refused.",
+    },
+    Param {
+        name: "enc",
+        unit: Unit::Bytes,
+        min: 65,
+        max: 65,
+        recommended: 65,
+        note: "The encapsulated key the sender transmits: its ephemeral public key, uncompressed.",
+    },
+    Param {
+        name: "tag",
+        unit: Unit::Bytes,
+        min: 16,
+        max: 16,
+        recommended: 16,
+        note: "Appended to each sealed message, for every AEAD offered.",
+    },
+];
+
 const HPKE_P384_P: [Param; 4] = [
     Param {
         name: "private-key",
@@ -3947,6 +3983,78 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         notes: "Base mode only: no PSK, auth or auth-PSK modes, and one KEM. Not FIPS-approved, \
                 because X25519 is not. Contexts refuse rather than reuse a nonce once the \
                 64-bit sequence number would wrap.",
+    },
+    Entry {
+        id: "hpke-p256-sha256",
+        name: "HPKE, DHKEM(P-256, HKDF-SHA256)",
+        aliases: &["hpke-p256", "mls-suite-2-hpke"],
+        summary: "Encryption to a public key: P-256 ECDH, HKDF-SHA256 and an AEAD, in RFC 9180's \
+                  base mode. For a recipient key held in P-256-only hardware such as a secure \
+                  enclave; with AES-128-GCM, the HPKE of MLS cipher suite 2.",
+        class: Class::Kem,
+        family: "HPKE",
+        purposes: &[Purpose::Confidentiality, Purpose::KeyEstablishment],
+        strength: Strength::classical_only(128),
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["RFC 9180", "SP 800-56A"],
+        params: &HPKE_P256_P,
+        constraints: &[
+            Constraint {
+                id: "hpke-base-mode-is-unauthenticated",
+                requirement: "Authenticate the sender by other means; base mode proves nothing \
+                              about who encrypted.",
+                consequence: "Anyone holding the recipient's public key can produce messages \
+                              the recipient will open.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "hpke-fresh-ephemeral",
+                requirement: "Use setup_sender, which draws a fresh ephemeral key, outside test \
+                              vectors; never reuse the key passed to setup_sender_with_ephemeral.",
+                consequence: "Two setups with one ephemeral key to one recipient and the same \
+                              info derive the same AEAD key and nonces.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "hpke-external-dh-is-raw-x",
+                requirement: "A hardware key behind DhPrivate must return the raw x-coordinate \
+                              of the shared point (the Secure Enclave's \
+                              ECDHKeyExchangeStandard), and its public key as an uncompressed \
+                              point, not a DER SubjectPublicKeyInfo.",
+                consequence: "A hashed or KDF'd agreement output derives a different key and \
+                              nothing opens; setup_receiver_with refuses a result of the wrong \
+                              length, but cannot tell a hashed 32-byte output from the real one.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "hpke-not-a-fips-kdf",
+                requirement: "Do not present this suite as FIPS-approved: its primitives are, \
+                              its key derivation is not SP 800-56C's as written.",
+                consequence: "DHKEM extracts from \"HPKE-v1\" || suite || label || Z rather \
+                              than Z alone, so a claim of approval rests on an assessor \
+                              accepting a construction SP 800-56C does not describe.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "ecdh-p256" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
+            Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
+            Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: if_built("ic_hpke::p256::HpkeP256"),
+        example: if_built("let (enc, mut tx) = ic_hpke::p256::setup_sender(&recipient_pk, b\"app/v1\", \
+                  ic_hpke::Aead::Aes128Gcm, &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
+        notes: "Base mode only. Keys and encapsulations are uncompressed points, each checked \
+                on the curve. The recipient's private key may be held outside the process: \
+                ic_hpke::setup_receiver_with validates enc, asks the key for the raw \
+                Diffie-Hellman x-coordinate, checks its length and does the rest. Checked \
+                against every base-mode vector the CFRG publishes for the suite, and RFC 9180 \
+                appendices A.3.1 and A.5.1. Not FIPS-approved: see the hpke-not-a-fips-kdf \
+                constraint.",
     },
     Entry {
         id: "hpke-p384-sha384",

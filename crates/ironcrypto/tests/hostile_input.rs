@@ -1093,6 +1093,7 @@ fn hammered_here() -> Vec<&'static str> {
         "ml-kem-512",
         "ml-kem-1024",
         "hpke-x25519-sha256",
+        "hpke-p256-sha256",
         "hpke-p384-sha384",
         "x-wing",
         "mlkem1024-p384",
@@ -1644,6 +1645,51 @@ fn hpke_p384_is_total_on_its_encapsulation() {
         }
     }
     let mut rx = p384::setup_receiver(&enc, &recipient, b"info", aead).unwrap();
+    rx.open_in_place(b"aad", &mut body, &tag).unwrap();
+    assert_eq!(&body, b"a genuine message");
+}
+
+/// HPKE over P-256 is total on its encapsulation, through the in-memory
+/// receiver and through `setup_receiver_with`, as `hpke_p384_is_total_on_its_encapsulation`
+/// is for P-384: every hostile encapsulation at every length is refused
+/// without a panic, every single-bit change to a genuine one is refused or
+/// fails to open, and the genuine one still opens.
+#[test]
+fn hpke_p256_is_total_on_its_encapsulation() {
+    use hpke::p256;
+    let mut rng = Rng::new(0x256e);
+    let mut drbg = drbg::Rng::from_entropy(&[0x25u8; 32], b"hostile-input p256").unwrap();
+    let recipient = p256::KeyPair::generate(&mut drbg).unwrap();
+    let external: &dyn hpke::DhPrivate = &recipient;
+    let aead = hpke::Aead::Aes128Gcm;
+
+    for len in [p256::ENC_LEN, 33, 64, 66, 97, 0] {
+        for enc in hostile_inputs(&mut rng, len, 24) {
+            assert!(
+                p256::setup_receiver(&enc, &recipient, b"info", aead).is_err(),
+                "a hostile {len}-byte encapsulation was accepted"
+            );
+            assert!(hpke::setup_receiver_with(&enc, external, b"info", aead).is_err());
+            assert!(p256::setup_sender(&enc, b"info", aead, &mut drbg).is_err());
+        }
+    }
+
+    let (enc, mut tx) = p256::setup_sender(recipient.public(), b"info", aead, &mut drbg).unwrap();
+    let mut body = *b"a genuine message";
+    let mut tag = [0u8; hpke::TAG_LEN];
+    tx.seal_in_place(b"aad", &mut body, &mut tag).unwrap();
+    for bit in 0..p256::ENC_LEN * 8 {
+        let mut e = enc;
+        e[bit / 8] ^= 1 << (bit % 8);
+        if let Ok(mut rx) = hpke::setup_receiver_with(&e, external, b"info", aead) {
+            let mut b = body;
+            assert!(
+                rx.open_in_place(b"aad", &mut b, &tag).is_err(),
+                "bit {bit} of enc flipped and the message still opened"
+            );
+        }
+    }
+    let mut rx = p256::setup_receiver(&enc, &recipient, b"info", aead).unwrap();
     rx.open_in_place(b"aad", &mut body, &tag).unwrap();
     assert_eq!(&body, b"a genuine message");
 }

@@ -422,6 +422,15 @@ impl EcdhP256 {
     pub fn public_key_compressed(private_key: &[u8], out: &mut [u8]) -> Result<()> {
         ecdh::public_key_compressed::<P256>(private_key, out)
     }
+
+    /// Validate a peer's public key, SEC1 compressed or uncompressed, as
+    /// [`KeyAgreement::agree`] would before using it: on the curve, each
+    /// coordinate below `p`, not the identity. Refuses with
+    /// `InvalidParameter`. For a caller whose private key lives in hardware
+    /// that does the multiplication itself.
+    pub fn validate_public_key(peer_public_key: &[u8]) -> Result<()> {
+        ecdh::validate_public_key::<P256>(peer_public_key)
+    }
 }
 
 impl SelfTest for EcdhP256 {

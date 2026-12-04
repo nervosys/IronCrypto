@@ -87,6 +87,19 @@ pub fn agree<C: Curve>(private_key: &[u8], peer_public_key: &[u8], out: &mut [u8
     finish(Point::<C>::from_affine(&q).mul_scalar(&d), out)
 }
 
+/// Validate a peer's public key without using it: the checks [`agree`]
+/// makes before its scalar multiplication, and nothing else.
+///
+/// For a protocol whose private key is held elsewhere -- a secure element or
+/// an HSM that performs the multiplication itself -- so that the point is
+/// refused here, before it is sent there. SEC1 compressed or uncompressed;
+/// refuses with `InvalidParameter` the wrong length or tag, a coordinate not
+/// below `p`, a point not on the curve, and the identity.
+pub fn validate_public_key<C: Curve>(peer_public_key: &[u8]) -> Result<()> {
+    ic_core::module::operational()?;
+    load_peer::<C>(peer_public_key).map(|_| ())
+}
+
 /// Decode and validate a peer's public key.
 ///
 /// SP 800-56A full public-key validation: the decoder checks that each
@@ -517,7 +530,16 @@ mod tests {
                 "{}: new accepted {b:02x?}",
                 C::NAME
             );
+            assert_eq!(
+                validate_public_key::<C>(b).unwrap_err().kind(),
+                ic_core::ErrorKind::InvalidParameter,
+                "{}: validate accepted {b:02x?}",
+                C::NAME
+            );
         }
+        // What agree accepts, validation accepts.
+        validate_public_key::<C>(&good).unwrap();
+        validate_public_key::<C>(&good_c).unwrap();
 
         let prepared = PreparedPublicKey::<C>::new(&good).unwrap();
         let zero = std::vec![0u8; C::SCALAR_BYTES];

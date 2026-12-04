@@ -330,6 +330,27 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         &mut rng,
     )
     .unwrap();
+    let hpke256_recipient = hpke::p256::KeyPair::generate(&mut rng).unwrap();
+    let (hpke256_enc, mut hpke256_sender) = hpke::p256::setup_sender(
+        hpke256_recipient.public(),
+        b"info",
+        hpke::Aead::Aes128Gcm,
+        &mut rng,
+    )
+    .unwrap();
+    let hpke256_ephemeral = hpke::p256::KeyPair::generate(&mut rng).unwrap();
+    let mut hpke256_receiver = hpke::p256::setup_receiver(
+        &hpke256_enc,
+        &hpke256_recipient,
+        b"info",
+        hpke::Aead::Aes128Gcm,
+    )
+    .unwrap();
+    let mut hpke256_sealed = [0x33u8; 16];
+    let mut hpke256_tag = [0u8; 16];
+    hpke256_sender
+        .seal_in_place(b"", &mut hpke256_sealed, &mut hpke256_tag)
+        .unwrap();
     let hpke384_recipient = hpke::p384::KeyPair::generate(&mut rng).unwrap();
     let (hpke384_enc, mut hpke384_sender) = hpke::p384::setup_sender(
         hpke384_recipient.public(),
@@ -1561,6 +1582,36 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         hpke_sender.export(b"context", &mut out),
     );
     seen.refused(
+        "hpke-p256-sha256",
+        "generate",
+        hpke::p256::KeyPair::generate(&mut rng),
+    );
+    seen.refused(
+        "hpke-p256-sha256",
+        "setup_receiver",
+        hpke::p256::setup_receiver(
+            &hpke256_enc,
+            &hpke256_recipient,
+            b"info",
+            hpke::Aead::Aes128Gcm,
+        ),
+    );
+    seen.refused(
+        "hpke-p256-sha256",
+        "setup_receiver_with",
+        hpke::setup_receiver_with(
+            &hpke256_enc,
+            &hpke256_recipient,
+            b"info",
+            hpke::Aead::Aes128Gcm,
+        ),
+    );
+    seen.refused(
+        "hpke-p256-sha256",
+        "seal",
+        hpke256_sender.seal_in_place(b"", &mut data, &mut tag),
+    );
+    seen.refused(
         "hpke-p384-sha384",
         "generate",
         hpke::p384::KeyPair::generate(&mut rng),
@@ -1766,6 +1817,46 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         hpke_receiver.open_in_place(b"", &mut ciphertext, &hpke_tag),
     );
     assert_eq!(ciphertext, hpke_sealed, "hpke: no plaintext was released");
+    seen.refused(
+        "hpke-p256-sha256",
+        "from_private",
+        hpke::p256::KeyPair::from_private(&[7u8; 32]),
+    );
+    seen.refused(
+        "hpke-p256-sha256",
+        "derive",
+        hpke::p256::KeyPair::derive(&[7u8; 32]),
+    );
+    seen.refused(
+        "hpke-p256-sha256",
+        "setup_sender",
+        hpke::p256::setup_sender(
+            hpke256_recipient.public(),
+            b"info",
+            hpke::Aead::Aes128Gcm,
+            &mut rng,
+        ),
+    );
+    seen.refused(
+        "hpke-p256-sha256",
+        "setup_sender_with_ephemeral",
+        hpke::p256::setup_sender_with_ephemeral(
+            hpke256_recipient.public(),
+            b"info",
+            hpke::Aead::Aes128Gcm,
+            &hpke256_ephemeral,
+        ),
+    );
+    let mut ciphertext = hpke256_sealed;
+    seen.refused(
+        "hpke-p256-sha256",
+        "open",
+        hpke256_receiver.open_in_place(b"", &mut ciphertext, &hpke256_tag),
+    );
+    assert_eq!(
+        ciphertext, hpke256_sealed,
+        "hpke: no plaintext was released"
+    );
     seen.refused(
         "hpke-p384-sha384",
         "from_private",

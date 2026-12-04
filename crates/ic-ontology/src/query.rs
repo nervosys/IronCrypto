@@ -249,6 +249,7 @@ mod tests {
             kems,
             [
                 "hpke-x25519-sha256",
+                "hpke-p256-sha256",
                 "hpke-p384-sha384",
                 "ml-kem-768",
                 "x-wing",

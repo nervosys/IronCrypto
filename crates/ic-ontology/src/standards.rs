@@ -476,6 +476,7 @@ const FIPS140_REQS: [Requirement; 6] = [
             "ml-kem-768",
             "ml-dsa-65",
             "hpke-x25519-sha256",
+            "hpke-p256-sha256",
             "hpke-p384-sha384",
             "slh-dsa",
         ],
@@ -607,7 +608,7 @@ const RFC9180_REQS: [Requirement; 3] = [
         statement: "A context shall not seal or open past the last sequence number its nonce \
                     can represent.",
         rationale: "Reaching it would reuse a nonce under the same AEAD key.",
-        applies_to: &["hpke-x25519-sha256", "hpke-p384-sha384"],
+        applies_to: &["hpke-x25519-sha256", "hpke-p256-sha256", "hpke-p384-sha384"],
         compliance: Compliance::Met {
             file: "crates/ic-hpke/src/lib.rs",
             symbol: "an_exhausted_context_refuses_rather_than_reusing_a_nonce",
@@ -621,10 +622,10 @@ const RFC9180_REQS: [Requirement; 3] = [
                     public key input (RFC 9180's MUST).",
         rationale: "A point off the curve can confine the shared secret to a small subgroup of \
                     another curve and leak the private key a piece at a time.",
-        applies_to: &["hpke-p384-sha384"],
+        applies_to: &["hpke-p256-sha256", "hpke-p384-sha384"],
         compliance: Compliance::Met {
-            file: "crates/ic-hpke/src/p384.rs",
-            symbol: "compressed_and_invalid_public_keys_are_refused",
+            file: "crates/ic-hpke/src/lib.rs",
+            symbol: "an_invalid_enc_never_reaches_the_key",
         },
     },
 ];

@@ -1,6 +1,7 @@
 //! HPKE, RFC 9180, in base mode with DHKEM(X25519, HKDF-SHA256) and
-//! HKDF-SHA256 -- or, in [`p384`], DHKEM(P-384, HKDF-SHA384) and HKDF-SHA384 --
-//! over AES-128-GCM, AES-256-GCM or ChaCha20-Poly1305.
+//! HKDF-SHA256 -- or, in [`p256`], DHKEM(P-256, HKDF-SHA256) and HKDF-SHA256,
+//! or in [`p384`], DHKEM(P-384, HKDF-SHA384) and HKDF-SHA384 -- over
+//! AES-128-GCM, AES-256-GCM or ChaCha20-Poly1305.
 //!
 //! HPKE encrypts to a recipient's public key: a fresh X25519 exchange makes a
 //! shared secret, a key schedule turns it and the caller's `info` into an AEAD
@@ -29,11 +30,21 @@
 //!
 //! # What is here, and what is not
 //!
-//! Base mode only: no PSK, auth or auth-PSK modes. Two KEMs: X25519, here,
-//! and P-384 in [`p384`], each with its own KDF -- MLS cipher suites 1 and 7.
-//! That is what Encrypted Client Hello and MLS use; the other modes and KEMs
-//! are not implemented rather than half-implemented. The export interface is
-//! here.
+//! Base mode only: no PSK, auth or auth-PSK modes. Three KEMs: X25519, here,
+//! P-256 in [`p256`] and P-384 in [`p384`], each with its own KDF -- MLS
+//! cipher suites 1, 2 and 7. That is what Encrypted Client Hello and MLS use;
+//! the other modes and KEMs are not implemented rather than half-implemented.
+//! The export interface is here.
+//!
+//! # A recipient key held elsewhere
+//!
+//! A recipient's private key need not be in this process. [`DhPrivate`] is
+//! the one operation DHKEM's decapsulation needs from it -- a raw
+//! Diffie-Hellman with the sender's ephemeral key -- and
+//! [`setup_receiver_with`] runs the rest of `SetupBaseR` around it: the
+//! secure element or HSM multiplies, and this crate validates, derives and
+//! decrypts. Every in-memory [`KeyPair`] implements the trait, and the
+//! suites' own `setup_receiver` functions are that path.
 //!
 //! # Sequence numbers
 //!
@@ -66,11 +77,12 @@ use ic_cipher::{Aes128Gcm, Aes256Gcm, ChaCha20Poly1305};
 use ic_core::traits::internal::Mac;
 use ic_core::traits::{Aead as AeadTrait, Algorithm, KeyAgreement, RandomSource, SelfTest};
 use ic_core::{ensure, Result, Zeroize, Zeroizing};
-use ic_ec::X25519;
+use ic_ec::{EcdhP256, EcdhP384, X25519};
 use ic_mac::{HmacSha256, HmacSha384};
 
 pub mod mlkem1024_p384;
 pub mod opaque;
+pub mod p256;
 pub mod p384;
 pub mod xwing;
 
@@ -529,18 +541,256 @@ pub fn setup_sender_with_ephemeral(
 
 /// Set up a recipient's context from the sender's encapsulated key.
 ///
-/// `SetupBaseR` in RFC 9180.
+/// `SetupBaseR` in RFC 9180: [`setup_receiver_with`] with this key pair as
+/// the private key, so that an in-memory key and a hardware-held one take the
+/// same path.
 pub fn setup_receiver(enc: &[u8], recipient: &KeyPair, info: &[u8], aead: Aead) -> Result<Context> {
+    setup_receiver_with(enc, recipient, info, aead)
+}
+
+impl DhPrivate for KeyPair {
+    fn kem(&self) -> Kem {
+        Kem::X25519Sha256
+    }
+
+    fn public_key(&self, out: &mut [u8]) -> Result<usize> {
+        write_front(&self.public, out)
+    }
+
+    /// X25519 of this private key and `peer_public`, 32 bytes. X25519 refuses
+    /// a low-order peer key itself, by its all-zero output.
+    fn agree(&self, peer_public: &[u8], out: &mut [u8]) -> Result<usize> {
+        ensure!(
+            out.len() >= 32,
+            InvalidLength,
+            "hpke x25519 agreement buffer shorter than 32 bytes"
+        );
+        X25519::agree(self.private.get(), peer_public, &mut out[..32])?;
+        Ok(32)
+    }
+}
+
+/// The DHKEMs this crate implements, RFC 9180 section 7.1, each with the KDF
+/// this crate pairs it with: `HKDF-SHA256` for X25519 and P-256,
+/// `HKDF-SHA384` for P-384.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kem {
+    /// `DHKEM(X25519, HKDF-SHA256)`, `0x0020`: the suite at this crate's root.
+    X25519Sha256,
+    /// `DHKEM(P-256, HKDF-SHA256)`, `0x0010`: [`p256`].
+    P256Sha256,
+    /// `DHKEM(P-384, HKDF-SHA384)`, `0x0011`: [`p384`].
+    P384Sha384,
+}
+
+impl Kem {
+    /// The KEM's HPKE identifier.
+    pub const fn id(self) -> u16 {
+        match self {
+            Self::X25519Sha256 => KEM_ID,
+            Self::P256Sha256 => p256::KEM_ID,
+            Self::P384Sha384 => p384::KEM_ID,
+        }
+    }
+
+    /// The KEM an HPKE identifier names, if this crate implements it.
+    pub const fn from_id(id: u16) -> Option<Self> {
+        match id {
+            KEM_ID => Some(Self::X25519Sha256),
+            p256::KEM_ID => Some(Self::P256Sha256),
+            p384::KEM_ID => Some(Self::P384Sha384),
+            _ => None,
+        }
+    }
+
+    /// The length of a public key and of an encapsulation, `Npk` and `Nenc`:
+    /// 32 bytes for X25519, and an uncompressed point, `0x04 || X || Y`, for
+    /// the NIST curves.
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Self::X25519Sha256 => PUBLIC_KEY_LEN,
+            Self::P256Sha256 => p256::PUBLIC_KEY_LEN,
+            Self::P384Sha384 => p384::PUBLIC_KEY_LEN,
+        }
+    }
+
+    /// The length of the raw Diffie-Hellman output, `Ndh`: X25519's 32 bytes,
+    /// or the x-coordinate of the shared point, the field's width.
+    pub const fn dh_len(self) -> usize {
+        match self {
+            Self::X25519Sha256 => 32,
+            Self::P256Sha256 => p256::DH_LEN,
+            Self::P384Sha384 => 48,
+        }
+    }
+
+    /// The KDF's hash; also `Nsecret`, its output length.
+    const fn kdf(self) -> Kdf {
+        match self {
+            Self::X25519Sha256 | Self::P256Sha256 => Kdf::Sha256,
+            Self::P384Sha384 => Kdf::Sha384,
+        }
+    }
+}
+
+/// The longest [`Kem::public_key_len`].
+pub const MAX_PUBLIC_KEY_LEN: usize = p384::PUBLIC_KEY_LEN;
+
+/// The buffer [`setup_receiver_with`] hands to [`DhPrivate::agree`]: room for
+/// P-521's 66-byte x-coordinate, so that a key on a curve this crate does not
+/// implement is answered with a length this crate refuses, rather than with
+/// an error from inside the hardware.
+const DH_BUFFER_LEN: usize = 66;
+
+/// A recipient's DHKEM private key, wherever it is kept: the one operation
+/// decapsulation needs from it.
+///
+/// For a private key that never leaves its hardware -- the iOS Secure
+/// Enclave, Android Keystore, a TPM, a PKCS#11 token -- which performs ECDH
+/// on request and returns the result. [`setup_receiver_with`] does
+/// everything else. Every in-memory [`KeyPair`], [`p256::KeyPair`] and
+/// [`p384::KeyPair`] implements it too.
+///
+/// # What an implementation returns
+///
+/// - [`public_key`](Self::public_key): RFC 9180's `SerializePublicKey(pkR)`,
+///   written to the front of `out`, returning its length: 32 bytes for
+///   X25519; for P-256 and P-384 the SEC1 **uncompressed** point, `0x04 || X
+///   || Y`, 65 or 97 bytes, per section 7.1.1. Not a DER
+///   `SubjectPublicKeyInfo`, and not a compressed point: both are refused.
+/// - [`agree`](Self::agree): the raw Diffie-Hellman output, `DH(skR, pkE)`,
+///   written to the front of `out`, returning its length, which must be
+///   exactly [`Kem::dh_len`]. For X25519 the 32-byte X25519 output; for the
+///   NIST curves the **x-coordinate** of the shared point, big-endian and
+///   the field's width (SP 800-56A's `Z`). That is what the Secure Enclave's
+///   `kSecKeyAlgorithmECDHKeyExchangeStandard` returns from
+///   `SecKeyCopyKeyExchangeResult`, what Android's `KeyAgreement` "ECDH"
+///   returns from `generateSecret()`, and what PKCS#11's `CKM_ECDH1_DERIVE`
+///   with `CKD_NULL` yields. Not a hashed or X9.63-KDF output
+///   (`...ECDHKeyExchangeStandardX963SHA256` and the like), which would
+///   decrypt nothing.
+///
+/// `out` is longer than any valid result. A result of any other length is
+/// refused with `InvalidLength` before it is used, and the buffer is wiped
+/// either way.
+///
+/// # What is checked before `agree` is called
+///
+/// `peer_public` is the sender's `enc`. Before it reaches `agree` it has
+/// been checked to be exactly [`Kem::public_key_len`] bytes, and for P-256
+/// and P-384 to be an uncompressed point on the curve that is not the
+/// identity, as RFC 9180 section 7.1.4 requires; an implementation may check
+/// it again. For X25519, whose low-order points only the multiplication can
+/// reveal, the output is refused if it is all zero, as section 7.1.4
+/// requires, whatever the implementation does.
+///
+/// # From `ironkeys::KeyAgreement`
+///
+/// An IronKeys key differs in one place: its `public_key()` is a DER
+/// `SubjectPublicKeyInfo`, where this trait wants the bare point. The
+/// conversion belongs with the adapter, in the application or in IronKeys,
+/// and is `ic_pkix::public_key::PublicKeyInfo::from_der`, which yields
+/// `Ec { algorithm, point }` (the SEC1 point as encoded -- refuse or
+/// decompress a compressed one) or `X25519(key)`. Its `agree` already has
+/// this shape: the peer in wire form, the raw secret to the front of `out`,
+/// the length returned.
+pub trait DhPrivate {
+    /// The DHKEM this key belongs to.
+    fn kem(&self) -> Kem;
+
+    /// `SerializePublicKey(pkR)` into the front of `out`; returns its length.
+    fn public_key(&self, out: &mut [u8]) -> Result<usize>;
+
+    /// `DH(skR, peer_public)` into the front of `out`: the raw X25519 output
+    /// or the x-coordinate. Returns its length.
+    fn agree(&self, peer_public: &[u8], out: &mut [u8]) -> Result<usize>;
+}
+
+/// Set up a recipient's context from the sender's encapsulated key, with a
+/// private key behind [`DhPrivate`]. `SetupBaseR` in RFC 9180, for any of
+/// the three KEMs; the KDF is the one [`Kem`] pairs with the key's.
+///
+/// `enc` is validated before the key sees it: its length, and for P-256 and
+/// P-384 that it is an uncompressed point on the curve and not the identity;
+/// a bad one is refused with `InvalidLength` or `InvalidParameter` and
+/// `agree` is never called. The key's public key must have its KEM's length
+/// and, for the NIST curves, be an uncompressed point on the curve. `agree`
+/// must return exactly [`Kem::dh_len`] bytes, and for X25519 not all zero.
+/// The Diffie-Hellman output and the shared secret are wiped on every way
+/// out.
+pub fn setup_receiver_with<K: DhPrivate + ?Sized>(
+    enc: &[u8],
+    recipient: &K,
+    info: &[u8],
+    aead: Aead,
+) -> Result<Context> {
     ic_core::module::operational()?;
+    let kem = recipient.kem();
+    check_point(kem, enc, "hpke enc")?;
+
+    let mut pk_r = [0u8; MAX_PUBLIC_KEY_LEN];
+    let pk_len = recipient.public_key(&mut pk_r)?;
     ensure!(
-        enc.len() == ENC_LEN,
+        pk_len == kem.public_key_len(),
         InvalidLength,
-        "hpke enc must be 32 bytes"
+        "hpke recipient public key has the wrong length for its KEM"
     );
-    let mut dh = Zeroizing::new([0u8; 32]);
-    X25519::agree(recipient.private.get(), enc, dh.get_mut())?;
-    let shared_secret = extract_and_expand(dh.get(), enc, &recipient.public)?;
-    key_schedule(KEM_ID, Kdf::Sha256, aead, shared_secret.get(), info)
+    let pk_r = &pk_r[..pk_len];
+    check_point(kem, pk_r, "hpke recipient public key")?;
+
+    let mut dh = Zeroizing::new([0u8; DH_BUFFER_LEN]);
+    let dh_len = recipient.agree(enc, dh.get_mut())?;
+    ensure!(
+        dh_len == kem.dh_len(),
+        InvalidLength,
+        "hpke: the private key's agreement returned the wrong length"
+    );
+    let dh = &dh.get()[..dh_len];
+    if kem == Kem::X25519Sha256 {
+        ensure!(
+            !bool::from(ic_core::ct::is_zero(dh)),
+            InvalidParameter,
+            "hpke: all-zero x25519 output"
+        );
+    }
+
+    let kdf = kem.kdf();
+    let mut shared_secret = Zeroizing::new([0u8; MAX_NH]);
+    let shared_secret = &mut shared_secret.get_mut()[..kdf.nh()];
+    dhkem_extract_and_expand(kem.id(), kdf, dh, enc, pk_r, shared_secret)?;
+    key_schedule(kem.id(), kdf, aead, shared_secret, info)
+}
+
+/// `DeserializePublicKey` with RFC 9180 section 7.1.4's validation: the
+/// KEM's length, and for the NIST curves the uncompressed form and a point on
+/// the curve that is not the identity. X25519 keys have no check short of
+/// the multiplication.
+fn check_point(kem: Kem, point: &[u8], what: &'static str) -> Result<()> {
+    if point.len() != kem.public_key_len() {
+        return Err(ic_core::Error::new(ic_core::ErrorKind::InvalidLength, what));
+    }
+    match kem {
+        Kem::X25519Sha256 => Ok(()),
+        Kem::P256Sha256 | Kem::P384Sha384 if point[0] != 0x04 => Err(ic_core::Error::new(
+            ic_core::ErrorKind::InvalidParameter,
+            what,
+        )),
+        Kem::P256Sha256 => EcdhP256::validate_public_key(point),
+        Kem::P384Sha384 => EcdhP384::validate_public_key(point),
+    }
+}
+
+/// Copy `value` to the front of `out` and return its length, or refuse with
+/// `InvalidLength`, writing nothing, if `out` is shorter.
+pub(crate) fn write_front(value: &[u8], out: &mut [u8]) -> Result<usize> {
+    ensure!(
+        out.len() >= value.len(),
+        InvalidLength,
+        "hpke output buffer too short"
+    );
+    out[..value.len()].copy_from_slice(value);
+    Ok(value.len())
 }
 
 /// DHKEM(X25519)'s `ExtractAndExpand`, from the DH output and `enc || pkR`.
@@ -990,6 +1240,230 @@ mod tests {
         let mut long = [0u8; MAX_EXPORT_LEN + 1];
         assert!(ctx.export(b"", &mut long).is_err());
         ctx.export(b"", &mut long[..MAX_EXPORT_LEN]).unwrap();
+    }
+
+    /// A private key behind [`DhPrivate`] that forwards to an in-memory key
+    /// pair, counts its agreements, and can be told to misbehave.
+    struct External<'a> {
+        inner: &'a dyn DhPrivate,
+        agreements: core::cell::Cell<u32>,
+        /// Report this length from `agree` instead of the true one.
+        dh_len: Option<usize>,
+        /// Write zeros as the agreement's output.
+        zero: bool,
+        /// Report this as the public key instead of the true one.
+        public: Option<std::vec::Vec<u8>>,
+    }
+
+    impl<'a> External<'a> {
+        fn new(inner: &'a dyn DhPrivate) -> Self {
+            Self {
+                inner,
+                agreements: core::cell::Cell::new(0),
+                dh_len: None,
+                zero: false,
+                public: None,
+            }
+        }
+    }
+
+    impl DhPrivate for External<'_> {
+        fn kem(&self) -> Kem {
+            self.inner.kem()
+        }
+        fn public_key(&self, out: &mut [u8]) -> Result<usize> {
+            match &self.public {
+                Some(p) => write_front(p, out),
+                None => self.inner.public_key(out),
+            }
+        }
+        fn agree(&self, peer: &[u8], out: &mut [u8]) -> Result<usize> {
+            self.agreements.set(self.agreements.get() + 1);
+            let n = self.inner.agree(peer, out)?;
+            if self.zero {
+                out[..n].fill(0);
+            }
+            Ok(self.dh_len.unwrap_or(n))
+        }
+    }
+
+    /// One recipient of each KEM, with an `enc` for it and the contexts the
+    /// in-memory receiver sets up from it.
+    fn recipients() -> std::vec::Vec<(std::boxed::Box<dyn DhPrivate>, std::vec::Vec<u8>)> {
+        let x = pair(21);
+        let (enc_x, _) =
+            setup_sender_with_ephemeral(x.public(), b"i", Aead::Aes128Gcm, &pair(22)).unwrap();
+        let p = p256::KeyPair::derive(&[21u8; 32]).unwrap();
+        let (enc_p, _) = p256::setup_sender_with_ephemeral(
+            p.public(),
+            b"i",
+            Aead::Aes128Gcm,
+            &p256::KeyPair::derive(&[22u8; 32]).unwrap(),
+        )
+        .unwrap();
+        let q = p384::KeyPair::derive(&[21u8; 48]).unwrap();
+        let (enc_q, _) = p384::setup_sender_with_ephemeral(
+            q.public(),
+            b"i",
+            Aead::Aes128Gcm,
+            &p384::KeyPair::derive(&[22u8; 48]).unwrap(),
+        )
+        .unwrap();
+        std::vec![
+            (
+                std::boxed::Box::new(x) as std::boxed::Box<dyn DhPrivate>,
+                enc_x.to_vec()
+            ),
+            (std::boxed::Box::new(p), enc_p.to_vec()),
+            (std::boxed::Box::new(q), enc_q.to_vec()),
+        ]
+    }
+
+    fn exported(ctx: &Context) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        ctx.export(b"probe", &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn kem_identifiers_and_lengths_are_rfc_9180s() {
+        for (kem, id, npk, ndh) in [
+            (Kem::X25519Sha256, 0x0020, 32, 32),
+            (Kem::P256Sha256, 0x0010, 65, 32),
+            (Kem::P384Sha384, 0x0011, 97, 48),
+        ] {
+            assert_eq!(kem.id(), id);
+            assert_eq!(Kem::from_id(id), Some(kem));
+            assert_eq!(kem.public_key_len(), npk);
+            assert_eq!(kem.dh_len(), ndh);
+        }
+        for id in [0x0000, 0x0012, 0x0021, 0x0041, 0xFFFF] {
+            assert_eq!(Kem::from_id(id), None, "{id:#06x}");
+        }
+    }
+
+    /// A key behind the trait sets up the same context as the in-memory
+    /// receiver, through a `&dyn` as well as generically, and the sender's
+    /// messages open under it.
+    #[test]
+    fn an_external_key_sets_up_the_same_context() {
+        for (key, enc) in recipients() {
+            let ext = External::new(key.as_ref());
+            let direct = setup_receiver_with(&enc, key.as_ref(), b"i", Aead::Aes128Gcm).unwrap();
+            let via = setup_receiver_with(&enc, &ext, b"i", Aead::Aes128Gcm).unwrap();
+            let dyn_ref: &dyn DhPrivate = &ext;
+            let via_dyn = setup_receiver_with(&enc, dyn_ref, b"i", Aead::Aes128Gcm).unwrap();
+            assert_eq!(exported(&direct), exported(&via), "{:?}", key.kem());
+            assert_eq!(exported(&direct), exported(&via_dyn), "{:?}", key.kem());
+            assert_eq!(ext.agreements.get(), 2);
+        }
+    }
+
+    /// Every malformed `enc` is refused before the key is asked to multiply
+    /// by it: RFC 9180 section 7.1.4's validation is this crate's, not the
+    /// hardware's.
+    #[test]
+    fn an_invalid_enc_never_reaches_the_key() {
+        for (key, enc) in recipients() {
+            let kem = key.kem();
+            let ext = External::new(key.as_ref());
+            let mut bad: std::vec::Vec<(std::vec::Vec<u8>, ic_core::ErrorKind)> =
+                std::vec::Vec::new();
+            for len in [0, 1, enc.len() - 1, enc.len() + 1, 33, 49] {
+                if len != enc.len() {
+                    let mut v = enc.clone();
+                    v.resize(len, 0);
+                    bad.push((v, ic_core::ErrorKind::InvalidLength));
+                }
+            }
+            if kem != Kem::X25519Sha256 {
+                // Off the curve: y changed.
+                let mut off = enc.clone();
+                *off.last_mut().unwrap() ^= 1;
+                bad.push((off, ic_core::ErrorKind::InvalidParameter));
+                // A hybrid or compressed tag on a valid point.
+                for tag in [0x02, 0x03, 0x06, 0x07, 0x00] {
+                    let mut t = enc.clone();
+                    t[0] = tag;
+                    bad.push((t, ic_core::ErrorKind::InvalidParameter));
+                }
+                // The identity has no uncompressed encoding.
+                bad.push((
+                    std::vec![0u8; enc.len()],
+                    ic_core::ErrorKind::InvalidParameter,
+                ));
+                let mut zero_xy = std::vec![0u8; enc.len()];
+                zero_xy[0] = 0x04;
+                bad.push((zero_xy, ic_core::ErrorKind::InvalidParameter));
+            }
+            for (b, kind) in &bad {
+                let e = setup_receiver_with(b, &ext, b"i", Aead::Aes128Gcm).unwrap_err();
+                assert_eq!(e.kind(), *kind, "{kem:?} {b:02x?}");
+            }
+            assert_eq!(ext.agreements.get(), 0, "{kem:?}: a bad enc reached agree");
+            // And the good one does.
+            setup_receiver_with(&enc, &ext, b"i", Aead::Aes128Gcm).unwrap();
+            assert_eq!(ext.agreements.get(), 1);
+        }
+    }
+
+    /// An agreement result of any length but `Ndh` is refused, including
+    /// lengths longer than the buffer it was given.
+    #[test]
+    fn an_agreement_of_the_wrong_length_is_refused() {
+        for (key, enc) in recipients() {
+            let ndh = key.kem().dh_len();
+            for wrong in [0, 1, ndh - 1, ndh + 1, 48, 66, 67, 1000, usize::MAX] {
+                if wrong == ndh {
+                    continue;
+                }
+                let mut ext = External::new(key.as_ref());
+                ext.dh_len = Some(wrong);
+                let e = setup_receiver_with(&enc, &ext, b"i", Aead::Aes128Gcm).unwrap_err();
+                assert_eq!(e.kind(), ic_core::ErrorKind::InvalidLength, "{wrong}");
+            }
+        }
+    }
+
+    /// The recipient's public key goes into the KEM context, so one of the
+    /// wrong length, compressed, or off the curve is refused.
+    #[test]
+    fn a_malformed_recipient_public_key_is_refused() {
+        for (key, enc) in recipients() {
+            let kem = key.kem();
+            let mut pk = [0u8; MAX_PUBLIC_KEY_LEN];
+            let n = key.public_key(&mut pk).unwrap();
+            let pk = pk[..n].to_vec();
+            let mut cases = std::vec![pk[..n - 1].to_vec(), [&pk[..], &[0]].concat()];
+            if kem != Kem::X25519Sha256 {
+                let mut off = pk.clone();
+                off[n - 1] ^= 1;
+                cases.push(off);
+                cases.push(pk[..1 + (n - 1) / 2].to_vec()); // a compressed-length key
+            }
+            for c in cases {
+                let mut ext = External::new(key.as_ref());
+                ext.public = Some(c.clone());
+                assert!(
+                    setup_receiver_with(&enc, &ext, b"i", Aead::Aes128Gcm).is_err(),
+                    "{kem:?} {c:02x?}"
+                );
+            }
+            // Too short a buffer for the public key is the key's own refusal.
+            assert!(key.public_key(&mut [0u8; 16]).is_err());
+            assert!(key.agree(&enc, &mut [0u8; 16]).is_err());
+        }
+    }
+
+    /// An all-zero X25519 result is refused whatever the key reports, as RFC
+    /// 9180 section 7.1.4 requires: an external X25519 may not check it.
+    #[test]
+    fn an_all_zero_external_x25519_result_is_refused() {
+        let (key, enc) = recipients().remove(0);
+        let mut ext = External::new(key.as_ref());
+        ext.zero = true;
+        let e = setup_receiver_with(&enc, &ext, b"i", Aead::Aes128Gcm).unwrap_err();
+        assert_eq!(e.kind(), ic_core::ErrorKind::InvalidParameter);
     }
 
     #[cfg(feature = "std")]
