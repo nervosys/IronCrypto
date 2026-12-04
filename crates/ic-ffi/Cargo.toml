@@ -1,0 +1,49 @@
+[package]
+name = "ic-ffi"
+description = "A stable C ABI over IronCrypto's ML-DSA-87, ECDSA P-384 and composite signatures, for mobile and other non-Rust callers, with optional hand-declared JNI entry points"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+# The artifacts are named for the header, `include/ironcrypto_ffi.h`:
+# libironcrypto_ffi.a for iOS and anything else that links statically,
+# libironcrypto_ffi.so for Android's System.loadLibrary("ironcrypto_ffi").
+# The rlib is what this crate's own tests, and a Rust caller, link.
+[lib]
+name = "ironcrypto_ffi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["std"]
+# OS entropy for hedged signing and key generation, and catch_unwind at every
+# entry point. Without it the core still builds (no_std), and the calls that
+# need randomness return IC_ERR_RANDOM.
+std = ["ic-core/std", "ic-ec/std", "ic-mldsa/std", "ic-sig/std", "ic-drbg/std"]
+# The JNI entry points for the React Native module's Android side, declared
+# by hand. They need std, for the copies of Java arrays.
+jni = ["std"]
+
+# `ic_approved_only` leaves out every algorithm FIPS approved mode does not
+# permit; the composite is one, so its entry points report IC_ERR_UNSUPPORTED
+# there. See docs/FIPS.md.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ic_approved_only)"] }
+
+[dependencies]
+ic-core = { workspace = true }
+ic-ec = { workspace = true }
+ic-mldsa = { workspace = true }
+ic-sig = { workspace = true }
+ic-drbg = { workspace = true }
+
+# For reading the repository's cited vector files through the C ABI.
+[dev-dependencies]
+ic-vectors = { workspace = true }
+ic-json = { workspace = true }

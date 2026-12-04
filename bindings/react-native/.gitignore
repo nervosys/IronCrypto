@@ -1,0 +1,4 @@
+# Built by scripts/build-android.sh and scripts/build-ios.sh, never committed.
+android/src/main/jniLibs/
+ios/IronCryptoFFI.xcframework/
+node_modules/

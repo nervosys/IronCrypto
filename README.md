@@ -744,6 +744,7 @@ $ ic capabilities
   [x] post-quantum
   [x] approved-asymmetric
   [x] tls-provider
+  [x] c-abi
   [x] key-encoding
 ```
 
@@ -1026,6 +1027,7 @@ without your having to read this paragraph.
 | [bench/README.md](bench/README.md) | benchmark reproduction and controlled comparisons |
 | [RELEASING.md](docs/RELEASING.md) | why nothing goes public before the export notification |
 | [EXPORT.md](docs/EXPORT.md) | that notification, ready to send, and what to record |
+| [FFI.md](docs/FFI.md) | the C ABI for mobile and other non-Rust callers, and its React Native skeleton |
 
 ## Test
 

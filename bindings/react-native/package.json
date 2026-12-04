@@ -1,0 +1,15 @@
+{
+  "name": "@nervosys/ironcrypto-react-native",
+  "version": "0.5.0",
+  "private": true,
+  "description": "UNPUBLISHED, UNBUILT, UNTESTED. IronCrypto's ML-DSA-87 and ECDSA P-384 signatures for React Native, over the ic-ffi C ABI.",
+  "license": "AGPL-3.0-or-later",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "files": ["src", "android", "ios", "expo-module.config.json"],
+  "peerDependencies": {
+    "expo": "*",
+    "expo-modules-core": "*",
+    "react-native": "*"
+  }
+}

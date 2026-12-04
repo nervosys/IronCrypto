@@ -1,0 +1,5 @@
+{
+  "platforms": ["android", "ios"],
+  "android": { "modules": ["ai.nervosys.ironcrypto.IronCryptoModule"] },
+  "ios": { "modules": ["IronCryptoModule"] }
+}
