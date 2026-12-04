@@ -79,13 +79,13 @@ this record, so nothing here has run on bionic or on an Android kernel.
   build. The compiled probes were read: 247 probes, 0 failures.
 - **`aarch64-linux-android`.** The same, plus the ARMv8 backends build.
   68 probes, 0 failures.
-- **Test code.** It type-checks for `x86_64-linux-android`
-  (`cargo check --workspace --tests --target x86_64-linux-android`, which
-  needs no linker; type-checking is not running). For
-  `aarch64-linux-android` it does not yet: an X448 test in `ic-ec` that
-  needs the x86-64 assembly is not gated to x86-64, so `ic-ec`'s tests fail
-  to compile on every aarch64 target, Linux and iOS included. Until that is
-  fixed, `scripts/android-test.sh` cannot build for arm64.
+- **Test code.** It type-checks for both Android targets
+  (`cargo check --workspace --tests --target <target>`, which needs no
+  linker; type-checking is not running). An X448 test that needs the x86-64
+  assembly had lost its x86-64 gate, which kept `ic-ec`'s tests from
+  compiling on every aarch64 target; it is gated again, and the workspace's
+  tests type-check for `aarch64-linux-android` and `aarch64-apple-ios-sim`
+  (2026-12-04).
 
 `scripts/android-test.sh` is written for this, and has not yet run. It
 builds the test binaries and `ic` with the NDK's clang as the linker,
@@ -125,9 +125,8 @@ only on macOS, and a device needs a signed app. So:
   `no_std` facade build, the ARMv8 backends included. The compiled probes
   were read: 68 probes, 0 failures. Mach-O is translated for the checker by
   `macho_to_elf`, and NEON is printed in generic syntax.
-- **`aarch64-apple-ios-sim`.** The same. The test code does not yet
-  type-check for it, for the `ic-ec` reason given under Android, so
-  `scripts/ios-sim-test.sh` would stop at the build. That script boots a
+- **`aarch64-apple-ios-sim`.** The same, and the test code type-checks for
+  it. `scripts/ios-sim-test.sh` has not run. That script boots a
   simulator and runs `cargo test --target aarch64-apple-ios-sim` through
   `scripts/ios-sim-runner.sh`, which hands each test binary to
   `xcrun simctl spawn`. The simulator shares the Mac's filesystem, so the

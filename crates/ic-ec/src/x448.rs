@@ -423,9 +423,6 @@ mod tests {
         X448::self_test().unwrap();
     }
 
-    /// The assembly ladder's step against the portable one: the same swap
-    /// and formulas, from states of random and extreme coordinates, under
-    /// both swaps, 2000 steps chained.
     #[cfg(all(
         target_arch = "x86_64",
         not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
@@ -510,6 +507,13 @@ mod tests {
         }
     }
 
+    /// The assembly ladder's step against the portable one: the same swap
+    /// and formulas, from states of random and extreme coordinates, under
+    /// both swaps, 2000 steps chained.
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
     #[test]
     fn the_assembly_step_agrees_with_the_portable_step() {
         use super::adx::to_fe;

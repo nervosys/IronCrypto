@@ -163,14 +163,18 @@ fi
 
 step "phones"
 # The library for iOS and Android, with std and without, and with the ARMv8
-# backends. Libraries are rlibs, so this needs no NDK and no Apple SDK, and the
-# targets are the ones check-ct.py above already requires. What runs on a
-# device is scripts/android-test.sh (an emulator or a phone over adb) and
-# scripts/ios-sim-test.sh (a Mac); neither runs here unattended, and
-# docs/PLATFORMS.md records what each has shown.
+# backends. Rlibs and static libraries need no linker, so this needs no NDK and
+# no Apple SDK, and the targets are the ones check-ct.py above already
+# requires. ic-ffi is the one crate that is also a cdylib, and a cdylib has to
+# be linked: it is built here as rlib and staticlib, so its code is compiled
+# (and linted below) for every phone, and only linking the shared library is
+# left out. What runs on a device is scripts/android-test.sh (an emulator or a
+# phone over adb) and scripts/ios-sim-test.sh (a Mac); neither runs here
+# unattended, and docs/PLATFORMS.md records what each has shown.
 for target in aarch64-linux-android x86_64-linux-android aarch64-apple-ios aarch64-apple-ios-sim; do
     echo "-- $target"
-    cargo build --workspace --lib --target "$target"
+    cargo build --workspace --exclude ic-ffi --lib --target "$target"
+    cargo rustc -p ic-ffi --lib --crate-type rlib,staticlib --target "$target"
     # Clippy on the host never sees code under a target_os gate, and a lint
     # can fire on one target's expansion of std's macros and not another's
     # (ic-core's thread_local on Android, 2026-12-03).
