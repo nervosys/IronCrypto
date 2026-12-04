@@ -245,6 +245,36 @@ all of them.
   sizes, which property tests cover instead (docs/FIPS.md). `ic-sig` and
   `ic-rustls` take 8192-bit keys and certificates.
 
+- **Composite ML-DSA-87 + ECDSA P-384 (`id-MLDSA87-ECDSA-P384-SHA512`).**
+  `ic_sig::composite::Composite::MlDsa87EcdsaP384Sha512`, from
+  draft-ietf-lamps-pq-composite-sigs-19: ML-DSA-87 and ecdsa-with-SHA384 on
+  P-384 over the draft's message representative, both required. It works
+  through SPKI, PKCS#8, certificates, `ic_sig::verify` and
+  `SoftwareSigner`. Checked against the draft's Appendix E case, and each
+  half separately by an independent transcription. Compiled out of
+  approved-only builds and marked NotApproved: the parts are approved, but
+  the construction is a draft. New `composite::generate` and
+  `composite::private_key_from_parts`. Because the ECDSA half is DER, its
+  signatures vary in length: **`composite::sign` now returns the length it
+  wrote** (`Result<usize>`, was `Result<()>`) and takes a buffer of at least
+  `signature_len()`, the longest. One more self-test (`TEST_COUNT` 130; 85
+  in an approved-only build, unchanged).
+
+- **Disabled assumptions honoured outside FIPS mode.**
+  `ic_fips::assumption_allowed` and `ic_fips::check_assumptions` answer in
+  any state of the module, re-exported as `ironcrypto::assumption_allowed`,
+  and `ironcrypto::recommend` applies the disabled set itself. `ic-rustls`
+  now honours `disable_assumption`. Providers leave out what rests on a
+  disabled assumption, and key exchanges, signers and verifiers refuse it at
+  use time. Disabling is still one-way.
+
+- **`ic_rustls::cnsa2_provider`**: TLS 1.3, TLS13_AES_256_GCM_SHA384,
+  SecP384r1MLKEM1024 and ECDSA P-384/SHA-384, and nothing else. It loads
+  only P-384 keys. It implements the recommendations of NSA's advisory
+  PP-26-4956 for TLS, and is not a validated or NSA-approved product. A test
+  fails if it offers or accepts anything outside that list. It is also run
+  against OpenSSL 3.5.9.
+
 ### Changed
 
 - **`ic-ec`: P-521's doubling and mixed addition on MULX/ADX.** The same
@@ -327,6 +357,18 @@ all of them.
   spread (medians 13 percent faster to 22 percent slower, every range
   overlapping); in one process the kernels match the intrinsics, base
   multiplication after taking LLVM's three simplifications of it.
+
+- **The CNSA 2.0 profile cites NSA advisory PP-26-4956 and chooses
+  hybrids.** `ic_ontology::profile::CNSA_2_0` now follows the advisory's
+  Tables I and II. Its source gives the advisory's URL and the digest of the
+  copy that was read. `choose(AgreeKey)` is `mlkem1024-p384` and
+  `choose(SignData)` is the new composite. ML-KEM-1024 and ML-DSA-87 remain
+  members, never chosen alone. In an approved-only build the profile has no
+  answer for those intents. ECDH and ECDSA on P-384 are members as the
+  hybrids' halves. LMS is noted as recommended at SHA-256/192, and SHA3-384
+  and SHA3-512 are excluded as hardware-only. The `mlkem1024-p384` entry
+  gains a serious constraint: its combiner is SHA3-256, so prefer
+  SecP384r1MLKEM1024 in TLS.
 
 ### Fixed
 

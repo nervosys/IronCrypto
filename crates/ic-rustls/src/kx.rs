@@ -48,6 +48,9 @@ pub(crate) struct X25519Group;
 #[cfg(not(ic_approved_only))]
 impl SupportedKxGroup for X25519Group {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        if !crate::agility::allowed(crate::agility::group_ids(NamedGroup::X25519)) {
+            return Err(crate::agility::refused("X25519"));
+        }
         let secret = random_scalar(32)?;
         let mut public = [0u8; 32];
         ic_ec::X25519::public_key(&secret, &mut public)
@@ -108,6 +111,9 @@ pub(crate) struct NistGroup {
 
 impl SupportedKxGroup for NistGroup {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        if !crate::agility::allowed(crate::agility::group_ids(self.group)) {
+            return Err(crate::agility::refused("this ECDH group"));
+        }
         // A scalar must be in [1, n-1]. Rejection sampling rather than
         // reduction, because reducing a uniform value modulo n biases the
         // result towards the low end of the range.

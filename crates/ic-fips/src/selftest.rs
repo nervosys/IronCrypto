@@ -210,6 +210,11 @@ static CASTS: &[Cast] = &[
     ("mldsa65-ed25519-sha512", mldsa65_ed25519_sha512_self_test),
     #[cfg(not(ic_approved_only))]
     ("mldsa87-ed448-shake256", mldsa87_ed448_shake256_self_test),
+    #[cfg(not(ic_approved_only))]
+    (
+        "mldsa87-ecdsa-p384-sha512",
+        mldsa87_ecdsa_p384_sha512_self_test,
+    ),
     ("ecdh-p256", ic_ec::p256::EcdhP256::self_test),
     ("ecdsa-p256-sha256", ic_ec::p256::EcdsaP256Sha256::self_test),
     ("ecdh-p384", ic_ec::p384::EcdhP384::self_test),
@@ -756,6 +761,11 @@ fn mldsa87_ed448_shake256_self_test() -> Result<()> {
     ic_sig::composite::self_test(ic_sig::composite::Composite::MlDsa87Ed448Shake256)
 }
 
+#[cfg(not(ic_approved_only))]
+fn mldsa87_ecdsa_p384_sha512_self_test() -> Result<()> {
+    ic_sig::composite::self_test(ic_sig::composite::Composite::MlDsa87EcdsaP384Sha512)
+}
+
 /// ML-DSA-87 known-answer test: ACVP ML-DSA-keyGen-FIPS204, tcId 51.
 ///
 /// The same construction as [`ml_dsa_65_self_test`], for the parameter set
@@ -984,7 +994,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 137;
+pub const TEST_COUNT: usize = 138;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1089,7 +1099,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "a0900e29bbdfeb53e3ad483651db0828c6384eca18836c2ec99ebb40594558bd";
+const INTEGRITY_TAG: &str = "51bf7b5bd671e5bbd38f390eeaa62977b68008cada1e0188523e4f361a2e8f7b";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

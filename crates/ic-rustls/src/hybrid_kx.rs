@@ -245,6 +245,9 @@ impl<Q, L: Layout> core::fmt::Debug for HybridGroup<Q, L> {
 
 impl<Q: Kem, L: Layout> SupportedKxGroup for HybridGroup<Q, L> {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+        if !crate::agility::allowed(crate::agility::group_ids(self.name())) {
+            return Err(crate::agility::refused(L::NAME));
+        }
         let mut encapsulation_key = alloc::vec![0u8; Q::EK_LEN];
         let mut decapsulation_key = Zeroizing::new(alloc::vec![0u8; Q::DK_LEN]);
         Q::keygen(
@@ -264,6 +267,9 @@ impl<Q: Kem, L: Layout> SupportedKxGroup for HybridGroup<Q, L> {
     }
 
     fn start_and_complete(&self, peer: &[u8]) -> Result<CompletedKeyExchange, Error> {
+        if !crate::agility::allowed(crate::agility::group_ids(self.name())) {
+            return Err(crate::agility::refused(L::NAME));
+        }
         let (peer_classical, encapsulation_key) = split::<L>(peer, Q::EK_LEN)?;
         let ecdhe = L::CLASSICAL.group().start()?;
         let mut ciphertext = alloc::vec![0u8; Q::CT_LEN];

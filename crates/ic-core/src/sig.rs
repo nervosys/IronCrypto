@@ -69,6 +69,9 @@ pub enum SignatureAlgorithm {
     MlDsa65Ed25519Sha512,
     /// Composite ML-DSA-87 and Ed448 with SHAKE256, with an empty context.
     MlDsa87Ed448Shake256,
+    /// Composite ML-DSA-87 and ECDSA over P-384 with SHA-512, with an empty
+    /// context. Both halves are CNSA 2.0 or CNSA 1.0 algorithms.
+    MlDsa87EcdsaP384Sha512,
     /// HSS/LMS (RFC 8554, SP 800-208). The key names its own parameters, and
     /// the hash function with them.
     HssLms,
@@ -118,6 +121,7 @@ impl SignatureAlgorithm {
         Self::MlDsa44Ed25519Sha512,
         Self::MlDsa65Ed25519Sha512,
         Self::MlDsa87Ed448Shake256,
+        Self::MlDsa87EcdsaP384Sha512,
         Self::HssLms,
         Self::SlhDsaSha2_128s,
         Self::SlhDsaSha2_128f,
@@ -153,6 +157,7 @@ impl SignatureAlgorithm {
             Self::MlDsa44Ed25519Sha512 => "mldsa44-ed25519-sha512",
             Self::MlDsa65Ed25519Sha512 => "mldsa65-ed25519-sha512",
             Self::MlDsa87Ed448Shake256 => "mldsa87-ed448-shake256",
+            Self::MlDsa87EcdsaP384Sha512 => "mldsa87-ecdsa-p384-sha512",
             Self::HssLms => "hss-lms",
             Self::SlhDsaSha2_128s => "slh-dsa-sha2-128s",
             Self::SlhDsaSha2_128f => "slh-dsa-sha2-128f",
@@ -205,6 +210,8 @@ impl SignatureAlgorithm {
             Self::MlDsa44Ed25519Sha512 => 2420 + 64,
             Self::MlDsa65Ed25519Sha512 => 3309 + 64,
             Self::MlDsa87Ed448Shake256 => 4627 + 114,
+            // The ML-DSA signature, then P-384's DER `Ecdsa-Sig-Value`.
+            Self::MlDsa87EcdsaP384Sha512 => 4627 + 104,
             // u32(L - 1), then seven signed public keys of 56 bytes, then
             // eight LMS signatures of 12 + 32 + 265 * 32 + 25 * 32 bytes.
             Self::HssLms => 74988,

@@ -61,7 +61,7 @@
 //!
 //! # Hybrid key exchange
 //!
-//! Four providers, by what they ask of the peer:
+//! Five providers, by what they ask of the peer:
 //!
 //! | provider | key exchange groups, in the order a client offers them | TLS 1.2 |
 //! |---|---|---|
@@ -69,6 +69,7 @@
 //! | [`hybrid_preferred_provider`] | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768, then the three classical groups | yes, over the classical groups |
 //! | [`hybrid_provider`] | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768 | no |
 //! | [`post_quantum_provider`] | SecP384r1MLKEM1024 | no |
+//! | [`cnsa2_provider`] | SecP384r1MLKEM1024, with TLS13\_AES\_256\_GCM\_SHA384 and ECDSA P-384 alone | no |
 //!
 //! Wherever a provider prefers post-quantum key exchange, SecP384r1MLKEM1024
 //! comes first. After the 2026 quantum result on Module-LWE, CIRG recommends
@@ -90,6 +91,16 @@
 //! and `ic_mlkem::MlKem768`, or any other implementation of the
 //! `ic_core::traits` interfaces, so this crate depends on no KEM itself.
 //! Under `ic_approved_only` X25519MLKEM768 is left out, with X25519.
+//!
+//! # Disabled assumptions
+//!
+//! An assumption switched off with `ic_fips::disable_assumption` is honoured
+//! by every provider here, whether or not the application runs under the FIPS
+//! module: a suite or group that rests on it is not offered by a provider
+//! built afterwards, and a key exchange, a signature verification or a
+//! signature that rests on it is refused by a provider built before. A hybrid
+//! group goes when either half's assumption does. See
+//! `ic_fips::assumption_allowed`.
 //!
 //! # What is not provided
 //!
@@ -123,6 +134,7 @@
 extern crate alloc;
 
 mod aead;
+mod agility;
 mod hash;
 mod hmac;
 mod hybrid_kx;
@@ -149,13 +161,13 @@ pub mod ticketer;
 /// them in. AES-256 before AES-128 on the grounds that both are cheap where
 /// there is hardware for them and the difference matters more than the cost.
 pub fn provider() -> CryptoProvider {
-    CryptoProvider {
+    agility::honour_disabled(CryptoProvider {
         cipher_suites: default_cipher_suites().to_vec(),
         kx_groups: default_kx_groups().to_vec(),
         signature_verification_algorithms: SUPPORTED_SIG_ALGS,
         secure_random: &random::Random,
         key_provider: &sign::Keys,
-    }
+    })
 }
 
 /// The TLS 1.3 provider that requires category-5 hybrid key exchange.
@@ -176,6 +188,62 @@ pub fn provider() -> CryptoProvider {
 pub fn post_quantum_provider<K: MlKem1024 + 'static>() -> CryptoProvider {
     tls13_only_with(alloc::vec![secp384r1_mlkem1024::<K>()])
 }
+
+/// The exclusive CNSA 2.0 profile, for national security systems.
+///
+/// Nothing outside the profile is offered, accepted, verified or signed:
+///
+/// | | the one choice |
+/// |---|---|
+/// | protocol | TLS 1.3 |
+/// | cipher suite | `TLS13_AES_256_GCM_SHA384` |
+/// | key exchange | SecP384r1MLKEM1024 ([RFC 10024]): ML-KEM-1024 with ECDH on P-384 |
+/// | signatures, verified and made | `ecdsa_secp384r1_sha384` |
+///
+/// This is the profile the NSA's cybersecurity advisory PP-26-4956
+/// ("Immediate Actions to Push Toward Post-Quantum", December 2026,
+/// <https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF>)
+/// asks for in its action 5, "configure the product to exclusively use the
+/// approved cryptography profile", built from its Table I (CNSA 2.0: AES-256,
+/// ML-KEM-1024, SHA-384) with P-384 from its Table II (CNSA 1.0) as the
+/// hybrid's classical half and as the signature, since this library deploys
+/// no lattice scheme alone. Authentication is ECDSA P-384, CNSA 1.0, until a
+/// composite ML-DSA-87 + ECDSA P-384 signature has a TLS codepoint; ML-DSA
+/// alone is never offered. RSA is not accepted at all, at any size.
+///
+/// Its key provider loads ECDSA P-384 keys only, and refuses any other with
+/// an error that says so. The ML-KEM-1024 implementation is the
+/// application's, as for [`post_quantum_provider`].
+///
+/// A profile built from CNSA 2.0 algorithms is not a CNSA 2.0 deployment:
+/// that also needs validated modules, and IronCrypto holds no CMVP
+/// certificate. Nothing here implies NSA approval or endorsement.
+///
+/// [RFC 10024]: https://www.rfc-editor.org/rfc/rfc10024.html
+pub fn cnsa2_provider<K: MlKem1024 + 'static>() -> CryptoProvider {
+    agility::honour_disabled(CryptoProvider {
+        cipher_suites: alloc::vec![suites::TLS13_AES_256_GCM_SHA384],
+        kx_groups: alloc::vec![secp384r1_mlkem1024::<K>()],
+        signature_verification_algorithms: CNSA2_SIG_ALGS,
+        secure_random: &random::Random,
+        key_provider: &sign::Cnsa2Keys,
+    })
+}
+
+/// [`cnsa2_provider`], ready to hand to a rustls builder.
+pub fn arc_cnsa2_provider<K: MlKem1024 + 'static>() -> Arc<CryptoProvider> {
+    Arc::new(cnsa2_provider::<K>())
+}
+
+/// [`cnsa2_provider`]'s signature verification: ECDSA P-384 with SHA-384,
+/// for certificate chains and for the handshake, and nothing else.
+pub static CNSA2_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+    all: &[&verify::ECDSA_P384_SHA384 as &dyn SignatureVerificationAlgorithm],
+    mapping: &[(
+        SignatureScheme::ECDSA_NISTP384_SHA384,
+        &[&verify::ECDSA_P384_SHA384 as &dyn SignatureVerificationAlgorithm],
+    )],
+};
 
 /// The hybrid-only provider, ready to hand to a rustls builder.
 pub fn arc_post_quantum_provider<K: MlKem1024 + 'static>() -> Arc<CryptoProvider> {
@@ -223,7 +291,7 @@ where
     let mut groups = hybrid_kx_groups::<K1024, K768>();
     groups.extend_from_slice(default_kx_groups());
     p.kx_groups = groups;
-    p
+    agility::honour_disabled(p)
 }
 
 /// [`hybrid_preferred_provider`], ready to hand to a rustls builder.
@@ -285,7 +353,7 @@ fn tls13_only_with(groups: Vec<&'static dyn SupportedKxGroup>) -> CryptoProvider
     p.cipher_suites
         .retain(|suite| matches!(suite, SupportedCipherSuite::Tls13(_)));
     p.kx_groups = groups;
-    p
+    agility::honour_disabled(p)
 }
 
 /// The cipher suites this provider offers, strongest first.
@@ -554,9 +622,76 @@ mod tests {
         assert_eq!(preferred.cipher_suites, provider().cipher_suites);
     }
 
+    /// CSA action 5, "configure the product to exclusively use the approved
+    /// cryptography profile": everything the CNSA 2.0 provider offers or
+    /// accepts is enumerated, and anything outside the profile fails.
+    ///
+    /// The profile is written out here, from PP-26-4956 Table I and Table II
+    /// and decision D3 (ECDSA P-384 authentication until a composite has a
+    /// TLS codepoint), rather than read from the provider; and every
+    /// component's ontology entries must also be members of
+    /// `ic_ontology::profile::CNSA_2_0`. The key provider's half is
+    /// `sign::tests::the_cnsa2_key_provider_signs_with_p384_alone`.
+    #[test]
+    fn the_cnsa2_provider_offers_and_accepts_nothing_outside_the_profile() {
+        use rustls::pki_types::alg_id;
+        use rustls::CipherSuite;
+        const SUITES: [CipherSuite; 1] = [CipherSuite::TLS13_AES_256_GCM_SHA384];
+        const GROUPS: [u16; 1] = [SECP384R1_MLKEM1024];
+        const SCHEMES: [SignatureScheme; 1] = [SignatureScheme::ECDSA_NISTP384_SHA384];
+        let cnsa = &ic_ontology::profile::CNSA_2_0;
+        let in_profile = |ids: Option<&[&str]>| {
+            let ids = ids.expect("an ontology mapping for every component");
+            for id in ids {
+                assert!(cnsa.permits(id), "{id} is outside CNSA 2.0");
+            }
+        };
+
+        let p = arc_cnsa2_provider::<TestKem1024>();
+        for suite in &p.cipher_suites {
+            assert!(
+                SUITES.contains(&suite.suite()),
+                "{:?} offered",
+                suite.suite()
+            );
+            in_profile(agility::suite_ids(suite.suite()));
+        }
+        for group in &p.kx_groups {
+            let codepoint = u16::from(group.name());
+            assert!(GROUPS.contains(&codepoint), "{codepoint:#06x} offered");
+            in_profile(agility::group_ids(group.name()));
+        }
+        let algs = &p.signature_verification_algorithms;
+        let p384_sha384 = |a: &&dyn SignatureVerificationAlgorithm| {
+            a.public_key_alg_id() == alg_id::ECDSA_P384
+                && a.signature_alg_id() == alg_id::ECDSA_SHA384
+        };
+        for a in algs.all {
+            assert!(
+                p384_sha384(a),
+                "a chain signature outside the profile is accepted: {:?}",
+                a.signature_alg_id()
+            );
+        }
+        for (scheme, verifiers) in algs.mapping {
+            assert!(SCHEMES.contains(scheme), "{scheme:?} accepted");
+            in_profile(agility::scheme_id(*scheme));
+            assert!(verifiers.iter().all(p384_sha384), "{scheme:?}");
+        }
+        // And each of the profile's is there: an empty provider is not
+        // exclusive, it is broken.
+        assert_eq!(p.cipher_suites.len(), 1);
+        assert_eq!(group_codepoints(&p), GROUPS);
+        assert_eq!(algs.all.len(), 1);
+        assert_eq!(algs.mapping.len(), 1);
+        tls13_only(&p);
+        assert!(!p.fips());
+    }
+
     #[test]
     fn no_provider_offers_ml_kem_alone() {
         for p in [
+            cnsa2_provider::<TestKem1024>(),
             provider(),
             post_quantum_provider::<TestKem1024>(),
             hybrid_provider::<TestKem1024, TestKem768>(),

@@ -125,8 +125,8 @@ pub enum PublicKey<'a> {
     MlDsa65(&'a [u8]),
     /// ML-DSA-87, 2592 bytes.
     MlDsa87(&'a [u8]),
-    /// A composite ML-DSA key: the ML-DSA key, then the EdDSA key, exactly
-    /// the composite's length.
+    /// A composite ML-DSA key: the ML-DSA key, then the EdDSA key or the
+    /// uncompressed P-384 point, exactly the composite's length.
     Composite(composite::Composite, &'a [u8]),
     /// HSS/LMS: `u32(L) || lms_public_key`, 52 or 60 bytes.
     HssLms(&'a [u8]),
@@ -163,6 +163,7 @@ const fn composite_of(algorithm: SignatureAlgorithm) -> Option<composite::Compos
         A::MlDsa44Ed25519Sha512 => C::MlDsa44Ed25519Sha512,
         A::MlDsa65Ed25519Sha512 => C::MlDsa65Ed25519Sha512,
         A::MlDsa87Ed448Shake256 => C::MlDsa87Ed448Shake256,
+        A::MlDsa87EcdsaP384Sha512 => C::MlDsa87EcdsaP384Sha512,
         _ => return None,
     })
 }
@@ -538,7 +539,8 @@ fn verify_composite(
     rejected(composite::verify(algorithm, pk, message, b"", signature))
 }
 
-/// Refused by name in an approved-only build: its EdDSA half is not approved.
+/// Refused by name in an approved-only build, which leaves every composite
+/// out: see [`composite`].
 #[cfg(ic_approved_only)]
 fn verify_composite(
     _algorithm: composite::Composite,
@@ -967,7 +969,7 @@ mod tests {
     #[test]
     fn key_metadata_agrees_with_the_ontology() {
         use composite::Composite as C;
-        let cases: [(PublicKey, &str, &str); 10] = [
+        let cases: [(PublicKey, &str, &str); 11] = [
             (PublicKey::EcP256(&[]), "ecdsa-p256", "ecdsa-p256-sha256"),
             (PublicKey::EcP384(&[]), "ecdsa-p384", "ecdsa-p384-sha384"),
             (PublicKey::EcP521(&[]), "ecdsa-p521", "ecdsa-p521-sha512"),
@@ -989,6 +991,11 @@ mod tests {
                 PublicKey::Composite(C::MlDsa87Ed448Shake256, &[]),
                 "mldsa87-ed448-shake256",
                 "mldsa87-ed448-shake256",
+            ),
+            (
+                PublicKey::Composite(C::MlDsa87EcdsaP384Sha512, &[]),
+                "mldsa87-ecdsa-p384-sha512",
+                "mldsa87-ecdsa-p384-sha512",
             ),
         ];
         for (key, kind_id, entry) in cases {

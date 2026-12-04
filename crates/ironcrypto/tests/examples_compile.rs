@@ -1035,6 +1035,32 @@ ic_sig::composite::verify(Composite::{name}, &pk, msg, b\"\", &sig)?;"
             ),
         );
     }
+
+    // ECDSA's half is DER, so the signature's length is returned.
+    let mut sk = vec![0u8; 96];
+    let mut pk = vec![0u8; 2689];
+    ic_composite::generate(
+        Composite::MlDsa87EcdsaP384Sha512,
+        &mut rng,
+        &mut sk,
+        &mut pk,
+    )?;
+    let mut sig = [0u8; 4731];
+    let n = ic_composite::sign(
+        Composite::MlDsa87EcdsaP384Sha512,
+        &sk,
+        msg,
+        b"",
+        &mut rng,
+        &mut sig,
+    )?;
+    ic_composite::verify(Composite::MlDsa87EcdsaP384Sha512, &pk, msg, b"", &sig[..n])?;
+    check_example(
+        "mldsa87-ecdsa-p384-sha512",
+        "let mut sig = [0u8; 4731];
+let n = ic_sig::composite::sign(Composite::MlDsa87EcdsaP384Sha512, &sk, msg, b\"\", &mut rng, &mut sig)?;
+ic_sig::composite::verify(Composite::MlDsa87EcdsaP384Sha512, &pk, msg, b\"\", &sig[..n])?;",
+    );
     Ok(())
 }
 

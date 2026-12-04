@@ -201,13 +201,14 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         .into_iter()
         .map(|alg| {
             use ironcrypto::sig::composite;
-            let sk = vec![0x5cu8; alg.private_key_len()];
-            let mut pk = vec![0u8; alg.public_key_len()];
-            composite::public_key(alg, &sk, &mut pk).unwrap();
-            let mut sig = vec![0u8; alg.signature_len()];
             let mut seeded =
                 ironcrypto::drbg::Rng::from_entropy(&[0x5d; 48], b"composite").unwrap();
-            composite::sign(alg, &sk, message, b"", &mut seeded, &mut sig).unwrap();
+            let mut sk = vec![0u8; alg.private_key_len()];
+            let mut pk = vec![0u8; alg.public_key_len()];
+            composite::generate(alg, &mut seeded, &mut sk, &mut pk).unwrap();
+            let mut sig = vec![0u8; alg.signature_len()];
+            let n = composite::sign(alg, &sk, message, b"", &mut seeded, &mut sig).unwrap();
+            sig.truncate(n);
             (alg, sk, pk, sig)
         })
         .collect();
@@ -1176,6 +1177,16 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         let id = alg.id();
         let mut buf = vec![0u8; alg.public_key_len()];
         seen.refused(id, "public_key", composite::public_key(*alg, sk, &mut buf));
+        let mut out_sk = vec![0u8; alg.private_key_len()];
+        seen.refused(
+            id,
+            "generate",
+            composite::generate(*alg, &mut rng, &mut out_sk, &mut buf),
+        );
+        assert!(
+            out_sk.iter().all(|b| *b == 0),
+            "{id}: nothing was generated"
+        );
         let mut buf = vec![0u8; alg.signature_len()];
         seen.refused(
             id,

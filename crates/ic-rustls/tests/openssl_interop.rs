@@ -837,3 +837,131 @@ fn openssl_client_resumes_from_a_rustls_ticket() {
         eprintln!("{what}: s_client printed \"{printed}\"; rustls: {kind:?} on {group}");
     }
 }
+
+/// The exclusive CNSA 2.0 provider against OpenSSL, both ways, over an
+/// OpenSSL-issued P-384 chain signed with SHA-384: the handshake runs on
+/// SecP384r1MLKEM1024 and TLS_AES_256_GCM_SHA384 and is signed with
+/// ecdsa_secp384r1_sha384 (0x0503), and each side reports so. Then the
+/// refusals: an `s_server` that offers only X25519MLKEM768, or a P-256 chain,
+/// and an `s_client` that offers only X25519 or only TLS_AES_128_GCM_SHA256,
+/// cannot complete a handshake with it.
+#[test]
+#[ignore = "needs OpenSSL 3.5 or later: set IC_OPENSSL or put openssl on PATH"]
+fn the_cnsa2_provider_interoperates_with_openssl_and_refuses_outsiders() {
+    let Some(openssl) = openssl() else { return };
+    let pki = openssl_pki(&openssl, "P-384", "sha384");
+    let cnsa = || ic_rustls::arc_cnsa2_provider::<MlKem1024>();
+    let group = "SecP384r1MLKEM1024";
+
+    // OpenSSL 3.5's default groups leave SecP384r1MLKEM1024 out, so each
+    // side is given it among others, and the CNSA side must pick it.
+    let offered = ["-groups", "X25519MLKEM768:SecP384r1MLKEM1024:X25519:P-384"];
+
+    // rustls client -> s_server.
+    let (result, out, err) = rustls_client_to_s_server(&openssl, &pki, cnsa(), &offered);
+    let conn = result.unwrap_or_else(|e| panic!("{}", report("cnsa2 client", &e, &out, &err)));
+    assert_eq!(
+        u16::from(conn.negotiated_key_exchange_group().unwrap().name()),
+        0x11ed
+    );
+    assert_eq!(
+        conn.negotiated_cipher_suite().unwrap().suite(),
+        rustls::CipherSuite::TLS13_AES_256_GCM_SHA384
+    );
+    for evidence in [
+        "Signature Algorithm: ecdsa_secp384r1_sha384 (0x0503)",
+        "TLS_AES_256_GCM_SHA384",
+    ] {
+        assert!(
+            out.contains(evidence),
+            "{}",
+            report(
+                "cnsa2 client",
+                &format!("s_server did not print {evidence:?}"),
+                &out,
+                &err
+            )
+        );
+    }
+    assert!(
+        err.contains(&format!("Peer Temp Key: {group}")),
+        "{}",
+        report(
+            "cnsa2 client",
+            "s_server did not report the group",
+            &out,
+            &err
+        )
+    );
+    eprintln!("cnsa2: rustls client -> s_server: ok on {group}, AES-256-GCM, 0x0503");
+
+    // s_client -> rustls server.
+    let server = Arc::new(server_config(cnsa(), &pki));
+    let run = s_client_to_rustls_server(&openssl, &pki, Arc::clone(&server), &offered);
+    let (out, err) = (&run.out, &run.err);
+    let conn = run
+        .result
+        .unwrap_or_else(|e| panic!("{}", report("cnsa2 server", &e, out, err)));
+    assert_eq!(
+        u16::from(conn.negotiated_key_exchange_group().unwrap().name()),
+        0x11ed
+    );
+    for evidence in [
+        format!("Negotiated TLS1.3 group: {group}"),
+        "TLS_AES_256_GCM_SHA384".to_owned(),
+        "Verify return code: 0 (ok)".to_owned(),
+        "pong".to_owned(),
+    ] {
+        assert!(
+            out.contains(&evidence),
+            "{}",
+            report(
+                "cnsa2 server",
+                &format!("s_client did not print {evidence:?}"),
+                out,
+                err
+            )
+        );
+    }
+    eprintln!("cnsa2: s_client -> rustls server: ok on {group}, AES-256-GCM");
+
+    // Outsiders. A server offering only a category 3 hybrid.
+    let (result, out, err) =
+        rustls_client_to_s_server(&openssl, &pki, cnsa(), &["-groups", "X25519MLKEM768"]);
+    assert!(
+        result.is_err(),
+        "{}",
+        report("cnsa2 client", "negotiated X25519MLKEM768", &out, &err)
+    );
+    // A server whose chain is P-256: no CNSA signature verifies it.
+    let p256 = openssl_pki(&openssl, "P-256", "sha256");
+    let (result, out, err) = rustls_client_to_s_server(&openssl, &p256, cnsa(), &offered);
+    assert!(
+        result.is_err(),
+        "{}",
+        report("cnsa2 client", "accepted a P-256 chain", &out, &err)
+    );
+    // Clients offering only a classical group, or only AES-128.
+    for args in [
+        &["-groups", "X25519"][..],
+        &[
+            "-groups",
+            "SecP384r1MLKEM1024",
+            "-ciphersuites",
+            "TLS_AES_128_GCM_SHA256",
+        ][..],
+    ] {
+        let run = s_client_to_rustls_server(&openssl, &pki, Arc::clone(&server), args);
+        assert!(
+            run.result.is_err(),
+            "{}",
+            report(
+                &format!("cnsa2 server, s_client {args:?}"),
+                "completed a handshake",
+                &run.out,
+                &run.err
+            )
+        );
+    }
+    eprintln!("cnsa2: X25519MLKEM768, a P-256 chain, X25519 and AES-128 each refused");
+}

@@ -697,6 +697,43 @@ const COMPOSITE_44_ED25519_P: [Param; 4] = composite_params(1344, 64, 2484);
 const COMPOSITE_65_ED25519_P: [Param; 4] = composite_params(1984, 64, 3373);
 const COMPOSITE_87_ED448_P: [Param; 4] = composite_params(2649, 89, 4741);
 
+/// ML-DSA-87 with ECDSA on P-384: the traditional half's encodings are the
+/// draft's section 4 ones, and its signature is DER, so of varying length.
+const COMPOSITE_87_P384_P: [Param; 4] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 96,
+        max: 96,
+        recommended: 96,
+        note: "The 32-byte ML-DSA seed, then an RFC 5915 ECPrivateKey naming P-384 and without its public key, 64 bytes.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 2689,
+        max: 2689,
+        recommended: 2689,
+        note: "The ML-DSA-87 public key, then the uncompressed P-384 point.",
+    },
+    Param {
+        name: "signature",
+        unit: Unit::Bytes,
+        min: 4635,
+        max: 4731,
+        recommended: 4731,
+        note: "The ML-DSA-87 signature, then a DER Ecdsa-Sig-Value of up to 104 bytes; give the signer a buffer of the maximum, and keep the length it returns.",
+    },
+    Param {
+        name: "context",
+        unit: Unit::Bytes,
+        min: 0,
+        max: 255,
+        recommended: 0,
+        note: "Bound into the message both halves sign; the verifier must give the same bytes.",
+    },
+];
+
 /// A composite's lengths: each the ML-DSA component's then the EdDSA one's.
 const fn composite_params(public: u64, private: u64, signature: u64) -> [Param; 4] {
     [
@@ -1930,7 +1967,7 @@ const MLKEM1024_P384_P: [Param; 4] = [
 
 /// MLKEM1024-P384's rules: the implicit rejection it inherits from ML-KEM, and
 /// the drafts' status.
-const MLKEM1024_P384_CONSTRAINTS: [Constraint; 2] = [
+const MLKEM1024_P384_CONSTRAINTS: [Constraint; 3] = [
         Constraint {
             id: "do-not-reveal-decapsulation-failures",
             requirement: "Return the shared secret decapsulation gives you, whatever it is, and never signal that a ciphertext was malformed.",
@@ -1941,6 +1978,12 @@ const MLKEM1024_P384_CONSTRAINTS: [Constraint; 2] = [
             id: "pin-the-draft-revision",
             requirement: "Interoperate only with peers implementing draft-irtf-cfrg-concrete-hybrid-kems-04 and draft-irtf-cfrg-hybrid-kems-12, and say so in the protocol.",
             consequence: "MLKEM1024-P384 is not yet an RFC. A later revision may change the label, the seed expansion or the key layout, and two parties on different revisions derive different secrets with no error.",
+            severity: Severity::Serious,
+        },
+        Constraint {
+            id: "sha3-combiner-under-cnsa-2.0",
+            requirement: "Under a CNSA 2.0 profile, use SecP384r1MLKEM1024 (RFC 10024) in TLS, whose secret enters HKDF-SHA-384, rather than this combiner; elsewhere, have an assessor accept the combiner before a national security system relies on it.",
+            consequence: "The combiner is a bare SHA3-256. NSA advisory PP-26-4956, Table I, allows SHA-3 only as SHA3-384 or SHA3-512 and only for internal hardware functionality, so a CNSA 2.0 design that derives its keys through SHA3-256 uses a hash outside the suite.",
             severity: Severity::Serious,
         },
     ];
@@ -4898,6 +4941,32 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 derives and whose signatures it verifies; ML-DSA signing is hedged, so \
                 its own signatures differ from theirs. Not approved-mode, since the \
                 EdDSA component is not.",
+    },
+    Entry {
+        id: "mldsa87-ecdsa-p384-sha512",
+        name: "ML-DSA-87 + ECDSA P-384 (composite)",
+        aliases: &["id-mldsa87-ecdsa-p384-sha512", "mldsa87-p384"],
+        summary: "ML-DSA-87 and ECDSA on P-384 over one message, both required: the CNSA 2.0 signature with the CNSA 1.0 one as its classical hedge.",
+        class: Class::Signature,
+        family: "Composite ML-DSA",
+        purposes: &[Purpose::Authentication, Purpose::NonRepudiation, Purpose::Integrity],
+        strength: Strength { classical: 256, quantum: 256 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-ietf-lamps-pq-composite-sigs-19", "FIPS 204", "FIPS 186-5", "RFC 6979"],
+        params: &COMPOSITE_87_P384_P,
+        constraints: &COMPOSITE_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "ml-dsa-87" },
+            Edge { relation: Relation::BuiltOn, target: "ecdsa-p384-sha384" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-512" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: if_built("ic_sig::composite::Composite::MlDsa87EcdsaP384Sha512"),
+        example: if_built("let mut sig = [0u8; 4731];
+let n = ic_sig::composite::sign(Composite::MlDsa87EcdsaP384Sha512, &sk, msg, b\"\", &mut rng, &mut sig)?;
+ic_sig::composite::verify(Composite::MlDsa87EcdsaP384Sha512, &pk, msg, b\"\", &sig[..n])?;"),
+        notes: "id-MLDSA87-ECDSA-P384-SHA512, 1.3.6.1.5.5.7.6.49, pre-hash SHA-512. Both halves sign `M' = Prefix || Label || len(ctx) || ctx || PH(M)`, ML-DSA under the label as its own context and ECDSA as ecdsa-with-SHA384; a signature verifies only if both do, so it stands while either ML-DSA-87 or P-384 does. The two halves are the signature algorithms of CNSA 2.0 and CNSA 1.0, which makes this the hybrid signature for a national-security profile that will not deploy ML-DSA alone. The ECDSA half is deterministic (RFC 6979); the ML-DSA half is hedged. The signature's ECDSA half is DER, so `sign` takes a buffer of the maximum and returns the length. Draft 19, not yet an RFC: checked against its Appendix E vector, whose public key it derives and whose signatures it verifies. Not approved-mode and left out of an approved-only build: both components are approved, but the composite construction is not a NIST-approved scheme and this module claims no approval for it. In approved mode, sign with ML-DSA-87 and ECDSA P-384 separately and require both.",
     },
     Entry {
         id: "aes-256-kw",
