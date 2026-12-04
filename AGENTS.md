@@ -11,7 +11,7 @@ $ ic recommend <intent> [--fips] [--post-quantum] [--aes-hardware] --json
 ```
 
 Intents: `encrypt-message`, `hash-data`, `authenticate-message`, `derive-key`,
-`hash-password`, `agree-key`, `sign-data`, `generate-random`.
+`hash-password`, `agree-key`, `sign-data`, `generate-random`, `e2ee-messaging`.
 
 The response carries the choice, the reasoning, the rejected alternatives with
 reasons, the exact Rust path, and the constraints you must honour.

@@ -12,6 +12,10 @@ every field, and changes what `recommend`, `ic_drbg::Rng` and
 `ic_rustls::provider()` do, so it needs a minor version. It follows NSA's
 CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
 
+Two crates are new, `ic-ratchet` and `ic-ffi`, so there are twenty-five.
+The self-tests number 142 (`TEST_COUNT`), 89 in an approved-only build;
+0.5.0 had 129 and 85.
+
 ### Breaking
 
 - **`ic_ontology::Policy` gains a public field, `prefer`**, an
@@ -67,6 +71,20 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   `ic-rustls` now depends on `ic-mlkem`, a workspace crate, for the default's
   ML-KEM. This is the server default: servers stay post-quantum only.
 
+- **`ic_sig::composite::sign` returns the length it wrote**
+  (`Result<usize>`, was `Result<()>`), and takes a buffer of at least
+  `signature_len()`, the longest. The new ECDSA P-384 composite's ECDSA
+  half is DER, so its signatures vary in length; `signature_len()` is the
+  maximum (4731 for it). Callers that ignored the `Ok(())` must now slice
+  the signature to the returned length.
+
+- **`recommend` under `--post-quantum` (`Policy::POST_QUANTUM`) answers
+  sign-data with the ML-DSA-87 + ECDSA P-384 composite**
+  (`mldsa87-ecdsa-p384-sha512`), where 0.5.0 answered the ML-DSA-87 + Ed448
+  composite: CNSA 2.0 names P-384 for the classical half and no EdDSA.
+  The Ed448 composite is a rejected alternative, and `--post-quantum
+  --compat` still answers it.
+
 ### Added
 
 - **`Sealer::derive` and `Opener::derive`: a session key per opening, for
@@ -101,8 +119,7 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   SHA-2 record of NIST CAVP's SP 800-135 SSH vectors (80 records, 480 keys),
   and the extension against NIST's 20 SHA-1 records through a test-only
   SHA-1, the only published keys longer than a digest. Approved, with a
-  CAST (TEST_COUNT 124, 80 in an approved-only build) and an ontology entry,
-  `ssh-kdf`. For IronSecureShell, which takes its crypto from here.
+  CAST and an ontology entry, `ssh-kdf`. For IronSecureShell, which takes its crypto from here.
 - **`ic_kdf::x963`: the ANSI X9.63 KDF (SP 800-135 Rev. 1 section 4.1).**
   `derive(hash, z, shared_info, out)`: `HASH(Z || counter || SharedInfo)`
   with a 32-bit big-endian counter from 1, over the same `ic_kdf::Sha2`, to
@@ -110,8 +127,7 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   agreement (RFC 5753) and for X25519 and X448 (RFC 8418 section 2.1).
   Checked against every SHA-2 record of NIST CAVP's SP 800-135 X9.63
   vectors (80, up to five blocks) and an in-test transcription. Approved,
-  with a CAST (TEST_COUNT 125, 81 approved-only) and an ontology entry,
-  `x963-kdf` (standards RFC 5753 and RFC 8418 added). For IronSecureMail.
+  with a CAST and an ontology entry, `x963-kdf` (standards RFC 5753 and RFC 8418 added). For IronSecureMail.
 - **`ic_cipher::openssh::ChaCha20Poly1305`: `chacha20-poly1305@openssh.com`,
   SSH's ChaCha20-Poly1305 packet cipher.** `new(key)` takes the 64 bytes
   the SSH KDF derives for one direction (the first 32 for the payload and
@@ -131,14 +147,13 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   lengths, and the draft's intermediate matrices. Not approved: an
   approved-only build leaves it out. Ontology entry
   `chacha20-poly1305-openssh` (standard draft-ietf-sshm-chacha20-poly1305-04
-  added), TEST_COUNT 126 (81 in an approved-only build). For
-  IronSecureShell.
+  added) and a CAST. For IronSecureShell.
 - **AES Key Wrap at every key size, checked against NIST CAVP.** All six
   of `ic_cipher::Aes{128,192,256}Kw` and `Aes{128,192,256}Kwp` now have a
   CAST and an ontology entry: `aes-192-kw` (RFC 3394 section 4.4) and
   `aes-128-kwp` (CAVP `KWP_AE_128` COUNT 0) are new, and `aes-256-kwp`'s
-  CAST, which was a round trip, is now CAVP `KWP_AE_256` COUNT 0
-  (TEST_COUNT 128, 83 in an approved-only build). Every record of the
+  CAST, which was a round trip, is now CAVP `KWP_AE_256` COUNT 0.
+  Every record of the
   twelve forward-cipher KW and KWP files of NIST CAVP's SP 800-38F vectors
   is run: 3,000 wrapped and unwrapped, KWP's one-semiblock inputs (8 and 64
   bits) among them, and 3,000 unwrapped, of which the 600 marked `FAIL` are
@@ -171,7 +186,7 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   -- through the in-memory receiver and through a hardware-modelled key
   whose public key is only DER and whose ECDH is `ic_ec`'s directly; the
   X25519 and P-384 files open through it too. Not FIPS-approved, as the
-  P-384 suite is not. `TEST_COUNT` 124.
+  P-384 suite is not. One more CAST.
 
 - **`ic-ratchet`: end-to-end messaging, PQXDH and the Triple Ratchet.** A new
   crate for one-to-one encryption between people and agents (IronChat's
@@ -200,7 +215,7 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   recommendation, which uses neither of its inputs. Registered as
   `ic-ratchet-pqxdh-triple` (new class `secure-messaging`, not FIPS-approved,
   empty under `ic_approved_only`) with the new intent `e2ee-messaging`, the
-  three Signal documents in the standards knowledgebase, the 124th CAST, the
+  three Signal documents in the standards knowledgebase, a CAST, the
   SBOM, the facade (`ironcrypto::ratchet`), the hostile-input suite and the
   compiled examples.
 
@@ -233,7 +248,7 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   parameters substituted, and every session property test runs for both.
   Registered as `ic-ratchet-cnsa2` (strength 192 classical, 128 quantum; not
   FIPS-approved), which `ic recommend e2ee-messaging` now names first, with
-  the X25519 suite as the alternative; the 125th CAST.
+  the X25519 suite as the alternative, and a CAST.
 
   Migrating code written against the earlier branch: `SoftwareIdentity::
   generate` and `PrekeyStore::new` now make CNSA 2.0 parts; for the X25519
@@ -316,11 +331,9 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   half separately by an independent transcription. Compiled out of
   approved-only builds and marked NotApproved: the parts are approved, but
   the construction is a draft. New `composite::generate` and
-  `composite::private_key_from_parts`. Because the ECDSA half is DER, its
-  signatures vary in length: **`composite::sign` now returns the length it
-  wrote** (`Result<usize>`, was `Result<()>`) and takes a buffer of at least
-  `signature_len()`, the longest. One more self-test (`TEST_COUNT` 130; 85
-  in an approved-only build, unchanged).
+  `composite::private_key_from_parts`. `composite::sign` now returns the
+  length it wrote (under Breaking). One more self-test, not in an
+  approved-only build.
 
 - **Disabled assumptions honoured outside FIPS mode.**
   `ic_fips::assumption_allowed` and `ic_fips::check_assumptions` answer in
@@ -376,8 +389,7 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   constraints because the draft may still change, and NotApproved; compiled
   out of approved-only builds. Under CNSA 2.0 the SHA3-256 combiner is
   outside Table I, and the draft has no SHA-384 variant; the ontology records
-  that as a constraint. Four more self-tests (`TEST_COUNT` 134; 85 in an
-  approved-only build, unchanged).
+  that as a constraint. Four more self-tests, not in an approved-only build.
 
 - **`ic-ffi`, a C ABI, and a React Native module skeleton over it.** A new
   crate, the twenty-fifth, for callers that are not Rust: ML-DSA-87 (key
@@ -528,6 +540,8 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
 
 ### Migration
 
+- `ic_sig::composite::sign`: keep the returned length and use
+  `&sig[..n]`; size the buffer with `signature_len()`.
 - A `Policy` struct literal: add `..Policy::DEFAULT`, or `prefer:
   Preference::Cnsa2`.
 - To keep 0.5.0's answers: `Policy::DEFAULT.compat()` (or

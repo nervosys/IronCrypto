@@ -252,6 +252,7 @@ ones (see the [changelog](CHANGELOG.md), Unreleased).
 | random bits | HMAC\_DRBG over SHA-512 (`ic_drbg::Rng`) | |
 | key agreement | MLKEM1024-P384 (`ic_hpke::mlkem1024_p384`); SecP384r1MLKEM1024 in TLS | X-Wing; X25519MLKEM768 in TLS |
 | signatures | ML-DSA-87 + ECDSA P-384 composite (`ic_sig::composite`) | ML-DSA-87 + Ed448 composite; SLH-DSA, which rests on no lattice |
+| end-to-end messaging (`ic_ratchet`) | the CNSA 2.0 suite: PQXDH with ML-KEM-1024 and P-384, the Triple Ratchet on SHA-512 and AES-256-GCM | the X25519 suite, for a peer without a P-384 identity, reported as the fallback |
 | TLS servers (`ic_rustls::provider()`) | TLS 1.3, SecP384r1MLKEM1024, `TLS13_AES_256_GCM_SHA384`, ECDSA P-384 first | X25519MLKEM768, SecP256r1MLKEM768; ChaCha20-Poly1305 |
 | TLS clients (`ic_rustls::client_provider()`) | the same | the same, then, flagged not quantum-safe, P-384, X25519, P-256 and a TLS 1.2 ECDHE + AEAD last resort |
 
@@ -303,6 +304,8 @@ one.
 | files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
 | PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
 | key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
+| end-to-end messaging | `ic-ratchet`, in IronCrypto | unreleased; in this source tree, not on crates.io; external review advised |
+| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | unreleased; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
 | browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
 | VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
 
@@ -657,7 +660,7 @@ leaving the stronger claim to stand for all of them.
 | Block ciphers | AES-128/192/256 |
 | Modes | CBC, CTR, PKCS#7, AES Key Wrap (KW and KWP), AES-128/256-XTS for storage (SP 800-38E, IEEE 1619) |
 | AEADs | AES-128/192/256-GCM, AES-128/192/256-CCM, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM-SIV, AES-SIV-256/384/512 (RFC 5297), AES-128/192/256-OCB3 (RFC 7253) |
-| Post-quantum | ML-KEM-512, -768 and -1024 (FIPS 203), ML-DSA-44, -65 and -87 (FIPS 204), each ACVP-checked. SLH-DSA (FIPS 205), all twelve parameter sets, pure and pre-hash, ACVP-checked. Composite ML-DSA with Ed25519 or Ed448 (draft-ietf-lamps-pq-composite-sigs-19), checked against the draft's vectors. Composite ML-KEM with ECDH on P-256, P-384 or P-521, among them id-MLKEM1024-ECDH-P384-SHA3-256 (`ic_hpke::composite_kem`), experimental: an IETF draft (draft-ietf-lamps-pq-composite-kem-23) checked against its vectors, whose SHA3-256 combiner CNSA 2.0 does not list |
+| Post-quantum | ML-KEM-512, -768 and -1024 (FIPS 203), ML-DSA-44, -65 and -87 (FIPS 204), each ACVP-checked. SLH-DSA (FIPS 205), all twelve parameter sets, pure and pre-hash, ACVP-checked. Composite ML-DSA with Ed25519, Ed448 or ECDSA P-384 (draft-ietf-lamps-pq-composite-sigs-19), checked against the draft's vectors. Composite ML-KEM with ECDH on P-256, P-384 or P-521, among them id-MLKEM1024-ECDH-P384-SHA3-256 (`ic_hpke::composite_kem`), experimental: an IETF draft (draft-ietf-lamps-pq-composite-kem-23) checked against its vectors, whose SHA3-256 combiner CNSA 2.0 does not list |
 | KDFs | HKDF, PBKDF2, SP 800-108 counter mode, scrypt, Argon2id/i/d at versions 1.3 and 1.0, with PHC strings for password storage, caller-provided memory, and lanes on threads -- what the `argon2` crate offers; bcrypt and yescrypt verification, and `ic_kdf::password` to verify any of these and move it to Argon2id |
 | DRBGs | HMAC_DRBG, CTR_DRBG, plus an OS-seeded auto-reseeding `Rng` |
 | Curves | P-256, P-384, and P-521 (ECDSA with RFC 6979 nonces, ECDH), secp256k1 and brainpoolP256r1, P384r1 and P512r1 (ECDSA, ECDH), X25519, X448, Ed25519, Ed448 |
@@ -946,8 +949,8 @@ converting ACVP output.
 ## Honest limits
 
 **This is not a CMVP-validated module.** [FIPS.md](docs/FIPS.md) describes what
-is implemented (approved-mode policy, pre-operational self-tests, 85 algorithm
-known-answer tests, a latching error state, service indicators) and what
+is implemented (approved-mode policy, pre-operational self-tests, 142 algorithm
+known-answer tests (89 in an approved-only build), a latching error state, service indicators) and what
 validation would still require. `ic capabilities` reports
 `fips-validated: false` and will keep reporting it until a certificate exists.
 
