@@ -318,10 +318,11 @@ would become real if a feature change ever activated it. At the last review
 `cargo audit` reported no vulnerabilities at all, so this is a latent reporting
 hazard rather than a present one.
 
-## Government advisories (2026-11-30 to 2026-12-02)
+## Government advisories
 
 These five documents, one of them published in two places, bear on this
-library and the rest of the IronSecurity stack.
+library's cryptography and that of the rest of the IronSecurity stack. Only
+documents about cryptography are listed here.
 Quotations are taken from the documents' text; where a site refused automated
 retrieval, the text was taken from a search engine's crawl or from a copy the
 owner supplied, as noted.
@@ -348,12 +349,18 @@ owner supplied, as noted.
    ([CISA](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities)).
    It cites Executive Order 14412 ("Securing the Nation Against Advanced
    Cryptographic Attacks").
-4. **CISA alert, 2026-11-30:** *Defending Against Malicious Use of Agentic
-   Offensive Frameworks* ([alert](https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks)).
-5. **CISA, the U.S. Army and federal partners, 2026-12-02:** *Defense Critical
-   Infrastructure Community Coordination Guide*
-   ([guide](https://www.cisa.gov/resources-tools/resources/defense-critical-infrastructure-community-coordination-guide)).
-   Mapped [below](#the-coordination-guide).
+4. **UK National Cyber Security Centre statement, 2026-12-02:** *NCSC advises
+   urgent action on migration to post-quantum cryptography*
+   ([news](https://www.ncsc.gov.uk/news/ncsc-advises-urgent-action-on-migration-to-post-quantum-cryptography)),
+   a statement by Richard Horne, NCSC CEO, on the NSA advisory above. Read on
+   2026-12-04.
+5. **UK National Cyber Security Centre blog, 2026-12-03:** *Cryptographic
+   agility: part of your PQC migration*
+   ([blog](https://www.ncsc.gov.uk/blogs/cryptographic-agility-part-of-your-pqc-migration)),
+   by Flo D, NCSC Deputy CTO for Cyber Policy and Assessments. Read on
+   2026-12-04.
+
+Items 4 and 5 are mapped [below](#the-ncscs-statement-and-blog-and-what-this-library-provides).
 
 The press release says "Frontier SI companies have engaged with the U.S.
 government to responsibly disclose recent discoveries that impact the security
@@ -527,49 +534,44 @@ assessment needs other evidence for those, starting with the known-answer tests
 and vectors in `docs/FIPS.md`. See IronProof's `SECURITY.md`, "Evidence for
 post-quantum migration".
 
-### The CISA alert
+### The NCSC's statement and blog, and what this library provides
 
-The alert is operational and says nothing about cryptography. It urges
-organizations to:
-- reduce exposure ("Limit internet-facing assets");
-- "Implement effective patch management", pointing to BOD 26-04 for prioritizing;
-- "Adopt phishing-resistant multifactor authentication (MFA) and eliminate
-  legacy authentication methods";
-- "Use principles of least privilege";
-- "Segment networks";
-- "Collect and offload logs" to a protected SIEM;
-- improve detection of automated intrusions;
-- "Examine outgoing network traffic";
-- rehearse incident response, "including … exposure of secrets or credentials".
+The statement says that "organisations with high value data, running critical
+systems, or with complex technical dependencies, should be working towards the
+NCSC's advised timelines to post-quantum cryptography (PQC) migration, with a
+particular focus on completing the highest priority actions by 1st January
+2031", and names activities to do now: "adopting the NCSC’s recommendation
+PQC profiles for Transport Layer Security (TLS) and ensuring you understand
+your cloud provider’s plans for PQC". Timelines and cloud providers are the
+operator's. The TLS profiles are the NCSC's guidance *Using TLS to protect
+data* (2026-10-15), which this project has not yet read: nothing here claims
+that any `ic-rustls` provider matches them.
 
-Those are deployment measures for the services built on this library, and for
-the stack's operators.
+The blog defines the property: "Cryptographic agility is the ability to adopt
+new cryptographic algorithms, and to stop using weaker or deprecated ones,
+without disrupting operations." Quoted, with this library's bearing on each:
 
-This project's own practices are not CISA requirements, though they bear on the
-same risks:
-- no third-party dependencies (`scripts/no-third-party.sh`);
-- RustSec advisory floors (`scripts/advisories.sh`, reviewed 2026-12-02);
-- legacy primitives refused under policy (`ic_fips`, `ic lint`);
-- authentication building blocks: OPAQUE, Argon2id, and Ed25519, ECDSA and
-  ML-DSA signatures.
-
-### The coordination guide
-
-The guide is about steady-state coordination between military installations
-and the utilities, commercial partners and local governments that supply their
-infrastructure, in five steps: identify stakeholders; map mission dependencies
-and single points of failure; establish relationships and information
-sharing; build resilience plans with roles, escalation, fallback and recovery;
-and exercise and validate them. As read on 2026-12-03 it says nothing about
-cryptography, post-quantum migration, AI or agentic systems, software
-suppliers or open source. It is organisational work for operators, and asks
-nothing of a library.
-
-What a library can supply is input to that work, no more: `ic sbom` gives this
-library's components in CycloneDX, `ic ontology list --json` and
-`ic ontology assumptions --json` the algorithms it implements and what each
-rests on, and [docs/FIPS.md](docs/FIPS.md) the provenance of its test
-vectors, which an exercise can cite as evidence about one dependency.
+- *"For most systems, PQC migration will involve at least two steps, one to
+  introduce PQC algorithms and another to deprecate traditional public key
+  algorithms."* The defaults are the first step: `ic recommend` and
+  `ic_rustls::provider()` answer with post-quantum hybrids. For the second,
+  `ic_rustls::cnsa2_provider` and `post_quantum_provider` offer no classical
+  group, and the classical rankings and groups are reached only by name
+  (`Policy::compat`, `ic recommend --compat`, `ic_rustls::compat_provider`).
+- *"Consider using standardised protocols that allow the negotiation of
+  cryptographic algorithms, and using cryptographic libraries (or products with
+  cryptographic libraries) that can be updated to add and remove algorithms."*
+  `ic-rustls` negotiates TLS 1.3 groups and suites, RFC 10024's hybrids among
+  them. `ic_fips::disable_assumption` stops everything that rests on one
+  hardness assumption at run time, hybrids included, without a rebuild, and
+  `Policy::without` and `ic recommend --without` carry the exclusion into
+  selection. `--cfg ic_approved_only` removes what is not approved at build
+  time.
+- *"Your agility will be improved by understanding and tracking where in a
+  system or environment different algorithms and protocols are in use"*.
+  `ic sbom`, `ic ontology list --json` and `ic ontology assumptions --json`
+  describe what this library implements and what each algorithm rests on.
+  Tracking a deployment is the operator's.
 
 ### What belongs to the rest of the stack
 
@@ -578,10 +580,42 @@ vectors, which an exercise can cite as evidence about one dependency.
   selection for its native TLS and QUIC stack.
 - Making firmware signatures and holding the keys of hardware roots of trust
   (IronKeys), and certificate and trust-anchor lifecycle management (IronPKI).
-- The CISA alert's operational measures, which belong to whoever runs the
-  services.
+- Secure Boot firmware (Microsoft's requirements [below](#platform-requirements)):
+  ECIT, multi-signed EFI images, TBS certificate hashes and NVRAM sizing
+  belong to firmware vendors and OEMs, and the signing keys to IronKeys.
 
-## Research results and expert assessments (2026-11-30)
+## Platform requirements
+
+1. **Microsoft, *PQC Requirements for UEFI Secure Boot on Windows Devices***,
+   Microsoft Learn, last updated 2026-11-24
+   ([page](https://learn.microsoft.com/en-gb/windows-hardware/manufacture/desktop/pqc-uefi-secure-boot-requirements-windows-devices?view=windows-11)).
+   Read on 2026-12-04.
+
+For Windows 27H2 it makes PQC Secure Boot "an optional configuration for
+hardware manufacturers", off by default, and says "Our current plans target
+Windows 2028 release cycle for establishing PQC Secure Boot trust as the
+default path for all new systems." It asks firmware to "plan to support
+MLDSA87-ECDSA-P384-SHA512 (OID 1.3.6.1.5.5.7.6.49)", and says "Standalone
+ML-DSA support should not be treated as a substitute for support of the
+composite profile required for Windows PQC Secure Boot." It cites RFC 10073,
+*Composite Module-Lattice-Based Digital Signature Algorithm (ML-DSA) for Use
+in X.509 Public Key Infrastructure*.
+
+`ic_sig::composite` implements `id-MLDSA87-ECDSA-P384-SHA512` with that OID,
+and it is `ic recommend sign-data`'s default answer. Checked on 2026-12-04
+against RFC 10073 (November 2026): the prefix
+`CompositeAlgorithmSignatures2025`, the label
+`COMPSIG-MLDSA87-ECDSA-P384-SHA512` and the OIDs of all four composites this
+library implements are the RFC's. The code and the ontology still cite
+draft-ietf-lamps-pq-composite-sigs-19, and the vectors have not yet been
+re-checked against the RFC's appendix. Everything else the page requires is
+firmware's: the EFI Cryptographic Indicator Table, EFI images carrying several
+independently verifiable signatures, To-Be-Signed certificate hashes in
+db and DBX, KEK-signed KEK updates, and at least 256 KB of NVRAM. This library
+signs and verifies; it does not produce Authenticode signatures or Secure Boot
+variables.
+
+## Research results and expert assessments
 
 1. **Anthropic, *Galactic quasi-polynomial quantum algorithms for integral and
    module lattices*, November 2026**, with its Lean 4 formalization, pinned at
@@ -655,6 +689,44 @@ CIRG's recommendations, quoted, with this library's bearing on each:
   additional public-key cryptosystems based on diverse designs"*, and *"we urge
   frontier AI labs to work with the cryptographic community"*: addressed to
   standards bodies and AI labs, not to a library.
+
+### Where the NIST curves' seeds came from
+
+1. **Neal Koblitz and Alfred J. Menezes, *A Riddle Wrapped in an Enigma***,
+   Cryptology ePrint Archive, Paper 2015/1018, received 2015-10-21, last
+   revised 2018-05-20 ([paper](https://eprint.iacr.org/2015/1018.pdf),
+   [abstract](https://eprint.iacr.org/2015/1018)). Only the abstract page
+   has been read: the PDF is behind a bot check that refuses automated
+   retrieval. Its abstract says that "certain peculiarities in the wording and
+   timing" of NSA's August 2015 statement on post-quantum cryptography "have
+   puzzled many people and given rise to much speculation concerning the NSA,
+   elliptic curve cryptography (ECC), and quantum-safe cryptography", and that
+   its purpose is "to attempt to evaluate some of the theories that have been
+   proposed". Among those is the unexplained provenance of the NIST curves'
+   seeds.
+2. **Anthropic, *Claude reveals ECDSA curve origins***, published 2026-10-16
+   ([post](https://www.anthropic.com/research/ecdsa-curve-origins)). Read on
+   2026-12-04.
+
+The post reports that the seeds of P-192, P-224, P-256, P-384 and P-521 were
+"the output of the C library’s lrand48 random-number generator, seeded with a
+Unix timestamp", not of a hash, and that the base points of P-192 and five ANSI
+X9.62 example curves came from FreeLIP's generator. It says: "This is not a
+cryptographic break, new attack, or weakness in the ECDSA curves", and "There
+is no action to be taken or things to do differently." It leaves open "how the
+base points for P-224, P-256, P-384, and P-521 were generated", the B-163
+seed, and why some viable candidates were passed over: "We do not know what
+criteria may have been used, or whether this was an unintentional artifact."
+
+P-384 is the classical half of this library's default hybrids and composite,
+and P-256 and P-521 are implemented too. On 2026-12-04 an independent
+transcription of the post's recipe (the state `srand48` sets, `lrand48`'s step,
+20 bytes of `lrand48() >> 23` per candidate) regenerated the P-256, P-384 and
+P-521 seeds from the post's timestamps and candidate numbers, and each matches
+the seed NIST SP 800-186 publishes for that curve. That checks the post's
+reproduction, not the curves: the coefficient `b` follows from the seed by SHA-1
+as before, and nothing in this library changes. The ontology records no
+finding, because no hardness assumption moved.
 
 ## Supported versions
 

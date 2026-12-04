@@ -417,6 +417,22 @@ The self-tests number 142 (`TEST_COUNT`), 89 in an approved-only build;
 
 ### Changed
 
+- **The advisories `README.md` and `SECURITY.md` map are now only those about
+  cryptography.** Removed CISA's 2026-11-30 alert *Defending Against Malicious
+  Use of Agentic Offensive Frameworks* and the 2026-12-02 *Defense Critical
+  Infrastructure Community Coordination Guide*, neither of which concerns
+  cryptography. Added, quoted and mapped:
+  - the UK NCSC's statement of 2026-12-02, *NCSC advises urgent action on
+    migration to post-quantum cryptography*, and its blog of 2026-12-03,
+    *Cryptographic agility: part of your PQC migration*;
+  - Microsoft's *PQC Requirements for UEFI Secure Boot on Windows Devices*,
+    which names MLDSA87-ECDSA-P384-SHA512 (OID 1.3.6.1.5.5.7.6.49), the
+    composite `ic_sig::composite` implements. Its prefix, labels and OIDs were
+    checked against RFC 10073, which the code does not yet cite;
+  - Koblitz and Menezes, *A Riddle Wrapped in an Enigma* (ePrint 2015/1018;
+    abstract only), and Anthropic's *Claude reveals ECDSA curve origins*. An
+    independent transcription of the post's recipe regenerates the P-256,
+    P-384 and P-521 seeds as NIST SP 800-186 publishes them. No code changes.
 - **iOS and Android are gated targets** (`docs/PLATFORMS.md`). The four
   targets are `aarch64-linux-android`, `x86_64-linux-android`,
   `aarch64-apple-ios` and `aarch64-apple-ios-sim`.
