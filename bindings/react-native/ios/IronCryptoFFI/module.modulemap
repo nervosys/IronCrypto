@@ -1,0 +1,9 @@
+// The Clang module Swift imports as `IronCryptoFFI`: the hand-written C
+// header of IronCrypto's ic-ffi crate, and the static library built from it.
+// scripts/build-ios.sh copies ironcrypto_ffi.h beside this file and bundles
+// both into IronCryptoFFI.xcframework.
+module IronCryptoFFI {
+    header "ironcrypto_ffi.h"
+    link "ironcrypto_ffi"
+    export *
+}

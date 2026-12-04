@@ -155,6 +155,11 @@ const COMPONENTS: &[Component] = &[
                       that depends on anything outside the workspace: it implements \
                       rustls's traits, so it requires rustls.",
     },
+    Component {
+        name: "ic-ffi",
+        description: "A C ABI over ML-DSA-87, ECDSA P-384 and their composite, with optional \
+                      JNI entry points, for mobile and other non-Rust callers.",
+    },
 ];
 
 /// A package URL for a crate, in the form tooling expects.

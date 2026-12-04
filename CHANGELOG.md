@@ -1,6 +1,6 @@
 # Changelog
 
-All twenty-four crates share a version and are released together, so this covers
+All twenty-five crates share a version and are released together, so this covers
 all of them.
 
 ## Unreleased
@@ -378,6 +378,30 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
   outside Table I, and the draft has no SHA-384 variant; the ontology records
   that as a constraint. Four more self-tests (`TEST_COUNT` 134; 85 in an
   approved-only build, unchanged).
+
+- **`ic-ffi`, a C ABI, and a React Native module skeleton over it.** A new
+  crate, the twenty-fifth, for callers that are not Rust: ML-DSA-87 (key
+  pair from a 32-byte seed, signing hedged by default or deterministic,
+  verification), ECDSA P-384 with SHA-384 (keys from a scalar, refused
+  rather than reduced outside `[1, n-1]`; SEC1 compressed and uncompressed
+  public keys; RFC 6979 signing normalized to low-s; verification), the two
+  side by side with both required, the draft-19 composite
+  `id-MLDSA87-ECDSA-P384-SHA512` through `ic_sig::composite`, seeds from
+  `ic_drbg::Rng::from_os()`, and a version and capability query. Caller
+  buffers with explicit lengths and `IC_*_LEN` constants, integer status
+  codes, outputs zeroed on failure, overlaps refused, and no panic across the
+  boundary (`catch_unwind` with `std`, the `extern "C"` abort otherwise).
+  Built as `staticlib`, `cdylib` and `rlib` (`libironcrypto_ffi`), with a
+  `no_std` core. The header, `crates/ic-ffi/include/ironcrypto_ffi.h`, is
+  written by hand, and a test parses it and requires every function,
+  parameter, constant and value to match the Rust. An optional `jni` feature
+  adds hand-declared JNI entry points for Android, run in the tests against a
+  stand-in for the VM. Checked through the C ABI against RFC 6979 A.2.6,
+  NIST's ACVP ML-DSA-87 vectors, Wycheproof's ML-DSA-87 files and the
+  composite draft's Appendix E. `bindings/react-native/` holds the
+  TypeScript API, the Kotlin and Swift glue, a module map and build scripts:
+  **unbuilt, untested and unpublished**. New ontology capability `c-abi`.
+  See `docs/FFI.md`.
 
 ### Changed
 

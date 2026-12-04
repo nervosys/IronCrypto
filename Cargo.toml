@@ -25,6 +25,7 @@ members = [
     "crates/ic-slhdsa",
     "crates/ic-xmss",
     "crates/ic-ratchet",
+    "crates/ic-ffi",
 ]
 
 # Not a workspace member, and deliberately so. `bench/` compares this library
