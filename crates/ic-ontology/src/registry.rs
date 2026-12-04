@@ -62,6 +62,40 @@ const UNIQUE_NONCE: Constraint = Constraint {
     severity: Severity::Critical,
 };
 
+// ic-ratchet identity sets: shared by both suites' entries, since a set
+// binds one identity of each.
+const RATCHET_SET_EVERY_MEMBER_SIGNS: Constraint = Constraint {
+    id: "ratchet-identity-set-every-member-signs",
+    requirement: "Accept an IdentitySet only through IdentitySet::parse, which requires a valid \
+                  signature from every member over the whole canonical set, and pick a \
+                  contact's bundle with select_bundle_for_set.",
+    consequence: "A set checked by fewer than all its members lets someone claim another \
+                  person's identity as their own member, or strip the CNSA 2.0 member to \
+                  force the fallback.",
+    severity: Severity::Critical,
+};
+
+const RATCHET_SET_SAFETY_NUMBER: Constraint = Constraint {
+    id: "ratchet-identity-set-safety-number",
+    requirement: "Where a contact is known by an IdentitySet, show safety_number_set over both \
+                  whole sets, not safety_number over one member.",
+    consequence: "A single-identity number does not cover the other suite's member, so a \
+                  substituted or removed member would go unseen.",
+    severity: Severity::Serious,
+};
+
+const RATCHET_NO_DOWNGRADE: Constraint = Constraint {
+    id: "ratchet-cnsa-contact-never-downgraded",
+    requirement: "Once a contact has been seen with a CNSA 2.0 member (IdentitySet::has), \
+                  never accept that contact on the X25519 suite again: check Session::suite \
+                  and PendingAccept::suite against the contact record, or use \
+                  SuitePolicy::Cnsa2Exclusive for that contact.",
+    consequence: "The record lives in the app, so ic-ratchet cannot enforce it alone; \
+                  without it an attacker who withholds the CNSA 2.0 bundle or identity \
+                  downgrades the conversation.",
+    severity: Severity::Serious,
+};
+
 const NONCE_COUNTER: Constraint = Constraint {
     id: "prefer-counter-nonce",
     requirement: "Let ic_cipher::Sealer choose the nonce: a sender tag and a strictly \
@@ -3423,6 +3457,9 @@ pub static REGISTRY: &[Entry] = &[
                               the CNSA 2.0 recommendations.",
                 severity: Severity::Serious,
             },
+            RATCHET_SET_EVERY_MEMBER_SIGNS,
+            RATCHET_SET_SAFETY_NUMBER,
+            RATCHET_NO_DOWNGRADE,
         ],
         edges: &[
             Edge { relation: Relation::PairsWith, target: "ic-ratchet-cnsa2" },
@@ -3519,6 +3556,9 @@ pub static REGISTRY: &[Entry] = &[
                 consequence: "Claiming the proofs for this suite overstates what is known.",
                 severity: Severity::Advisory,
             },
+            RATCHET_SET_EVERY_MEMBER_SIGNS,
+            RATCHET_SET_SAFETY_NUMBER,
+            RATCHET_NO_DOWNGRADE,
         ],
         edges: &[
             Edge { relation: Relation::PairsWith, target: "ic-ratchet-pqxdh-triple" },

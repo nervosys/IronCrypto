@@ -1123,8 +1123,8 @@ fn ratchet_inputs_fail_closed() {
 
 fn ratchet_inputs_fail_closed_in(suite: ironcrypto::ratchet::Suite) {
     use ironcrypto::ratchet::{
-        self, provision, sealed, DeviceId, IdentityPublic, MailboxPublic, PrekeyBundle,
-        PrekeyStore, Session, SoftwareIdentity, StateKey,
+        self, provision, sealed, DeviceId, IdentityPublic, IdentitySet, MailboxPublic,
+        PrekeyBundle, PrekeyStore, Session, SoftwareIdentity, StateKey,
     };
     let mut rng = drbg::Rng::from_entropy(&[0x61u8; 32], b"hostile ratchet").unwrap();
     let key = StateKey::generate(&mut rng).unwrap();
@@ -1169,6 +1169,17 @@ fn ratchet_inputs_fail_closed_in(suite: ironcrypto::ratchet::Suite) {
     let (prov, _) =
         provision::provision(&offer.qr(), offer.key_bytes(), &payload, &mut rng).unwrap();
     let bundle_bytes = bundle.to_bytes();
+    let set_bytes = {
+        let other_suite = ratchet::Suite::PREFERENCE
+            .into_iter()
+            .find(|s| *s != suite)
+            .unwrap();
+        let other = SoftwareIdentity::generate_suite(other_suite, &mut rng).unwrap();
+        let other = other.identity(&mut rng).unwrap();
+        IdentitySet::sign(&[&alice, &other], &mut rng)
+            .unwrap()
+            .to_bytes()
+    };
 
     // Every parser on random bytes.
     let parse_all = |bytes: &[u8], a: &mut Session, rng: &mut drbg::Rng| {
@@ -1179,6 +1190,7 @@ fn ratchet_inputs_fail_closed_in(suite: ironcrypto::ratchet::Suite) {
         assert!(PrekeyBundle::from_bytes(bytes).is_err() || bytes == bundle_bytes.as_slice());
         let _ = MailboxPublic::from_bytes(bytes);
         let _ = IdentityPublic::from_bytes(bytes);
+        assert!(IdentitySet::parse(bytes).is_err() || bytes == set_bytes.as_slice());
         assert!(sealed::open(&store, bob.public(), bytes).is_err());
         assert!(Session::from_blob(&key, bytes).is_err());
         assert!(PrekeyStore::from_blob(&key, bytes).is_err());
@@ -1225,6 +1237,11 @@ fn ratchet_inputs_fail_closed_in(suite: ironcrypto::ratchet::Suite) {
                 "bundle byte {i}"
             );
         }
+    }
+    for i in (0..set_bytes.len()).step_by(7) {
+        let mut t = set_bytes.clone();
+        t[i] ^= 0x20;
+        assert!(IdentitySet::parse(&t).is_err(), "set byte {i}");
     }
     let mut t = prov.clone();
     t[100] ^= 1;

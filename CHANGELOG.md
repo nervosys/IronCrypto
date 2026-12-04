@@ -291,6 +291,28 @@ all of them.
   provisioning (SHA-384 key hash, a 65-byte QR) are version 2. Blobs and
   provisioning messages from the earlier branch are refused, not misread.
 
+- **`ic-ratchet`: identity sets.** A user who must reach contacts of both
+  suites holds one identity per suite and publishes them as an
+  `IdentitySet` (`IdentitySet::sign`, `parse`, `to_bytes`): one or two
+  members, sorted by suite code, each suite once, and a signature from every
+  member over the whole canonical encoding under its own suite's scheme and a
+  label naming its suite. `parse` refuses a non-canonical encoding, trailing
+  bytes and any missing or bad signature with typed constants
+  (`SET_MALFORMED`, `SET_DUPLICATE_SUITE`, `SET_NOT_CANONICAL`,
+  `SET_TRAILING_BYTES`, `SET_BAD_SIGNATURE`), so a member cannot be stripped,
+  swapped or added. `strongest_common` picks the best suite two sets share
+  under a `SuitePolicy`, and `select_bundle_for_set` takes only that suite's
+  bundle from the set's own member, never a weaker one in its place
+  (`SET_BUNDLE_MISMATCH`). `safety_number_set` (version 3) covers every suite
+  and key of both sets, in the existing display and scannable forms. The rule
+  that a contact once seen with a CNSA 2.0 member is never accepted on the
+  X25519 suite is documented and left to the app's contact store, with
+  `IdentitySet::has` and `Session::suite` to enforce it. Tested against the
+  rules (no vectors exist): the test builds unsorted, duplicated and
+  part-signed encodings with valid signatures itself and shows each refused;
+  five break checks are recorded in `docs/FIPS.md`. Three new ontology
+  constraints on both ic-ratchet entries.
+
 - **`ic-mlkem`: incremental encapsulation.** `encapsulate1` (from the key's
   seed and hash alone: the first ciphertext part and the shared secret) and
   `encapsulate2` (the second part, once the key's vector arrives), as the

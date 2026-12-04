@@ -33,8 +33,29 @@
 //! (IronChat's user id); an app with none passes the empty string on both
 //! ends, and the number then covers the keys alone. Including the account identifier makes PQXDH section 4.10's identity
 //! misbinding harder: an attacker must lie about it too.
+//!
+//! # Identity sets
+//!
+//! Where a contact is known by an [`IdentitySet`] (one identity per suite),
+//! show [`safety_number_set`] instead: the same display and scannable forms,
+//! version 3, over both sides' whole sets.
+//!
+//! ```text
+//! F_set = SHA-512("IronCrypto-ic-ratchet-v1 safety number set" || u16be(3)
+//!                 || u32be(len(K)) || K || u32be(len(acct)) || acct)
+//! K = u8 set version || u8 count || for each member, sorted by suite code:
+//!     u8 code || u8 len(id) || id || u16be(len(IK_sign)) || IK_sign
+//!         || u16be(len(IK_agree)) || IK_agree
+//! ```
+//!
+//! The two sides are ordered as for [`safety_number`] (ascending digits),
+//! so the number is the same on both ends. Every suite and key of both sets
+//! is in it: removing a member from either side, or changing a member's
+//! suite or keys, changes the number. Signatures are not in it; they are
+//! verified when the set is parsed.
 
 use crate::identity::IdentityPublic;
+use crate::set::IdentitySet;
 use crate::suite::Suite;
 use ic_core::traits::internal::Digest;
 use ic_hash::Sha512;
@@ -43,6 +64,11 @@ use ic_hash::Sha512;
 const LABEL: &[u8] = b"IronCrypto-ic-ratchet-v1 safety number";
 /// Version 2 binds the suite.
 const VERSION: u16 = 2;
+/// The set safety number's own label, so no set number can equal a
+/// single-identity number.
+const SET_LABEL: &[u8] = b"IronCrypto-ic-ratchet-v1 safety number set";
+/// Version 3 is the set safety number.
+const SET_VERSION: u16 = 3;
 /// Length of [`SafetyNumber::rendered`]: twelve groups of five and eleven
 /// spaces.
 pub const RENDERED_LEN: usize = 12 * 5 + 11;
@@ -71,6 +97,21 @@ pub(crate) fn fingerprint_parts(
     h.update(sign);
     h.update(&(agree.len() as u16).to_be_bytes());
     h.update(agree);
+    h.update(&(account.len() as u32).to_be_bytes());
+    h.update(account);
+    let mut out = [0u8; 64];
+    out.copy_from_slice(h.finalize().as_ref());
+    out
+}
+
+/// `F_set` for one side.
+fn set_fingerprint(set: &IdentitySet, account: &[u8]) -> [u8; 64] {
+    let k = set.fingerprint_input();
+    let mut h = Sha512::new();
+    h.update(SET_LABEL);
+    h.update(&SET_VERSION.to_be_bytes());
+    h.update(&(k.len() as u32).to_be_bytes());
+    h.update(&k);
     h.update(&(account.len() as u32).to_be_bytes());
     h.update(account);
     let mut out = [0u8; 64];
@@ -151,8 +192,33 @@ pub fn safety_number(
     b: &IdentityPublic,
     b_account: &[u8],
 ) -> SafetyNumber {
-    let fa = fingerprint(a, a_account);
-    let fb = fingerprint(b, b_account);
+    assemble(
+        fingerprint(a, a_account),
+        fingerprint(b, b_account),
+        VERSION,
+    )
+}
+
+/// The safety number for two people known by identity sets, with their
+/// account identifiers: version 3, over every suite and key of both sets.
+/// Symmetric. Show this one, not [`safety_number`], wherever a contact's
+/// set is known.
+pub fn safety_number_set(
+    a: &IdentitySet,
+    a_account: &[u8],
+    b: &IdentitySet,
+    b_account: &[u8],
+) -> SafetyNumber {
+    assemble(
+        set_fingerprint(a, a_account),
+        set_fingerprint(b, b_account),
+        SET_VERSION,
+    )
+}
+
+/// The number from the two sides' fingerprints: their digits in ascending
+/// order, and the scannable form `version || F_first[..32] || F_second[..32]`.
+fn assemble(fa: [u8; 64], fb: [u8; 64], version: u16) -> SafetyNumber {
     let (da, db) = (digits(&fa), digits(&fb));
     let (first, second, f1, f2) = if da <= db {
         (da, db, fa, fb)
@@ -163,7 +229,7 @@ pub fn safety_number(
     d[..30].copy_from_slice(&first);
     d[30..].copy_from_slice(&second);
     let mut s = [0u8; SCANNABLE_LEN];
-    s[0] = VERSION as u8;
+    s[0] = version as u8;
     s[1..33].copy_from_slice(&f1[..32]);
     s[33..].copy_from_slice(&f2[..32]);
     SafetyNumber {

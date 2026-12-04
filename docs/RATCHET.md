@@ -279,6 +279,80 @@ Selection and binding:
 - Safety numbers bind the suite (section 9): a CNSA 2.0 identity and an
   X25519 identity never share a safety number, even over equal key bytes.
 
+### 0b. Identity sets: one identity per suite, bound together
+
+IronChat's default policy (`cnsa_first`) has to reach contacts that have only
+the fallback suite, so each user holds one identity per suite and publishes
+them as an `IdentitySet`. Binding the members together, choosing the suite and
+the safety number over both are cryptographic, so they are in ic-ratchet.
+
+```rust
+pub mod set {
+    pub const MAX_MEMBERS: usize = 2;
+    pub struct IdentitySet { /* members sorted by suite code, one signature each */ }
+    impl IdentitySet {
+        pub fn sign(identities: &[&Identity<'_>], rng) -> Result<IdentitySet>;  // 1 or 2, suites unique
+        pub fn parse(bytes: &[u8]) -> Result<IdentitySet>;  // canonical, every signature verified
+        pub fn to_bytes(&self) -> Vec<u8>;
+        pub fn members(&self) -> &[IdentityPublic];
+        pub fn get(&self, suite: Suite) -> Option<&IdentityPublic>;
+        pub fn has(&self, suite: Suite) -> bool;
+        pub fn suites(&self) -> impl Iterator<Item = Suite> + '_;
+        pub fn strongest_common(&self, other: &IdentitySet, policy: SuitePolicy) -> Result<Suite>;
+    }
+    pub fn select_bundle_for_set<'b>(policy: SuitePolicy, local: &IdentitySet, peer: &IdentitySet,
+                                     offered: &'b [PrekeyBundle])
+        -> Result<(&'b PrekeyBundle, SuiteReport)>;
+    // Typed refusals (ic_core::Error constants, compare with ==):
+    pub const SET_MALFORMED: Error;        // version, count, unknown suite, truncated member
+    pub const SET_DUPLICATE_SUITE: Error;  // two members of one suite
+    pub const SET_NOT_CANONICAL: Error;    // members not sorted by suite code
+    pub const SET_TRAILING_BYTES: Error;   // bytes after the last signature
+    pub const SET_BAD_SIGNATURE: Error;    // a member's set signature missing or invalid
+    pub const SET_BUNDLE_MISMATCH: Error;  // no bundle of the chosen suite from the set's member
+}
+pub fn safety_number_set(a: &IdentitySet, a_account: &[u8],
+                         b: &IdentitySet, b_account: &[u8]) -> SafetyNumber;   // version 3
+```
+
+Encoding:
+
+```
+body   = u8 version (1) ‖ u8 count (1 | 2) ‖ member_1 ‖ … ‖ member_count
+member = IdentityPublic::to_bytes()   (its suite code, then keys and binding)
+set    = body ‖ sig_1 ‖ … ‖ sig_count (each its member's suite's wire form, 96 | 64)
+sig_i  = Sign_i("IronCrypto-ic-ratchet-v1 identity-set v1" ‖ u8 len(id(S_i)) ‖ id(S_i) ‖ body)
+```
+
+Members are sorted by suite code (X25519, 0x01, before CNSA 2.0, 0x02), each
+suite at most once; nothing may follow the last signature. Every member's
+signing key signs the whole body under its own suite's scheme (ECDSA P-384
+with SHA-384, low-s, or Ed25519) and a label naming its suite, and `parse`
+requires every signature. So a member cannot be stripped (the other's
+signature covers a body with a count of two), swapped for another identity of
+its suite (that identity's owner did not sign the rest), or added (the
+existing member did not sign the new body), and nobody can list another
+person's identity as their own member.
+
+`strongest_common` takes the most preferred suite both sets have that the
+policy admits; under `Cnsa2Exclusive` a set (either) without a CNSA 2.0
+member gives `SUITE_REFUSED`, and sets sharing no suite give
+`SUITE_MISMATCH`. `select_bundle_for_set` then requires a bundle of that suite
+from the peer set's member for it, with every prekey signature valid, and
+never falls back to a weaker bundle: a server that withholds the CNSA 2.0
+bundle gets `SET_BUNDLE_MISMATCH`, not an X25519 session.
+
+**The downgrade rule, enforced by the app.** A contact once seen with a CNSA
+2.0 member is never accepted on the X25519 suite: not from an X25519-only set,
+an X25519 bundle, or an X25519 initial message. The record of who was seen
+with what is IronChat's contact store, so ic-ratchet cannot enforce this
+alone. It exposes what the app needs: `IdentitySet::has(Suite::Cnsa2)` to
+record when a contact's set is verified, `Session::suite` and
+`PendingAccept::suite` to check each session against the record before
+committing, and `SuitePolicy::Cnsa2Exclusive` to refuse the fallback outright
+for that contact. A set that loses its CNSA member also changes the set safety
+number.
+
 The deviations the CNSA 2.0 suite adds to Signal's specifications, and the
 argument that each of PQXDH's security assumptions still holds, are in the
 crate documentation (`crates/ic-ratchet/src/lib.rs`, items C1 to C11) and
@@ -872,6 +946,22 @@ The suite's code and id are in the hash input, so a CNSA 2.0 identity and an
 X25519 identity never share a fingerprint, even if their key bytes were equal
 (a test checks exactly that, and removing the suite from the input fails it).
 
+Where a contact is known by an identity set (section 0b), the number to show
+is `safety_number_set`, version 3, over both whole sets:
+
+```
+F_set = SHA-512("IronCrypto-ic-ratchet-v1 safety number set" ‖ u16be(3) ‖
+                u32be(len(K)) ‖ K ‖ u32be(len(acct)) ‖ acct)
+K = u8 set version ‖ u8 count ‖ for each member, sorted by suite code:
+    code ‖ u8(len(id)) ‖ id ‖ u16be(len(IK_sign)) ‖ IK_sign ‖ u16be(len(IK_agree)) ‖ IK_agree
+```
+
+Digits, ordering between the sides, rendering and matching are as below; the
+scannable form begins with `0x03`. Every suite and key of both sets is in it,
+so removing a member from either side or changing one changes the number.
+Signatures are left out: `parse` verifies them, and a key holder whose
+signatures are randomised must not change the number by signing again.
+
 The safety number is the two 30-digit strings in ascending order (bytewise on
 the ASCII digits): 60 digits, the same on both ends. Rendering: twelve groups
 of five digits separated by one ASCII space, 71 characters
@@ -1003,6 +1093,21 @@ the CNSA 2.0 suite either: it is this library's substitution.
   with `SUITE_REFUSED` in initiate, accept, from_blob and select_bundle;
   `select_bundle` prefers CNSA 2.0; safety numbers differ between suites; a
   high-s ECDSA prekey signature is refused although ECDSA itself accepts it.
+  Identity sets (`tests/identity_set.rs`, 10): round trip, sorted whichever
+  order they are signed in, and the rule's encoding built independently in the
+  test parses to the same bytes; `sign` refuses no member, three, and two of
+  one suite; `parse` refuses a duplicate suite and unsorted members even when
+  every signature is valid (the test signs those bodies itself), a bad version,
+  count or suite code, truncation and trailing bytes, each signature altered
+  or missing, and a set signed by only one of its members either way;
+  stripping, swapping and adding a member; `strongest_common` under both
+  policies, both orders; `select_bundle_for_set` picks the CNSA bundle of the
+  set's own member, refuses a withheld CNSA bundle and another identity's
+  bundle, and refuses an X25519-only contact under the exclusive policy; the
+  set safety number is symmetric, independent of signing order, changes when
+  a suite is removed from either side or a member or account changes, and
+  differs from the single-identity number. A unit test checks that each
+  member's signed message names its suite.
   Braid, erasure-code, KDF (both suites, including that no label is shared and
   that one suite's sealed data does not open under the other) and wire unit
   tests in their modules. `ironcrypto/tests/hostile_input.rs` feeds every
@@ -1021,4 +1126,6 @@ session id; the SPQR receiver's printed off-by-one; and in ic-mlkem an
 untransposed matrix in the incremental encapsulation. For the CNSA 2.0 suite,
 see `docs/FIPS.md`'s ic-ratchet row for the further break checks (suite
 binding, exclusive policy, default selection, the low-s check and the suite in
-the safety number).
+the safety number) and the identity set's (one signature not verified,
+duplicates allowed, sort order not enforced, one side left out of the set
+safety number, the suite left out of the signature label).

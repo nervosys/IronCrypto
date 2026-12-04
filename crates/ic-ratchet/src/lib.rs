@@ -15,6 +15,16 @@
 //! with the typed [`SUITE_REFUSED`]; [`Session::suite_report`] says which
 //! suite a session reached. See [`suite`].
 //!
+//! A person who must reach contacts of both suites holds one identity per
+//! suite and publishes them as an [`IdentitySet`], which every member signs.
+//! Each conversation uses the strongest suite both sets share
+//! ([`IdentitySet::strongest_common`], [`select_bundle_for_set`]), and the
+//! safety number to show is [`safety_number_set`], over both whole sets. The
+//! app enforces one rule from its own contact records: **a contact once seen
+//! with a CNSA 2.0 member is never accepted on the X25519 suite** (record
+//! [`IdentitySet::has`]`(Suite::Cnsa2)`, check [`Session::suite`] and
+//! [`PendingAccept::suite`]). See [`set`].
+//!
 //! ```
 //! # #[cfg(not(ic_approved_only))]
 //! # fn main() -> ic_core::Result<()> {
@@ -238,6 +248,7 @@ mod prekey;
 pub mod provision;
 pub mod sealed;
 mod session;
+pub mod set;
 mod spqr;
 pub mod suite;
 #[cfg(test)]
@@ -245,7 +256,9 @@ mod transcription;
 mod wire;
 
 pub use agreement::{AgreementAlgorithm, KeyAgreement};
-pub use fingerprint::{safety_number, SafetyNumber, RENDERED_LEN, SCANNABLE_LEN};
+pub use fingerprint::{
+    safety_number, safety_number_set, SafetyNumber, RENDERED_LEN, SCANNABLE_LEN,
+};
 pub use identity::{Identity, IdentityPublic, SoftwareIdentity};
 pub use prekey::{
     DeviceId, EcPrekeyPublic, KemPrekeyKind, KemPrekeyPublic, MailboxPublic, PrekeyBundle,
@@ -254,6 +267,10 @@ pub use prekey::{
 pub use session::{
     classify, CommitError, EnvelopeKind, Pending, PendingAccept, Plaintext, Session, StateKey,
     PADDING_BLOCK,
+};
+pub use set::{
+    select_bundle_for_set, IdentitySet, SET_BAD_SIGNATURE, SET_BUNDLE_MISMATCH,
+    SET_DUPLICATE_SUITE, SET_MALFORMED, SET_NOT_CANONICAL, SET_TRAILING_BYTES,
 };
 pub use suite::{
     select_bundle, Suite, SuiteError, SuiteErrorKind, SuitePolicy, SuiteReport, SUITE_MISMATCH,
