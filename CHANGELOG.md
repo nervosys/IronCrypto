@@ -3,7 +3,7 @@
 All twenty-five crates share a version and are released together, so this covers
 all of them.
 
-## Unreleased
+## 0.6.0
 
 CNSA 2.0 is the default: CNSA 2.0 first, post-quantum fallback, never
 classical key establishment alone and never a lattice scheme alone. This

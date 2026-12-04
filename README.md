@@ -159,19 +159,34 @@ to one that still does not.
 
 ```toml
 [dependencies]
-ironcrypto = "0.5.0"
+ironcrypto = "0.6.0"
 ```
 
-The current release is **0.5.0**, published for all twenty-three crates on
-crates.io; `ic-xmss` is new. It is **breaking** for code that builds
-`ic_ontology::Policy` with a struct literal naming every field: it gains an
-`excluded` field, so add `..Policy::DEFAULT`. It adds XMSS and XMSS^MT
+The current release is **0.6.0**, published for all twenty-five crates on
+crates.io; `ic-ratchet` and `ic-ffi` are new. It is **breaking**: CNSA 2.0 is
+the default, so `recommend`, `ic_drbg::Rng` and `ic_rustls::provider()`
+answer differently (the changelog has the table); `ic_ontology::Policy`
+gains a `prefer` field, so add `..Policy::DEFAULT` to a struct literal
+naming every field; and `ic_sig::composite::sign` returns the length it
+wrote. It adds the ML-DSA-87 + ECDSA P-384 composite signature
+(draft-ietf-lamps-pq-composite-sigs-19, since published as RFC 10073), four
+composite ML-KEM KEMs, HPKE over P-256, the SSH and X9.63 KDFs, OpenSSH's
+ChaCha20-Poly1305, RSA keys up to 8192 bits, builds for iOS and Android, a C
+ABI with JNI entry points (`ic-ffi`), and end-to-end messaging
+(`ic-ratchet`: PQXDH and the Triple Ratchet), which has had no external
+review and should not carry real messages until it has. It fixes RSA-OAEP
+decryption, which accepted a ciphertext of 0, 1 or n - 1, and the x86-64
+AES-NI block and mode kernels, which left copies of round keys on the stack
+(AES-GCM's own path is unchanged).
+**0.5.0** was **breaking** for code that builds `ic_ontology::Policy` with a
+struct literal naming every field: it gained an `excluded` field, so add
+`..Policy::DEFAULT`; `ic-xmss` was new. It added XMSS and XMSS^MT
 verification, X448, the X-Wing and MLKEM1024-P384 hybrid KEMs, RSA-OAEP,
 finite-field Diffie-Hellman over the RFC 7919 groups, AES-CCM, AES-SIV,
 AES-OCB3 and AES-XTS, ECDSA and ECDH on secp256k1 and the Brainpool curves,
 hybrid post-quantum groups, ECDSA P-521 and a session ticketer in
-`ic-rustls`, and ML-DSA external mu, and makes AES modes, ChaCha20-Poly1305,
-BLAKE2, BLAKE3 and several curves faster. It also fixes `ic_mldsa` signing
+`ic-rustls`, and ML-DSA external mu, and made AES modes, ChaCha20-Poly1305,
+BLAKE2, BLAKE3 and several curves faster. It also fixed `ic_mldsa` signing
 under a semi-expanded private key whose `s1` or `s2` was out of range.
 **0.4.0** was **breaking** for code that matches `ic_pkix`'s
 `PrivateKeyInfo`, `PublicKeyInfo` or `KeyAlgorithm` exhaustively: each gained
@@ -208,18 +223,18 @@ directly if you want a smaller graph:
 
 ```toml
 [dependencies]
-ic-cipher = "0.5.0"   # AES, ChaCha20, the AEADs
-ic-hash = "0.5.0"     # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
-ic-ec = "0.5.0"       # the NIST curves, X25519, Ed25519
-ic-hpke = "0.5.0"     # HPKE, RFC 9180
-ic-sig = "0.5.0"      # verify any signature over an X.509 public key
-ic-lms = "0.5.0"      # verify HSS/LMS hash-based signatures
-ic-xmss = "0.5.0"     # verify XMSS and XMSS^MT hash-based signatures
-ic-slhdsa = "0.5.0"   # SLH-DSA, FIPS 205
+ic-cipher = "0.6.0"   # AES, ChaCha20, the AEADs
+ic-hash = "0.6.0"     # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
+ic-ec = "0.6.0"       # the NIST curves, X25519, Ed25519
+ic-hpke = "0.6.0"     # HPKE, RFC 9180
+ic-sig = "0.6.0"      # verify any signature over an X.509 public key
+ic-lms = "0.6.0"      # verify HSS/LMS hash-based signatures
+ic-xmss = "0.6.0"     # verify XMSS and XMSS^MT hash-based signatures
+ic-slhdsa = "0.6.0"   # SLH-DSA, FIPS 205
 ```
 
 ```console
-$ cargo install ic-cli --version 0.5.0   # the `ic` CLI and MCP server
+$ cargo install ic-cli --version 0.6.0   # the `ic` CLI and MCP server
 ```
 
 **The facade was renamed in 0.2.8.** It was `iron-crypto`, imported as
@@ -229,8 +244,8 @@ Depend on `ironcrypto` and import `ironcrypto::`; nothing else changed.
 The repository's release procedure requires recording a BIS/NSA notification
 before publication. [docs/RELEASING.md](docs/RELEASING.md) describes the procedure,
 and [docs/EXPORT.md](docs/EXPORT.md) its export considerations. The
-[notification record](docs/export/notification.md) records the user's reported
-submission and the 0.5.0 publication.
+[notification record](docs/export/notification.md) records each reported
+submission and publication.
 
 The [source repository](https://github.com/nervosys/IronCrypto) is public.
 
@@ -239,8 +254,8 @@ The [source repository](https://github.com/nervosys/IronCrypto) is public.
 IronCrypto follows NSA's CNSA 2.0 profile by default, and falls back only to
 another post-quantum hybrid. It never answers with classical key
 establishment alone or with a lattice scheme alone. These are the defaults
-in this source tree; 0.5.0 on crates.io still has the earlier, classical
-ones (see the [changelog](CHANGELOG.md), Unreleased).
+from 0.6.0; 0.5.0 and earlier had classical ones (see the
+[changelog](CHANGELOG.md), 0.6.0).
 
 | job | default | post-quantum fallback |
 |---|---|---|
@@ -296,7 +311,7 @@ one.
 
 | job | product | status |
 |---|---|---|
-| primitives | IronCrypto | public; 0.5.0 published; the CNSA 2.0 defaults above are unreleased |
+| primitives | IronCrypto | public; 0.6.0 published, with the CNSA 2.0 defaults above |
 | TLS servers and clients | [IronSocketLayer](https://github.com/nervosys/IronSocketLayer), or rustls with `ic_rustls::provider()` | IronSocketLayer: public repository, v0.8.0 tagged; SecP384r1MLKEM1024 in its `cnsa-2` and `post-quantum-hybrid` profiles, not in its default. `ic-rustls`: part of IronCrypto |
 | web stack | [SPINE](https://github.com/nervosys/SPINE) | public, v2.0.2; runs rustls with ring today and is being moved onto `ic-rustls`, CNSA 2.0 first |
 | SSH | IronSecureShell | private repository, in development |
@@ -304,8 +319,8 @@ one.
 | files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
 | PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
 | key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
-| end-to-end messaging | `ic-ratchet`, in IronCrypto | unreleased; in this source tree, not on crates.io; not yet externally reviewed, and not to carry real messages until it is |
-| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | unreleased; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
+| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.6.0, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
+| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.6.0, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
 | browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
 | VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
 
