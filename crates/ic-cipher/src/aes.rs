@@ -1211,14 +1211,18 @@ mod tests {
     /// the outputs stay where the operation wrote them: a copy of a
     /// kilobyte after it would go through the C runtime's `memcpy`, whose
     /// AVX path ends in `VZEROUPPER` and would hide anything the kernels
-    /// left in the upper halves. Whole blocks only: a partial last block
-    /// (CTR's tail, XTS's ciphertext stealing) is the AES-NI and Rust
-    /// code's, not these kernels'. Every path is read before the test
-    /// fails.
+    /// left in the upper halves (and its tail copy can rotate the last bytes
+    /// of a buffer together with one 32 bytes earlier into one word, which
+    /// no 8-byte window of the output matches).
+    ///
+    /// Partial last blocks too: CTR's tail and XTS's ciphertext stealing
+    /// (1168 + 5 and 1168 + 17 bytes), and opening, where the tag check
+    /// follows the last kernel, for AES-GCM-SIV, CCM, AES-SIV and OCB3. The
+    /// plaintext there is a pattern with no repeat within 256 bytes, so a
+    /// stray byte can be placed. Every path is read before the test fails.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     #[test]
     fn the_vaes_mode_paths_leave_no_vector_residue() {
-        #[cfg(not(ic_approved_only))]
         use ic_core::traits::Aead;
         if !aesni_available() || !vaes::available() {
             println!("no VAES with AVX-512; the 512-bit mode paths were not exercised");
@@ -1234,6 +1238,13 @@ mod tests {
             siv: crate::Aes256GcmSiv,
             data: [u8; LEN],
             tag: [u8; 16],
+            tail: [u8; LEN + 17],
+            n: usize,
+            ccm: crate::Aes256Ccm,
+            #[cfg(not(ic_approved_only))]
+            aes_siv: crate::AesSiv512,
+            #[cfg(not(ic_approved_only))]
+            ocb: crate::Aes256Ocb3,
         }
         fn io(ctx: *mut ()) -> &'static mut Io {
             // SAFETY: every probe below is passed a pointer to the live `Io`
@@ -1255,6 +1266,43 @@ mod tests {
         extern "sysv64" fn xts_dec(ctx: *mut ()) {
             let io = io(ctx);
             io.xts.decrypt(&[1u8; 16], &mut io.data).unwrap();
+        }
+        // Opening, where the tag check after the last kernel is the end of
+        // the operation: CCM's CBC-MAC, AES-SIV's S2V, OCB3's checksum.
+        extern "sysv64" fn ccm_open(ctx: *mut ()) {
+            let io = io(ctx);
+            let (n, tag) = (io.n, io.tag);
+            io.ccm
+                .open_detached(&[1u8; 12], b"aad", &mut io.tail[..n], &tag)
+                .unwrap();
+        }
+        #[cfg(not(ic_approved_only))]
+        extern "sysv64" fn aes_siv_open(ctx: *mut ()) {
+            let io = io(ctx);
+            let (n, tag) = (io.n, io.tag);
+            io.aes_siv
+                .open_detached(&[1u8; 16], b"aad", &mut io.tail[..n], &tag)
+                .unwrap();
+        }
+        #[cfg(not(ic_approved_only))]
+        extern "sysv64" fn ocb_open(ctx: *mut ()) {
+            let io = io(ctx);
+            let (n, tag) = (io.n, io.tag);
+            io.ocb
+                .open_detached(&[1u8; 12], b"aad", &mut io.tail[..n], &tag)
+                .unwrap();
+        }
+        extern "sysv64" fn ctr_tail(ctx: *mut ()) {
+            let io = io(ctx);
+            crate::modes::ctr_xor(&io.aes, &[3u8; 16], &mut io.tail[..io.n]).unwrap();
+        }
+        extern "sysv64" fn xts_enc_tail(ctx: *mut ()) {
+            let io = io(ctx);
+            io.xts.encrypt(&[1u8; 16], &mut io.tail[..io.n]).unwrap();
+        }
+        extern "sysv64" fn xts_dec_tail(ctx: *mut ()) {
+            let io = io(ctx);
+            io.xts.decrypt(&[1u8; 16], &mut io.tail[..io.n]).unwrap();
         }
         // POLYVAL alone, as in the AES-NI test, and AES-GCM-SIV each way
         // (counter mode on its little-endian counter); compiled out of FIPS
@@ -1290,11 +1338,37 @@ mod tests {
             siv: crate::Aes256GcmSiv::new(&[7u8; 32]).unwrap(),
             data: [0; LEN],
             tag: [0; 16],
+            tail: [0; LEN + 17],
+            n: 0,
+            ccm: crate::Aes256Ccm::new(&[7u8; 32]).unwrap(),
+            #[cfg(not(ic_approved_only))]
+            aes_siv: crate::AesSiv512::new(&[0x33u8; 64]).unwrap(),
+            #[cfg(not(ic_approved_only))]
+            ocb: crate::Aes256Ocb3::new(&[7u8; 32]).unwrap(),
         };
         type Prepare = fn(&mut Io);
         fn plain(io: &mut Io) {
             io.data.fill(0x5a);
             io.tag.fill(0);
+            for (i, b) in io.tail.iter_mut().enumerate() {
+                *b = (i as u8).wrapping_mul(29) ^ 0xc5;
+            }
+            io.n = 0;
+        }
+        fn tail5(io: &mut Io) {
+            plain(io);
+            io.n = LEN + 5;
+        }
+        fn tail17(io: &mut Io) {
+            plain(io);
+            io.n = LEN + 17;
+        }
+        fn ccm_sealed(io: &mut Io) {
+            tail5(io);
+            let n = io.n;
+            io.ccm
+                .seal_detached(&[1u8; 12], b"aad", &mut io.tail[..n], &mut io.tag)
+                .unwrap();
         }
         #[allow(unused_mut)]
         let mut operations: std::vec::Vec<(&str, extern "sysv64" fn(*mut ()), Prepare)> = std::vec![
@@ -1302,9 +1376,27 @@ mod tests {
             ("vaes ctr_xor", ctr, plain),
             ("vaes xts encrypt", xts_enc, plain),
             ("vaes xts decrypt", xts_dec, plain),
+            ("ctr_xor, partial last block", ctr_tail, tail5),
+            ("xts encrypt, ciphertext stealing", xts_enc_tail, tail17),
+            ("xts decrypt, ciphertext stealing", xts_dec_tail, tail17),
+            ("ccm open, partial last block", ccm_open, ccm_sealed),
         ];
         #[cfg(not(ic_approved_only))]
         {
+            fn aes_siv_sealed(io: &mut Io) {
+                tail5(io);
+                let n = io.n;
+                io.aes_siv
+                    .seal_detached(&[1u8; 16], b"aad", &mut io.tail[..n], &mut io.tag)
+                    .unwrap();
+            }
+            fn ocb_sealed(io: &mut Io) {
+                tail5(io);
+                let n = io.n;
+                io.ocb
+                    .seal_detached(&[1u8; 12], b"aad", &mut io.tail[..n], &mut io.tag)
+                    .unwrap();
+            }
             fn sealed(io: &mut Io) {
                 plain(io);
                 io.siv
@@ -1319,6 +1411,12 @@ mod tests {
                 ),
                 ("vaes gcm-siv seal", siv_seal, plain),
                 ("vaes gcm-siv open", siv_open, sealed),
+                (
+                    "aes-siv open, partial last block",
+                    aes_siv_open,
+                    aes_siv_sealed,
+                ),
+                ("ocb3 open, partial last block", ocb_open, ocb_sealed),
             ]);
         }
         let mut left = std::vec::Vec::new();
@@ -1329,7 +1427,7 @@ mod tests {
                 return;
             };
             assert_eq!(ic_core::mcdt::taken(), before, "{name}: MCDT guards taken");
-            let stray = ic_core::vregs::stray_words(&regs, &[&io.data, &io.tag]);
+            let stray = ic_core::vregs::stray_words(&regs, &[&io.data, &io.tag, &io.tail[..io.n]]);
             if !stray.is_empty() {
                 left.push(std::format!("{name} left in vector registers: {stray:x?}"));
             }

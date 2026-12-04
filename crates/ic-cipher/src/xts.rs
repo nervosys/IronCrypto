@@ -125,6 +125,12 @@ pub(crate) fn crypt<C: XtsCipher>(
     }
 
     if rest != 0 {
+        // Ciphertext stealing runs single-block calls and byte copies on the
+        // tweaks, the stolen bytes and the round keys, after the last clear
+        // of `xts_blocks`; a Linux release build was seen to leave bytes of
+        // the last two tweaks in `xmm1`..`xmm4`. Cleared on every way out of
+        // this block (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
         // t is now the tweak of block m-1, the last whole block; the partial
         // block m takes the next one.
         let mut t_prev = t;

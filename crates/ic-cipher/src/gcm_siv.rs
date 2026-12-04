@@ -140,6 +140,13 @@ macro_rules! gcm_siv {
                 ic_core::module::operational()?;
                 ensure!(nonce.len() == NONCE_LEN, InvalidLength, "aes-gcm-siv nonce");
                 ensure!(tag.len() == TAG_LEN, InvalidLength, "aes-gcm-siv tag");
+                // The derived keys' round keys and the POLYVAL result pass
+                // through vector registers in single-block calls that clear
+                // nothing, and opening ends with one: on Linux it was seen to
+                // leave half of the POLYVAL result (release) or the message
+                // key's last round key (debug) in `xmm1`. Cleared on every
+                // way out (`ic_core::vregs`).
+                let _wipe = ic_core::vregs::Wipe::new();
 
                 let mut auth_key = [0u8; 16];
                 let mut enc_key = [0u8; $key_len];
@@ -177,6 +184,13 @@ macro_rules! gcm_siv {
                 ic_core::module::operational()?;
                 ensure!(nonce.len() == NONCE_LEN, InvalidLength, "aes-gcm-siv nonce");
                 ensure!(tag.len() == TAG_LEN, InvalidLength, "aes-gcm-siv tag");
+                // The derived keys' round keys and the POLYVAL result pass
+                // through vector registers in single-block calls that clear
+                // nothing, and opening ends with one: on Linux it was seen to
+                // leave half of the POLYVAL result (release) or the message
+                // key's last round key (debug) in `xmm1`. Cleared on every
+                // way out (`ic_core::vregs`).
+                let _wipe = ic_core::vregs::Wipe::new();
 
                 let mut auth_key = [0u8; 16];
                 let mut enc_key = [0u8; $key_len];
