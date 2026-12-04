@@ -22,6 +22,16 @@ TARGETS = (
     "thumbv7em-none-eabihf",
     "riscv32imac-unknown-none-elf",
     "aarch64-unknown-linux-gnu",
+    # The phones (docs/PLATFORMS.md). Each is its own compilation, read on its
+    # own, not assumed to match linux-gnu: the iOS targets start from Apple
+    # cores with AES and SHA-2 in the baseline and reserve x18, x86-64 Android
+    # has SSE4.2 and POPCNT in its baseline, and the code differs with them.
+    # The iOS ones emit Mach-O assembly, which `macho_to_elf` puts in the
+    # shape the rest of this file reads.
+    "aarch64-linux-android",
+    "x86_64-linux-android",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
 )
 SYMBOLS = (
     "ct_reduce_q", "ct_power2round", "ct_decompose_32", "ct_decompose_88",
@@ -1807,6 +1817,78 @@ def over_ceiling(target, excused):
             for rule, count in sorted(excused.items()) if count > ceilings.get(rule, 0)]
 
 
+# Mach-O's assembler-local and linker-private labels begin with `L` and `l`
+# (`LBB0_1`, `Lfunc_begin0`, `lCPI0_0`), where ELF's begin with `.L`. Only the
+# names the file defines as labels are renamed, so `lsl`, `ldr` and the rest
+# are never mistaken for one.
+_MACHO_LOCAL_LABEL = re.compile(r"([Ll][\w$.]*):")
+_MACHO_NAME = re.compile(r"(?<![\w.$])([Ll][\w$.]*)")
+# Linker-optimisation-hint labels: never a branch target, and left in they
+# would split basic blocks the ELF output does not split.
+_MACHO_LOH = re.compile(r"^\s*Lloh\d+:\s*$")
+
+
+def macho_to_elf(assembly):
+    """Apple's Mach-O assembly in the shape the rest of this file reads.
+
+    The instructions are untouched; what changes is spelling. Symbols lose the
+    leading underscore Mach-O adds (`_ct_reduce_q` is the probe
+    `ct_reduce_q`, `__RNv...` the Rust symbol `_RNv...`), local labels gain
+    ELF's dot, `;` comments become `//`, and since Mach-O has no `.type` or
+    `.size`, each function -- a label followed by `.cfi_startproc` -- gets a
+    `.type` before it and a `.size` at its `.cfi_endproc`. A function without
+    CFI would get neither, and a probe in one fails as missing: closed, not
+    open. The NEON arrangement syntax is fixed at compile time instead, by
+    `-aarch64-neon-syntax=generic` in `build_probe`.
+    """
+    lines = []
+    for line in assembly.splitlines():
+        if _MACHO_LOH.match(line):
+            continue
+        code, sep, comment = line.partition(";")
+        lines.append(code.rstrip() + ("\t// " + comment.strip() if sep else ""))
+    local = {m[1] for line in lines if (m := _MACHO_LOCAL_LABEL.fullmatch(line.strip()))}
+    renamed = {name: ".L" + name[1:] for name in local}
+    if len(set(renamed.values())) != len(renamed):
+        # `Lx` and `lx` would both become `.Lx`: refuse, rather than merge
+        # two labels into one.
+        raise ValueError("Mach-O labels differing only in the case of their prefix")
+    lines = [_MACHO_NAME.sub(lambda m: renamed.get(m[1], m[1]), line) for line in lines]
+    defined = {m[1] for line in lines
+               if (m := re.fullmatch(r"(_[\w$.]+):", line.strip()))}
+
+    def unmangle(text):
+        # The target of a call or jump loses its underscore whether or not
+        # it is defined here (`bl _memcpy` reads as ELF's `bl memcpy`);
+        # anything else only if it is a symbol this file defines.
+        call = re.match(r"(\s*(?:bl|b)\s+)_(\S+)$", text)
+        if call:
+            return call[1] + call[2]
+        return re.sub(r"(?<![\w.$])(_[\w$.]+)",
+                      lambda m: m[1][1:] if m[1] in defined else m[1], text)
+
+    lines = [unmangle(line) for line in lines]
+    out, current = [], None
+    for k, line in enumerate(lines):
+        text = line.strip()
+        label = re.fullmatch(r"([^\s:.][^\s:]*):", text)
+        if label and current is None:
+            # Past blank lines and local labels (`Lfunc_begin0:`, which ELF
+            # has in the same place).
+            j = k + 1
+            while j < len(lines) and (not lines[j].strip()
+                                      or re.fullmatch(r"\.L[^\s:]*:", lines[j].strip())):
+                j += 1
+            if j < len(lines) and lines[j].strip() == ".cfi_startproc":
+                current = label[1]
+                out.append(f"\t.type\t{current},@function")
+        if text == ".cfi_endproc" and current is not None:
+            out.append(f"\t.size\t{current}, .Lfunc_end-{current}")
+            current = None
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
 def build_root():
     """Where the harness is built: under CARGO_TARGET_DIR, as everything
     scripts/check.sh runs is, or the repository's own target/. Made
@@ -1822,15 +1904,25 @@ def build_probe(target):
     output_dir = build_root() / "probes"
     output_dir.mkdir(parents=True, exist_ok=True)
     output = output_dir / f"{target}-{uuid.uuid4().hex}.s"
+    apple = "-apple-" in target
+    # On Apple targets LLVM prints NEON in Apple's syntax (`add.2d v0, v1,
+    # v0`) unless asked for the generic one this file reads. Printing only:
+    # the code generated is the same.
+    syntax = ["-C", "llvm-args=-aarch64-neon-syntax=generic"] if apple else []
     subprocess.run([
         "cargo", "rustc", "--manifest-path", str(ROOT / "scripts/ct-audit/Cargo.toml"),
         "--release", "--target", target, "--target-dir", str(build_root()),
-        "--", f"--emit=asm={output}",
+        "--", f"--emit=asm={output}", *syntax,
     ], cwd=ROOT, check=True)
     if not output.is_file():
         raise ValueError(f"{target}: compiler did not produce the requested assembly")
     assembly = output.read_text(encoding="utf-8")
     output.replace(output_dir / f"{target}.s")
+    if apple:
+        # The compiler's own text stays in <target>.s, for reading findings
+        # against; this is what is inspected.
+        assembly = macho_to_elf(assembly)
+        (output_dir / f"{target}.elf.s").write_text(assembly, encoding="utf-8")
     return assembly
 
 
