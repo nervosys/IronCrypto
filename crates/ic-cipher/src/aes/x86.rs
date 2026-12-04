@@ -29,6 +29,14 @@
 //! `AESENC` and friends are single instructions with data-independent latency,
 //! so this backend is constant-time for the same reason the portable one is —
 //! and it never touches a lookup table at all.
+//!
+//! # x86-64 and 32-bit x86
+//!
+//! On x86-64 every kernel below is inline assembly (`x86_asm.rs`) that reads
+//! the round keys from [`Keys`] itself: written with intrinsics, the compiler
+//! kept copies of round keys, tweaks, offsets and plaintext in the stack
+//! frame and left them there. The 32-bit build, with eight vector registers,
+//! keeps the intrinsics.
 
 use super::portable::{Schedule, BLOCK_LEN};
 use ic_core::{ensure, Result, Zeroize};
@@ -37,6 +45,65 @@ use ic_core::{ensure, Result, Zeroize};
 use core::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
+
+#[cfg(target_arch = "x86_64")]
+#[path = "x86_asm.rs"]
+mod kernels;
+
+/// `kernels::$k::<R, ...>(...)` for the key's round count `R`: the kernels
+/// assemble their rounds for a constant count. A schedule's count is 10, 12
+/// or 14.
+#[cfg(target_arch = "x86_64")]
+macro_rules! by_rounds {
+    ($rounds:expr, $k:ident::<_ $(, $g:tt)*>($($a:expr),* $(,)?)) => {
+        match $rounds {
+            10 => kernels::$k::<10 $(, $g)*>($($a),*),
+            12 => kernels::$k::<12 $(, $g)*>($($a),*),
+            _ => kernels::$k::<14 $(, $g)*>($($a),*),
+        }
+    };
+}
+
+/// The groups of eight blocks in `len` bytes, a multiple of the block, and
+/// the single blocks after them.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn groups_and_singles(len: usize) -> (usize, usize) {
+    let group = BLOCK_LEN * PARALLEL_BLOCKS;
+    (len / group, len % group / BLOCK_LEN)
+}
+
+/// Bytes `at..at + 8` of a block as a little-endian integer.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn le64(b: &[u8; BLOCK_LEN], at: usize) -> u64 {
+    let mut w = [0u8; 8];
+    w.copy_from_slice(&b[at..at + 8]);
+    u64::from_le_bytes(w)
+}
+
+/// A counter-mode kernel over `data`: `run(p, groups, first)` on the whole
+/// groups of eight blocks, `first` the index of the group's first block
+/// from the start of `data`, then on a short last chunk through a zeroed
+/// buffer, which is wiped. Returns the number of counter blocks used.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn ctr_run(data: &mut [u8], mut run: impl FnMut(*mut u8, usize, u64)) -> u64 {
+    let group = BLOCK_LEN * PARALLEL_BLOCKS;
+    let groups = data.len() / group;
+    let (whole, tail) = data.split_at_mut(groups * group);
+    if groups > 0 {
+        run(whole.as_mut_ptr(), groups, 0);
+    }
+    if !tail.is_empty() {
+        let mut buf = [0u8; BLOCK_LEN * PARALLEL_BLOCKS];
+        buf[..tail.len()].copy_from_slice(tail);
+        run(buf.as_mut_ptr(), 1, (groups * PARALLEL_BLOCKS) as u64);
+        tail.copy_from_slice(&buf[..tail.len()]);
+        buf.zeroize();
+    }
+    (groups * PARALLEL_BLOCKS + tail.len().div_ceil(BLOCK_LEN)) as u64
+}
 
 /// How many blocks the batch path processes at once.
 ///
@@ -59,16 +126,27 @@ pub struct Keys {
 
 impl Drop for Keys {
     fn drop(&mut self) {
-        // One store of each whole array, not a loop: straight-line code, which
-        // the constant-time audit of the probes that drop these reads as such.
-        // SAFETY: both are valid, aligned and exclusive references to
-        // initialised arrays of __m128i, and all-zero bits are a valid value of
-        // that type. The writes are volatile so that they are not removed as
-        // dead stores.
-        unsafe {
-            core::ptr::write_volatile(&mut self.enc, core::mem::zeroed());
-            core::ptr::write_volatile(&mut self.dec, core::mem::zeroed());
+        // One volatile store a round key, written out: straight-line code,
+        // which the constant-time audit of the probes that drop these reads as
+        // such. A volatile store of each whole array was that while the keys
+        // lived in registers; once the assembly kernels read them from memory
+        // it became a zeroed copy on the stack and a call to `memcpy`, and an
+        // iterator over the keys a loop.
+        macro_rules! wipe {
+            ($($i:literal)*) => {
+                // SAFETY: each is a valid, aligned and exclusive reference to
+                // an initialised __m128i, and all-zero bits are a valid value
+                // of that type. The writes are volatile so that they are not
+                // removed as dead stores.
+                unsafe {
+                    $(
+                        core::ptr::write_volatile(&mut self.enc[$i], core::mem::zeroed());
+                        core::ptr::write_volatile(&mut self.dec[$i], core::mem::zeroed());
+                    )*
+                }
+            };
         }
+        wipe!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14);
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -152,11 +230,27 @@ impl Keys {
         (&self.dec, self.rounds)
     }
 
+    /// The encryption round keys, for the assembly kernels: `rounds + 1`
+    /// blocks, 16-byte aligned.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn enc_ptr(&self) -> *const u8 {
+        self.enc.as_ptr().cast()
+    }
+
+    /// The equivalent inverse cipher's round keys, likewise.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn dec_ptr(&self) -> *const u8 {
+        self.dec.as_ptr().cast()
+    }
+
     /// Encrypt one block in registers.
     ///
     /// # Safety
     ///
     /// Requires the `aes` target feature.
+    #[cfg(target_arch = "x86")]
     #[target_feature(enable = "aes")]
     #[inline]
     unsafe fn encrypt(&self, block: __m128i) -> __m128i {
@@ -170,6 +264,7 @@ impl Keys {
     /// The rounds after the first key's XOR, on a block that has had it:
     /// for the CBC chains, which fold that XOR into the plaintext off the
     /// chain. Safe to call from code with the `aes` feature enabled.
+    #[cfg(target_arch = "x86")]
     #[target_feature(enable = "aes")]
     #[inline]
     fn encrypt_whitened(&self, mut b: __m128i) -> __m128i {
@@ -184,6 +279,7 @@ impl Keys {
     /// # Safety
     ///
     /// Requires the `aes` target feature.
+    #[cfg(target_arch = "x86")]
     #[target_feature(enable = "aes")]
     #[inline]
     unsafe fn decrypt(&self, block: __m128i) -> __m128i {
@@ -200,6 +296,7 @@ impl Keys {
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
@@ -218,6 +315,7 @@ pub unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
@@ -235,6 +333,7 @@ pub unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
     ensure!(
@@ -297,6 +396,7 @@ pub unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn decrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
     ensure!(
@@ -359,6 +459,7 @@ pub unsafe fn decrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn cbc_encrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
     ensure!(
@@ -390,6 +491,7 @@ pub unsafe fn cbc_encrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn cbc_mac(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> Result<()> {
     ensure!(
@@ -421,6 +523,7 @@ pub unsafe fn cbc_mac(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> 
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn ctr_xor_with(
     keys: &Keys,
@@ -487,6 +590,41 @@ pub unsafe fn ctr_xor_with(
     }
 }
 
+/// SP 800-38A CTR on 32-bit x86: [`ctr_xor_with`], the whole block
+/// big-endian.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
+#[target_feature(enable = "aes")]
+pub unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        ctr_xor_with(keys, counter, data, |c| {
+            *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
+        })
+    }
+}
+
+/// AES-GCM-SIV's CTR on 32-bit x86: [`ctr_xor_with`], the first 32 bits
+/// little-endian, wrapping.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
+#[target_feature(enable = "aes")]
+pub unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        ctr_xor_with(keys, counter, data, |c| {
+            let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]).wrapping_add(1);
+            c[..4].copy_from_slice(&n.to_le_bytes());
+        })
+    }
+}
+
 /// CBC-decrypt whole blocks in place from the chaining value `chain`, which
 /// is left holding the last ciphertext block, eight blocks at a time.
 ///
@@ -497,6 +635,7 @@ pub unsafe fn ctr_xor_with(
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn cbc_decrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
     ensure!(
@@ -558,6 +697,7 @@ pub unsafe fn cbc_decrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [
 ///
 /// Requires the `aes` target feature.
 #[cfg(not(ic_approved_only))]
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn ocb_blocks<const DECRYPT: bool>(
     keys: &Keys,
@@ -669,6 +809,7 @@ pub unsafe fn ocb_blocks<const DECRYPT: bool>(
 /// leaves the top folded back as `0x87` and the bit that crosses from the low
 /// 64-bit half to the high one carried. Each comes from a sign mask, so there
 /// is no branch.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "sse2")]
 #[inline]
 fn xts_double(t: __m128i) -> __m128i {
@@ -690,6 +831,7 @@ fn xts_double(t: __m128i) -> __m128i {
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn xts_blocks<const DECRYPT: bool>(
     keys: &Keys,
@@ -786,6 +928,7 @@ pub unsafe fn xts_blocks<const DECRYPT: bool>(
 /// # Safety
 ///
 /// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
 pub unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
     let mut n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
@@ -844,6 +987,362 @@ pub unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [
         n = n.wrapping_add(chunk.len().div_ceil(BLOCK_LEN) as u32);
     }
     counter[12..].copy_from_slice(&n.to_be_bytes());
+}
+
+// ---------------------------------------------------------------------------
+// x86-64: the same entry points on the assembly kernels (`x86_asm.rs`),
+// which read the round keys from `Keys` and touch no stack.
+
+/// Encrypt one block in place.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
+    ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
+    // SAFETY: AES-NI as the caller guarantees; `block` is one block, checked
+    // above, and the keys are `Keys`' own.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            block::<_, false>(block.as_mut_ptr(), keys.enc_ptr())
+        )
+    };
+    Ok(())
+}
+
+/// Decrypt one block in place.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
+    ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
+    // SAFETY: as for `encrypt_block`, with the inverse cipher's keys.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            block::<_, true>(block.as_mut_ptr(), keys.dec_ptr())
+        )
+    };
+    Ok(())
+}
+
+/// Encrypt a whole number of blocks in place, eight at a time.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
+    ensure!(
+        data.len().is_multiple_of(BLOCK_LEN),
+        InvalidLength,
+        "aes batch must be block-aligned"
+    );
+    let (groups, singles) = groups_and_singles(data.len());
+    // SAFETY: AES-NI as the caller guarantees; `data` holds exactly the
+    // groups and single blocks counted from its length.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            blocks::<_, false>(data.as_mut_ptr(), groups, singles, keys.enc_ptr())
+        )
+    };
+    Ok(())
+}
+
+/// Decrypt a whole number of blocks in place, eight at a time: for the
+/// modes whose decryption has no chain through the cipher.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn decrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
+    ensure!(
+        data.len().is_multiple_of(BLOCK_LEN),
+        InvalidLength,
+        "aes batch must be block-aligned"
+    );
+    let (groups, singles) = groups_and_singles(data.len());
+    // SAFETY: as for `encrypt_blocks`.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            blocks::<_, true>(data.as_mut_ptr(), groups, singles, keys.dec_ptr())
+        )
+    };
+    Ok(())
+}
+
+/// CBC-encrypt whole blocks in place from the chaining value `chain`, which
+/// is left holding the last ciphertext block. One chain through the cipher,
+/// kept in a register.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn cbc_encrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+    ensure!(
+        data.len().is_multiple_of(BLOCK_LEN),
+        InvalidLength,
+        "cbc input must be block-aligned"
+    );
+    let n = data.len() / BLOCK_LEN;
+    // SAFETY: AES-NI as the caller guarantees; `data` is `n` blocks and
+    // `chain` one.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            cbc_chain::<_, false>(data.as_mut_ptr(), n, chain.as_mut_ptr(), keys.enc_ptr())
+        )
+    };
+    Ok(())
+}
+
+/// Absorb whole blocks into the CBC-MAC chaining value `chain`: for each
+/// block, `chain = E(chain ^ block)`. CMAC, CCM's MAC and S2V are this.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn cbc_mac(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> Result<()> {
+    ensure!(
+        data.len().is_multiple_of(BLOCK_LEN),
+        InvalidLength,
+        "cbc-mac input must be block-aligned"
+    );
+    let n = data.len() / BLOCK_LEN;
+    // SAFETY: as for `cbc_encrypt`. With `MAC` the kernel only reads the
+    // data, so the pointer's mutability is never used.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            cbc_chain::<_, true>(
+                data.as_ptr() as *mut u8,
+                n,
+                chain.as_mut_ptr(),
+                keys.enc_ptr()
+            )
+        )
+    };
+    Ok(())
+}
+
+/// CBC-decrypt whole blocks in place from the chaining value `chain`, which
+/// is left holding the last ciphertext block, eight blocks at a time.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn cbc_decrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+    ensure!(
+        data.len().is_multiple_of(BLOCK_LEN),
+        InvalidLength,
+        "cbc input must be block-aligned"
+    );
+    let (groups, singles) = groups_and_singles(data.len());
+    // SAFETY: AES-NI as the caller guarantees; `data` holds the groups and
+    // single blocks counted from its length, and `chain` is one block.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            cbc_decrypt::<_>(
+                data.as_mut_ptr(),
+                groups,
+                singles,
+                chain.as_mut_ptr(),
+                keys.dec_ptr()
+            )
+        )
+    };
+    Ok(())
+}
+
+/// SP 800-38A CTR: XOR `data` with the keystream from `counter`, the whole
+/// block a big-endian integer, eight blocks at a time. On return `counter`
+/// is the block after the last one used.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+    let v = u128::from_be_bytes(*counter);
+    let used = ctr_run(data, |p, groups, first| {
+        let c = v.wrapping_add(first as u128);
+        // SAFETY: AES-NI as the caller guarantees; `ctr_run` passes
+        // `groups` (at least one) whole groups at `p`.
+        unsafe {
+            by_rounds!(
+                keys.rounds,
+                ctr_be::<_>(p, groups, (c >> 64) as u64, c as u64, keys.enc_ptr())
+            )
+        }
+    });
+    *counter = v.wrapping_add(used as u128).to_be_bytes();
+}
+
+/// AES-GCM-SIV's CTR: as [`ctr_be_xor`], with the counter the block's first
+/// 32 bits, little-endian, wrapping on their own.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+    let n = u32::from_le_bytes([counter[0], counter[1], counter[2], counter[3]]);
+    let lb = le64(counter, 0) & !0xffff_ffff;
+    let hi = le64(counter, 8);
+    let used = ctr_run(data, |p, groups, first| {
+        let c = n.wrapping_add(first as u32) as u64;
+        // SAFETY: as in `ctr_be_xor`.
+        unsafe {
+            by_rounds!(
+                keys.rounds,
+                ctr_le32::<_>(p, groups, lb, hi, c, keys.enc_ptr())
+            )
+        }
+    });
+    counter[..4].copy_from_slice(&n.wrapping_add(used as u32).to_le_bytes());
+}
+
+/// XOR `data` with the CTR keystream starting at `counter`, advancing the
+/// counter's last 32 bits big-endian and wrapping within them -- GCM's
+/// `inc32` -- eight blocks at a time. On return `counter` is the block after
+/// the last one used.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+    let n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
+    let lo = le64(counter, 0);
+    let hb = u32::from_le_bytes([counter[8], counter[9], counter[10], counter[11]]) as u64;
+    let used = ctr_run(data, |p, groups, first| {
+        let c = n.wrapping_add(first as u32) as u64;
+        // SAFETY: as in `ctr_be_xor`.
+        unsafe {
+            by_rounds!(
+                keys.rounds,
+                ctr32::<_>(p, groups, lo, hb, c, keys.enc_ptr())
+            )
+        }
+    });
+    counter[12..].copy_from_slice(&n.wrapping_add(used as u32).to_be_bytes());
+}
+
+/// XTS over whole blocks in place, eight at a time, from the enciphered
+/// tweak `tweak`, which is left as the tweak of the block after the last.
+/// Encrypts, or decrypts with `DECRYPT`.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub unsafe fn xts_blocks<const DECRYPT: bool>(
+    keys: &Keys,
+    tweak: &mut [u8; BLOCK_LEN],
+    data: &mut [u8],
+) -> Result<()> {
+    ensure!(
+        data.len().is_multiple_of(BLOCK_LEN),
+        InvalidLength,
+        "xts batch must be block-aligned"
+    );
+    let (groups, singles) = groups_and_singles(data.len());
+    let rk = if DECRYPT {
+        keys.dec_ptr()
+    } else {
+        keys.enc_ptr()
+    };
+    // SAFETY: AES-NI as the caller guarantees; `data` holds the groups and
+    // single blocks counted from its length, and `tweak` is one block.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            xts::<_, DECRYPT>(data.as_mut_ptr(), groups, singles, tweak.as_mut_ptr(), rk)
+        )
+    };
+    Ok(())
+}
+
+/// OCB's whole blocks in place, eight at a time (RFC 7253 section 4.2 and
+/// 4.3): from `offset` and the number of the last block done, `block_no`,
+/// both left as the last block's; the plaintext is added into `checksum`.
+/// `l` is the table of `L_i`, indexed by the trailing zeros of the block
+/// number, which is public. Encrypts, or decrypts with `DECRYPT`.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(all(target_arch = "x86_64", not(ic_approved_only)))]
+#[target_feature(enable = "aes")]
+pub unsafe fn ocb_blocks<const DECRYPT: bool>(
+    keys: &Keys,
+    offset: &mut [u8; BLOCK_LEN],
+    checksum: &mut [u8; BLOCK_LEN],
+    block_no: &mut u64,
+    l: &[[u8; BLOCK_LEN]; 64],
+    data: &mut [u8],
+) -> Result<()> {
+    ensure!(
+        data.len().is_multiple_of(BLOCK_LEN),
+        InvalidLength,
+        "ocb batch must be block-aligned"
+    );
+    let blocks = (data.len() / BLOCK_LEN) as u64;
+    // A block number of zero would have no trailing-zero count; OCB's limit
+    // on a message's blocks keeps this far away, but it costs one compare.
+    ensure!(
+        block_no.checked_add(blocks).is_some(),
+        InvalidLength,
+        "ocb block count"
+    );
+    let (groups, singles) = groups_and_singles(data.len());
+    let rk = if DECRYPT {
+        keys.dec_ptr()
+    } else {
+        keys.enc_ptr()
+    };
+    // SAFETY: AES-NI as the caller guarantees; `data` holds the groups and
+    // single blocks counted from its length, `offset` and `checksum` are one
+    // block each, `l` is the 64-entry table, and the block numbers do not
+    // wrap (checked above).
+    *block_no = unsafe {
+        by_rounds!(
+            keys.rounds,
+            ocb::<_, DECRYPT>(
+                data.as_mut_ptr(),
+                groups,
+                singles,
+                offset.as_mut_ptr(),
+                checksum.as_mut_ptr(),
+                *block_no,
+                l.as_ptr().cast(),
+                rk,
+            )
+        )
+    };
+    Ok(())
 }
 
 #[cfg(test)]
@@ -986,5 +1485,272 @@ mod tests {
             decrypt_block(&keys, &mut block).unwrap();
         }
         assert_eq!(block, original);
+    }
+
+    /// The portable cipher on one block, the reference for every kernel.
+    fn pe(sched: &portable::Schedule, b: [u8; 16]) -> [u8; 16] {
+        let mut x = b;
+        portable::encrypt_block(sched, &mut x).unwrap();
+        x
+    }
+
+    fn pd(sched: &portable::Schedule, b: [u8; 16]) -> [u8; 16] {
+        let mut x = b;
+        portable::decrypt_block(sched, &mut x).unwrap();
+        x
+    }
+
+    fn x16(a: [u8; 16], b: [u8; 16]) -> [u8; 16] {
+        core::array::from_fn(|i| a[i] ^ b[i])
+    }
+
+    fn blk(data: &[u8], i: usize) -> [u8; 16] {
+        data[16 * i..16 * i + 16].try_into().unwrap()
+    }
+
+    /// IEEE 1619's multiplication by alpha, as the specification states it.
+    fn dbl(t: [u8; 16]) -> [u8; 16] {
+        let v = u128::from_le_bytes(t);
+        ((v << 1) ^ if v >> 127 == 1 { 0x87 } else { 0 }).to_le_bytes()
+    }
+
+    fn pattern(len: usize, seed: u8) -> Vec<u8> {
+        (0..len)
+            .map(|i| (i as u8).wrapping_mul(29) ^ seed ^ (i >> 8) as u8)
+            .collect()
+    }
+
+    /// Every kernel against the portable cipher one block at a time, at all
+    /// three key sizes (the assembly is assembled once per round count),
+    /// at every block count to two groups and three blocks past: no group,
+    /// one, two, and every number of single blocks after each.
+    #[test]
+    fn every_block_kernel_matches_the_portable_cipher_at_every_key_size() {
+        if !available() {
+            return;
+        }
+        for key_len in [16usize, 24, 32] {
+            let key: Vec<u8> = (0..key_len).map(|i| (i * 11 + 5) as u8).collect();
+            let sched = portable::Schedule::expand(&key).unwrap();
+            // SAFETY: guarded by the runtime feature check above.
+            let keys = unsafe { Keys::load(&sched) };
+            for n in 0..=19usize {
+                let msg = pattern(16 * n, key_len as u8);
+                let iv: [u8; 16] = core::array::from_fn(|i| 0xa0 ^ i as u8);
+                let what = format!("aes-{} {n} blocks", key_len * 8);
+
+                // The blocks alone.
+                let want: Vec<u8> = (0..n).flat_map(|i| pe(&sched, blk(&msg, i))).collect();
+                let mut got = msg.clone();
+                // SAFETY: AES-NI checked above (here and below).
+                unsafe { encrypt_blocks(&keys, &mut got).unwrap() };
+                assert_eq!(got, want, "encrypt_blocks, {what}");
+                let want: Vec<u8> = (0..n).flat_map(|i| pd(&sched, blk(&msg, i))).collect();
+                let mut got = msg.clone();
+                // SAFETY: AES-NI, checked at the top of the test.
+                unsafe { decrypt_blocks(&keys, &mut got).unwrap() };
+                assert_eq!(got, want, "decrypt_blocks, {what}");
+
+                // CBC, both ways, and the MAC chain.
+                let mut want = msg.clone();
+                let mut c = iv;
+                for i in 0..n {
+                    c = pe(&sched, x16(c, blk(&msg, i)));
+                    want[16 * i..16 * i + 16].copy_from_slice(&c);
+                }
+                let (mut got, mut chain) = (msg.clone(), iv);
+                // SAFETY: AES-NI, checked at the top of the test.
+                unsafe { cbc_encrypt(&keys, &mut chain, &mut got).unwrap() };
+                assert_eq!((&got, chain), (&want, c), "cbc_encrypt, {what}");
+                let mut mac = iv;
+                // SAFETY: AES-NI, checked at the top of the test.
+                unsafe { cbc_mac(&keys, &mut mac, &msg).unwrap() };
+                assert_eq!(mac, c, "cbc_mac, {what}");
+                let mut want = msg.clone();
+                let mut prev = iv;
+                for i in 0..n {
+                    let ci = blk(&msg, i);
+                    want[16 * i..16 * i + 16].copy_from_slice(&x16(pd(&sched, ci), prev));
+                    prev = ci;
+                }
+                let (mut got, mut chain) = (msg.clone(), iv);
+                // SAFETY: AES-NI, checked at the top of the test.
+                unsafe { cbc_decrypt(&keys, &mut chain, &mut got).unwrap() };
+                assert_eq!((&got, chain), (&want, prev), "cbc_decrypt, {what}");
+
+                // XTS, both ways, from a tweak whose top bit is set, so the
+                // first doubling folds.
+                let t0: [u8; 16] = core::array::from_fn(|i| 0x81 ^ (i as u8).wrapping_mul(37));
+                for decrypt in [false, true] {
+                    let mut want = msg.clone();
+                    let mut t = t0;
+                    for i in 0..n {
+                        let x = x16(blk(&msg, i), t);
+                        let y = if decrypt {
+                            pd(&sched, x)
+                        } else {
+                            pe(&sched, x)
+                        };
+                        want[16 * i..16 * i + 16].copy_from_slice(&x16(y, t));
+                        t = dbl(t);
+                    }
+                    let (mut got, mut tw) = (msg.clone(), t0);
+                    // SAFETY: AES-NI, checked at the top of the test.
+                    unsafe {
+                        if decrypt {
+                            xts_blocks::<true>(&keys, &mut tw, &mut got).unwrap();
+                        } else {
+                            xts_blocks::<false>(&keys, &mut tw, &mut got).unwrap();
+                        }
+                    }
+                    assert_eq!((&got, tw), (&want, t), "xts, decrypt {decrypt}, {what}");
+                }
+
+                // OCB's whole blocks, from block numbers that put every
+                // trailing-zero count to 40 inside the run.
+                #[cfg(not(ic_approved_only))]
+                {
+                    let l: [[u8; 16]; 64] = core::array::from_fn(|j| {
+                        core::array::from_fn(|i| (j * 16 + i) as u8 ^ 0x5a)
+                    });
+                    for start in [0u64, 5, 62, (1 << 40) - 3] {
+                        for decrypt in [false, true] {
+                            let mut want = msg.clone();
+                            let mut off: [u8; 16] = core::array::from_fn(|i| 0x33 ^ i as u8);
+                            let (off0, sum0) = (off, [0x77u8; 16]);
+                            let mut sum = sum0;
+                            for i in 0..n {
+                                let b = start + 1 + i as u64;
+                                off = x16(off, l[b.trailing_zeros() as usize]);
+                                let x = x16(blk(&msg, i), off);
+                                let y = x16(
+                                    if decrypt {
+                                        pd(&sched, x)
+                                    } else {
+                                        pe(&sched, x)
+                                    },
+                                    off,
+                                );
+                                sum = x16(sum, if decrypt { y } else { blk(&msg, i) });
+                                want[16 * i..16 * i + 16].copy_from_slice(&y);
+                            }
+                            let (mut got, mut o, mut s, mut b) = (msg.clone(), off0, sum0, start);
+                            // SAFETY: AES-NI, checked at the top of the test.
+                            unsafe {
+                                if decrypt {
+                                    ocb_blocks::<true>(&keys, &mut o, &mut s, &mut b, &l, &mut got)
+                                        .unwrap();
+                                } else {
+                                    ocb_blocks::<false>(
+                                        &keys, &mut o, &mut s, &mut b, &l, &mut got,
+                                    )
+                                    .unwrap();
+                                }
+                            }
+                            assert_eq!(
+                                (&got, o, s, b),
+                                (&want, off, sum, start + n as u64),
+                                "ocb, decrypt {decrypt}, from block {start}, {what}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The three counter modes against the portable cipher at every length
+    /// to two groups and a partial block past, at all three key sizes, from
+    /// counters that wrap (or carry) inside the first group, on a group
+    /// boundary and inside a later one; the counter left behind as well.
+    #[test]
+    fn every_counter_kernel_matches_the_portable_cipher_at_every_key_size() {
+        if !available() {
+            return;
+        }
+        type Step = fn(&mut [u8; 16]);
+        fn inc32(c: &mut [u8; 16]) {
+            let n = u32::from_be_bytes(c[12..].try_into().unwrap()).wrapping_add(1);
+            c[12..].copy_from_slice(&n.to_be_bytes());
+        }
+        fn be128(c: &mut [u8; 16]) {
+            *c = u128::from_be_bytes(*c).wrapping_add(1).to_be_bytes();
+        }
+        fn le32(c: &mut [u8; 16]) {
+            let n = u32::from_le_bytes(c[..4].try_into().unwrap()).wrapping_add(1);
+            c[..4].copy_from_slice(&n.to_le_bytes());
+        }
+        for key_len in [16usize, 24, 32] {
+            let key: Vec<u8> = (0..key_len).map(|i| (i * 13 + 3) as u8).collect();
+            let sched = portable::Schedule::expand(&key).unwrap();
+            // SAFETY: guarded by the runtime feature check above.
+            let keys = unsafe { Keys::load(&sched) };
+            for len in (0..=16 * 19 + 1).chain([16 * 32 + 7, 16 * 40]) {
+                let msg = pattern(len, 0x3c ^ key_len as u8);
+                for before in [3u32, 8, 11, 0x4000_0000] {
+                    let base: [u8; 16] = core::array::from_fn(|i| 0xc0 ^ (i as u8).wrapping_mul(7));
+                    let mut c32 = base;
+                    c32[12..].copy_from_slice(&0u32.wrapping_sub(before).to_be_bytes());
+                    let mut cbe = base;
+                    cbe[8..].copy_from_slice(&0u64.wrapping_sub(before as u64).to_be_bytes());
+                    let mut cbe_all = [0xffu8; 16];
+                    cbe_all[15] = 0u8.wrapping_sub(before as u8);
+                    let mut cle = base;
+                    cle[..4].copy_from_slice(&0u32.wrapping_sub(before).to_le_bytes());
+                    let cases: [(&str, [u8; 16], Step); 4] = [
+                        ("ctr32", c32, inc32),
+                        ("ctr be", cbe, be128),
+                        ("ctr be, all 128 bits", cbe_all, be128),
+                        ("ctr le32", cle, le32),
+                    ];
+                    for (name, c0, step) in cases {
+                        let mut want = msg.clone();
+                        let mut c = c0;
+                        for chunk in want.chunks_mut(16) {
+                            let ks = pe(&sched, c);
+                            for (d, k) in chunk.iter_mut().zip(ks.iter()) {
+                                *d ^= k;
+                            }
+                            step(&mut c);
+                        }
+                        let (mut got, mut ctr) = (msg.clone(), c0);
+                        // SAFETY: AES-NI checked above.
+                        unsafe {
+                            match name {
+                                "ctr32" => ctr32_xor(&keys, &mut ctr, &mut got),
+                                "ctr le32" => ctr_le32_xor(&keys, &mut ctr, &mut got),
+                                _ => ctr_be_xor(&keys, &mut ctr, &mut got),
+                            }
+                        }
+                        assert_eq!(
+                            (&got, ctr),
+                            (&want, c),
+                            "{name}, aes-{}, {len} B, {before} blocks before the wrap",
+                            key_len * 8
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A block number that would wrap is refused, not looked up: the
+    /// kernel's `bsf` has no answer for zero.
+    #[cfg(all(target_arch = "x86_64", not(ic_approved_only)))]
+    #[test]
+    fn ocb_refuses_a_block_number_that_wraps() {
+        if !available() {
+            return;
+        }
+        let sched = portable::Schedule::expand(&[7u8; 16]).unwrap();
+        // SAFETY: guarded by the runtime feature check above.
+        let keys = unsafe { Keys::load(&sched) };
+        let l = [[0u8; 16]; 64];
+        let (mut o, mut s, mut d) = ([0u8; 16], [0u8; 16], [0u8; 32]);
+        let mut b = u64::MAX - 1;
+        // SAFETY: as above.
+        let r = unsafe { ocb_blocks::<false>(&keys, &mut o, &mut s, &mut b, &l, &mut d) };
+        assert!(r.is_err());
+        assert_eq!((b, d), (u64::MAX - 1, [0u8; 32]));
     }
 }
