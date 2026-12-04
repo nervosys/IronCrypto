@@ -770,6 +770,29 @@ crates.io API confirmed all twenty-three 0.5.0 packages live and not
 yanked. The first upload was `ic-core` at 2026-12-03 20:02:27 UTC and the
 last `ic-cli` at 20:03:20 UTC.
 
+## Notification submission for 0.6.0
+
+On 2026-12-04 this agent drafted an updated notice for 0.6.0, which adds two
+packages (`ic-ratchet` and `ic-ffi`) and new cryptographic functionality,
+from the integrated tree on branch `integrate-0.6`. It was checked at
+`55837f8` and re-checked at `ca838b9`. The text, now in
+`docs/export/update-0.6.0-as-printed.md`, is addressed to
+`crypt@bis.doc.gov` and `enc@nsa.gov`. It names the GitHub repository and
+the twenty-five crates.io packages, and leaves the contact fields and the
+date of the previous notification blank. It was printed in full for the
+maintainer that day, and printed again at their request ("Print the export
+notice here"). The maintainer then wrote "sent".
+
+The as-printed file's "Checked against" section, which was not part of the
+printed message, says that the Internet-Draft revisions, the revisions of
+Signal's specifications and the composite OIDs it cites were matched to what
+the repository says and not looked up at the RFC Editor, the IETF
+datatracker, NIST or signal.org.
+
+This records that reply. It does not record the sent message, its completed
+fields, its sending time or its recipients, none of which have been supplied
+here.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
