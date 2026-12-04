@@ -727,6 +727,82 @@ const RFC8554_REQS: [Requirement; 2] = [
     },
 ];
 
+const SIGNAL_PQXDH_REQS: [Requirement; 2] = [
+    Requirement {
+        id: "pqxdh-verify-prekey-signatures",
+        section: "3.3",
+        obligation: Obligation::Shall,
+        statement: "The initiator shall verify the prekey signatures and abort if verification \
+                    fails, before computing anything from the bundle.",
+        rationale: "A server that could substitute an unsigned prekey would hold the other \
+                    half of the session.",
+        applies_to: &["ic-ratchet-pqxdh-triple"],
+        compliance: Compliance::Met {
+            file: "crates/ic-ratchet/tests/session.rs",
+            symbol: "a_bundle_with_any_bad_signature_is_refused",
+        },
+    },
+    Requirement {
+        id: "pqxdh-delete-one-time-prekeys",
+        section: "3.4",
+        obligation: Obligation::Shall,
+        statement: "The responder shall delete any one-time prekey private key that was used, \
+                    for forward secrecy.",
+        rationale: "Kept, it would let a replayed initial message start a second session and \
+                    let a later compromise recompute the first.",
+        applies_to: &["ic-ratchet-pqxdh-triple"],
+        compliance: Compliance::Met {
+            file: "crates/ic-ratchet/tests/session.rs",
+            symbol: "an_initial_message_is_accepted_once",
+        },
+    },
+];
+
+const SIGNAL_DR_REQS: [Requirement; 2] = [
+    Requirement {
+        id: "double-ratchet-max-skip",
+        section: "3.5",
+        obligation: Obligation::Shall,
+        statement: "A receiver shall refuse to store more than MAX_SKIP message keys for one \
+                    chain.",
+        rationale: "Without the bound a single header can make the receiver derive keys \
+                    without limit.",
+        applies_to: &["ic-ratchet-pqxdh-triple"],
+        compliance: Compliance::Met {
+            file: "crates/ic-ratchet/tests/session.rs",
+            symbol: "a_message_more_than_max_skip_ahead_is_refused",
+        },
+    },
+    Requirement {
+        id: "double-ratchet-discard-on-failure",
+        section: "3.5",
+        obligation: Obligation::Shall,
+        statement: "If decryption fails, the receiver shall discard the changes to its state.",
+        rationale: "Otherwise a forged message advances or corrupts the ratchet.",
+        applies_to: &["ic-ratchet-pqxdh-triple"],
+        compliance: Compliance::Met {
+            file: "crates/ic-ratchet/tests/session.rs",
+            symbol: "any_altered_byte_is_refused_and_changes_nothing",
+        },
+    },
+];
+
+const SIGNAL_BRAID_REQS: [Requirement; 1] = [Requirement {
+    id: "braid-incremental-encapsulation",
+    section: "1.2.1",
+    obligation: Obligation::Shall,
+    statement: "The incremental encapsulation shall produce the ciphertext and shared secret \
+                ML-KEM.Encaps would for the same key and message.",
+    rationale: "The decapsulator runs ordinary ML-KEM.Decaps; any difference is a failed \
+                epoch. The document prints the key hash's inputs in the opposite order to \
+                FIPS 203's H(ek); this follows FIPS 203.",
+    applies_to: &["ic-ratchet-pqxdh-triple"],
+    compliance: Compliance::Met {
+        file: "crates/ic-mlkem/src/kem1024.rs",
+        symbol: "incremental_encapsulation_is_encapsulation",
+    },
+}];
+
 const RFC8391_REQS: [Requirement; 2] = [
     Requirement {
         id: "rfc-8391-one-time-keys",
@@ -1540,6 +1616,54 @@ pub static STANDARDS: &[Standard] = &[
                   trees, with the hash-function addressing, the keyed functions and the \
                   formats. Its SHA-256 sets are SP 800-208's; it publishes no test vectors.",
         requirements: &RFC8391_REQS,
+    },
+    Standard {
+        id: "Signal PQXDH r3",
+        title: "The PQXDH Key Agreement Protocol",
+        body: Body::Literature,
+        scope: Scope::Algorithm,
+        year: 2023,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://signal.org/docs/specifications/pqxdh/",
+        summary: "Kret and Schmidt, revision 3, 2023-05-24, last updated 2024-01-23; placed in \
+                  the public domain. X3DH with a post-quantum KEM added to the handshake. \
+                  ic-ratchet follows it with separate Ed25519 and X25519 identity keys instead \
+                  of XEdDSA and its own protocol strings, so it is not wire-compatible. No test \
+                  vectors are published. It has no DOI; the link is to Signal's copy.",
+        requirements: &SIGNAL_PQXDH_REQS,
+    },
+    Standard {
+        id: "Signal Double Ratchet r4",
+        title: "The Double Ratchet Algorithm",
+        body: Body::Literature,
+        scope: Scope::Algorithm,
+        year: 2025,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://signal.org/docs/specifications/doubleratchet/",
+        summary: "Perrin (ed.), Marlinspike and Schmidt, revision 4, 2025-11-04; placed in the \
+                  public domain. The Double Ratchet with header encryption, the Sparse \
+                  Post-Quantum Ratchet (section 5) and the Triple Ratchet that combines them \
+                  (section 6). Its KDF_SCKA_CK recommendation repeats KDF_SCKA_INIT's text; \
+                  ic-ratchet's correction is in its crate documentation. No test vectors are \
+                  published. It has no DOI; the link is to Signal's copy.",
+        requirements: &SIGNAL_DR_REQS,
+    },
+    Standard {
+        id: "Signal ML-KEM Braid r1",
+        title: "The ML-KEM Braid Protocol",
+        body: Body::Literature,
+        scope: Scope::Algorithm,
+        year: 2025,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://signal.org/docs/specifications/mlkembraid/",
+        summary: "Schmidt, revision 1, 2025-02-21, last updated 2025-09-26; placed in the \
+                  public domain. A sparse continuous key agreement from ML-KEM's incremental \
+                  interface, with erasure-coded chunks and an authenticator. No test vectors \
+                  are published. It has no DOI; the link is to Signal's copy.",
+        requirements: &SIGNAL_BRAID_REQS,
     },
     Standard {
         id: "RFC 9180",

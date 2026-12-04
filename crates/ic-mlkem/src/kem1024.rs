@@ -55,6 +55,98 @@ mod tests {
         assert_eq!(DECAPS_KEY_LEN, 3168);
         assert_eq!(CIPHERTEXT_LEN, 1568);
         assert_eq!(SHARED_SECRET_LEN, 32);
+        // Signal's ML-KEM Braid specification, revision 1, section 2.2's table
+        // of the incremental interface's sizes for ML-KEM-1024.
+        assert_eq!(EK_VECTOR_LEN, 1536);
+        assert_eq!(CT1_LEN, 1408);
+        assert_eq!(CT2_LEN, 160);
+        assert_eq!(CT1_LEN + CT2_LEN, CIPHERTEXT_LEN);
+    }
+
+    /// The two halves of the incremental interface are FIPS 203 `Encaps`
+    /// split, not something like it: for random keys and messages they give
+    /// exactly `encapsulate_deterministic`'s ciphertext and secret (which the
+    /// ACVP vectors pin), and decapsulation agrees.
+    #[test]
+    fn incremental_encapsulation_is_encapsulation() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[3u8; 32], b"ml-kem-1024 incremental").unwrap();
+        for _ in 0..8 {
+            let mut ek = [0u8; ENCAPS_KEY_LEN];
+            let mut dk = [0u8; DECAPS_KEY_LEN];
+            MlKem1024::keygen(&mut rng, &mut ek, &mut dk).unwrap();
+            let m: [u8; 32] = rng.random_array().unwrap();
+
+            let mut ct = [0u8; CIPHERTEXT_LEN];
+            let mut whole = [0u8; 32];
+            MlKem1024::encapsulate_deterministic(&m, &ek, &mut ct, &mut whole).unwrap();
+
+            let mut rho = [0u8; 32];
+            rho.copy_from_slice(&ek[EK_VECTOR_LEN..]);
+            let hash = crate::scheme::h(&ek);
+            let mut ct1 = [0u8; CT1_LEN];
+            let mut ct2 = [0u8; CT2_LEN];
+            let mut secret = [0u8; ENCAPS_SECRET_LEN];
+            let mut early = [0u8; 32];
+            MlKem1024::encapsulate1_deterministic(
+                &m,
+                &rho,
+                &hash,
+                &mut ct1,
+                &mut secret,
+                &mut early,
+            )
+            .unwrap();
+            MlKem1024::encapsulate2(&secret, &ek, &mut ct2).unwrap();
+            assert_eq!(early, whole);
+            assert_eq!(&ct[..CT1_LEN], &ct1[..]);
+            assert_eq!(&ct[CT1_LEN..], &ct2[..]);
+
+            let mut got = [0u8; 32];
+            MlKem1024::decapsulate(&dk, &ct, &mut got).unwrap();
+            assert_eq!(got, early);
+        }
+    }
+
+    /// The second half refuses a key other than the one the first half was
+    /// given, and a key failing the modulus check.
+    #[test]
+    fn the_second_half_checks_the_key() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[4u8; 32], b"ml-kem-1024 incremental").unwrap();
+        let mut ek = [0u8; ENCAPS_KEY_LEN];
+        let mut dk = [0u8; DECAPS_KEY_LEN];
+        MlKem1024::keygen(&mut rng, &mut ek, &mut dk).unwrap();
+        let mut rho = [0u8; 32];
+        rho.copy_from_slice(&ek[EK_VECTOR_LEN..]);
+        let hash = crate::scheme::h(&ek);
+        let mut ct1 = [0u8; CT1_LEN];
+        let mut ct2 = [0u8; CT2_LEN];
+        let mut secret = [0u8; ENCAPS_SECRET_LEN];
+        let mut ss = [0u8; 32];
+        MlKem1024::encapsulate1(&mut rng, &rho, &hash, &mut ct1, &mut secret, &mut ss).unwrap();
+
+        let mut other = ek;
+        other[100] ^= 1;
+        assert_eq!(
+            MlKem1024::encapsulate2(&secret, &other, &mut ct2)
+                .unwrap_err()
+                .kind(),
+            ic_core::ErrorKind::InvalidParameter
+        );
+        let mut reseeded = ek;
+        reseeded[EK_VECTOR_LEN] ^= 1;
+        assert!(MlKem1024::encapsulate2(&secret, &reseeded, &mut ct2).is_err());
+        // Coefficient 0 of t set to 0xFFF, at or above q: the modulus check.
+        let mut non_canonical = ek;
+        non_canonical[0] = 0xff;
+        non_canonical[1] |= 0x0f;
+        assert_eq!(
+            MlKem1024::encapsulate2(&secret, &non_canonical, &mut ct2)
+                .unwrap_err()
+                .kind(),
+            ic_core::ErrorKind::MalformedEncoding
+        );
+        assert_eq!(ct2, [0u8; CT2_LEN], "nothing is written on refusal");
+        MlKem1024::encapsulate2(&secret, &ek, &mut ct2).unwrap();
     }
 
     /// Generate, encapsulate, decapsulate, and agree; then tamper and disagree.

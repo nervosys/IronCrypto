@@ -23,6 +23,8 @@ mod tests {
         assert_eq!(DECAPS_KEY_LEN, 1632);
         assert_eq!(CIPHERTEXT_LEN, 768);
         assert_eq!(SHARED_SECRET_LEN, 32);
+        // Signal's ML-KEM Braid specification, revision 1, section 2.2.
+        assert_eq!((EK_VECTOR_LEN, CT1_LEN, CT2_LEN), (768, 640, 128));
     }
 
     /// Generate, encapsulate, decapsulate, and agree; then tamper and disagree.

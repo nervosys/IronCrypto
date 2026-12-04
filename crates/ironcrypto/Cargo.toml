@@ -14,7 +14,7 @@ publish.workspace = true
 
 [features]
 default = ["std"]
-std = ["ic-core/std", "ic-hash/std", "ic-mac/std", "ic-kdf/std", "ic-cipher/std", "ic-drbg/std", "ic-ec/std", "ic-rsa/std", "ic-pkix/std", "ic-mlkem/std", "ic-mldsa/std", "ic-fips/std", "ic-ontology/std", "ic-hpke/std", "ic-sig/std", "ic-lms/std", "ic-slhdsa/std", "ic-xmss/std"]
+std = ["ic-core/std", "ic-hash/std", "ic-mac/std", "ic-kdf/std", "ic-cipher/std", "ic-drbg/std", "ic-ec/std", "ic-rsa/std", "ic-pkix/std", "ic-mlkem/std", "ic-mldsa/std", "ic-fips/std", "ic-ontology/std", "ic-hpke/std", "ic-ratchet/std", "ic-sig/std", "ic-lms/std", "ic-slhdsa/std", "ic-xmss/std"]
 # The ARMv8 AES, PMULL GHASH and SHA-2 backends, forwarded so that a caller
 # who depends on this facade can reach them. Without this line the feature
 # exists in ic-cipher and ic-hash and nobody depending on ironcrypto can turn
@@ -39,6 +39,7 @@ ic-pkix = { workspace = true }
 ic-mlkem = { workspace = true }
 ic-mldsa = { workspace = true }
 ic-hpke = { workspace = true }
+ic-ratchet = { workspace = true }
 ic-sig = { workspace = true }
 ic-lms = { workspace = true }
 ic-xmss = { workspace = true }
