@@ -4,7 +4,8 @@
 //! These tests check behaviour: delivery in and out of order, the skip bound,
 //! replay and tamper refusal, prekey handling, state blobs, the commit
 //! discipline, multiple devices, sealed sender, provisioning and safety
-//! numbers.
+//! numbers. Every behaviour test runs for both suites; the suite tests at
+//! the end check the default, the binding and the exclusive policy.
 
 #![cfg(not(ic_approved_only))]
 
@@ -13,8 +14,9 @@ use ic_drbg::Rng;
 use ic_ratchet::provision;
 use ic_ratchet::sealed;
 use ic_ratchet::{
-    classify, safety_number, CommitError, DeviceId, EnvelopeKind, IdentityPublic, PrekeyBundle,
-    PrekeyStore, Session, SoftwareIdentity, StateKey, MAX_SKIP,
+    classify, safety_number, select_bundle, CommitError, DeviceId, EnvelopeKind, IdentityPublic,
+    PrekeyBundle, PrekeyStore, Session, SoftwareIdentity, StateKey, Suite, SuiteError,
+    SuiteErrorKind, SuitePolicy, MAX_SKIP, SUITE_MISMATCH, SUITE_REFUSED,
 };
 
 fn ok1(_: &[u8]) -> Result<(), ()> {
@@ -30,6 +32,7 @@ fn dev(n: u32) -> DeviceId {
 }
 
 struct World {
+    suite: Suite,
     rng: Rng,
     key: StateKey,
     alice: SoftwareIdentity,
@@ -38,12 +41,12 @@ struct World {
 }
 
 impl World {
-    fn new() -> Self {
+    fn of(suite: Suite) -> Self {
         let mut rng = Rng::from_os().unwrap();
         let key = StateKey::generate(&mut rng).unwrap();
-        let alice = SoftwareIdentity::generate(&mut rng).unwrap();
-        let bob = SoftwareIdentity::generate(&mut rng).unwrap();
-        let mut store = PrekeyStore::new(dev(1));
+        let alice = SoftwareIdentity::generate_suite(suite, &mut rng).unwrap();
+        let bob = SoftwareIdentity::generate_suite(suite, &mut rng).unwrap();
+        let mut store = PrekeyStore::with_suite(suite, dev(1));
         {
             let id = bob.identity(&mut rng).unwrap();
             store.generate_signed_prekey(&id, &mut rng).unwrap();
@@ -55,6 +58,7 @@ impl World {
             store.generate_mailbox_key(&id, &mut rng).unwrap();
         }
         World {
+            suite,
             rng,
             key,
             alice,
@@ -109,6 +113,7 @@ impl World {
         assert_eq!(text, b"first");
         let reply = self.send(&mut b, b"reply");
         assert_eq!(self.recv(&mut a, &reply).unwrap(), b"reply");
+        assert_eq!((a.suite(), b.suite()), (self.suite, self.suite));
         (a, b)
     }
 
@@ -121,11 +126,18 @@ impl World {
 #[test]
 fn self_test_passes() {
     Session::self_test().unwrap();
+    <ic_ratchet::suite::Cnsa2 as SelfTest>::self_test().unwrap();
 }
 
 #[test]
 fn messages_flow_and_both_ratchets_advance() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        messages_flow_and_both_ratchets_advance_in(suite);
+    }
+}
+
+fn messages_flow_and_both_ratchets_advance_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, mut b) = w.pair();
     assert!(!a.awaiting_reply());
     for i in 0..300usize {
@@ -150,7 +162,13 @@ fn messages_flow_and_both_ratchets_advance() {
 
 #[test]
 fn every_plaintext_length_round_trips() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        every_plaintext_length_round_trips_in(suite);
+    }
+}
+
+fn every_plaintext_length_round_trips_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, mut b) = w.pair();
     for n in 0..140 {
         let msg: Vec<u8> = (0..n).map(|i| (i * 7) as u8).collect();
@@ -166,7 +184,13 @@ fn every_plaintext_length_round_trips() {
 
 #[test]
 fn messages_arrive_in_any_order() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        messages_arrive_in_any_order_in(suite);
+    }
+}
+
+fn messages_arrive_in_any_order_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, mut b) = w.pair();
     let sent: Vec<Vec<u8>> = (0..20).map(|i| w.send(&mut a, &[i])).collect();
     for (i, e) in sent.iter().enumerate().rev() {
@@ -177,7 +201,13 @@ fn messages_arrive_in_any_order() {
 
 #[test]
 fn late_messages_from_an_earlier_chain_still_open() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        late_messages_from_an_earlier_chain_still_open_in(suite);
+    }
+}
+
+fn late_messages_from_an_earlier_chain_still_open_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, mut b) = w.pair();
     let old: Vec<Vec<u8>> = (0..5).map(|i| w.send(&mut a, &[i])).collect();
     w.recv(&mut b, &old[0]).unwrap();
@@ -195,7 +225,13 @@ fn late_messages_from_an_earlier_chain_still_open() {
 
 #[test]
 fn a_message_more_than_max_skip_ahead_is_refused() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        a_message_more_than_max_skip_ahead_is_refused_in(suite);
+    }
+}
+
+fn a_message_more_than_max_skip_ahead_is_refused_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, mut b) = w.pair();
     let sent: Vec<Vec<u8>> = (0..MAX_SKIP + 2).map(|_| w.send(&mut a, b"m")).collect();
     let mut b2 = w.copy(&b);
@@ -208,7 +244,13 @@ fn a_message_more_than_max_skip_ahead_is_refused() {
 
 #[test]
 fn a_replayed_message_is_refused() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        a_replayed_message_is_refused_in(suite);
+    }
+}
+
+fn a_replayed_message_is_refused_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, mut b) = w.pair();
     let e1 = w.send(&mut a, b"one");
     let e2 = w.send(&mut a, b"two");
@@ -225,7 +267,13 @@ fn a_replayed_message_is_refused() {
 
 #[test]
 fn any_altered_byte_is_refused_and_changes_nothing() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        any_altered_byte_is_refused_and_changes_nothing_in(suite);
+    }
+}
+
+fn any_altered_byte_is_refused_and_changes_nothing_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, mut b) = w.pair();
     let e = w.send(&mut a, b"tamper target");
     let generation = b.generation();
@@ -248,7 +296,13 @@ fn any_altered_byte_is_refused_and_changes_nothing() {
 
 #[test]
 fn an_altered_initial_message_is_refused() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        an_altered_initial_message_is_refused_in(suite);
+    }
+}
+
+fn an_altered_initial_message_is_refused_in(suite: Suite) {
+    let mut w = World::of(suite);
     let bundle = w.bundle(true);
     let mut a = w.initiate(&bundle);
     let first = w.send(&mut a, b"first");
@@ -267,8 +321,14 @@ fn an_altered_initial_message_is_refused() {
 
 #[test]
 fn an_initial_message_is_accepted_once() {
+    for suite in Suite::PREFERENCE {
+        an_initial_message_is_accepted_once_in(suite);
+    }
+}
+
+fn an_initial_message_is_accepted_once_in(suite: Suite) {
     // With one-time prekeys: the second accept finds them gone.
-    let mut w = World::new();
+    let mut w = World::of(suite);
     let bundle = w.bundle(true);
     let mut a = w.initiate(&bundle);
     let first = w.send(&mut a, b"first");
@@ -289,7 +349,13 @@ fn an_initial_message_is_accepted_once() {
 
 #[test]
 fn a_one_time_prekey_serves_one_session() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        a_one_time_prekey_serves_one_session_in(suite);
+    }
+}
+
+fn a_one_time_prekey_serves_one_session_in(suite: Suite) {
+    let mut w = World::of(suite);
     let bundle = w.bundle(true);
     let mut a1 = w.initiate(&bundle);
     let mut a2 = w.initiate(&bundle);
@@ -301,7 +367,13 @@ fn a_one_time_prekey_serves_one_session() {
 
 #[test]
 fn an_uncommitted_accept_leaves_the_store_alone() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        an_uncommitted_accept_leaves_the_store_alone_in(suite);
+    }
+}
+
+fn an_uncommitted_accept_leaves_the_store_alone_in(suite: Suite) {
+    let mut w = World::of(suite);
     let bundle = w.bundle(true);
     let mut a = w.initiate(&bundle);
     let first = w.send(&mut a, b"first");
@@ -323,7 +395,13 @@ fn an_uncommitted_accept_leaves_the_store_alone() {
 
 #[test]
 fn a_failed_persist_releases_nothing_and_changes_nothing() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        a_failed_persist_releases_nothing_and_changes_nothing_in(suite);
+    }
+}
+
+fn a_failed_persist_releases_nothing_and_changes_nothing_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, mut b) = w.pair();
     let generation = a.generation();
     let err = a
@@ -353,15 +431,27 @@ fn a_failed_persist_releases_nothing_and_changes_nothing() {
 
 #[test]
 fn a_bundle_with_any_bad_signature_is_refused() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        a_bundle_with_any_bad_signature_is_refused_in(suite);
+    }
+}
+
+fn a_bundle_with_any_bad_signature_is_refused_in(suite: Suite) {
+    let mut w = World::of(suite);
     let bundle = w.bundle(true);
     let bytes = bundle.to_bytes();
-    let alice_keys = SoftwareIdentity::generate(&mut w.rng).unwrap();
+    let alice_keys = SoftwareIdentity::generate_suite(suite, &mut w.rng).unwrap();
     let alice = alice_keys.identity(&mut w.rng).unwrap();
     // Every field: identity (with its binding), device, signed prekey id, key
     // and signature, the one-time prekey, the KEM prekey id, kind, key and
     // signature. Sampled through the KEM key, every byte elsewhere.
-    let kem_key = 1 + 128 + 4 + 100 + 1 + 100 + 4 + 1;
+    let id_len = IdentityPublic::encoded_len(suite);
+    let (pub_len, sig_len) = match suite {
+        Suite::Cnsa2 => (97, 96),
+        _ => (32, 64),
+    };
+    let ec = 4 + pub_len + sig_len;
+    let kem_key = 1 + id_len + 4 + ec + 1 + ec + 4 + 1;
     let positions: Vec<usize> = (0..bytes.len())
         .filter(|&i| !(kem_key + 8..kem_key + 1560).contains(&i) || i % 61 == 0)
         .collect();
@@ -376,7 +466,7 @@ fn a_bundle_with_any_bad_signature_is_refused() {
     }
     // An unsigned prekey (zero signature).
     let mut t = bytes.clone();
-    t[1 + 128 + 4 + 36..1 + 128 + 4 + 100].fill(0);
+    t[1 + id_len + 4 + 4 + pub_len..1 + id_len + 4 + ec].fill(0);
     let b = PrekeyBundle::from_bytes(&t).unwrap();
     assert!(Session::initiate(&alice, dev(1), &b, &mut w.rng).is_err());
     // The untouched bundle works.
@@ -385,10 +475,16 @@ fn a_bundle_with_any_bad_signature_is_refused() {
 
 #[test]
 fn prekeys_signed_by_another_identity_are_refused() {
-    let mut w = World::new();
-    let mallory = SoftwareIdentity::generate(&mut w.rng).unwrap();
+    for suite in Suite::PREFERENCE {
+        prekeys_signed_by_another_identity_are_refused_in(suite);
+    }
+}
+
+fn prekeys_signed_by_another_identity_are_refused_in(suite: Suite) {
+    let mut w = World::of(suite);
+    let mallory = SoftwareIdentity::generate_suite(suite, &mut w.rng).unwrap();
     let m = mallory.identity(&mut w.rng).unwrap();
-    let mut store = PrekeyStore::new(dev(1));
+    let mut store = PrekeyStore::with_suite(suite, dev(1));
     store.generate_signed_prekey(&m, &mut w.rng).unwrap();
     store
         .generate_last_resort_kem_prekey(&m, &mut w.rng)
@@ -411,12 +507,18 @@ fn prekeys_signed_by_another_identity_are_refused() {
 
 #[test]
 fn an_initial_message_for_another_device_is_refused() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        an_initial_message_for_another_device_is_refused_in(suite);
+    }
+}
+
+fn an_initial_message_for_another_device_is_refused_in(suite: Suite) {
+    let mut w = World::of(suite);
     let bundle = w.bundle(true);
     let mut a = w.initiate(&bundle);
     let first = w.send(&mut a, b"first");
     let bob = w.bob.identity(&mut w.rng).unwrap();
-    let mut other = PrekeyStore::new(dev(2));
+    let mut other = PrekeyStore::with_suite(suite, dev(2));
     other.generate_signed_prekey(&bob, &mut w.rng).unwrap();
     other
         .generate_last_resort_kem_prekey(&bob, &mut w.rng)
@@ -426,7 +528,13 @@ fn an_initial_message_for_another_device_is_refused() {
 
 #[test]
 fn a_device_cannot_start_a_session_with_itself() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        a_device_cannot_start_a_session_with_itself_in(suite);
+    }
+}
+
+fn a_device_cannot_start_a_session_with_itself_in(suite: Suite) {
+    let mut w = World::of(suite);
     let bundle = w.bundle(true);
     let bob = w.bob.identity(&mut w.rng).unwrap();
     assert!(Session::initiate(&bob, dev(1), &bundle, &mut w.rng).is_err());
@@ -436,7 +544,13 @@ fn a_device_cannot_start_a_session_with_itself() {
 
 #[test]
 fn the_initiator_repeats_the_prekey_header_until_a_reply() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        the_initiator_repeats_the_prekey_header_until_a_reply_in(suite);
+    }
+}
+
+fn the_initiator_repeats_the_prekey_header_until_a_reply_in(suite: Suite) {
+    let mut w = World::of(suite);
     let bundle = w.bundle(true);
     let mut a = w.initiate(&bundle);
     let e1 = w.send(&mut a, b"1");
@@ -461,17 +575,23 @@ fn the_initiator_repeats_the_prekey_header_until_a_reply() {
     assert_eq!(b.base(), base);
     assert_eq!(w.recv(&mut b, &e2).unwrap(), b"2");
     let r = w.send(&mut b, b"r");
-    assert_eq!(classify(&r).unwrap(), EnvelopeKind::Ratchet);
+    assert_eq!(classify(&r).unwrap(), EnvelopeKind::Ratchet { suite });
     w.recv(&mut a, &r).unwrap();
     assert!(!a.awaiting_reply());
     let e3 = w.send(&mut a, b"3");
-    assert_eq!(classify(&e3).unwrap(), EnvelopeKind::Ratchet);
+    assert_eq!(classify(&e3).unwrap(), EnvelopeKind::Ratchet { suite });
     assert_eq!(w.recv(&mut b, &e3).unwrap(), b"3");
 }
 
 #[test]
 fn state_blobs_round_trip_and_refuse_everything_else() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        state_blobs_round_trip_and_refuse_everything_else_in(suite);
+    }
+}
+
+fn state_blobs_round_trip_and_refuse_everything_else_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, b) = w.pair();
     let blob = b.to_blob(&w.key, &mut w.rng).unwrap();
     let mut b2 = Session::from_blob(&w.key, &blob).unwrap();
@@ -510,7 +630,13 @@ fn state_blobs_round_trip_and_refuse_everything_else() {
 
 #[test]
 fn the_committed_blob_is_the_next_state() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        the_committed_blob_is_the_next_state_in(suite);
+    }
+}
+
+fn the_committed_blob_is_the_next_state_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (mut a, mut b) = w.pair();
     let mut stored = Vec::new();
     let e = a
@@ -532,7 +658,13 @@ fn the_committed_blob_is_the_next_state() {
 
 #[test]
 fn two_devices_of_one_identity_hold_separate_sessions() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        two_devices_of_one_identity_hold_separate_sessions_in(suite);
+    }
+}
+
+fn two_devices_of_one_identity_hold_separate_sessions_in(suite: Suite) {
+    let mut w = World::of(suite);
     // Provision Alice's second device from her first.
     let (secret, offer) = provision::offer(&mut w.rng).unwrap();
     let payload = provision::ProvisioningPayload {
@@ -544,9 +676,8 @@ fn two_devices_of_one_identity_hold_separate_sessions() {
         provision::provision(&offer.qr(), offer.key_bytes(), &payload, &mut w.rng).unwrap();
     let (received, code_new) = secret.open(&message).unwrap();
     assert!(code_old.matches(code_new.digits()));
-    let mut s = [0u8; 64];
-    s.copy_from_slice(&received.identity_secret);
-    let alice2 = SoftwareIdentity::from_secret(&s).unwrap();
+    let alice2 = SoftwareIdentity::from_secret(&received.identity_secret).unwrap();
+    assert_eq!(alice2.suite(), suite);
 
     let bob_pub = w.bob_public();
     let publication = w.store.publication(&bob_pub);
@@ -585,7 +716,13 @@ fn two_devices_of_one_identity_hold_separate_sessions() {
 
 #[test]
 fn provisioning_refuses_a_substituted_key_or_altered_message() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        provisioning_refuses_a_substituted_key_or_altered_message_in(suite);
+    }
+}
+
+fn provisioning_refuses_a_substituted_key_or_altered_message_in(suite: Suite) {
+    let mut w = World::of(suite);
     let (secret, offer) = provision::offer(&mut w.rng).unwrap();
     let (_, other) = provision::offer(&mut w.rng).unwrap();
     let payload = provision::ProvisioningPayload {
@@ -613,7 +750,13 @@ fn provisioning_refuses_a_substituted_key_or_altered_message() {
 
 #[test]
 fn sealed_sender_names_the_session_and_hides_the_sender() {
-    let mut w = World::new();
+    for suite in Suite::PREFERENCE {
+        sealed_sender_names_the_session_and_hides_the_sender_in(suite);
+    }
+}
+
+fn sealed_sender_names_the_session_and_hides_the_sender_in(suite: Suite) {
+    let mut w = World::of(suite);
     let bundle = w.bundle(true);
     let mut a = w.initiate(&bundle);
     let bob_pub = w.bob_public();
@@ -623,10 +766,13 @@ fn sealed_sender_names_the_session_and_hides_the_sender() {
 
     let first = w.send(&mut a, b"sealed hello");
     let sealed_first = sealed::seal(&mailbox, &a, b"cert", &first, &mut w.rng).unwrap();
-    assert!(
-        !sealed_first.windows(32).any(|x| x == alice_pub.ed25519()),
-        "sender visible"
-    );
+    for key in [alice_pub.signing_key(), alice_pub.agreement_key()] {
+        assert!(
+            !sealed_first.windows(key.len()).any(|x| x == key),
+            "sender visible"
+        );
+    }
+    assert_eq!(sealed_first[1], suite.code());
     let content = sealed::open(&w.store, &bob_pub, &sealed_first).unwrap();
     assert!(content.sender.same_keys(&alice_pub));
     assert_eq!(content.sender_device, dev(1));
@@ -671,29 +817,43 @@ fn sealed_sender_names_the_session_and_hides_the_sender() {
 
 #[test]
 fn safety_numbers_are_symmetric_and_cover_both_keys() {
+    for suite in Suite::PREFERENCE {
+        safety_numbers_in(suite);
+    }
+}
+
+fn safety_numbers_in(suite: Suite) {
     let mut rng = Rng::from_os().unwrap();
-    let mut secret = [7u8; 64];
-    let id = |s: &[u8; 64], rng: &mut Rng| {
+    // `suite code || signing secret || agreement secret`.
+    let half = (SoftwareIdentity::secret_len(suite) - 1) / 2;
+    let secret_of = |fill: u8| {
+        let mut s = vec![fill; 1 + 2 * half];
+        s[0] = suite.code();
+        s
+    };
+    let id = |s: &[u8], rng: &mut Rng| {
         let k = SoftwareIdentity::from_secret(s).unwrap();
         let p = k.identity(rng).unwrap().public().clone();
         p
     };
-    let a = id(&[1u8; 64], &mut rng);
+    let mut secret = secret_of(7);
+    let a = id(&secret_of(1), &mut rng);
     let b = id(&secret, &mut rng);
     let n = safety_number(&a, b"alice", &b, b"bob");
     assert_eq!(n, safety_number(&b, b"bob", &a, b"alice"));
     assert!(n.digits().iter().all(u8::is_ascii_digit));
+    assert_eq!(n.scannable()[0], 2, "version 2 binds the suite");
 
-    // Same Ed25519 key, different X25519 key.
-    secret[40] ^= 1;
+    // Same signing key, different agreement key.
+    secret[1 + half + 8] ^= 1;
     let b_x = id(&secret, &mut rng);
-    assert_eq!(b_x.ed25519(), b.ed25519());
+    assert_eq!(b_x.signing_key(), b.signing_key());
     assert_ne!(n, safety_number(&a, b"alice", &b_x, b"bob"));
-    // Same X25519 key, different Ed25519 key.
-    secret[40] ^= 1;
+    // Same agreement key, different signing key.
+    secret[1 + half + 8] ^= 1;
     secret[3] ^= 1;
     let b_ed = id(&secret, &mut rng);
-    assert_eq!(b_ed.x25519(), b.x25519());
+    assert_eq!(b_ed.agreement_key(), b.agreement_key());
     assert_ne!(n, safety_number(&a, b"alice", &b_ed, b"bob"));
     // The account identifiers.
     assert_ne!(n, safety_number(&a, b"alice", &b, b"bob2"));
@@ -726,4 +886,406 @@ fn safety_numbers_are_symmetric_and_cover_both_keys() {
     let mut s = *n.scannable();
     s[10] ^= 1;
     assert!(!n.matches_scanned(&s));
+}
+
+// ---- Suites: the default, the binding, the exclusive policy. ----
+
+/// One identity, a store with every kind of prekey, and its bundle.
+fn party(suite: Suite, rng: &mut Rng) -> (SoftwareIdentity, PrekeyStore) {
+    let keys = SoftwareIdentity::generate_suite(suite, rng).unwrap();
+    let mut store = PrekeyStore::with_suite(suite, dev(1));
+    let id = keys.identity(rng).unwrap();
+    store.generate_signed_prekey(&id, rng).unwrap();
+    store.generate_one_time_prekeys(&id, 2, rng).unwrap();
+    store.generate_kem_prekeys(&id, 2, rng).unwrap();
+    store.generate_last_resort_kem_prekey(&id, rng).unwrap();
+    store.generate_mailbox_key(&id, rng).unwrap();
+    (keys, store)
+}
+
+fn bundle_of(keys: &SoftwareIdentity, store: &PrekeyStore, rng: &mut Rng) -> PrekeyBundle {
+    let id = keys.identity(rng).unwrap();
+    store.bundle(id.public(), true).unwrap()
+}
+
+#[test]
+fn new_identities_stores_and_sessions_default_to_cnsa2() {
+    let mut rng = Rng::from_os().unwrap();
+    let key = StateKey::generate(&mut rng).unwrap();
+    assert_eq!(Suite::default(), Suite::Cnsa2);
+    assert_eq!(SuitePolicy::default(), SuitePolicy::CnsaFirst);
+    let alice = SoftwareIdentity::generate(&mut rng).unwrap();
+    let bob = SoftwareIdentity::generate(&mut rng).unwrap();
+    assert_eq!((alice.suite(), bob.suite()), (Suite::Cnsa2, Suite::Cnsa2));
+    let mut store = PrekeyStore::new(dev(1));
+    assert_eq!(store.suite(), Suite::Cnsa2);
+    let b_id = bob.identity(&mut rng).unwrap();
+    assert_eq!(b_id.public().suite(), Suite::Cnsa2);
+    assert_eq!(b_id.public().signing_key().len(), 97);
+    store.generate_signed_prekey(&b_id, &mut rng).unwrap();
+    store
+        .generate_last_resort_kem_prekey(&b_id, &mut rng)
+        .unwrap();
+    let bundle = store.bundle(b_id.public(), false).unwrap();
+    assert_eq!(bundle.suite(), Suite::Cnsa2);
+    let a_id = alice.identity(&mut rng).unwrap();
+    let mut a = Session::initiate(&a_id, dev(2), &bundle, &mut rng).unwrap();
+    assert_eq!(a.suite(), Suite::Cnsa2);
+    let report = a.suite_report();
+    assert!(report.cnsa2 && !report.fallback && report.reason.is_none());
+    assert_eq!(
+        report.to_json(),
+        "{\"suite\":\"cnsa2-p384-mlkem1024\",\"description\":\"".to_string()
+            + Suite::Cnsa2.description()
+            + "\",\"cnsa2\":true,\"fallback\":false}"
+    );
+    let e = a
+        .encrypt(b"m", &mut rng)
+        .unwrap()
+        .commit(&key, ok1)
+        .unwrap();
+    assert_eq!(e[1], Suite::Cnsa2.code(), "the envelope names its suite");
+    let pending = Session::accept(&b_id, &mut store, &e, &mut rng).unwrap();
+    assert_eq!(pending.suite(), Suite::Cnsa2);
+    let (b, _) = pending.commit(&key, ok2).unwrap();
+    assert_eq!(b.suite(), Suite::Cnsa2);
+}
+
+#[test]
+fn a_fallback_session_reports_itself_machine_readably() {
+    let mut w = World::of(Suite::X25519);
+    let (a, _) = w.pair();
+    let r = a.suite_report();
+    assert_eq!(r.suite, Suite::X25519);
+    assert!(r.fallback && !r.cnsa2);
+    assert_eq!(r.reason, Some(ic_ratchet::suite::FALLBACK_REASON));
+    assert_eq!(
+        r.recommendation,
+        Some(ic_ratchet::suite::FALLBACK_RECOMMENDATION)
+    );
+    let json = r.to_json();
+    assert!(json.contains("\"suite\":\"pq-x25519-mlkem1024\""));
+    assert!(json.contains("\"fallback\":true"));
+    assert!(json.contains("\"reason\":"));
+    assert!(json.contains("\"recommendation\":"));
+    // Both suites are hybrids.
+    for suite in Suite::PREFERENCE {
+        assert!(suite.is_hybrid());
+    }
+}
+
+/// Parts of one suite are refused, with the typed mismatch error, by parts
+/// of the other: an identity meeting a bundle or store, a session meeting an
+/// envelope, a store meeting a sealed envelope.
+#[test]
+fn the_suites_do_not_mix() {
+    let mut rng = Rng::from_os().unwrap();
+    let key = StateKey::generate(&mut rng).unwrap();
+    let (c_keys, mut c_store) = party(Suite::Cnsa2, &mut rng);
+    let (x_keys, mut x_store) = party(Suite::X25519, &mut rng);
+    let c_bundle = bundle_of(&c_keys, &c_store, &mut rng);
+    let x_bundle = bundle_of(&x_keys, &x_store, &mut rng);
+    let c_alice_keys = SoftwareIdentity::generate_suite(Suite::Cnsa2, &mut rng).unwrap();
+    let x_alice_keys = SoftwareIdentity::generate_suite(Suite::X25519, &mut rng).unwrap();
+    let c_alice = c_alice_keys.identity(&mut rng).unwrap();
+    let x_alice = x_alice_keys.identity(&mut rng).unwrap();
+
+    // Initiating across suites.
+    let e = Session::initiate(&c_alice, dev(2), &x_bundle, &mut rng).unwrap_err();
+    assert_eq!(e, SUITE_MISMATCH);
+    assert_eq!(SuiteError::kind_of(&e), Some(SuiteErrorKind::Mismatch));
+    assert_eq!(
+        Session::initiate(&x_alice, dev(2), &c_bundle, &mut rng).unwrap_err(),
+        SUITE_MISMATCH
+    );
+    // Filling a store with the other suite's identity.
+    let mut store = PrekeyStore::with_suite(Suite::Cnsa2, dev(5));
+    assert_eq!(
+        store
+            .generate_signed_prekey(&x_alice, &mut rng)
+            .unwrap_err(),
+        SUITE_MISMATCH
+    );
+    assert!(store.bundle(x_alice.public(), false).is_err());
+
+    // Accepting across suites: the envelope names X25519, the identity and
+    // store are CNSA.
+    let mut xa = Session::initiate(&x_alice, dev(2), &x_bundle, &mut rng).unwrap();
+    let x_first = xa
+        .encrypt(b"x", &mut rng)
+        .unwrap()
+        .commit(&key, ok1)
+        .unwrap();
+    let c_bob = c_keys.identity(&mut rng).unwrap();
+    assert_eq!(
+        Session::accept(&c_bob, &mut c_store, &x_first, &mut rng).unwrap_err(),
+        SUITE_MISMATCH
+    );
+    // Rewriting the suite byte does not help: the CNSA side then fails to
+    // parse or authenticate the X25519 contents.
+    let mut relabelled = x_first.clone();
+    relabelled[1] = Suite::Cnsa2.code();
+    assert!(Session::accept(&c_bob, &mut c_store, &relabelled, &mut rng).is_err());
+    let x_bob = x_keys.identity(&mut rng).unwrap();
+    assert!(Session::accept(&x_bob, &mut x_store, &relabelled, &mut rng).is_err());
+
+    // A session meeting the other suite's envelope.
+    let (mut xb, _) = Session::accept(&x_bob, &mut x_store, &x_first, &mut rng)
+        .unwrap()
+        .commit(&key, ok2)
+        .unwrap();
+    let mut ca = Session::initiate(&c_alice, dev(2), &c_bundle, &mut rng).unwrap();
+    let c_first = ca
+        .encrypt(b"c", &mut rng)
+        .unwrap()
+        .commit(&key, ok1)
+        .unwrap();
+    let (mut cb, _) = Session::accept(&c_bob, &mut c_store, &c_first, &mut rng)
+        .unwrap()
+        .commit(&key, ok2)
+        .unwrap();
+    let c_msg = cb
+        .encrypt(b"c2", &mut rng)
+        .unwrap()
+        .commit(&key, ok1)
+        .unwrap();
+    let x_msg = xb
+        .encrypt(b"x2", &mut rng)
+        .unwrap()
+        .commit(&key, ok1)
+        .unwrap();
+    assert_eq!(xa.decrypt(&c_msg, &mut rng).unwrap_err(), SUITE_MISMATCH);
+    assert_eq!(ca.decrypt(&x_msg, &mut rng).unwrap_err(), SUITE_MISMATCH);
+    let mut t = x_msg.clone();
+    t[1] = Suite::Cnsa2.code();
+    assert!(ca.decrypt(&t, &mut rng).is_err());
+    // The right sessions still work.
+    assert_eq!(
+        &*ca.decrypt(&c_msg, &mut rng)
+            .unwrap()
+            .commit(&key, ok1)
+            .unwrap(),
+        b"c2"
+    );
+    assert_eq!(
+        &*xa.decrypt(&x_msg, &mut rng)
+            .unwrap()
+            .commit(&key, ok1)
+            .unwrap(),
+        b"x2"
+    );
+
+    // Sealed sender: an X25519 mailbox for a CNSA session, and a sealed
+    // envelope opened by the other suite's store.
+    let x_mailbox = x_store.publication(x_bob.public()).mailbox.unwrap();
+    assert_eq!(
+        sealed::seal(&x_mailbox, &ca, b"", &c_msg, &mut rng).unwrap_err(),
+        SUITE_MISMATCH
+    );
+    let x_sealed = sealed::seal(&x_mailbox, &xa, b"", &x_msg, &mut rng).unwrap();
+    assert_eq!(
+        sealed::open(&c_store, c_bob.public(), &x_sealed).unwrap_err(),
+        SUITE_MISMATCH
+    );
+    assert!(sealed::open(&x_store, x_bob.public(), &x_sealed).is_ok());
+
+    // A blob's suite byte is authenticated.
+    let blob = ca.to_blob(&key, &mut rng).unwrap();
+    let mut t = blob.clone();
+    t[7] = Suite::X25519.code();
+    assert!(Session::from_blob(&key, &t).is_err());
+    assert_eq!(
+        Session::from_blob(&key, &blob).unwrap().suite(),
+        Suite::Cnsa2
+    );
+}
+
+/// The exclusive policy refuses an X25519-suite peer, at every entry point,
+/// with the typed `SUITE_REFUSED`, and admits the CNSA suite.
+#[test]
+fn the_exclusive_policy_refuses_the_fallback_with_a_typed_error() {
+    let mut rng = Rng::from_os().unwrap();
+    let key = StateKey::generate(&mut rng).unwrap();
+    let ex = SuitePolicy::Cnsa2Exclusive;
+    assert_eq!(ex.id(), "cnsa2-exclusive");
+    assert!(ex.permits(Suite::Cnsa2) && !ex.permits(Suite::X25519));
+    assert_eq!(
+        ex.admit(Suite::X25519),
+        Err(SuiteError::Refused {
+            suite: Suite::X25519,
+            policy: ex
+        })
+    );
+    let (x_keys, mut x_store) = party(Suite::X25519, &mut rng);
+    let (c_keys, mut c_store) = party(Suite::Cnsa2, &mut rng);
+    let x_bundle = bundle_of(&x_keys, &x_store, &mut rng);
+    let c_bundle = bundle_of(&c_keys, &c_store, &mut rng);
+    let x_alice_keys = SoftwareIdentity::generate_suite(Suite::X25519, &mut rng).unwrap();
+    let x_alice = x_alice_keys.identity(&mut rng).unwrap();
+    let c_alice_keys = SoftwareIdentity::generate_suite(Suite::Cnsa2, &mut rng).unwrap();
+    let c_alice = c_alice_keys.identity(&mut rng).unwrap();
+
+    // Initiating to a fallback peer.
+    let e = Session::initiate_with_policy(ex, &x_alice, dev(2), &x_bundle, &mut rng).unwrap_err();
+    assert_eq!(e, SUITE_REFUSED);
+    assert_eq!(SuiteError::kind_of(&e), Some(SuiteErrorKind::Refused));
+    assert_ne!(e, SUITE_MISMATCH);
+    // Even a CNSA initiator handed a fallback bundle hears "refused", not
+    // "mismatch": the policy speaks first.
+    assert_eq!(
+        Session::initiate_with_policy(ex, &c_alice, dev(2), &x_bundle, &mut rng).unwrap_err(),
+        SUITE_REFUSED
+    );
+    // Accepting a fallback initial message.
+    let mut xa = Session::initiate(&x_alice, dev(2), &x_bundle, &mut rng).unwrap();
+    let x_first = xa
+        .encrypt(b"x", &mut rng)
+        .unwrap()
+        .commit(&key, ok1)
+        .unwrap();
+    let x_bob = x_keys.identity(&mut rng).unwrap();
+    assert_eq!(
+        Session::accept_with_policy(ex, &x_bob, &mut x_store, &x_first, &mut rng).unwrap_err(),
+        SUITE_REFUSED
+    );
+    // Loading a stored fallback session.
+    let (xb, _) = Session::accept(&x_bob, &mut x_store, &x_first, &mut rng)
+        .unwrap()
+        .commit(&key, ok2)
+        .unwrap();
+    let x_blob = xb.to_blob(&key, &mut rng).unwrap();
+    assert_eq!(
+        Session::from_blob_with_policy(ex, &key, &x_blob).unwrap_err(),
+        SUITE_REFUSED
+    );
+    assert!(Session::from_blob(&key, &x_blob).is_ok());
+    // Choosing a bundle: only a fallback bundle on offer.
+    assert_eq!(
+        select_bundle(
+            ex,
+            &[Suite::Cnsa2, Suite::X25519],
+            core::slice::from_ref(&x_bundle)
+        )
+        .unwrap_err(),
+        SUITE_REFUSED
+    );
+
+    // The CNSA suite is admitted everywhere.
+    let mut ca = Session::initiate_with_policy(ex, &c_alice, dev(2), &c_bundle, &mut rng).unwrap();
+    let c_first = ca
+        .encrypt(b"c", &mut rng)
+        .unwrap()
+        .commit(&key, ok1)
+        .unwrap();
+    let c_bob = c_keys.identity(&mut rng).unwrap();
+    let (cb, text) = Session::accept_with_policy(ex, &c_bob, &mut c_store, &c_first, &mut rng)
+        .unwrap()
+        .commit(&key, ok2)
+        .unwrap();
+    assert_eq!(&*text, b"c");
+    let blob = cb.to_blob(&key, &mut rng).unwrap();
+    assert!(Session::from_blob_with_policy(ex, &key, &blob).is_ok());
+}
+
+#[test]
+fn select_bundle_prefers_cnsa2_and_falls_back_only_when_allowed() {
+    let mut rng = Rng::from_os().unwrap();
+    let (x_keys, x_store) = party(Suite::X25519, &mut rng);
+    let (c_keys, c_store) = party(Suite::Cnsa2, &mut rng);
+    let x = bundle_of(&x_keys, &x_store, &mut rng);
+    let c = bundle_of(&c_keys, &c_store, &mut rng);
+    let both = [Suite::Cnsa2, Suite::X25519];
+    let first = SuitePolicy::CnsaFirst;
+    // CNSA whenever both sides have it, in either order of offer.
+    for offered in [[x.clone(), c.clone()], [c.clone(), x.clone()]] {
+        let (b, r) = select_bundle(first, &both, &offered).unwrap();
+        assert_eq!(b.suite(), Suite::Cnsa2);
+        assert!(!r.fallback);
+    }
+    // The fallback, reported as such, when the peer offers only it.
+    let (b, r) = select_bundle(first, &both, core::slice::from_ref(&x)).unwrap();
+    assert_eq!(b.suite(), Suite::X25519);
+    assert!(r.fallback && r.reason.is_some());
+    // No shared suite at all.
+    assert_eq!(
+        select_bundle(first, &[Suite::Cnsa2], core::slice::from_ref(&x)).unwrap_err(),
+        SUITE_MISMATCH
+    );
+    assert_eq!(
+        select_bundle(first, &both, &[]).unwrap_err(),
+        SUITE_MISMATCH
+    );
+}
+
+/// The same key bytes under the two suites give different safety numbers:
+/// the suite is in the hash input. (The unit test in `fingerprint.rs` holds
+/// the bytes fixed; here the identities are real.)
+#[test]
+fn safety_numbers_differ_between_suites() {
+    let mut rng = Rng::from_os().unwrap();
+    let c = SoftwareIdentity::generate_suite(Suite::Cnsa2, &mut rng).unwrap();
+    let x = SoftwareIdentity::generate_suite(Suite::X25519, &mut rng).unwrap();
+    let c = c.identity(&mut rng).unwrap().public().clone();
+    let x = x.identity(&mut rng).unwrap().public().clone();
+    let n = safety_number(&c, b"a", &c, b"b");
+    assert_ne!(n, safety_number(&x, b"a", &x, b"b"));
+}
+
+/// P-384's group order, for building a high-s signature.
+const P384_N: [u8; 48] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf,
+    0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
+];
+
+/// `n - s`, big-endian.
+fn negate_s(s: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; 48];
+    let mut borrow = 0i16;
+    for i in (0..48).rev() {
+        let mut d = P384_N[i] as i16 - s[i] as i16 - borrow;
+        borrow = 0;
+        if d < 0 {
+            d += 256;
+            borrow = 1;
+        }
+        out[i] = d as u8;
+    }
+    out
+}
+
+/// A CNSA prekey signature re-encoded with `n - s` is still a valid ECDSA
+/// signature, but is refused: signatures are accepted only in low-s form.
+#[test]
+fn a_high_s_ecdsa_signature_is_refused() {
+    use ic_core::traits::SignatureScheme;
+    let mut rng = Rng::from_os().unwrap();
+    let (c_keys, c_store) = party(Suite::Cnsa2, &mut rng);
+    let bundle = bundle_of(&c_keys, &c_store, &mut rng);
+    let mut bytes = bundle.to_bytes();
+    let id_len = IdentityPublic::encoded_len(Suite::Cnsa2);
+    // The signed prekey's signature: after version, identity, device, id and
+    // the 97-byte key.
+    let sig_at = 1 + id_len + 4 + 4 + 97;
+    let sig = bytes[sig_at..sig_at + 96].to_vec();
+    assert!(ic_ec::p384::EcdsaP384Sha384::has_low_s(&sig).unwrap());
+    let high_s = negate_s(&sig[48..]);
+    bytes[sig_at + 48..sig_at + 96].copy_from_slice(&high_s);
+    let high = bytes[sig_at..sig_at + 96].to_vec();
+    assert!(!ic_ec::p384::EcdsaP384Sha384::has_low_s(&high).unwrap());
+    // ECDSA itself accepts it (FIPS 186-5)...
+    let mut msg = b"IronCrypto-ic-ratchet-v1-cnsa2 ec signed prekey".to_vec();
+    msg.extend_from_slice(&1u32.to_be_bytes());
+    msg.extend_from_slice(&bytes[1 + id_len + 4..1 + id_len + 8]);
+    msg.push(0x24);
+    msg.extend_from_slice(&bytes[1 + id_len + 8..1 + id_len + 8 + 97]);
+    let signer = bundle.identity().signing_key();
+    ic_ec::p384::EcdsaP384Sha384::verify(signer, &msg, &sig).unwrap();
+    ic_ec::p384::EcdsaP384Sha384::verify(signer, &msg, &high).unwrap();
+    // ...and ic-ratchet refuses it.
+    let alice_keys = SoftwareIdentity::generate_suite(Suite::Cnsa2, &mut rng).unwrap();
+    let alice = alice_keys.identity(&mut rng).unwrap();
+    let forged = PrekeyBundle::from_bytes(&bytes).unwrap();
+    assert!(Session::initiate(&alice, dev(2), &forged, &mut rng).is_err());
+    assert!(Session::initiate(&alice, dev(2), &bundle, &mut rng).is_ok());
 }

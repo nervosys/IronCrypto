@@ -162,6 +162,8 @@ static CASTS: &[Cast] = &[
     #[cfg(not(ic_approved_only))]
     ("ic-ratchet-pqxdh-triple", ic_ratchet::Session::self_test),
     #[cfg(not(ic_approved_only))]
+    ("ic-ratchet-cnsa2", ic_ratchet::suite::Cnsa2::self_test),
+    #[cfg(not(ic_approved_only))]
     ("hash-to-curve-p256", hash_to_curve_p256_self_test),
     #[cfg(not(ic_approved_only))]
     ("passphrase-seal", ic_kdf::passphrase::self_test),
@@ -982,7 +984,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 136;
+pub const TEST_COUNT: usize = 137;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1087,7 +1089,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "514e5274347abc66d74e1ed664f8e741cbcd7e4169385624a2cc089d052788b8";
+const INTEGRITY_TAG: &str = "a0900e29bbdfeb53e3ad483651db0828c6384eca18836c2ec99ebb40594558bd";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

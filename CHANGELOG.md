@@ -142,6 +142,73 @@ all of them.
   SBOM, the facade (`ironcrypto::ratchet`), the hostile-input suite and the
   compiled examples.
 
+- **`ic-ratchet`: a CNSA 2.0 suite, and the default.** Following the
+  recommendations of CNSA 2.0 (CSA PP-26-4956), new identities, prekey stores
+  and sessions use ECDH P-384 for PQXDH and the DH ratchet, ECDSA P-384 with
+  SHA-384 (low-s, deterministic) for every signature, ML-KEM-1024, SHA-512
+  for the hash, HKDF and HMAC, AES-256-GCM for ENCRYPT, HENCRYPT and state
+  blobs, and MLKEM1024-P384 for sealed sender (never ML-KEM-1024 alone; its
+  SHA3-256 combiner, which CNSA 2.0's Table I does not list for general use,
+  is recorded as a gap under owner decision D4). The X25519 suite remains as
+  the post-quantum fallback for peers without a P-384 identity; nothing is
+  classical-only in either. The suite is bound into every encoding (a suite
+  code byte in identities, mailbox keys, envelopes, sealed envelopes and the
+  blob's authenticated header) and every protocol string, and parts of
+  different suites are refused with `SUITE_MISMATCH`. `SuitePolicy::
+  Cnsa2Exclusive`, through `initiate_with_policy`, `accept_with_policy`,
+  `from_blob_with_policy` and `select_bundle`, refuses the fallback with
+  `SUITE_REFUSED`; `SuiteError::kind_of` types both. `Session::suite()` and
+  `suite_report().to_json()` say which suite a session reached, and for the
+  fallback why and what the peer can do to reach CNSA 2.0. Safety numbers
+  bind the suite. PQXDH names only curve25519 and curve448, so P-384 and
+  ECDSA are deviations: the crate documentation argues, item by item, that
+  each assumption of PQXDH's security analysis still holds, and says what does
+  not carry over (the published proofs were not re-run for P-384 and ECDSA,
+  and authentication stays classical, with ECDSA P-384 kept in place of
+  CNSA 2.0's ML-DSA-87 by owner decision D3). Not wire-compatible with the
+  earlier `ic-ratchet` branch. No vectors exist for the suite and none were
+  invented: the independent transcription now runs for both suites with the
+  parameters substituted, and every session property test runs for both.
+  Registered as `ic-ratchet-cnsa2` (strength 192 classical, 128 quantum; not
+  FIPS-approved), which `ic recommend e2ee-messaging` now names first, with
+  the X25519 suite as the alternative; the 125th CAST.
+
+  Migrating code written against the earlier branch: `SoftwareIdentity::
+  generate` and `PrekeyStore::new` now make CNSA 2.0 parts; for the X25519
+  suite call `SoftwareIdentity::generate_suite(Suite::X25519, rng)` and
+  `PrekeyStore::with_suite(Suite::X25519, device)`. Identity and key fields
+  are variable-length (`IdentityPublic::to_bytes` returns a `Vec`,
+  `signing_key()` and `agreement_key()` replace `ed25519()` and `x25519()`,
+  `IdentityPublic::encoded_len(suite)` and `SoftwareIdentity::
+  secret_len(suite)` replace the `LEN` constants, and `from_secret` takes a
+  slice whose first byte is the suite code). `EnvelopeKind` carries the
+  suite. Formats change: envelopes gain a suite byte; state blobs, sealed
+  envelopes, safety numbers (the scannable form begins with 2) and
+  provisioning (SHA-384 key hash, a 65-byte QR) are version 2. Blobs and
+  provisioning messages from the earlier branch are refused, not misread.
+
+- **`ic-ratchet`: identity sets.** A user who must reach contacts of both
+  suites holds one identity per suite and publishes them as an
+  `IdentitySet` (`IdentitySet::sign`, `parse`, `to_bytes`): one or two
+  members, sorted by suite code, each suite once, and a signature from every
+  member over the whole canonical encoding under its own suite's scheme and a
+  label naming its suite. `parse` refuses a non-canonical encoding, trailing
+  bytes and any missing or bad signature with typed constants
+  (`SET_MALFORMED`, `SET_DUPLICATE_SUITE`, `SET_NOT_CANONICAL`,
+  `SET_TRAILING_BYTES`, `SET_BAD_SIGNATURE`), so a member cannot be stripped,
+  swapped or added. `strongest_common` picks the best suite two sets share
+  under a `SuitePolicy`, and `select_bundle_for_set` takes only that suite's
+  bundle from the set's own member, never a weaker one in its place
+  (`SET_BUNDLE_MISMATCH`). `safety_number_set` (version 3) covers every suite
+  and key of both sets, in the existing display and scannable forms. The rule
+  that a contact once seen with a CNSA 2.0 member is never accepted on the
+  X25519 suite is documented and left to the app's contact store, with
+  `IdentitySet::has` and `Session::suite` to enforce it. Tested against the
+  rules (no vectors exist): the test builds unsorted, duplicated and
+  part-signed encodings with valid signatures itself and shows each refused;
+  five break checks are recorded in `docs/FIPS.md`. Three new ontology
+  constraints on both ic-ratchet entries.
+
 - **`ic-mlkem`: incremental encapsulation.** `encapsulate1` (from the key's
   seed and hash alone: the first ciphertext part and the shared secret) and
   `encapsulate2` (the second part, once the key's vector arrives), as the

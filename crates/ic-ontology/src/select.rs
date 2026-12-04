@@ -860,24 +860,64 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
             ),
             None => fallback(base),
         },
-        Intent::E2eeMessaging => match available("ic-ratchet-pqxdh-triple") {
-            Some(a) => (
+        // CNSA 2.0 first, the X25519 suite as the post-quantum fallback: both
+        // are hybrids, and neither is offered without the other's name.
+        Intent::E2eeMessaging => match (
+            available("ic-ratchet-cnsa2"),
+            available("ic-ratchet-pqxdh-triple"),
+        ) {
+            (Some(c), x) => (
+                c,
+                "PQXDH with ML-KEM-1024 and ECDH P-384, then the Triple Ratchet on P-384, \
+                 SHA-512 and AES-256-GCM: every message keyed from both a curve and ML-KEM, \
+                 keys erased as they are used, recovery after a device compromise. It follows \
+                 the CNSA 2.0 recommendations and is ic-ratchet's default suite. Not \
+                 FIPS-approved, not wire-compatible with Signal, and its P-384 substitution \
+                 in PQXDH awaits external review.",
+                x,
+                [
+                    Some(Rejected {
+                        id: "ic-ratchet-pqxdh-triple",
+                        reason: "The X25519 suite: post-quantum hybrid too, but X25519, \
+                                 Ed25519, SHA-256 and ChaCha20-Poly1305 are outside CNSA 2.0. \
+                                 The fallback for peers without a P-384 identity, reported \
+                                 as such.",
+                    }),
+                    Some(Rejected {
+                        id: "hpke-x25519-sha256",
+                        reason: "Encrypts each message to a public key on its own: no forward \
+                                 secrecy within a conversation and no recovery after a key is \
+                                 stolen.",
+                    }),
+                    Some(Rejected {
+                        id: "x-wing",
+                        reason: "A KEM, not a messaging protocol; ic-ratchet's X25519 suite \
+                                 uses it for sealed sender.",
+                    }),
+                ],
+            ),
+            (None, Some(a)) => (
                 a,
-                "PQXDH with ML-KEM-1024 and the Triple Ratchet key every message from both                  X25519 and ML-KEM, erase keys as they are used, and recover after a device                  compromise. Not FIPS-approved, and not wire-compatible with Signal.",
+                "PQXDH with ML-KEM-1024 and the Triple Ratchet key every message from both \
+                 X25519 and ML-KEM, erase keys as they are used, and recover after a device \
+                 compromise. Not FIPS-approved, and not wire-compatible with Signal.",
                 None,
                 [
                     Some(Rejected {
                         id: "hpke-x25519-sha256",
-                        reason: "Encrypts each message to a public key on its own: no forward                                  secrecy within a conversation and no recovery after a key is                                  stolen.",
+                        reason: "Encrypts each message to a public key on its own: no forward \
+                                 secrecy within a conversation and no recovery after a key is \
+                                 stolen.",
                     }),
                     Some(Rejected {
                         id: "x-wing",
-                        reason: "A KEM, not a messaging protocol; ic-ratchet uses it for                                  sealed sender.",
+                        reason: "A KEM, not a messaging protocol; ic-ratchet uses it for \
+                                 sealed sender.",
                     }),
                     None,
                 ],
             ),
-            None => fallback(base),
+            (None, None) => fallback(base),
         },
     };
 
@@ -1334,11 +1374,13 @@ mod tests {
         }
         for policy in [Policy::DEFAULT, Policy::POST_QUANTUM] {
             let r = recommend(Intent::E2eeMessaging, policy).unwrap();
-            assert_eq!(r.primary.id, "ic-ratchet-pqxdh-triple");
+            // CNSA 2.0 first, the X25519 suite named as the alternative.
+            assert_eq!(r.primary.id, "ic-ratchet-cnsa2");
+            assert_eq!(r.alternative.map(|e| e.id), Some("ic-ratchet-pqxdh-triple"));
             assert!(r
                 .must_observe
                 .iter()
-                .any(|c| c.id == "ratchet-persist-before-release"));
+                .any(|c| c.id == "ratchet-cnsa2-suite-bound"));
         }
     }
 

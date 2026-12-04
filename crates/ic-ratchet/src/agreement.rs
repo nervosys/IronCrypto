@@ -1,5 +1,5 @@
-//! Key agreement through an interface, so the identity's X25519 key need not
-//! be in memory.
+//! Key agreement through an interface, so the identity's agreement key (P-384
+//! for the CNSA suite, X25519 for the fallback) need not be in memory.
 //!
 //! The shape mirrors `ironkeys::KeyAgreement` (IronKeys, downstream of
 //! IronCrypto, so not a dependency): one algorithm per key, a DER
@@ -14,12 +14,16 @@
 use ic_core::sig::Custody;
 use ic_core::Result;
 
-/// A key-agreement algorithm. Only X25519 is used by ic-ratchet.
+/// A key-agreement algorithm: one per [`crate::Suite`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AgreementAlgorithm {
-    /// X25519 (RFC 7748).
+    /// X25519 (RFC 7748), the X25519 suite's.
     X25519,
+    /// ECDH over P-384 (SP 800-56A), the CNSA 2.0 suite's. Public keys are
+    /// SEC1 uncompressed (97 bytes); the shared secret is the x-coordinate
+    /// (48 bytes).
+    EcdhP384,
 }
 
 impl AgreementAlgorithm {
@@ -27,6 +31,7 @@ impl AgreementAlgorithm {
     pub const fn id(self) -> &'static str {
         match self {
             Self::X25519 => "x25519",
+            Self::EcdhP384 => "ecdh-p384",
         }
     }
 
@@ -34,6 +39,7 @@ impl AgreementAlgorithm {
     pub const fn shared_secret_len(self) -> usize {
         match self {
             Self::X25519 => 32,
+            Self::EcdhP384 => 48,
         }
     }
 }
@@ -43,18 +49,23 @@ impl AgreementAlgorithm {
 /// # What an implementation promises
 ///
 /// - `agree` takes the peer's key in the algorithm's wire form (32 bytes for
-///   X25519), writes the raw shared secret to the front of `out`, and returns
-///   its length.
-/// - A peer key of the wrong length, or a low-order X25519 key (one giving an
-///   all-zero output, RFC 7748 section 6.1), is refused with
-///   `InvalidParameter`. `out` shorter than
+///   X25519, 97-byte SEC1 uncompressed for P-384), writes the raw shared
+///   secret to the front of `out`, and returns its length.
+/// - A peer key of the wrong length, a low-order X25519 key (one giving an
+///   all-zero output, RFC 7748 section 6.1), or a P-384 key that fails
+///   SP 800-56A's full public-key validation (a coordinate not below `p`, a
+///   point not on the curve), is refused with `InvalidParameter`. `out` shorter than
 ///   [`AgreementAlgorithm::shared_secret_len`] is refused with
 ///   `InvalidLength`, nothing written. The caller wipes `out`.
 /// - A key held elsewhere reports `ProviderUnavailable` or `ProviderRefused`,
 ///   as an `ic_core::sig::Signer` does.
 ///
-/// ic-ratchet checks the output for all zeros again, so a provider that skips
-/// the low-order refusal is caught.
+/// ic-ratchet checks an X25519 output for all zeros again, so a provider that
+/// skips the low-order refusal is caught. For P-384 it validates every peer
+/// key itself before the provider sees it: each one has first been through a
+/// software ECDH (`ic_ec::EcdhP384`, which validates) with the same peer key,
+/// so a provider that skipped validation could not be led into an
+/// invalid-curve attack on the identity key.
 pub trait KeyAgreement: Send + Sync {
     /// The algorithm this key agrees with.
     fn algorithm(&self) -> AgreementAlgorithm;

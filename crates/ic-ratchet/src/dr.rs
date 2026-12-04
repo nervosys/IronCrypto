@@ -8,22 +8,26 @@
 //! - `KDF_RK_HE`'s info carries both ratchet public keys (deviation 5).
 //! - A message number below the receiving chain's counter, with no stored key,
 //!   is refused as a replay rather than deriving a wrong key.
+//! - The ratchet keys are the suite's: P-384 (SEC1 uncompressed, 97 bytes)
+//!   for the CNSA suite, X25519 for the fallback. Every peer ratchet key goes
+//!   through `ic_ec`'s agreement, which validates a P-384 point in full.
 //! - Stored skipped keys expire after [`crate::SKIPPED_KEY_LIFETIME`] DH ratchet
 //!   steps (section 8.4's suggestion) and are bounded in total by
 //!   [`crate::MAX_STORED_SKIPPED`], oldest evicted first.
 
 use crate::identity::{dh, generate_dh};
 use crate::kdf::{kdf_ck, kdf_rk_he};
-use crate::wire::{Key32, Reader, Writer};
+use crate::suite::Suite;
+use crate::wire::{Key32, Reader, SecretBytes, Writer};
 use crate::{MAX_SKIP, MAX_STORED_SKIPPED, SKIPPED_KEY_LIFETIME};
 use alloc::vec::Vec;
 use ic_core::traits::RandomSource;
 use ic_core::{ensure, Result};
 
 /// The Double Ratchet header fields (section 3.1's `HEADER`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct EcHeader {
-    pub(crate) dh: [u8; 32],
+    pub(crate) dh: Vec<u8>,
     pub(crate) pn: u32,
     pub(crate) n: u32,
 }
@@ -51,10 +55,11 @@ struct Skipped {
 /// One party's Double Ratchet state with header encryption (section 4.3).
 #[derive(Clone)]
 pub(crate) struct EcRatchet {
+    suite: Suite,
     initiator: bool,
-    dhs_secret: Key32,
-    dhs_public: [u8; 32],
-    dhr: Option<[u8; 32]>,
+    dhs_secret: SecretBytes,
+    dhs_public: Vec<u8>,
+    dhr: Option<Vec<u8>>,
     rk: Key32,
     cks: Option<Key32>,
     ckr: Option<Key32>,
@@ -71,11 +76,7 @@ pub(crate) struct EcRatchet {
 
 impl EcRatchet {
     /// `(initiator's key, responder's key)` for `KDF_RK_HE`'s info.
-    fn role_order<'a>(
-        &self,
-        local: &'a [u8; 32],
-        remote: &'a [u8; 32],
-    ) -> (&'a [u8; 32], &'a [u8; 32]) {
+    fn role_order<'a>(&self, local: &'a [u8], remote: &'a [u8]) -> (&'a [u8], &'a [u8]) {
         if self.initiator {
             (local, remote)
         } else {
@@ -85,20 +86,22 @@ impl EcRatchet {
 
     /// Section 4.4's `RatchetInitAliceHE`.
     pub(crate) fn init_alice(
+        suite: Suite,
         sk: &Key32,
-        bob_public: &[u8; 32],
+        bob_public: &[u8],
         shared_hka: &Key32,
         shared_nhkb: &Key32,
         rng: &mut dyn RandomSource,
     ) -> Result<Self> {
-        let (dhs_secret, dhs_public) = generate_dh(rng)?;
-        let dh_out = dh(&dhs_secret, bob_public)?;
-        let [rk, cks, nhks] = kdf_rk_he(sk, &dh_out, &dhs_public, bob_public)?;
+        let (dhs_secret, dhs_public) = generate_dh(suite, rng)?;
+        let dh_out = dh(suite, &dhs_secret, bob_public)?;
+        let [rk, cks, nhks] = kdf_rk_he(suite, sk, &dh_out, &dhs_public, bob_public)?;
         Ok(Self {
+            suite,
             initiator: true,
             dhs_secret,
             dhs_public,
-            dhr: Some(*bob_public),
+            dhr: Some(bob_public.to_vec()),
             rk,
             cks: Some(cks),
             ckr: None,
@@ -116,16 +119,18 @@ impl EcRatchet {
 
     /// Section 4.4's `RatchetInitBobHE`.
     pub(crate) fn init_bob(
+        suite: Suite,
         sk: &Key32,
-        bob_secret: &Key32,
-        bob_public: &[u8; 32],
+        bob_secret: &SecretBytes,
+        bob_public: &[u8],
         shared_hka: &Key32,
         shared_nhkb: &Key32,
     ) -> Self {
         Self {
+            suite,
             initiator: false,
             dhs_secret: bob_secret.clone(),
-            dhs_public: *bob_public,
+            dhs_public: bob_public.to_vec(),
             dhr: None,
             rk: sk.clone(),
             cks: None,
@@ -158,11 +163,11 @@ impl EcRatchet {
             CounterExhausted,
             "ic-ratchet: sending chain exhausted"
         );
-        let (next, mk) = kdf_ck(ck)?;
+        let (next, mk) = kdf_ck(self.suite, ck)?;
         // The old chain key is overwritten, and so erased, here.
         self.cks = Some(next);
         let header = EcHeader {
-            dh: self.dhs_public,
+            dh: self.dhs_public.clone(),
             pn: self.pn,
             n: self.ns,
         };
@@ -203,7 +208,7 @@ impl EcRatchet {
         if let Some(i) = self
             .skipped
             .iter()
-            .position(|s| s.n == header.n && s.hk[..] == hk[..])
+            .position(|s| s.n == header.n && ic_core::ct::verify(&s.hk[..], &hk[..]))
         {
             return Ok(self.skipped.remove(i).mk);
         }
@@ -230,7 +235,7 @@ impl EcRatchet {
             .ckr
             .as_ref()
             .ok_or(ic_core::err!(Internal, "ic-ratchet: no receiving chain"))?;
-        let (next, mk) = kdf_ck(ck)?;
+        let (next, mk) = kdf_ck(self.suite, ck)?;
         self.ckr = Some(next);
         self.nr += 1;
         Ok(mk)
@@ -245,7 +250,7 @@ impl EcRatchet {
         );
         if let (Some(ckr), Some(hkr)) = (self.ckr.as_mut(), self.hkr.as_ref()) {
             while self.nr < until {
-                let (next, mk) = kdf_ck(ckr)?;
+                let (next, mk) = kdf_ck(self.suite, ckr)?;
                 *ckr = next;
                 self.skipped.push(Skipped {
                     hk: hkr.clone(),
@@ -265,25 +270,28 @@ impl EcRatchet {
 
     /// Section 4.6's `DHRatchetHE`.
     fn dh_ratchet(&mut self, header: &EcHeader, rng: &mut dyn RandomSource) -> Result<()> {
+        let suite = self.suite;
+        // Validate the peer key (P-384: SP 800-56A full validation) before
+        // any state changes, so a bad key leaves the ratchet as it was.
+        let dh_out = dh(suite, &self.dhs_secret, &header.dh)?;
         self.pn = self.ns;
         self.ns = 0;
         self.nr = 0;
         self.hks = Some(self.nhks.clone());
         self.hkr = Some(self.nhkr.clone());
-        self.dhr = Some(header.dh);
-        let dh_out = dh(&self.dhs_secret, &header.dh)?;
+        self.dhr = Some(header.dh.clone());
         let (a, b) = self.role_order(&self.dhs_public, &header.dh);
-        let [rk, ckr, nhkr] = kdf_rk_he(&self.rk, &dh_out, a, b)?;
+        let [rk, ckr, nhkr] = kdf_rk_he(suite, &self.rk, &dh_out, a, b)?;
         self.rk = rk;
         self.ckr = Some(ckr);
         self.nhkr = nhkr;
-        let (secret, public) = generate_dh(rng)?;
+        let (secret, public) = generate_dh(suite, rng)?;
         // The old ratchet private key is overwritten, and so erased, here.
         self.dhs_secret = secret;
         self.dhs_public = public;
-        let dh_out = dh(&self.dhs_secret, &header.dh)?;
+        let dh_out = dh(suite, &self.dhs_secret, &header.dh)?;
         let (a, b) = self.role_order(&self.dhs_public, &header.dh);
-        let [rk, cks, nhks] = kdf_rk_he(&self.rk, &dh_out, a, b)?;
+        let [rk, cks, nhks] = kdf_rk_he(suite, &self.rk, &dh_out, a, b)?;
         self.rk = rk;
         self.cks = Some(cks);
         self.nhks = nhks;
@@ -308,7 +316,7 @@ impl EcRatchet {
         w.u8(self.initiator as u8)
             .raw(&self.dhs_secret[..])
             .raw(&self.dhs_public)
-            .opt32(self.dhr.as_ref())
+            .opt(self.dhr.as_deref())
             .raw(&self.rk[..])
             .opt32(self.cks.as_deref())
             .opt32(self.ckr.as_deref())
@@ -326,11 +334,12 @@ impl EcRatchet {
         }
     }
 
-    pub(crate) fn decode(r: &mut Reader<'_>) -> Result<Self> {
+    /// The ratchet's body; its suite comes from the session around it.
+    pub(crate) fn decode(r: &mut Reader<'_>, suite: Suite) -> Result<Self> {
         let initiator = r.bool()?;
-        let dhs_secret = r.key()?;
-        let dhs_public = r.array()?;
-        let dhr = r.opt32()?;
+        let dhs_secret = r.secret(suite.ec_secret_len())?;
+        let dhs_public = r.vec(suite.ec_public_len())?;
+        let dhr = r.opt_vec(suite.ec_public_len())?;
         let rk = r.key()?;
         let cks = r.opt_key()?;
         let ckr = r.opt_key()?;
@@ -358,6 +367,7 @@ impl EcRatchet {
             });
         }
         Ok(Self {
+            suite,
             initiator,
             dhs_secret,
             dhs_public,

@@ -19,6 +19,7 @@
 
 use crate::erasure::{Chunk, Decoder, Encoder, CHUNK_LEN};
 use crate::kdf::{braid_mac, kdf_auth, kdf_ok};
+use crate::suite::Suite;
 use crate::wire::{key32, Key32, Reader, SecretBytes, Writer};
 use alloc::vec::Vec;
 use ic_core::traits::internal::Digest;
@@ -36,8 +37,12 @@ pub(crate) const EK_SIZE: usize = kem::EK_VECTOR_LEN;
 pub(crate) const CT1_SIZE: usize = kem::CT1_LEN;
 /// `CT2_SIZE`.
 pub(crate) const CT2_SIZE: usize = kem::CT2_LEN;
-/// `MAC_SIZE`: HMAC-SHA256.
-pub(crate) const MAC_SIZE: usize = 32;
+/// `MAC_SIZE`: the suite's HMAC output, in full: 32 bytes (HMAC-SHA-256,
+/// section 2.4's recommendation) for the X25519 suite, 64 (HMAC-SHA-512) for
+/// the CNSA suite.
+pub(crate) const fn mac_size(suite: Suite) -> usize {
+    suite.hash_len()
+}
 
 /// Section 2.3's message types.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -120,13 +125,15 @@ impl Msg {
 /// Section 2.4's Ratcheted Authenticator.
 #[derive(Clone)]
 struct Authenticator {
+    suite: Suite,
     root_key: Key32,
     mac_key: Key32,
 }
 
 impl Authenticator {
-    fn init(epoch: u64, key: &Key32) -> Result<Self> {
+    fn init(suite: Suite, epoch: u64, key: &Key32) -> Result<Self> {
         let mut a = Self {
+            suite,
             root_key: key32(),
             mac_key: key32(),
         };
@@ -135,18 +142,18 @@ impl Authenticator {
     }
 
     fn update(&mut self, epoch: u64, key: &Key32) -> Result<()> {
-        let (root, mac) = kdf_auth(&self.root_key, key, epoch)?;
+        let (root, mac) = kdf_auth(self.suite, &self.root_key, key, epoch)?;
         self.root_key = root;
         self.mac_key = mac;
         Ok(())
     }
 
-    fn mac_hdr(&self, epoch: u64, hdr: &[u8]) -> Result<[u8; 32]> {
-        braid_mac(&self.mac_key, b":ekheader", epoch, hdr)
+    fn mac_hdr(&self, epoch: u64, hdr: &[u8]) -> Result<Vec<u8>> {
+        braid_mac(self.suite, &self.mac_key, b":ekheader", epoch, hdr)
     }
 
-    fn mac_ct(&self, epoch: u64, ct: &[u8]) -> Result<[u8; 32]> {
-        braid_mac(&self.mac_key, b":ciphertext", epoch, ct)
+    fn mac_ct(&self, epoch: u64, ct: &[u8]) -> Result<Vec<u8>> {
+        braid_mac(self.suite, &self.mac_key, b":ciphertext", epoch, ct)
     }
 
     fn vfy_hdr(&self, epoch: u64, hdr: &[u8], mac: &[u8]) -> Result<()> {
@@ -233,6 +240,7 @@ pub(crate) type OutputKey = Option<(u64, Key32)>;
 /// One party's ML-KEM Braid state.
 #[derive(Clone)]
 pub(crate) struct Braid {
+    suite: Suite,
     epoch: u64,
     auth: Authenticator,
     state: State,
@@ -280,21 +288,23 @@ fn encaps2(
 
 impl Braid {
     /// Section 2.6's `InitAlice`.
-    pub(crate) fn init_alice(shared_secret: &Key32) -> Result<Self> {
+    pub(crate) fn init_alice(suite: Suite, shared_secret: &Key32) -> Result<Self> {
         Ok(Self {
+            suite,
             epoch: 1,
-            auth: Authenticator::init(1, shared_secret)?,
+            auth: Authenticator::init(suite, 1, shared_secret)?,
             state: State::KeysUnsampled,
         })
     }
 
     /// Section 2.6's `InitBob`.
-    pub(crate) fn init_bob(shared_secret: &Key32) -> Result<Self> {
+    pub(crate) fn init_bob(suite: Suite, shared_secret: &Key32) -> Result<Self> {
         Ok(Self {
+            suite,
             epoch: 1,
-            auth: Authenticator::init(1, shared_secret)?,
+            auth: Authenticator::init(suite, 1, shared_secret)?,
             state: State::NoHeaderReceived {
-                header_decoder: Decoder::new(HEADER_SIZE + MAC_SIZE),
+                header_decoder: Decoder::new(HEADER_SIZE + mac_size(suite)),
             },
         })
     }
@@ -320,7 +330,7 @@ impl Braid {
                 let mut ek_seed = [0u8; 32];
                 ek_seed.copy_from_slice(&ek[EK_SIZE..]);
                 let hek = ek_hash(&ek[..EK_SIZE], &ek_seed);
-                let mut header = Vec::with_capacity(HEADER_SIZE + MAC_SIZE);
+                let mut header = Vec::with_capacity(HEADER_SIZE + mac_size(self.suite));
                 header.extend_from_slice(&ek_seed);
                 header.extend_from_slice(&hek);
                 let mac = self.auth.mac_hdr(epoch, &header)?;
@@ -393,7 +403,7 @@ impl Braid {
                 let mut secret = Zeroizing::new([0u8; kem::ENCAPS_SECRET_LEN]);
                 let mut ss = key32();
                 MlKem1024::encapsulate1(rng, &ek_seed, &hek, &mut ct1, &mut secret, &mut ss)?;
-                let ss = kdf_ok(&ss, epoch)?;
+                let ss = kdf_ok(self.suite, &ss, epoch)?;
                 self.auth.update(epoch, &ss)?;
                 let mut ct1_encoder = Encoder::new(&ct1);
                 let chunk = ct1_encoder.next_chunk();
@@ -542,7 +552,7 @@ impl Braid {
                 ek_encoder,
             } => {
                 if current && msg.kind == MsgType::Ct2 {
-                    let mut ct2_decoder = Decoder::new(CT2_SIZE + MAC_SIZE);
+                    let mut ct2_decoder = Decoder::new(CT2_SIZE + mac_size(self.suite));
                     ct2_decoder.add_chunk(msg.data()?);
                     // Transition (4), and (5) at once if ct2 fits one chunk.
                     self.ek_sent_ct1_received(dk, ct1, ct2_decoder, &mut output_key)?
@@ -748,13 +758,13 @@ impl Braid {
         let mut ss = key32();
         MlKem1024::decapsulate(&dk_arr, &ct, &mut ss)?;
         let epoch = self.epoch;
-        let ss = kdf_ok(&ss, epoch)?;
+        let ss = kdf_ok(self.suite, &ss, epoch)?;
         self.auth.update(epoch, &ss)?;
         self.auth.vfy_ct(epoch, &ct, mac)?;
         *output_key = Some((epoch, ss));
         self.epoch = epoch + 1;
         Ok(State::NoHeaderReceived {
-            header_decoder: Decoder::new(HEADER_SIZE + MAC_SIZE),
+            header_decoder: Decoder::new(HEADER_SIZE + mac_size(self.suite)),
         })
     }
 
@@ -874,10 +884,12 @@ impl Braid {
         }
     }
 
-    pub(crate) fn decode(r: &mut Reader<'_>) -> Result<Self> {
+    /// The braid's body; its suite comes from the session around it.
+    pub(crate) fn decode(r: &mut Reader<'_>, suite: Suite) -> Result<Self> {
         let epoch = r.u64()?;
         ensure!(epoch >= 1, MalformedEncoding, "ic-ratchet: braid epoch");
         let auth = Authenticator {
+            suite,
             root_key: r.key()?,
             mac_key: r.key()?,
         };
@@ -907,10 +919,10 @@ impl Braid {
             4 => State::EkSentCt1Received {
                 dk: dk(r)?,
                 ct1: r.take(CT1_SIZE)?.to_vec(),
-                ct2_decoder: Decoder::decode_state(r, CT2_SIZE + MAC_SIZE)?,
+                ct2_decoder: Decoder::decode_state(r, CT2_SIZE + mac_size(suite))?,
             },
             5 => State::NoHeaderReceived {
-                header_decoder: Decoder::decode_state(r, HEADER_SIZE + MAC_SIZE)?,
+                header_decoder: Decoder::decode_state(r, HEADER_SIZE + mac_size(suite))?,
             },
             6 => State::HeaderReceived {
                 ek_seed: r.array()?,
@@ -944,7 +956,12 @@ impl Braid {
             },
             _ => return Err(ic_core::err!(MalformedEncoding, "ic-ratchet: braid state")),
         };
-        Ok(Self { epoch, auth, state })
+        Ok(Self {
+            suite,
+            epoch,
+            auth,
+            state,
+        })
     }
 
     /// The state's name, for tests.
@@ -979,11 +996,11 @@ mod tests {
 
     /// Run two Braids against each other with messages delivered according to
     /// `deliver(round, from_alice)`, and return the keys each emitted.
-    fn run(rounds: usize, deliver: impl Fn(usize, bool) -> bool) -> (Keys, Keys) {
+    fn run(suite: Suite, rounds: usize, deliver: impl Fn(usize, bool) -> bool) -> (Keys, Keys) {
         let mut r = rng(b"braid");
         let sk = Zeroizing::new([7u8; 32]);
-        let mut a = Braid::init_alice(&sk).unwrap();
-        let mut b = Braid::init_bob(&sk).unwrap();
+        let mut a = Braid::init_alice(suite, &sk).unwrap();
+        let mut b = Braid::init_bob(suite, &sk).unwrap();
         let (mut ka, mut kb) = (Vec::new(), Vec::new());
         for round in 0..rounds {
             let (m, se, out) = a.send(&mut r).unwrap();
@@ -1015,66 +1032,84 @@ mod tests {
 
     #[test]
     fn both_sides_emit_the_same_keys_for_consecutive_epochs() {
-        let (ka, kb) = run(400, |_, _| true);
-        assert!(ka.len() >= 4, "{} epochs", ka.len());
-        let n = ka.len().min(kb.len());
-        assert_eq!(ka[..n], kb[..n]);
-        for (i, (e, _)) in ka.iter().enumerate() {
-            assert_eq!(*e, i as u64 + 1, "epochs without gaps");
+        for suite in Suite::PREFERENCE {
+            let (ka, kb) = run(suite, 400, |_, _| true);
+            assert!(ka.len() >= 4, "{} epochs", ka.len());
+            let n = ka.len().min(kb.len());
+            assert_eq!(ka[..n], kb[..n]);
+            for (i, (e, _)) in ka.iter().enumerate() {
+                assert_eq!(*e, i as u64 + 1, "epochs without gaps");
+            }
+            // Per-epoch keys differ.
+            assert_ne!(ka[0].1, ka[1].1);
         }
-        // Per-epoch keys differ.
-        assert_ne!(ka[0].1, ka[1].1);
+        // The suites' keys differ from the same inputs.
+        let (kx, _) = run(Suite::X25519, 400, |_, _| true);
+        let (kc, _) = run(Suite::Cnsa2, 400, |_, _| true);
+        assert_ne!(kx[0].1, kc[0].1);
     }
 
     #[test]
     fn epochs_advance_under_loss() {
         // Drop roughly a third of the messages each way.
-        let (ka, kb) = run(900, |round, from_a| {
-            !(round * 7 + from_a as usize * 3).is_multiple_of(3)
-        });
-        assert!(ka.len() >= 3, "{} epochs", ka.len());
-        let n = ka.len().min(kb.len());
-        assert_eq!(ka[..n], kb[..n]);
+        for suite in Suite::PREFERENCE {
+            let (ka, kb) = run(suite, 900, |round, from_a| {
+                !(round * 7 + from_a as usize * 3).is_multiple_of(3)
+            });
+            assert!(ka.len() >= 3, "{} epochs", ka.len());
+            let n = ka.len().min(kb.len());
+            assert_eq!(ka[..n], kb[..n]);
+        }
     }
 
     #[test]
     fn a_wrong_shared_secret_fails_the_header_mac() {
         let mut r = rng(b"braid-mac");
-        let mut a = Braid::init_alice(&Zeroizing::new([1u8; 32])).unwrap();
-        let mut b = Braid::init_bob(&Zeroizing::new([2u8; 32])).unwrap();
-        let mut failed = false;
-        for _ in 0..4 {
-            let (m, _, _) = a.send(&mut r).unwrap();
-            if b.receive(&m).is_err() {
-                failed = true;
-                break;
+        for (sa, sb, ka, kb) in [
+            (Suite::X25519, Suite::X25519, 1u8, 2u8),
+            (Suite::Cnsa2, Suite::Cnsa2, 1, 2),
+            // Same key, other suite: the MAC (and its length) differ.
+            (Suite::Cnsa2, Suite::X25519, 1, 1),
+            (Suite::X25519, Suite::Cnsa2, 1, 1),
+        ] {
+            let mut a = Braid::init_alice(sa, &Zeroizing::new([ka; 32])).unwrap();
+            let mut b = Braid::init_bob(sb, &Zeroizing::new([kb; 32])).unwrap();
+            let mut failed = false;
+            for _ in 0..4 {
+                let (m, _, _) = a.send(&mut r).unwrap();
+                if b.receive(&m).is_err() {
+                    failed = true;
+                    break;
+                }
             }
+            assert!(failed, "a header under another key or suite was accepted");
         }
-        assert!(failed, "a header under another key was accepted");
     }
 
     #[test]
     fn state_survives_encoding_at_every_step() {
-        let mut r = rng(b"braid-encode");
-        let sk = Zeroizing::new([9u8; 32]);
-        let mut a = Braid::init_alice(&sk).unwrap();
-        let mut b = Braid::init_bob(&sk).unwrap();
-        let mut seen = alloc::collections::BTreeSet::new();
-        for _ in 0..200 {
-            for p in [&mut a, &mut b] {
-                seen.insert(p.state_name());
-                let mut w = Writer::new();
-                p.encode(&mut w);
-                let v = w.into_vec();
-                let mut rd = Reader::new(&v);
-                *p = Braid::decode(&mut rd).unwrap();
-                rd.finish().unwrap();
+        for suite in Suite::PREFERENCE {
+            let mut r = rng(b"braid-encode");
+            let sk = Zeroizing::new([9u8; 32]);
+            let mut a = Braid::init_alice(suite, &sk).unwrap();
+            let mut b = Braid::init_bob(suite, &sk).unwrap();
+            let mut seen = alloc::collections::BTreeSet::new();
+            for _ in 0..200 {
+                for p in [&mut a, &mut b] {
+                    seen.insert(p.state_name());
+                    let mut w = Writer::new();
+                    p.encode(&mut w);
+                    let v = w.into_vec();
+                    let mut rd = Reader::new(&v);
+                    *p = Braid::decode(&mut rd, suite).unwrap();
+                    rd.finish().unwrap();
+                }
+                let (m, _, _) = a.send(&mut r).unwrap();
+                b.receive(&m).unwrap();
+                let (m, _, _) = b.send(&mut r).unwrap();
+                a.receive(&m).unwrap();
             }
-            let (m, _, _) = a.send(&mut r).unwrap();
-            b.receive(&m).unwrap();
-            let (m, _, _) = b.send(&mut r).unwrap();
-            a.receive(&m).unwrap();
+            assert!(seen.len() >= 8, "states visited: {seen:?}");
         }
-        assert!(seen.len() >= 8, "states visited: {seen:?}");
     }
 }

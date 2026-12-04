@@ -1,20 +1,29 @@
-//! Identities: an Ed25519 key that signs and an X25519 key that agrees, bound
-//! together by a signature, with the private halves held wherever an
+//! Identities: a key that signs and a key that agrees, bound together by a
+//! signature, with the private halves held wherever an
 //! `ic_core::sig::Signer` and a [`KeyAgreement`] keep them.
+//!
+//! For the CNSA 2.0 suite the signing key is ECDSA P-384 (with SHA-384) and
+//! the agreement key ECDH P-384; for the X25519 suite, Ed25519 and X25519.
 //!
 //! This is the deviation from Signal's PQXDH: there one X25519 key does both
 //! jobs, signing through XEdDSA. Here the two jobs have two keys, and
-//! [`IdentityPublic`] carries the Ed25519 key's signature over the X25519 key
-//! so that nobody can pair one person's signing key with another's agreement
-//! key.
+//! [`IdentityPublic`] carries the signing key's signature over the agreement
+//! key so that nobody can pair one person's signing key with another's
+//! agreement key. Neither suite relies on XEdDSA's single-key design; the
+//! CNSA suite substitutes ECDSA P-384 for Ed25519 in exactly the places the
+//! X25519 suite uses Ed25519.
 
 use crate::agreement::{AgreementAlgorithm, KeyAgreement};
-use crate::wire::{key32, Key32, Reader, Writer};
+use crate::kdf::Labels;
+use crate::suite::{same_suite, Suite};
+use crate::wire::{key32, Key32, Reader, SecretBytes, Writer};
 use alloc::vec::Vec;
 use ic_core::sig::{Custody, SignatureAlgorithm, Signer};
-use ic_core::traits::{KeyAgreement as _, RandomSource, SignatureScheme};
-use ic_core::{ensure, Result, Zeroizing};
+use ic_core::traits::{RandomSource, SignatureScheme};
+use ic_core::{ensure, ErrorKind, Result, Zeroizing};
+use ic_ec::p384::{EcdhP384, EcdsaP384Sha384};
 use ic_ec::{Ed25519, Ed25519VerifyKey, X25519};
+use ic_pkix::{KeyAlgorithm, PublicKeyInfo};
 
 /// The DER prefix of an Ed25519 `SubjectPublicKeyInfo` (RFC 8410 section 4).
 const ED25519_SPKI_PREFIX: [u8; 12] = [
@@ -30,51 +39,113 @@ const X25519_SPKI_PREFIX: [u8; 12] = [
 pub(crate) const TYPE_X25519: u8 = 0x21;
 /// `EncodeEC`'s type byte for an Ed25519 key.
 pub(crate) const TYPE_ED25519: u8 = 0x22;
-/// `EncodeKEM`'s type byte for an ML-KEM-1024 key.
+/// `EncodeKEM`'s type byte for an ML-KEM-1024 key (both suites).
 pub(crate) const TYPE_MLKEM1024: u8 = 0x23;
+/// `EncodeEC`'s type byte for a P-384 agreement key (SEC1 uncompressed).
+pub(crate) const TYPE_P384: u8 = 0x24;
+/// `EncodeEC`'s type byte for an ECDSA P-384 key (SEC1 uncompressed).
+pub(crate) const TYPE_ECDSA_P384: u8 = 0x25;
 
-const BINDING_LABEL: &[u8] = b"IronCrypto-ic-ratchet-v1 identity binding";
+/// The longest DER `Ecdsa-Sig-Value` for P-384.
+const ECDSA_P384_DER_MAX: usize = 104;
 
 /// The raw key inside a 44-byte SPKI with the given prefix.
-fn spki_key(spki: &[u8], prefix: &[u8; 12]) -> Result<[u8; 32]> {
+fn spki_key(spki: &[u8], prefix: &[u8; 12]) -> Result<Vec<u8>> {
     ensure!(
         spki.len() == 44 && spki[..12] == prefix[..],
         InvalidParameter,
         "ic-ratchet: identity key is not of the expected algorithm"
     );
-    let mut k = [0u8; 32];
-    k.copy_from_slice(&spki[12..]);
-    Ok(k)
+    Ok(spki[12..].to_vec())
 }
 
-fn spki(prefix: &[u8; 12], key: &[u8; 32]) -> [u8; 44] {
-    let mut out = [0u8; 44];
-    out[..12].copy_from_slice(prefix);
-    out[12..].copy_from_slice(key);
+/// The SEC1 point inside a P-384 `SubjectPublicKeyInfo`.
+fn spki_p384(spki: &[u8]) -> Result<Vec<u8>> {
+    match PublicKeyInfo::from_der(spki) {
+        Ok(PublicKeyInfo::Ec {
+            algorithm: KeyAlgorithm::EcP384,
+            point,
+        }) if point.len() == 97 => Ok(point.to_vec()),
+        _ => Err(ic_core::err!(
+            InvalidParameter,
+            "ic-ratchet: identity key is not a P-384 key"
+        )),
+    }
+}
+
+fn spki_25519(prefix: &[u8; 12], key: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(44);
+    out.extend_from_slice(prefix);
+    out.extend_from_slice(key);
     out
 }
 
-/// Verify an Ed25519 signature, as an `AuthenticationFailed` refusal.
-pub(crate) fn verify_ed25519(
-    public: &[u8; 32],
-    message: &[u8],
-    signature: &[u8; 64],
-) -> Result<()> {
-    Ed25519VerifyKey::from_bytes(public)?.verify(message, signature)
+fn spki_of_p384(point: &[u8]) -> Result<Vec<u8>> {
+    let mut buf = [0u8; 160];
+    let n = PublicKeyInfo::Ec {
+        algorithm: KeyAlgorithm::EcP384,
+        point,
+    }
+    .to_der(&mut buf)?;
+    Ok(buf[..n].to_vec())
 }
 
-/// An identity's public half: both keys and the binding signature.
+/// Verify a suite signature in its wire form, as an `AuthenticationFailed`
+/// refusal: Ed25519, or ECDSA P-384 with SHA-384 as fixed-width `r || s` in
+/// low-`s` form.
+pub(crate) fn verify_signature(
+    suite: Suite,
+    public: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    ensure!(
+        public.len() == suite.sign_public_len() && signature.len() == suite.signature_len(),
+        AuthenticationFailed,
+        "ic-ratchet: signature or key length"
+    );
+    match suite {
+        Suite::X25519 => {
+            let mut pk = [0u8; 32];
+            pk.copy_from_slice(public);
+            let mut sig = [0u8; 64];
+            sig.copy_from_slice(signature);
+            Ed25519VerifyKey::from_bytes(&pk)?.verify(message, &sig)
+        }
+        Suite::Cnsa2 => {
+            // Signatures here are always made in low-s form (`Identity::sign`
+            // normalises), so a high-s one is refused: each signature has one
+            // encoding, and a third party cannot re-encode one.
+            ensure!(
+                EcdsaP384Sha384::has_low_s(signature).unwrap_or(false),
+                AuthenticationFailed,
+                "ic-ratchet: ECDSA P-384 signature not in low-s form"
+            );
+            <EcdsaP384Sha384 as SignatureScheme>::verify(public, message, signature).map_err(|e| {
+                if e.kind() == ErrorKind::ModuleErrorState {
+                    e
+                } else {
+                    ic_core::err!(AuthenticationFailed, "ic-ratchet: ECDSA P-384 signature")
+                }
+            })
+        }
+    }
+}
+
+/// An identity's public half: both keys and the binding signature, of one
+/// suite.
 #[derive(Clone, PartialEq, Eq)]
 pub struct IdentityPublic {
-    ed25519: [u8; 32],
-    x25519: [u8; 32],
-    binding: [u8; 64],
+    suite: Suite,
+    sign: Vec<u8>,
+    agree: Vec<u8>,
+    binding: Vec<u8>,
 }
 
 impl core::fmt::Debug for IdentityPublic {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "IdentityPublic(ed25519 ")?;
-        for b in &self.ed25519[..8] {
+        write!(f, "IdentityPublic({} ", self.suite.id())?;
+        for b in self.sign.iter().skip(1).take(8) {
             write!(f, "{b:02x}")?;
         }
         write!(f, "..)")
@@ -82,74 +153,99 @@ impl core::fmt::Debug for IdentityPublic {
 }
 
 impl IdentityPublic {
-    /// Encoded length: Ed25519 key, X25519 key, binding signature.
-    pub const LEN: usize = 128;
+    /// Encoded length for `suite`: the suite byte, the signing key, the
+    /// agreement key and the binding signature. 291 bytes for the CNSA suite
+    /// (1 + 97 + 97 + 96), 129 for the X25519 suite (1 + 32 + 32 + 64).
+    pub const fn encoded_len(suite: Suite) -> usize {
+        1 + suite.sign_public_len() + suite.ec_public_len() + suite.signature_len()
+    }
 
-    /// Parse, and verify the binding signature. An identity whose X25519 key
-    /// its Ed25519 key did not sign is refused with `AuthenticationFailed`.
+    /// Parse, and verify the binding signature. An identity whose agreement
+    /// key its signing key did not sign is refused with
+    /// `AuthenticationFailed`; an unknown suite byte with `MalformedEncoding`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        ensure!(
-            bytes.len() == Self::LEN,
-            MalformedEncoding,
-            "ic-ratchet: identity length"
-        );
         let mut r = Reader::new(bytes);
-        let id = Self {
-            ed25519: r.array()?,
-            x25519: r.array()?,
-            binding: r.array()?,
-        };
-        verify_ed25519(
-            &id.ed25519,
-            &binding_message(&id.ed25519, &id.x25519),
-            &id.binding,
-        )?;
+        let id = Self::read(&mut r)?;
+        r.finish()?;
         Ok(id)
     }
 
-    /// The 128-byte encoding.
-    pub fn to_bytes(&self) -> [u8; 128] {
-        let mut out = [0u8; 128];
-        out[..32].copy_from_slice(&self.ed25519);
-        out[32..64].copy_from_slice(&self.x25519);
-        out[64..].copy_from_slice(&self.binding);
+    /// Read one identity from `r`, verifying its binding.
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let suite = Suite::from_code(r.u8()?)?;
+        let id = Self {
+            suite,
+            sign: r.vec(suite.sign_public_len())?,
+            agree: r.vec(suite.ec_public_len())?,
+            binding: r.vec(suite.signature_len())?,
+        };
+        id.verify_binding()?;
+        Ok(id)
+    }
+
+    fn verify_binding(&self) -> Result<()> {
+        verify_signature(
+            self.suite,
+            &self.sign,
+            &binding_message(self.suite, &self.sign, &self.agree),
+            &self.binding,
+        )
+    }
+
+    /// The encoding: `u8 suite code || signing key || agreement key ||
+    /// binding signature`.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(Self::encoded_len(self.suite));
+        out.push(self.suite.code());
+        out.extend_from_slice(&self.sign);
+        out.extend_from_slice(&self.agree);
+        out.extend_from_slice(&self.binding);
         out
     }
 
-    /// The Ed25519 key, which signs this identity's prekeys.
-    pub fn ed25519(&self) -> &[u8; 32] {
-        &self.ed25519
+    /// The identity's suite.
+    pub fn suite(&self) -> Suite {
+        self.suite
     }
 
-    /// The X25519 key, which takes part in PQXDH's DH1 and DH2.
-    pub fn x25519(&self) -> &[u8; 32] {
-        &self.x25519
+    /// The signing key, which signs this identity's prekeys: ECDSA P-384
+    /// (SEC1 uncompressed, 97 bytes) or Ed25519 (32 bytes).
+    pub fn signing_key(&self) -> &[u8] {
+        &self.sign
     }
 
-    /// Whether this is the same identity as `other`: both keys equal. The
-    /// binding signature is deterministic for a given pair, but is not
-    /// compared, so two encodings of one identity are the same identity.
+    /// The agreement key, which takes part in PQXDH's DH1 and DH2: P-384
+    /// (SEC1 uncompressed, 97 bytes) or X25519 (32 bytes).
+    pub fn agreement_key(&self) -> &[u8] {
+        &self.agree
+    }
+
+    /// Whether this is the same identity as `other`: same suite and both keys
+    /// equal. The binding signature is not compared, so two encodings of one
+    /// identity (an ECDSA signer may sign the binding twice differently) are
+    /// the same identity.
     pub fn same_keys(&self, other: &IdentityPublic) -> bool {
-        self.ed25519 == other.ed25519 && self.x25519 == other.x25519
+        self.suite == other.suite && self.sign == other.sign && self.agree == other.agree
     }
 
-    /// `EncodeEC(IK_ed) || EncodeEC(IK_x)`, the identity's part of AD and the
-    /// transcript.
+    /// `EncodeEC(IK_sign) || EncodeEC(IK_agree)`, the identity's part of AD and
+    /// the transcript.
     pub(crate) fn encode_keys(&self, w: &mut Writer) {
-        w.u8(TYPE_ED25519)
-            .raw(&self.ed25519)
-            .u8(TYPE_X25519)
-            .raw(&self.x25519);
+        w.u8(self.suite.type_sign())
+            .raw(&self.sign)
+            .u8(self.suite.type_agree())
+            .raw(&self.agree);
     }
 }
 
-pub(crate) fn binding_message(ed: &[u8; 32], x: &[u8; 32]) -> Vec<u8> {
-    let mut m = Vec::with_capacity(BINDING_LABEL.len() + 66);
-    m.extend_from_slice(BINDING_LABEL);
-    m.push(TYPE_ED25519);
-    m.extend_from_slice(ed);
-    m.push(TYPE_X25519);
-    m.extend_from_slice(x);
+pub(crate) fn binding_message(suite: Suite, sign: &[u8], agree: &[u8]) -> Vec<u8> {
+    let labels: &Labels = suite.labels();
+    let mut m = Vec::with_capacity(labels.binding.len() + 2 + sign.len() + agree.len());
+    m.extend_from_slice(labels.binding);
+    m.push(suite.type_sign());
+    m.extend_from_slice(sign);
+    m.push(suite.type_agree());
+    m.extend_from_slice(agree);
     m
 }
 
@@ -172,41 +268,51 @@ impl core::fmt::Debug for Identity<'_> {
 impl<'k> Identity<'k> {
     /// Build an identity from its two key holders, signing the binding.
     ///
-    /// The signer must offer Ed25519 and the agreer X25519; each public key is
-    /// read from its `SubjectPublicKeyInfo`. The binding signature is checked
-    /// after it is made, so a holder that signs wrongly is caught here rather
-    /// than by a peer.
+    /// The agreer's algorithm picks the suite: [`AgreementAlgorithm::EcdhP384`]
+    /// the CNSA suite, whose signer must offer ECDSA P-384 with SHA-384;
+    /// [`AgreementAlgorithm::X25519`] the X25519 suite, whose signer must offer
+    /// Ed25519. Each public key is read from its `SubjectPublicKeyInfo`. The
+    /// binding signature is checked after it is made, so a holder that signs
+    /// wrongly is caught here rather than by a peer.
     pub fn new(
         signer: &'k dyn Signer,
         agreer: &'k dyn KeyAgreement,
         rng: &mut dyn RandomSource,
     ) -> Result<Self> {
+        let suite = match agreer.algorithm() {
+            AgreementAlgorithm::EcdhP384 => Suite::Cnsa2,
+            AgreementAlgorithm::X25519 => Suite::X25519,
+        };
         ensure!(
-            signer.algorithms().contains(&SignatureAlgorithm::Ed25519),
+            signer.algorithms().contains(&suite.signature_algorithm()),
             InvalidParameter,
-            "ic-ratchet: the identity signer must offer Ed25519"
+            "ic-ratchet: the identity signer does not offer the suite's signature algorithm"
         );
-        ensure!(
-            agreer.algorithm() == AgreementAlgorithm::X25519,
-            InvalidParameter,
-            "ic-ratchet: the identity agreer must offer X25519"
-        );
-        let ed25519 = spki_key(signer.public_key(), &ED25519_SPKI_PREFIX)?;
-        let x25519 = spki_key(agreer.public_key(), &X25519_SPKI_PREFIX)?;
-        let mut binding = [0u8; 64];
-        let message = binding_message(&ed25519, &x25519);
-        let n = signer.sign(SignatureAlgorithm::Ed25519, &message, rng, &mut binding)?;
-        ensure!(n == 64, Internal, "ic-ratchet: Ed25519 signature length");
-        verify_ed25519(&ed25519, &message, &binding)?;
-        Ok(Self {
+        let (sign, agree) = match suite {
+            Suite::X25519 => (
+                spki_key(signer.public_key(), &ED25519_SPKI_PREFIX)?,
+                spki_key(agreer.public_key(), &X25519_SPKI_PREFIX)?,
+            ),
+            Suite::Cnsa2 => (
+                spki_p384(signer.public_key())?,
+                spki_p384(agreer.public_key())?,
+            ),
+        };
+        let mut id = Self {
             signer,
             agreer,
             public: IdentityPublic {
-                ed25519,
-                x25519,
-                binding,
+                suite,
+                sign,
+                agree,
+                binding: Vec::new(),
             },
-        })
+        };
+        let message = binding_message(suite, &id.public.sign, &id.public.agree);
+        let binding = id.sign(&message, rng)?;
+        verify_signature(suite, &id.public.sign, &message, &binding)?;
+        id.public.binding = binding;
+        Ok(id)
     }
 
     /// The public half.
@@ -214,86 +320,216 @@ impl<'k> Identity<'k> {
         &self.public
     }
 
-    /// An Ed25519 signature by the identity key.
-    pub(crate) fn sign(&self, message: &[u8], rng: &mut dyn RandomSource) -> Result<[u8; 64]> {
-        let mut sig = [0u8; 64];
-        let n = self
-            .signer
-            .sign(SignatureAlgorithm::Ed25519, message, rng, &mut sig)?;
-        ensure!(n == 64, Internal, "ic-ratchet: Ed25519 signature length");
-        Ok(sig)
+    /// The identity's suite.
+    pub fn suite(&self) -> Suite {
+        self.public.suite
     }
 
-    /// X25519 between the identity key and `peer`.
-    pub(crate) fn agree(&self, peer: &[u8; 32]) -> Result<Key32> {
-        let mut out = key32();
-        let n = self.agreer.agree(peer, &mut out[..])?;
-        ensure!(n == 32, Internal, "ic-ratchet: X25519 output length");
-        // A provider that does not refuse a small-order peer is caught here.
-        // Whether the output is all zero is all this reveals.
-        ensure!(
-            ic_core::ct::eq(&out[..], &[0u8; 32]).unwrap_u8() == 0,
-            InvalidParameter,
-            "ic-ratchet: all-zero X25519 output"
-        );
+    /// A signature by the identity key in the suite's wire form: Ed25519's 64
+    /// bytes, or ECDSA P-384's fixed-width `r || s`, converted from the
+    /// signer's DER and put in low-`s` form so the bytes are canonical.
+    pub(crate) fn sign(&self, message: &[u8], rng: &mut dyn RandomSource) -> Result<Vec<u8>> {
+        let suite = self.public.suite;
+        let algorithm = suite.signature_algorithm();
+        match suite {
+            Suite::X25519 => {
+                let mut sig = [0u8; 64];
+                let n = self.signer.sign(algorithm, message, rng, &mut sig)?;
+                ensure!(n == 64, Internal, "ic-ratchet: Ed25519 signature length");
+                Ok(sig.to_vec())
+            }
+            Suite::Cnsa2 => {
+                let mut der = [0u8; ECDSA_P384_DER_MAX];
+                let n = self.signer.sign(algorithm, message, rng, &mut der)?;
+                ensure!(
+                    n <= der.len(),
+                    Internal,
+                    "ic-ratchet: ECDSA signature length"
+                );
+                let mut sig = [0u8; 96];
+                ic_pkix::ecdsa_signature::from_der(&der[..n], &mut sig)?;
+                EcdsaP384Sha384::normalize_s(&mut sig)?;
+                Ok(sig.to_vec())
+            }
+        }
+    }
+
+    /// Agreement between the identity key and `peer`, whose key the caller
+    /// has already put through a software agreement (which validates it).
+    pub(crate) fn agree(&self, peer: &[u8]) -> Result<SecretBytes> {
+        let suite = self.public.suite;
+        let len = suite.dh_len();
+        let mut out = SecretBytes::new(alloc::vec![0u8; len]);
+        let n = self.agreer.agree(peer, out.as_mut_slice_crate())?;
+        ensure!(n == len, Internal, "ic-ratchet: agreement output length");
+        if suite == Suite::X25519 {
+            // A provider that does not refuse a small-order peer is caught
+            // here. Whether the output is all zero is all this reveals.
+            ensure!(
+                ic_core::ct::eq(&out[..], &[0u8; 32]).unwrap_u8() == 0,
+                InvalidParameter,
+                "ic-ratchet: all-zero X25519 output"
+            );
+        }
         Ok(out)
     }
 }
 
-/// An identity held in memory: an Ed25519 seed and an X25519 secret.
+/// The private keys of a [`SoftwareIdentity`].
+enum Keys {
+    /// An Ed25519 seed and an X25519 secret.
+    X25519 { ed_seed: Key32, x_secret: Key32 },
+    /// An ECDSA P-384 scalar and an ECDH P-384 scalar, big-endian.
+    Cnsa2 {
+        ecdsa: Zeroizing<[u8; 48]>,
+        ecdh: Zeroizing<[u8; 48]>,
+    },
+}
+
+/// An identity held in memory.
 ///
 /// For tests, for agents without a key store, and for the identity a new
-/// device receives by provisioning. It implements [`Signer`] and [`KeyAgreement`],
-/// so an [`Identity`] built on it behaves exactly as one built on IronKeys.
+/// device receives by provisioning. It implements [`Signer`] and
+/// [`KeyAgreement`], so an [`Identity`] built on it behaves exactly as one
+/// built on IronKeys.
 pub struct SoftwareIdentity {
-    ed_seed: Key32,
-    x_secret: Key32,
-    ed_spki: [u8; 44],
-    x_spki: [u8; 44],
+    keys: Keys,
+    sign_spki: Vec<u8>,
+    agree_spki: Vec<u8>,
 }
 
 impl core::fmt::Debug for SoftwareIdentity {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("SoftwareIdentity(..)")
+        write!(f, "SoftwareIdentity({}, ..)", self.suite().id())
     }
 }
 
-impl SoftwareIdentity {
-    /// Length of [`Self::export_secret`]'s output.
-    pub const SECRET_LEN: usize = 64;
+/// A uniformly random P-384 scalar in `[1, n)`, by rejection: a draw is out
+/// of range with probability below `2^-189`, and a rejected draw is
+/// discarded, so the loop reveals nothing about the scalar kept.
+fn random_p384_scalar(rng: &mut dyn RandomSource) -> Result<Zeroizing<[u8; 48]>> {
+    let mut d = Zeroizing::new([0u8; 48]);
+    let mut public = [0u8; 97];
+    for _ in 0..64 {
+        rng.fill(&mut d[..])?;
+        match <EcdhP384 as ic_core::traits::KeyAgreement>::public_key(&d[..], &mut public) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == ErrorKind::InvalidParameter => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(ic_core::err!(
+        EntropyFailure,
+        "ic-ratchet: 64 P-384 scalar draws all out of range"
+    ))
+}
 
-    /// A fresh identity from `rng`.
-    pub fn generate(rng: &mut dyn RandomSource) -> Result<Self> {
-        let mut secret = Zeroizing::new([0u8; 64]);
-        rng.fill(&mut secret[..])?;
-        Self::from_secret(&secret)
+impl SoftwareIdentity {
+    /// Length of [`Self::export_secret`]'s output for `suite`: the suite byte
+    /// and the two private keys (1 + 48 + 48, or 1 + 32 + 32).
+    pub const fn secret_len(suite: Suite) -> usize {
+        1 + suite.sign_secret_len() + suite.ec_secret_len()
     }
 
-    /// The identity whose Ed25519 seed is `secret[..32]` and X25519 secret
-    /// `secret[32..]`.
-    pub fn from_secret(secret: &[u8; 64]) -> Result<Self> {
-        let mut ed_seed = key32();
-        ed_seed.copy_from_slice(&secret[..32]);
-        let mut x_secret = key32();
-        x_secret.copy_from_slice(&secret[32..]);
-        let mut ed_pub = [0u8; 32];
-        Ed25519::public_key(&ed_seed[..], &mut ed_pub)?;
-        let mut x_pub = [0u8; 32];
-        X25519::public_key(&x_secret[..], &mut x_pub)?;
+    /// A fresh identity of the default suite, CNSA 2.0, from `rng`.
+    pub fn generate(rng: &mut dyn RandomSource) -> Result<Self> {
+        Self::generate_suite(Suite::DEFAULT, rng)
+    }
+
+    /// A fresh identity of `suite` from `rng`.
+    pub fn generate_suite(suite: Suite, rng: &mut dyn RandomSource) -> Result<Self> {
+        match suite {
+            Suite::X25519 => {
+                let mut secret = Zeroizing::new([0u8; 65]);
+                secret[0] = suite.code();
+                rng.fill(&mut secret[1..])?;
+                Self::from_secret(&secret[..])
+            }
+            Suite::Cnsa2 => {
+                let ecdsa = random_p384_scalar(rng)?;
+                let ecdh = random_p384_scalar(rng)?;
+                Self::cnsa2(ecdsa, ecdh)
+            }
+        }
+    }
+
+    fn cnsa2(ecdsa: Zeroizing<[u8; 48]>, ecdh: Zeroizing<[u8; 48]>) -> Result<Self> {
+        let mut sign_pub = [0u8; 97];
+        <EcdsaP384Sha384 as SignatureScheme>::public_key(&ecdsa[..], &mut sign_pub)?;
+        let mut agree_pub = [0u8; 97];
+        <EcdhP384 as ic_core::traits::KeyAgreement>::public_key(&ecdh[..], &mut agree_pub)?;
         Ok(Self {
-            ed_seed,
-            x_secret,
-            ed_spki: spki(&ED25519_SPKI_PREFIX, &ed_pub),
-            x_spki: spki(&X25519_SPKI_PREFIX, &x_pub),
+            keys: Keys::Cnsa2 { ecdsa, ecdh },
+            sign_spki: spki_of_p384(&sign_pub)?,
+            agree_spki: spki_of_p384(&agree_pub)?,
         })
     }
 
+    /// The identity [`Self::export_secret`] exported: `u8 suite code ||
+    /// signing key || agreement key`. For the X25519 suite an Ed25519 seed and
+    /// an X25519 secret; for the CNSA suite two P-384 scalars, each refused
+    /// with `InvalidParameter` if zero or not below the group order.
+    pub fn from_secret(secret: &[u8]) -> Result<Self> {
+        ensure!(
+            !secret.is_empty(),
+            InvalidLength,
+            "ic-ratchet: identity secret"
+        );
+        let suite = Suite::from_code(secret[0])?;
+        ensure!(
+            secret.len() == Self::secret_len(suite),
+            InvalidLength,
+            "ic-ratchet: identity secret length"
+        );
+        match suite {
+            Suite::X25519 => {
+                let mut ed_seed = key32();
+                ed_seed.copy_from_slice(&secret[1..33]);
+                let mut x_secret = key32();
+                x_secret.copy_from_slice(&secret[33..65]);
+                let mut ed_pub = [0u8; 32];
+                Ed25519::public_key(&ed_seed[..], &mut ed_pub)?;
+                let mut x_pub = [0u8; 32];
+                <X25519 as ic_core::traits::KeyAgreement>::public_key(&x_secret[..], &mut x_pub)?;
+                Ok(Self {
+                    keys: Keys::X25519 { ed_seed, x_secret },
+                    sign_spki: spki_25519(&ED25519_SPKI_PREFIX, &ed_pub),
+                    agree_spki: spki_25519(&X25519_SPKI_PREFIX, &x_pub),
+                })
+            }
+            Suite::Cnsa2 => {
+                let mut ecdsa = Zeroizing::new([0u8; 48]);
+                ecdsa.copy_from_slice(&secret[1..49]);
+                let mut ecdh = Zeroizing::new([0u8; 48]);
+                ecdh.copy_from_slice(&secret[49..97]);
+                Self::cnsa2(ecdsa, ecdh)
+            }
+        }
+    }
+
+    /// The identity's suite.
+    pub fn suite(&self) -> Suite {
+        match self.keys {
+            Keys::X25519 { .. } => Suite::X25519,
+            Keys::Cnsa2 { .. } => Suite::Cnsa2,
+        }
+    }
+
     /// The private keys, for provisioning a new device only. Erased on drop.
-    pub fn export_secret(&self) -> Zeroizing<[u8; 64]> {
-        let mut out = Zeroizing::new([0u8; 64]);
-        out[..32].copy_from_slice(&self.ed_seed[..]);
-        out[32..].copy_from_slice(&self.x_secret[..]);
-        out
+    pub fn export_secret(&self) -> SecretBytes {
+        let mut out = Vec::with_capacity(Self::secret_len(self.suite()));
+        out.push(self.suite().code());
+        match &self.keys {
+            Keys::X25519 { ed_seed, x_secret } => {
+                out.extend_from_slice(&ed_seed[..]);
+                out.extend_from_slice(&x_secret[..]);
+            }
+            Keys::Cnsa2 { ecdsa, ecdh } => {
+                out.extend_from_slice(&ecdsa[..]);
+                out.extend_from_slice(&ecdh[..]);
+            }
+        }
+        SecretBytes::new(out)
     }
 
     /// An [`Identity`] over these keys.
@@ -304,17 +540,22 @@ impl SoftwareIdentity {
 
 impl Signer for SoftwareIdentity {
     fn algorithms(&self) -> &[SignatureAlgorithm] {
-        &[SignatureAlgorithm::Ed25519]
+        match self.keys {
+            Keys::X25519 { .. } => &[SignatureAlgorithm::Ed25519],
+            Keys::Cnsa2 { .. } => &[SignatureAlgorithm::EcdsaP384Sha384],
+        }
     }
 
     fn public_key(&self) -> &[u8] {
-        &self.ed_spki
+        &self.sign_spki
     }
 
     fn custody(&self) -> Custody {
         Custody::Software
     }
 
+    /// Ed25519's 64 bytes, or ECDSA P-384 as a DER `Ecdsa-Sig-Value`, as
+    /// every `Signer` returns ECDSA.
     fn sign(
         &self,
         algorithm: SignatureAlgorithm,
@@ -323,27 +564,41 @@ impl Signer for SoftwareIdentity {
         out: &mut [u8],
     ) -> Result<usize> {
         ensure!(
-            algorithm == SignatureAlgorithm::Ed25519,
+            algorithm == self.suite().signature_algorithm(),
             InvalidParameter,
-            "ic-ratchet: software identity signs only with Ed25519"
+            "ic-ratchet: software identity signs only with its suite's algorithm"
         );
-        ensure!(
-            out.len() >= 64,
-            InvalidLength,
-            "ic-ratchet: signature buffer"
-        );
-        Ed25519::sign(&self.ed_seed[..], message, &mut out[..64])?;
-        Ok(64)
+        match &self.keys {
+            Keys::X25519 { ed_seed, .. } => {
+                ensure!(
+                    out.len() >= 64,
+                    InvalidLength,
+                    "ic-ratchet: signature buffer"
+                );
+                Ed25519::sign(&ed_seed[..], message, &mut out[..64])?;
+                Ok(64)
+            }
+            Keys::Cnsa2 { ecdsa, .. } => {
+                ensure!(
+                    out.len() >= ECDSA_P384_DER_MAX,
+                    InvalidLength,
+                    "ic-ratchet: signature buffer"
+                );
+                let mut fixed = [0u8; 96];
+                <EcdsaP384Sha384 as SignatureScheme>::sign(&ecdsa[..], message, &mut fixed)?;
+                ic_pkix::ecdsa_signature::to_der(&fixed, out)
+            }
+        }
     }
 }
 
 impl KeyAgreement for SoftwareIdentity {
     fn algorithm(&self) -> AgreementAlgorithm {
-        AgreementAlgorithm::X25519
+        self.suite().agreement_algorithm()
     }
 
     fn public_key(&self) -> &[u8] {
-        &self.x_spki
+        &self.agree_spki
     }
 
     fn custody(&self) -> Custody {
@@ -351,36 +606,148 @@ impl KeyAgreement for SoftwareIdentity {
     }
 
     fn agree(&self, peer_public: &[u8], out: &mut [u8]) -> Result<usize> {
+        let suite = self.suite();
+        let len = suite.dh_len();
         ensure!(
-            out.len() >= 32,
+            out.len() >= len,
             InvalidLength,
             "ic-ratchet: shared secret buffer"
         );
         ensure!(
-            peer_public.len() == 32,
+            peer_public.len() == suite.ec_public_len(),
             InvalidParameter,
-            "ic-ratchet: X25519 key length"
+            "ic-ratchet: peer agreement key length"
         );
-        // ic_ec::X25519 refuses an all-zero output (RFC 7748 section 6.1).
-        // Errors pass through unchanged, so a module in its error state
-        // reports that rather than a bad key.
-        X25519::agree(&self.x_secret[..], peer_public, &mut out[..32])?;
-        Ok(32)
+        // ic_ec::X25519 refuses an all-zero output (RFC 7748 section 6.1);
+        // ic_ec::EcdhP384 validates the peer point (SP 800-56A). Errors pass
+        // through unchanged, so a module in its error state reports that
+        // rather than a bad key.
+        match &self.keys {
+            Keys::X25519 { x_secret, .. } => <X25519 as ic_core::traits::KeyAgreement>::agree(
+                &x_secret[..],
+                peer_public,
+                &mut out[..32],
+            )?,
+            Keys::Cnsa2 { ecdh, .. } => <EcdhP384 as ic_core::traits::KeyAgreement>::agree(
+                &ecdh[..],
+                peer_public,
+                &mut out[..48],
+            )?,
+        }
+        Ok(len)
     }
 }
 
-/// X25519 between a software ratchet or ephemeral key and a peer key.
-pub(crate) fn dh(secret: &Key32, peer: &[u8; 32]) -> Result<Key32> {
-    let mut out = key32();
-    X25519::agree(&secret[..], peer, &mut out[..])?;
+/// Agreement between a software ratchet, ephemeral or prekey secret and a
+/// peer key: X25519, or ECDH P-384 (which validates the peer point).
+pub(crate) fn dh(suite: Suite, secret: &[u8], peer: &[u8]) -> Result<SecretBytes> {
+    ensure!(
+        secret.len() == suite.ec_secret_len(),
+        Internal,
+        "ic-ratchet: agreement secret length"
+    );
+    ensure!(
+        peer.len() == suite.ec_public_len(),
+        InvalidParameter,
+        "ic-ratchet: peer agreement key length"
+    );
+    let mut out = SecretBytes::new(alloc::vec![0u8; suite.dh_len()]);
+    match suite {
+        Suite::X25519 => <X25519 as ic_core::traits::KeyAgreement>::agree(
+            secret,
+            peer,
+            out.as_mut_slice_crate(),
+        )?,
+        Suite::Cnsa2 => <EcdhP384 as ic_core::traits::KeyAgreement>::agree(
+            secret,
+            peer,
+            out.as_mut_slice_crate(),
+        )?,
+    }
     Ok(out)
 }
 
-/// A fresh X25519 key pair.
-pub(crate) fn generate_dh(rng: &mut dyn RandomSource) -> Result<(Key32, [u8; 32])> {
-    let mut secret = key32();
-    rng.fill(&mut secret[..])?;
-    let mut public = [0u8; 32];
-    X25519::public_key(&secret[..], &mut public)?;
-    Ok((secret, public))
+/// A fresh agreement key pair of `suite`: (secret, public).
+pub(crate) fn generate_dh(
+    suite: Suite,
+    rng: &mut dyn RandomSource,
+) -> Result<(SecretBytes, Vec<u8>)> {
+    match suite {
+        Suite::X25519 => {
+            let mut secret = key32();
+            rng.fill(&mut secret[..])?;
+            let mut public = [0u8; 32];
+            <X25519 as ic_core::traits::KeyAgreement>::public_key(&secret[..], &mut public)?;
+            Ok((SecretBytes::from_slice(&secret[..]), public.to_vec()))
+        }
+        Suite::Cnsa2 => {
+            let d = random_p384_scalar(rng)?;
+            let mut public = [0u8; 97];
+            <EcdhP384 as ic_core::traits::KeyAgreement>::public_key(&d[..], &mut public)?;
+            Ok((SecretBytes::from_slice(&d[..]), public.to_vec()))
+        }
+    }
+}
+
+/// Check that an identity is of `suite`.
+pub(crate) fn require_suite(suite: Suite, id: &IdentityPublic) -> Result<()> {
+    same_suite(suite, id.suite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The P-384 SPKI this module builds is what `ic-pkix` reads back, and
+    /// the identity built on it verifies its own binding.
+    #[test]
+    fn cnsa_identities_build_and_round_trip() {
+        let mut rng = ic_drbg::Rng::from_os().unwrap();
+        let k = SoftwareIdentity::generate(&mut rng).unwrap();
+        assert_eq!(k.suite(), Suite::Cnsa2);
+        let id = k.identity(&mut rng).unwrap();
+        let p = id.public();
+        assert_eq!(p.suite(), Suite::Cnsa2);
+        assert_eq!(p.signing_key().len(), 97);
+        assert_eq!(p.agreement_key().len(), 97);
+        let bytes = p.to_bytes();
+        assert_eq!(bytes.len(), IdentityPublic::encoded_len(Suite::Cnsa2));
+        assert_eq!(bytes[0], Suite::Cnsa2.code());
+        let back = IdentityPublic::from_bytes(&bytes).unwrap();
+        assert!(back.same_keys(p));
+        // Low-s and RFC 6979: the binding is the same bytes every time.
+        assert_eq!(&back, k.identity(&mut rng).unwrap().public());
+        // Export and import.
+        let again = SoftwareIdentity::from_secret(&k.export_secret()).unwrap();
+        assert!(again.identity(&mut rng).unwrap().public().same_keys(p));
+        // The suite byte is checked and bound: the other code fails.
+        let mut t = bytes.clone();
+        t[0] = Suite::X25519.code();
+        assert!(IdentityPublic::from_bytes(&t).is_err());
+    }
+
+    /// A signer of the wrong algorithm for the agreer's suite is refused.
+    #[test]
+    fn mixed_suite_key_holders_are_refused() {
+        let mut rng = ic_drbg::Rng::from_os().unwrap();
+        let c = SoftwareIdentity::generate_suite(Suite::Cnsa2, &mut rng).unwrap();
+        let x = SoftwareIdentity::generate_suite(Suite::X25519, &mut rng).unwrap();
+        assert!(Identity::new(&c, &x, &mut rng).is_err());
+        assert!(Identity::new(&x, &c, &mut rng).is_err());
+        assert!(Identity::new(&c, &c, &mut rng).is_ok());
+        assert!(Identity::new(&x, &x, &mut rng).is_ok());
+    }
+
+    /// Scalars of zero or past the order are refused on import.
+    #[test]
+    fn out_of_range_scalars_are_refused() {
+        let mut s = [0u8; 97];
+        s[0] = Suite::Cnsa2.code();
+        s[1..].fill(0xff);
+        assert!(SoftwareIdentity::from_secret(&s).is_err());
+        s[1..].fill(0);
+        assert!(SoftwareIdentity::from_secret(&s).is_err());
+        assert!(SoftwareIdentity::from_secret(&s[..96]).is_err());
+        assert!(SoftwareIdentity::from_secret(&[]).is_err());
+    }
 }

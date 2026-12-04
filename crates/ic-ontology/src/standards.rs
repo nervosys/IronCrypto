@@ -736,7 +736,7 @@ const SIGNAL_PQXDH_REQS: [Requirement; 2] = [
                     fails, before computing anything from the bundle.",
         rationale: "A server that could substitute an unsigned prekey would hold the other \
                     half of the session.",
-        applies_to: &["ic-ratchet-pqxdh-triple"],
+        applies_to: &["ic-ratchet-cnsa2", "ic-ratchet-pqxdh-triple"],
         compliance: Compliance::Met {
             file: "crates/ic-ratchet/tests/session.rs",
             symbol: "a_bundle_with_any_bad_signature_is_refused",
@@ -750,7 +750,7 @@ const SIGNAL_PQXDH_REQS: [Requirement; 2] = [
                     for forward secrecy.",
         rationale: "Kept, it would let a replayed initial message start a second session and \
                     let a later compromise recompute the first.",
-        applies_to: &["ic-ratchet-pqxdh-triple"],
+        applies_to: &["ic-ratchet-cnsa2", "ic-ratchet-pqxdh-triple"],
         compliance: Compliance::Met {
             file: "crates/ic-ratchet/tests/session.rs",
             symbol: "an_initial_message_is_accepted_once",
@@ -767,7 +767,7 @@ const SIGNAL_DR_REQS: [Requirement; 2] = [
                     chain.",
         rationale: "Without the bound a single header can make the receiver derive keys \
                     without limit.",
-        applies_to: &["ic-ratchet-pqxdh-triple"],
+        applies_to: &["ic-ratchet-cnsa2", "ic-ratchet-pqxdh-triple"],
         compliance: Compliance::Met {
             file: "crates/ic-ratchet/tests/session.rs",
             symbol: "a_message_more_than_max_skip_ahead_is_refused",
@@ -779,7 +779,7 @@ const SIGNAL_DR_REQS: [Requirement; 2] = [
         obligation: Obligation::Shall,
         statement: "If decryption fails, the receiver shall discard the changes to its state.",
         rationale: "Otherwise a forged message advances or corrupts the ratchet.",
-        applies_to: &["ic-ratchet-pqxdh-triple"],
+        applies_to: &["ic-ratchet-cnsa2", "ic-ratchet-pqxdh-triple"],
         compliance: Compliance::Met {
             file: "crates/ic-ratchet/tests/session.rs",
             symbol: "any_altered_byte_is_refused_and_changes_nothing",
@@ -796,7 +796,7 @@ const SIGNAL_BRAID_REQS: [Requirement; 1] = [Requirement {
     rationale: "The decapsulator runs ordinary ML-KEM.Decaps; any difference is a failed \
                 epoch. The document prints the key hash's inputs in the opposite order to \
                 FIPS 203's H(ek); this follows FIPS 203.",
-    applies_to: &["ic-ratchet-pqxdh-triple"],
+    applies_to: &["ic-ratchet-cnsa2", "ic-ratchet-pqxdh-triple"],
     compliance: Compliance::Met {
         file: "crates/ic-mlkem/src/kem1024.rs",
         symbol: "incremental_encapsulation_is_encapsulation",
@@ -1628,9 +1628,11 @@ pub static STANDARDS: &[Standard] = &[
         url: "https://signal.org/docs/specifications/pqxdh/",
         summary: "Kret and Schmidt, revision 3, 2023-05-24, last updated 2024-01-23; placed in \
                   the public domain. X3DH with a post-quantum KEM added to the handshake. \
-                  ic-ratchet follows it with separate Ed25519 and X25519 identity keys instead \
-                  of XEdDSA and its own protocol strings, so it is not wire-compatible. No test \
-                  vectors are published. It has no DOI; the link is to Signal's copy.",
+                  ic-ratchet follows it with separate signing and agreement identity keys \
+                  instead of XEdDSA (Ed25519 and X25519, or for its CNSA 2.0 suite ECDSA \
+                  P-384 and ECDH P-384, a curve the document does not name) and its own \
+                  protocol strings, so it is not wire-compatible. No test vectors are \
+                  published. It has no DOI; the link is to Signal's copy.",
         requirements: &SIGNAL_PQXDH_REQS,
     },
     Standard {

@@ -397,27 +397,35 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         .unwrap();
     let software_signer = sig::SoftwareSigner::from_pkcs8(&pkcs8[..pkcs8_len]).unwrap();
 
-    // An ic-ratchet session, its peer's prekeys and a state key, made while the
+    // An ic-ratchet session of each suite (CNSA 2.0 by default, and the
+    // X25519 fallback), its peer's prekeys and a state key, made while the
     // module worked.
     let ratchet_key = ironcrypto::ratchet::StateKey::generate(&mut rng).unwrap();
-    let ratchet_alice = ironcrypto::ratchet::SoftwareIdentity::generate(&mut rng).unwrap();
-    let ratchet_bob = ironcrypto::ratchet::SoftwareIdentity::generate(&mut rng).unwrap();
     let ratchet_device = ironcrypto::ratchet::DeviceId::new(1).unwrap();
-    let ratchet_bundle = {
-        let bob = ratchet_bob.identity(&mut rng).unwrap();
-        let mut store = ironcrypto::ratchet::PrekeyStore::new(ratchet_device);
-        store.generate_signed_prekey(&bob, &mut rng).unwrap();
-        store
-            .generate_last_resort_kem_prekey(&bob, &mut rng)
-            .unwrap();
-        store.bundle(bob.public(), false).unwrap()
+    let mut ratchet_party = |suite: ironcrypto::ratchet::Suite| {
+        let alice = ironcrypto::ratchet::SoftwareIdentity::generate_suite(suite, &mut rng).unwrap();
+        let bob = ironcrypto::ratchet::SoftwareIdentity::generate_suite(suite, &mut rng).unwrap();
+        let bundle = {
+            let bob = bob.identity(&mut rng).unwrap();
+            let mut store = ironcrypto::ratchet::PrekeyStore::with_suite(suite, ratchet_device);
+            store.generate_signed_prekey(&bob, &mut rng).unwrap();
+            store
+                .generate_last_resort_kem_prekey(&bob, &mut rng)
+                .unwrap();
+            store.bundle(bob.public(), false).unwrap()
+        };
+        let session = {
+            let a = alice.identity(&mut rng).unwrap();
+            ironcrypto::ratchet::Session::initiate(&a, ratchet_device, &bundle, &mut rng).unwrap()
+        };
+        let blob = session.to_blob(&ratchet_key, &mut rng).unwrap();
+        (alice, session, blob)
     };
-    let mut ratchet_session = {
-        let alice = ratchet_alice.identity(&mut rng).unwrap();
-        ironcrypto::ratchet::Session::initiate(&alice, ratchet_device, &ratchet_bundle, &mut rng)
-            .unwrap()
-    };
-    let ratchet_blob = ratchet_session.to_blob(&ratchet_key, &mut rng).unwrap();
+    let (ratchet_alice, mut ratchet_session, ratchet_blob) =
+        ratchet_party(ironcrypto::ratchet::Suite::Cnsa2);
+    let (ratchet_x_alice, mut ratchet_x_session, ratchet_x_blob) =
+        ratchet_party(ironcrypto::ratchet::Suite::X25519);
+    assert_eq!(ratchet_session.suite(), ironcrypto::ratchet::Suite::Cnsa2);
 
     // Hashers and readers made while the module worked, which must produce
     // nothing after it has failed.
@@ -1990,8 +1998,8 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     assert_eq!(block, [0u8; 16]);
 
     {
-        use ironcrypto::ratchet::{provision, Session};
-        let id = "ic-ratchet-pqxdh-triple";
+        use ironcrypto::ratchet::{provision, Session, SoftwareIdentity, Suite};
+        let id = "ic-ratchet-cnsa2";
         seen.refused(
             id,
             "encrypt",
@@ -2006,12 +2014,33 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         seen.refused(
             id,
             "generate",
-            ironcrypto::ratchet::SoftwareIdentity::generate(&mut rng).map(|_| ()),
+            SoftwareIdentity::generate(&mut rng).map(|_| ()),
         );
         seen.refused(
             id,
             "provision::offer",
             provision::offer(&mut rng).map(|_| ()),
+        );
+        let id = "ic-ratchet-pqxdh-triple";
+        seen.refused(
+            id,
+            "encrypt",
+            ratchet_x_session.encrypt(b"x", &mut rng).map(|_| ()),
+        );
+        seen.refused(
+            id,
+            "from_blob",
+            Session::from_blob(&ratchet_key, &ratchet_x_blob).map(|_| ()),
+        );
+        seen.refused(
+            id,
+            "identity",
+            ratchet_x_alice.identity(&mut rng).map(|_| ()),
+        );
+        seen.refused(
+            id,
+            "generate",
+            SoftwareIdentity::generate_suite(Suite::X25519, &mut rng).map(|_| ()),
         );
     }
 

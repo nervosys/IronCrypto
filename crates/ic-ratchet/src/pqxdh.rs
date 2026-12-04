@@ -1,18 +1,23 @@
 //! PQXDH: Signal's "The PQXDH Key Agreement Protocol", revision 3
 //! (2023-05-24, last updated 2024-01-23; public domain), sections 3.3 and
 //! 3.4, with the deviations listed in the crate documentation: separate
-//! Ed25519 and X25519 identity keys, signed one-time prekeys, the transcript
-//! hash in `KDF`'s info, and device ids alongside identities.
+//! signing and agreement identity keys, signed one-time prekeys, the
+//! transcript hash in `KDF`'s info, and device ids alongside identities.
+//!
+//! The suite fixes PQXDH's parameters (section 2.1): for the CNSA suite
+//! `curve` is P-384, `hash` SHA-512, `pqkem` ML-KEM-1024; for the X25519
+//! suite X25519, SHA-256, ML-KEM-1024. Both parties' identities and the
+//! session must be of one suite; a mixed handshake is refused with
+//! [`crate::SUITE_MISMATCH`] before any secret is computed.
 
-use crate::identity::{dh, generate_dh, Identity, IdentityPublic, TYPE_MLKEM1024, TYPE_X25519};
-use crate::kdf::{pqxdh_kdf, split_sk, AD_LABEL};
+use crate::identity::{dh, generate_dh, require_suite, Identity, IdentityPublic, TYPE_MLKEM1024};
+use crate::kdf::{hash, pqxdh_kdf, split_sk};
 use crate::prekey::{DeviceId, KemPrekeyKind, PrekeyBundle, PrekeyStore};
-use crate::wire::{Key32, Reader, Writer};
+use crate::suite::Suite;
+use crate::wire::{Key32, Reader, SecretBytes, Writer};
 use alloc::vec::Vec;
-use ic_core::traits::internal::Digest;
 use ic_core::traits::RandomSource;
 use ic_core::{ensure, Result, Zeroizing};
-use ic_hash::Sha256;
 use ic_mlkem::kem1024 as kem;
 use ic_mlkem::MlKem1024;
 
@@ -23,7 +28,7 @@ pub(crate) struct PrekeyHeader {
     pub(crate) sender: IdentityPublic,
     pub(crate) sender_device: DeviceId,
     pub(crate) recipient_device: DeviceId,
-    pub(crate) ephemeral: [u8; 32],
+    pub(crate) ephemeral: Vec<u8>,
     pub(crate) signed_prekey_id: u32,
     pub(crate) one_time_prekey_id: Option<u32>,
     pub(crate) kem_prekey_id: u32,
@@ -47,11 +52,14 @@ impl PrekeyHeader {
             .raw(&self.ciphertext);
     }
 
-    pub(crate) fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let sender = IdentityPublic::from_bytes(r.take(IdentityPublic::LEN)?)?;
+    /// Read a header of `suite`; a sender identity of another suite is
+    /// refused with [`crate::SUITE_MISMATCH`].
+    pub(crate) fn decode(r: &mut Reader<'_>, suite: Suite) -> Result<Self> {
+        let sender = IdentityPublic::read(r)?;
+        require_suite(suite, &sender)?;
         let sender_device = DeviceId::read(r)?;
         let recipient_device = DeviceId::read(r)?;
-        let ephemeral = r.array()?;
+        let ephemeral = r.vec(suite.ec_public_len())?;
         let signed_prekey_id = r.u32()?;
         let one_time_prekey_id = if r.bool()? { Some(r.u32()?) } else { None };
         let kem_prekey_id = r.u32()?;
@@ -70,15 +78,18 @@ impl PrekeyHeader {
         })
     }
 
-    /// The initial message's base: `SHA-256(EK_A || CT)`. It names the
-    /// session the message starts, for routing and for replay refusal.
+    /// The initial message's base: the suite's hash over its base label,
+    /// `EK_A` and `CT`, cut to 32 bytes (SHA-512's leading half for the CNSA
+    /// suite). It names the session the message starts, for routing and for
+    /// replay refusal.
     pub(crate) fn base(&self) -> [u8; 32] {
-        let mut h = Sha256::new();
-        h.update(b"IronCrypto-ic-ratchet-v1 base");
-        h.update(&self.ephemeral);
-        h.update(&self.ciphertext);
+        let suite = self.sender.suite();
+        let h = hash(
+            suite,
+            &[suite.labels().base, &self.ephemeral, &self.ciphertext],
+        );
         let mut out = [0u8; 32];
-        out.copy_from_slice(h.finalize().as_ref());
+        out.copy_from_slice(&h[..32]);
         out
     }
 }
@@ -95,33 +106,36 @@ pub(crate) struct Handshake {
 
 /// The public inputs the transcript hash covers.
 pub(crate) struct Transcript<'a> {
+    pub(crate) suite: Suite,
     pub(crate) alice: &'a IdentityPublic,
     pub(crate) alice_device: DeviceId,
     pub(crate) bob: &'a IdentityPublic,
     pub(crate) bob_device: DeviceId,
-    pub(crate) signed_prekey: (u32, &'a [u8; 32]),
-    pub(crate) one_time_prekey: Option<(u32, &'a [u8; 32])>,
+    pub(crate) signed_prekey: (u32, &'a [u8]),
+    pub(crate) one_time_prekey: Option<(u32, &'a [u8])>,
     pub(crate) kem_prekey: (u32, KemPrekeyKind, &'a [u8]),
     pub(crate) ciphertext: &'a [u8],
-    pub(crate) ephemeral: &'a [u8; 32],
+    pub(crate) ephemeral: &'a [u8],
 }
 
 impl Transcript<'_> {
-    /// `TH`: SHA-256 over every public value of the handshake, each field
-    /// fixed-length or length-prefixed, so no two transcripts collide by
-    /// shifting bytes between fields.
-    pub(crate) fn hash(&self) -> [u8; 32] {
+    /// `TH`: the suite's hash (SHA-256 or SHA-512, full length) over every
+    /// public value of the handshake, each field fixed-length for the suite
+    /// or length-prefixed, so no two transcripts collide by shifting bytes
+    /// between fields. The suite's label leads, and every curve key carries
+    /// the suite's `EncodeEC` type byte.
+    pub(crate) fn hash(&self) -> Vec<u8> {
+        let suite = self.suite;
+        let t = suite.type_agree();
         let mut w = Writer::new();
-        w.raw(b"IronCrypto-ic-ratchet-v1 transcript");
+        w.raw(suite.labels().transcript);
         self.alice.encode_keys(&mut w);
         w.u32(self.alice_device.get());
         self.bob.encode_keys(&mut w);
         w.u32(self.bob_device.get());
-        w.u32(self.signed_prekey.0)
-            .u8(TYPE_X25519)
-            .raw(self.signed_prekey.1);
+        w.u32(self.signed_prekey.0).u8(t).raw(self.signed_prekey.1);
         match self.one_time_prekey {
-            Some((id, k)) => w.u8(1).u32(id).u8(TYPE_X25519).raw(k),
+            Some((id, k)) => w.u8(1).u32(id).u8(t).raw(k),
             None => w.u8(0),
         };
         w.u32(self.kem_prekey.0)
@@ -129,13 +143,9 @@ impl Transcript<'_> {
             .u8(TYPE_MLKEM1024)
             .var(self.kem_prekey.2)
             .var(self.ciphertext)
-            .u8(TYPE_X25519)
+            .u8(t)
             .raw(self.ephemeral);
-        let mut h = Sha256::new();
-        h.update(&w.into_vec());
-        let mut out = [0u8; 32];
-        out.copy_from_slice(h.finalize().as_ref());
-        out
+        hash(suite, &[&w.into_vec()])
     }
 }
 
@@ -147,7 +157,7 @@ pub(crate) fn associated_data(
     bob_device: DeviceId,
 ) -> Vec<u8> {
     let mut w = Writer::new();
-    w.raw(AD_LABEL);
+    w.raw(alice.suite().labels().ad);
     alice.encode_keys(&mut w);
     w.u32(alice_device.get());
     bob.encode_keys(&mut w);
@@ -155,11 +165,12 @@ pub(crate) fn associated_data(
     w.into_vec()
 }
 
-fn finish(dhs: &[&Key32], ss: &Key32, transcript: &Transcript<'_>) -> Result<Handshake> {
+fn finish(dhs: &[&SecretBytes], ss: &Key32, transcript: &Transcript<'_>) -> Result<Handshake> {
+    let suite = transcript.suite;
     let mut km: Vec<&[u8]> = dhs.iter().map(|k| &k[..]).collect();
     km.push(&ss[..]);
-    let sk = pqxdh_kdf(&km, &transcript.hash())?;
-    let [sk_ec, sk_scka, hk_a, nhk_b] = split_sk(&sk)?;
+    let sk = pqxdh_kdf(suite, &km, &transcript.hash())?;
+    let [sk_ec, sk_scka, hk_a, nhk_b] = split_sk(suite, &sk)?;
     Ok(Handshake {
         sk_ec,
         sk_scka,
@@ -175,7 +186,10 @@ pub(crate) fn initiate(
     bundle: &PrekeyBundle,
     rng: &mut dyn RandomSource,
 ) -> Result<(Handshake, PrekeyHeader)> {
-    // Every signature first, before any secret is computed from the bundle.
+    // The suites agree, and every signature verifies, before any secret is
+    // computed from the bundle.
+    let suite = alice.suite();
+    require_suite(suite, &bundle.identity)?;
     bundle.verify()?;
     ensure!(
         !(alice.public().same_keys(&bundle.identity) && alice_device == bundle.device),
@@ -194,22 +208,29 @@ pub(crate) fn initiate(
     // Performs FIPS 203 section 7.2's modulus check on the key.
     MlKem1024::encapsulate(rng, &ek, &mut ct, &mut ss)?;
 
-    let (ek_secret, ek_public) = generate_dh(rng)?;
+    let (ek_secret, ek_public) = generate_dh(suite, rng)?;
     let spk = &bundle.signed_prekey.public;
+    // DH3 before DH1: the software agreement validates SPK_B (for P-384,
+    // SP 800-56A's full public-key validation) before the identity key's
+    // holder, which may be a provider, ever sees it.
+    let dh3 = dh(suite, &ek_secret, spk)?;
     let dh1 = alice.agree(spk)?;
-    let dh2 = dh(&ek_secret, bundle.identity.x25519())?;
-    let dh3 = dh(&ek_secret, spk)?;
+    let dh2 = dh(suite, &ek_secret, bundle.identity.agreement_key())?;
     let dh4 = match &bundle.one_time_prekey {
-        Some(opk) => Some(dh(&ek_secret, &opk.public)?),
+        Some(opk) => Some(dh(suite, &ek_secret, &opk.public)?),
         None => None,
     };
     let transcript = Transcript {
+        suite,
         alice: alice.public(),
         alice_device,
         bob: &bundle.identity,
         bob_device: bundle.device,
         signed_prekey: (bundle.signed_prekey.id, spk),
-        one_time_prekey: bundle.one_time_prekey.as_ref().map(|k| (k.id, &k.public)),
+        one_time_prekey: bundle
+            .one_time_prekey
+            .as_ref()
+            .map(|k| (k.id, k.public.as_slice())),
         kem_prekey: (
             bundle.kem_prekey.id,
             bundle.kem_prekey.kind,
@@ -218,7 +239,7 @@ pub(crate) fn initiate(
         ciphertext: &ct,
         ephemeral: &ek_public,
     };
-    let mut dhs: Vec<&Key32> = alloc::vec![&dh1, &dh2, &dh3];
+    let mut dhs: Vec<&SecretBytes> = alloc::vec![&dh1, &dh2, &dh3];
     if let Some(d) = &dh4 {
         dhs.push(d);
     }
@@ -244,7 +265,10 @@ pub(crate) fn respond(
     bob: &Identity<'_>,
     store: &PrekeyStore,
     header: &PrekeyHeader,
-) -> Result<(Handshake, Key32, [u8; 32])> {
+) -> Result<(Handshake, SecretBytes, Vec<u8>)> {
+    let suite = bob.suite();
+    require_suite(suite, &header.sender)?;
+    crate::suite::same_suite(suite, store.suite)?;
     ensure!(
         header.recipient_device == store.device,
         InvalidParameter,
@@ -282,28 +306,31 @@ pub(crate) fn respond(
     let mut ss = Zeroizing::new([0u8; 32]);
     MlKem1024::decapsulate(&dk, &ct, &mut ss)?;
 
-    let dh1 = dh(&spk.secret, header.sender.x25519())?;
+    let dh1 = dh(suite, &spk.secret, header.sender.agreement_key())?;
+    // DH3 before DH2: the software agreement validates EK_A before the
+    // identity key's holder sees it.
+    let dh3 = dh(suite, &spk.secret, &header.ephemeral)?;
     let dh2 = bob.agree(&header.ephemeral)?;
-    let dh3 = dh(&spk.secret, &header.ephemeral)?;
     let dh4 = match opk {
-        Some(k) => Some(dh(&k.secret, &header.ephemeral)?),
+        Some(k) => Some(dh(suite, &k.secret, &header.ephemeral)?),
         None => None,
     };
     let transcript = Transcript {
+        suite,
         alice: &header.sender,
         alice_device: header.sender_device,
         bob: bob.public(),
         bob_device: store.device,
         signed_prekey: (spk.public.id, &spk.public.public),
-        one_time_prekey: opk.map(|k| (k.public.id, &k.public.public)),
+        one_time_prekey: opk.map(|k| (k.public.id, k.public.public.as_slice())),
         kem_prekey: (kemk.public.id, kemk.public.kind, &kemk.public.public),
         ciphertext: &header.ciphertext,
         ephemeral: &header.ephemeral,
     };
-    let mut dhs: Vec<&Key32> = alloc::vec![&dh1, &dh2, &dh3];
+    let mut dhs: Vec<&SecretBytes> = alloc::vec![&dh1, &dh2, &dh3];
     if let Some(d) = &dh4 {
         dhs.push(d);
     }
     let handshake = finish(&dhs, &ss, &transcript)?;
-    Ok((handshake, spk.secret.clone(), spk.public.public))
+    Ok((handshake, spk.secret.clone(), spk.public.public.clone()))
 }
