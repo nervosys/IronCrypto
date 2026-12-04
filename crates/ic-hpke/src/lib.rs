@@ -90,6 +90,7 @@ use ic_core::{ensure, Result, Zeroize, Zeroizing};
 use ic_ec::{EcdhP256, EcdhP384, X25519};
 use ic_mac::{HmacSha256, HmacSha384};
 
+pub mod composite_kem;
 pub mod mlkem1024_p384;
 pub mod opaque;
 pub mod p256;

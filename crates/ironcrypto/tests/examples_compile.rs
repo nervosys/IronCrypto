@@ -997,6 +997,73 @@ fn ed448_example_compiles_and_matches() -> Result<()> {
     Ok(())
 }
 
+/// The composite KEMs: one example each, differing only in the algorithm and
+/// its lengths. Each is compiled with arrays of exactly those lengths.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn composite_kem_examples_compile_and_match() -> Result<()> {
+    use ironcrypto::hpke::composite_kem::{self as ck, CompositeKem};
+    let mut rng = drbg::Rng::from_entropy(&[0x22; 48], b"composite kem example")?;
+    macro_rules! example {
+        ($id:literal, $name:ident, $sk:literal, $pk:literal, $ct:literal) => {{
+            let mut secret = [0u8; 32];
+            let mut sk = [0u8; $sk];
+            let mut pk = [0u8; $pk];
+            ck::generate(CompositeKem::$name, &mut rng, &mut sk, &mut pk)?;
+            let mut ct = [0u8; $ct];
+            ck::encapsulate(CompositeKem::$name, &mut rng, &pk, &mut ct, &mut secret)?;
+            let sent = secret;
+            ck::decapsulate(CompositeKem::$name, &sk, &ct, &mut secret)?;
+            assert_eq!(sent, secret);
+            assert_eq!(CompositeKem::$name.id(), $id);
+            check_example(
+                $id,
+                &format!(
+                    "let mut sk = [0u8; {sk}];
+let mut pk = [0u8; {pk}];
+ic_hpke::composite_kem::generate(CompositeKem::{name}, &mut rng, &mut sk, &mut pk)?;
+let mut ct = [0u8; {ct}];
+ic_hpke::composite_kem::encapsulate(CompositeKem::{name}, &mut rng, &pk, &mut ct, &mut secret)?;
+ic_hpke::composite_kem::decapsulate(CompositeKem::{name}, &sk, &ct, &mut secret)?;",
+                    sk = $sk,
+                    pk = $pk,
+                    ct = $ct,
+                    name = stringify!($name),
+                ),
+            );
+        }};
+    }
+    example!(
+        "mlkem768-ecdh-p256-sha3-256",
+        MlKem768EcdhP256,
+        115,
+        1249,
+        1153
+    );
+    example!(
+        "mlkem768-ecdh-p384-sha3-256",
+        MlKem768EcdhP384,
+        128,
+        1281,
+        1185
+    );
+    example!(
+        "mlkem1024-ecdh-p384-sha3-256",
+        MlKem1024EcdhP384,
+        128,
+        1665,
+        1665
+    );
+    example!(
+        "mlkem1024-ecdh-p521-sha3-256",
+        MlKem1024EcdhP521,
+        146,
+        1701,
+        1701
+    );
+    Ok(())
+}
+
 /// The composites: one example each, differing only in the algorithm.
 #[cfg(not(ic_approved_only))]
 #[test]

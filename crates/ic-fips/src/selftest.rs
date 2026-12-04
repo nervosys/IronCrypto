@@ -274,6 +274,26 @@ static CASTS: &[Cast] = &[
         "mlkem1024-p384",
         ic_hpke::mlkem1024_p384::MlKem1024P384::self_test,
     ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "mlkem768-ecdh-p256-sha3-256",
+        mlkem768_ecdh_p256_sha3_256_self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "mlkem768-ecdh-p384-sha3-256",
+        mlkem768_ecdh_p384_sha3_256_self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "mlkem1024-ecdh-p384-sha3-256",
+        mlkem1024_ecdh_p384_sha3_256_self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "mlkem1024-ecdh-p521-sha3-256",
+        mlkem1024_ecdh_p521_sha3_256_self_test,
+    ),
     ("hss-lms", ic_lms::HssLms::self_test),
     ("xmss", ic_xmss::Xmss::self_test),
     ("slh-dsa", ic_slhdsa::SlhDsa::self_test),
@@ -766,6 +786,32 @@ fn mldsa87_ecdsa_p384_sha512_self_test() -> Result<()> {
     ic_sig::composite::self_test(ic_sig::composite::Composite::MlDsa87EcdsaP384Sha512)
 }
 
+// Composite ML-KEM (draft-ietf-lamps-pq-composite-kem-23): each against its
+// draft Appendix G vector, as `ic_hpke::composite_kem::self_test` describes.
+#[cfg(not(ic_approved_only))]
+fn mlkem768_ecdh_p256_sha3_256_self_test() -> Result<()> {
+    use ic_hpke::composite_kem::{self_test, CompositeKem};
+    self_test(CompositeKem::MlKem768EcdhP256)
+}
+
+#[cfg(not(ic_approved_only))]
+fn mlkem768_ecdh_p384_sha3_256_self_test() -> Result<()> {
+    use ic_hpke::composite_kem::{self_test, CompositeKem};
+    self_test(CompositeKem::MlKem768EcdhP384)
+}
+
+#[cfg(not(ic_approved_only))]
+fn mlkem1024_ecdh_p384_sha3_256_self_test() -> Result<()> {
+    use ic_hpke::composite_kem::{self_test, CompositeKem};
+    self_test(CompositeKem::MlKem1024EcdhP384)
+}
+
+#[cfg(not(ic_approved_only))]
+fn mlkem1024_ecdh_p521_sha3_256_self_test() -> Result<()> {
+    use ic_hpke::composite_kem::{self_test, CompositeKem};
+    self_test(CompositeKem::MlKem1024EcdhP521)
+}
+
 /// ML-DSA-87 known-answer test: ACVP ML-DSA-keyGen-FIPS204, tcId 51.
 ///
 /// The same construction as [`ml_dsa_65_self_test`], for the parameter set
@@ -994,7 +1040,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 138;
+pub const TEST_COUNT: usize = 142;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1099,7 +1145,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "51bf7b5bd671e5bbd38f390eeaa62977b68008cada1e0188523e4f361a2e8f7b";
+const INTEGRITY_TAG: &str = "87747973cc93921578aad31d0a77432acf317eef0017c91bbbc15816b21b7375";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

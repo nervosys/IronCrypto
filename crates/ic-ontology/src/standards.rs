@@ -1872,6 +1872,23 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "draft-ietf-lamps-pq-composite-kem-23",
+        title: "Composite ML-KEM for use in X.509 Public Key Infrastructure",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-kem/23/",
+        summary: "ML-KEM and a traditional KEM -- RSA-OAEP, or ECDH, X25519 or X448 promoted to \
+                  one -- under a SHA3-256 combiner over both secrets, the traditional \
+                  ciphertext and public key, and a per-algorithm label. An Internet-Draft of \
+                  the LAMPS working group, not yet an RFC: its labels, encodings and object \
+                  identifiers may change before it becomes one. Appendix G carries the vectors \
+                  this library is checked against.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "draft-connolly-cfrg-xwing-kem-11",
         title: "X-Wing: general-purpose hybrid post-quantum KEM",
         body: Body::Ietf,

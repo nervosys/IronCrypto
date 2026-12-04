@@ -359,6 +359,26 @@ CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
 - `ironcrypto` documents the defaults; `ic-hpke`'s example names
   AES-256-GCM and points to `mlkem1024_p384`.
 
+- **Composite ML-KEM with ECDH, experimental (an IETF draft).**
+  `ic_hpke::composite_kem`, from draft-ietf-lamps-pq-composite-kem-23:
+  `id-MLKEM1024-ECDH-P384-SHA3-256` (1.3.6.1.5.5.7.6.63), the CNSA 2.0 KEM
+  with CNSA 1.0's key agreement, and `id-MLKEM768-ECDH-P256-SHA3-256`,
+  `id-MLKEM768-ECDH-P384-SHA3-256` and `id-MLKEM1024-ECDH-P521-SHA3-256`.
+  These are the KEMs a CMS `KEMRecipientInfo` (RFC 9629) names to encrypt to
+  a hybrid recipient. Key generation, the draft's public- and private-key
+  encodings (the ML-KEM key or 64-byte seed, then the uncompressed point or
+  an RFC 5915 `ECPrivateKey`), encapsulation, decapsulation, and
+  `validate_public_key` for a certificate's key: FIPS 203's modulus check and
+  SP 800-56A full validation of the point. The combiner is the same code as
+  MLKEM1024-P384's, called with each composite's label. Checked against the
+  draft's Appendix G vectors and Appendix F combiner examples, with
+  encapsulation rebuilt by transcription. Marked experimental in its
+  constraints because the draft may still change, and NotApproved; compiled
+  out of approved-only builds. Under CNSA 2.0 the SHA3-256 combiner is
+  outside Table I, and the draft has no SHA-384 variant; the ontology records
+  that as a constraint. Four more self-tests (`TEST_COUNT` 134; 85 in an
+  approved-only build, unchanged).
+
 ### Changed
 
 - **`ic-ec`: P-521's doubling and mixed addition on MULX/ADX.** The same

@@ -416,7 +416,7 @@ and use them correctly, and refuses what it should not do:
 - **Refusals, not silence.** RC4, RC2, IDEA, CAST5, SEED, DSA and P-192 are in
   the ontology as excluded, with reasons; none is implemented.
 - **Self-tests that latch.** `ic_fips::initialize` runs the pre-operational
-  self-tests (`TEST_COUNT` 130, known-answer and pairwise-consistency tests),
+  self-tests (`TEST_COUNT` 142, known-answer and pairwise-consistency tests),
   and a failure latches the module in an error state that refuses service.
 - **A compiled-code constant-time gate.** `scripts/check-ct.py` inspects the
   compiled probes on x86-64, aarch64, thumbv6m, thumbv7em and riscv32imac, and
@@ -657,7 +657,7 @@ leaving the stronger claim to stand for all of them.
 | Block ciphers | AES-128/192/256 |
 | Modes | CBC, CTR, PKCS#7, AES Key Wrap (KW and KWP), AES-128/256-XTS for storage (SP 800-38E, IEEE 1619) |
 | AEADs | AES-128/192/256-GCM, AES-128/192/256-CCM, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM-SIV, AES-SIV-256/384/512 (RFC 5297), AES-128/192/256-OCB3 (RFC 7253) |
-| Post-quantum | ML-KEM-512, -768 and -1024 (FIPS 203), ML-DSA-44, -65 and -87 (FIPS 204), each ACVP-checked. SLH-DSA (FIPS 205), all twelve parameter sets, pure and pre-hash, ACVP-checked. Composite ML-DSA with Ed25519 or Ed448 (draft-ietf-lamps-pq-composite-sigs-19), checked against the draft's vectors |
+| Post-quantum | ML-KEM-512, -768 and -1024 (FIPS 203), ML-DSA-44, -65 and -87 (FIPS 204), each ACVP-checked. SLH-DSA (FIPS 205), all twelve parameter sets, pure and pre-hash, ACVP-checked. Composite ML-DSA with Ed25519 or Ed448 (draft-ietf-lamps-pq-composite-sigs-19), checked against the draft's vectors. Composite ML-KEM with ECDH on P-256, P-384 or P-521, among them id-MLKEM1024-ECDH-P384-SHA3-256 (`ic_hpke::composite_kem`), experimental: an IETF draft (draft-ietf-lamps-pq-composite-kem-23) checked against its vectors, whose SHA3-256 combiner CNSA 2.0 does not list |
 | KDFs | HKDF, PBKDF2, SP 800-108 counter mode, scrypt, Argon2id/i/d at versions 1.3 and 1.0, with PHC strings for password storage, caller-provided memory, and lanes on threads -- what the `argon2` crate offers; bcrypt and yescrypt verification, and `ic_kdf::password` to verify any of these and move it to Argon2id |
 | DRBGs | HMAC_DRBG, CTR_DRBG, plus an OS-seeded auto-reseeding `Rng` |
 | Curves | P-256, P-384, and P-521 (ECDSA with RFC 6979 nonces, ECDH), secp256k1 and brainpoolP256r1, P384r1 and P512r1 (ECDSA, ECDH), X25519, X448, Ed25519, Ed448 |
