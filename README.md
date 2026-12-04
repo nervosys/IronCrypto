@@ -16,8 +16,10 @@ adapter is the one exception and necessarily so; see
 ```console
 $ ic recommend encrypt-message --fips
 use: aes-256-gcm
-  AES-256-GCM is the approved authenticated cipher and retains 128-bit strength
-  against a quantum adversary.
+  AES-256-GCM is CNSA 2.0's authenticated encryption, AES with 256-bit keys,
+  and keeps 128-bit strength against a quantum adversary. On a CPU without AES
+  instructions the portable constant-time AES is far slower, and
+  ChaCha20-Poly1305 is the second option where a protocol defines it.
   call: ic_cipher::Aes256Gcm
 
 must observe:
@@ -32,7 +34,9 @@ must observe:
 
 considered and rejected:
   chacha20-poly1305: Not approved for the FIPS approved mode of operation.
-  aes-ctr: Unauthenticated; it is the confidentiality half of GCM.
+  aes-128-gcm: Approved, but CNSA 2.0 names AES with 256-bit keys only, and
+    AES-128 keeps 64-bit strength against a quantum search.
+  aes-cbc: Unauthenticated; needs a separate MAC and invites padding oracles.
 ```
 
 ---
@@ -66,10 +70,28 @@ codebase uses an algorithm the ontology marks `disallowed`.
 ### The property that matters most
 
 Never substitute something the caller did not ask for. That has two halves, and
-the first is refusing to trade a stated requirement for availability:
+the first is refusing to trade a stated requirement for availability. The
+default answers from CNSA 2.0 and never with a lattice scheme or a classical
+signature alone, and no hybrid signature is approved, so under `--fips` it
+declines:
 
 ```console
 $ ic recommend sign-data --fips
+no recommendation.
+No approved hybrid signature is in the registry. The CNSA 2.0 answer is the
+ML-DSA-87 + ECDSA P-384 composite, which is not approved-mode and is left out
+of an approved-only build, and the default never answers with ML-DSA-87 alone
+or with a classical signature alone. In approved mode, sign with ML-DSA-87 and
+with ECDSA P-384 separately and require both to verify. For the earlier
+answer, ECDSA P-256 alone, opt back with Policy::compat (ic recommend
+--compat).
+```
+
+Ask for the earlier, classical ranking by name and it answers, still without
+trading the requirement away:
+
+```console
+$ ic recommend sign-data --fips --compat
 use: ecdsa-p256-sha256
   ECDSA P-256 is the approved signature scheme. This implementation derives its
   nonce per RFC 6979, so the usual ECDSA nonce-reuse failure cannot occur.
@@ -87,7 +109,9 @@ considered and rejected:
 Ed25519 *is* implemented, *is* a signature scheme, and is faster. A library that
 optimizes for "always return something" could have returned it, silently missing
 the requirement the caller actually stated. Here it is passed over, and named,
-so the caller can see the choice rather than infer it.
+so the caller can see the choice rather than infer it. And with no flags the
+answer is the composite, ML-DSA-87 with ECDSA P-384: CNSA 2.0's signature,
+never the lattice half alone.
 
 The second half is refusing outright when nothing fits:
 
@@ -190,6 +214,86 @@ submission and the 0.4.0 publication.
 
 The [source repository](https://github.com/nervosys/IronCrypto) is public.
 
+## Defaults
+
+IronCrypto follows NSA's CNSA 2.0 profile by default, and falls back only to
+another post-quantum hybrid. It never answers with classical key
+establishment alone or with a lattice scheme alone. These are the defaults
+in this source tree; 0.5.0 on crates.io still has the earlier, classical
+ones (see the [changelog](CHANGELOG.md), Unreleased).
+
+| job | default | post-quantum fallback |
+|---|---|---|
+| authenticated encryption | AES-256-GCM | ChaCha20-Poly1305, where a protocol defines it |
+| hash | SHA-384 | SHA-512, under `--post-quantum` |
+| MAC | HMAC-SHA-384 | HMAC-SHA-512 |
+| key derivation | HKDF-SHA-384 | HKDF-SHA-512 |
+| password hashing | PBKDF2-HMAC-SHA-512, 600 000 iterations or more | |
+| random bits | HMAC\_DRBG over SHA-512 (`ic_drbg::Rng`) | |
+| key agreement | MLKEM1024-P384 (`ic_hpke::mlkem1024_p384`); SecP384r1MLKEM1024 in TLS | X-Wing; X25519MLKEM768 in TLS |
+| signatures | ML-DSA-87 + ECDSA P-384 composite (`ic_sig::composite`) | ML-DSA-87 + Ed448 composite; SLH-DSA, which rests on no lattice |
+| TLS servers (`ic_rustls::provider()`) | TLS 1.3, SecP384r1MLKEM1024, `TLS13_AES_256_GCM_SHA384`, ECDSA P-384 first | X25519MLKEM768, SecP256r1MLKEM768; ChaCha20-Poly1305 |
+| TLS clients (`ic_rustls::client_provider()`) | the same | the same, then, flagged not quantum-safe, P-384, X25519, P-256 and a TLS 1.2 ECDHE + AEAD last resort |
+
+- **`ic recommend`, `ic_ontology::select::recommend` and
+  `ironcrypto::recommend`** answer from this table with no flags, and
+  `--post-quantum` gives the same answers, except that hashing moves to
+  SHA-512: the registry rates SHA-384 at 96 bits against a quantum adversary,
+  under that policy's 128-bit floor. Password hashing is PBKDF2 over SHA-512
+  because CNSA 2.0 names the SHA-2 family; Argon2id stays implemented.
+- **Under `--fips`, or in an approved-only build,** the symmetric, hash,
+  password and random answers stand. Key agreement and signing decline,
+  because neither hybrid is an approved-mode algorithm, and say how to run
+  the two approved halves together instead.
+- **TLS** still *verifies* classical certificates and handshake signatures,
+  for the public web PKI; signatures are not open to
+  harvest-now-decrypt-later. Servers stay post-quantum only. Clients may
+  connect to a server that offers no hybrid, or only TLS 1.2, because much of
+  the public web does not yet: `client_provider()` offers classical groups
+  (P-384, X25519, P-256) after the hybrids, and TLS 1.2 with ECDHE and
+  AES-256-GCM or ChaCha20-Poly1305 as a last resort, never AES-128, CBC or
+  RSA key transport. `ic_rustls::diagnostics::assess` reports after each
+  handshake whether it reached the CNSA 2.0 choice, fell back to another
+  hybrid, or was **not quantum-safe**, why, and what the peer can enable.
+- **Opting out is by name.** `Policy::compat` (`ic recommend --compat`) gives
+  the rankings from before, and `ic_rustls::compat_provider` the classical
+  groups, AES-128 and TLS 1.2. `ic_rustls::cnsa2_provider` is the exclusive
+  profile: SecP384r1MLKEM1024, `TLS13_AES_256_GCM_SHA384` and ECDSA P-384,
+  nothing else.
+
+This follows the profile; it is not a validation. **IronCrypto is not CMVP
+validated.**
+
+## Recommended deployment
+
+For each job, the IronSecurity product that does it, and where each one
+stands today. Each is one way to reach the CNSA 2.0 choices, not the only
+one.
+
+| job | product | status |
+|---|---|---|
+| primitives | IronCrypto | public; 0.5.0 published; the CNSA 2.0 defaults above are unreleased |
+| TLS servers and clients | [IronSocketLayer](https://github.com/nervosys/IronSocketLayer), or rustls with `ic_rustls::provider()` | IronSocketLayer: public repository, v0.8.0 tagged; SecP384r1MLKEM1024 in its `cnsa-2` and `post-quantum-hybrid` profiles, not in its default. `ic-rustls`: part of IronCrypto |
+| web stack | [SPINE](https://github.com/nervosys/SPINE) | public, v2.0.2; runs rustls with ring today and is being moved onto `ic-rustls`, CNSA 2.0 first |
+| SSH | IronSecureShell | private repository, in development |
+| S/MIME | IronSecureMail | private repository, in development |
+| files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
+| PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
+| key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
+| browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
+| VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
+
+- **Browsers.** We ship no browser you can use today. For the servers
+  browsers reach, terminate TLS with IronSocketLayer or `ic-rustls`. Current
+  browsers offer X25519MLKEM768, so they get the post-quantum fallback;
+  SecP384r1MLKEM1024 needs a client that offers it, such as IronSocketLayer,
+  `ic-rustls` or OpenSSL 3.5 and later.
+- **VPN.** The stack has no IPsec/IKE or WireGuard-compatible VPN. TUNDRA is
+  its own secure transport, private and unreviewed.
+- **When a connection falls back,** `ic_rustls::diagnostics` says what was
+  negotiated, that the peer did not offer the CNSA 2.0 option, and what the
+  peer can enable. It reports; it never changes what goes on the wire.
+
 ## Advisories and assessments (0.5.0)
 
 Between 2026-11-30 and 2026-12-02 four government documents, a research
@@ -232,11 +336,11 @@ complies with any of them. **IronCrypto is not CMVP validated.**
 | Document | What it asks, as it bears on a library | What IronCrypto does |
 |---|---|---|
 | NSA press release | That NSS owners and operators "prioritize implementation of Commercial National Security Algorithm Suite 2.0 (CNSA 2.0), identify quantum-vulnerable cryptographic dependencies and establish modernization plans"; among its actions, to "Prioritize quantum-resistant firmware signatures" and "Ensure systems support cryptographic agility". | `ic_ontology::profile::CNSA_2_0` lists the suite's algorithms: ML-KEM-1024, ML-DSA-87, AES-256, SHA-384 or SHA-512, LMS and XMSS, all implemented here (LMS and XMSS for verification only). `ic-lms` and, new in 0.5.0, `ic-xmss` verify the stateful hash-based signatures of SP 800-208; neither creates them. `ic sbom`, `ic ontology assumptions` and `ic ontology controls` describe every algorithm the library implements and the assumptions it rests on; inventorying a deployment is the deployer's work. Not CMVP validated, so not the "appropriately validated" product the release also asks for. ([mapping](SECURITY.md#the-press-releases-actions-and-what-this-library-provides)) |
-| NSA Cybersecurity Advisory | Six actions. Those that bear on a library: "Inventory where cryptography is currently used", flagging "elliptic curves other than P-384 or P-521 for ECDH or ECDSA, EdDSA"; TLS 1.3 with "Enabling PQC settings where available", a hybrid "according to IETF RFC 10024 specifications", and "Removing all weaker elliptic-curve and deprecated DH options"; "RSA 3K or P-384 as the base size for roots"; "Re-sign software, firmware, and update packages using the new algorithms"; and "configure the product to exclusively use the approved cryptography profile. Do not leave non-PQC defaults in place." | `ic ontology list --json`, `ic sbom` and `ic profile cnsa-2.0` describe what the library implements and what CNSA 2.0 excludes. `ic_rustls::post_quantum_provider` is TLS 1.3 with SecP384r1MLKEM1024 as its only group; narrowing its suites to AES-256-GCM and its signature schemes is the operator's configuration, and the classical default `provider()` still offers X25519 and P-256. `ic_pkix::cert` issues certificates under ECDSA P-384 or ML-DSA-87, not under RSA. ML-DSA-87, ECDSA P-384 and SLH-DSA sign; LMS and XMSS only verify. **Gaps:** no RSA-signed certificate issuance, no LMS or XMSS signing, and no ML-DSA-87 + ECDSA P-384 composite (the composites pair ML-DSA with EdDSA). Inventory, server configuration, CAs, re-signing and live detection are the operator's. ([mapping](SECURITY.md#the-advisorys-six-actions-and-what-this-library-provides)) |
+| NSA Cybersecurity Advisory | Six actions. Those that bear on a library: "Inventory where cryptography is currently used", flagging "elliptic curves other than P-384 or P-521 for ECDH or ECDSA, EdDSA"; TLS 1.3 with "Enabling PQC settings where available", a hybrid "according to IETF RFC 10024 specifications", and "Removing all weaker elliptic-curve and deprecated DH options"; "RSA 3K or P-384 as the base size for roots"; "Re-sign software, firmware, and update packages using the new algorithms"; and "configure the product to exclusively use the approved cryptography profile. Do not leave non-PQC defaults in place." | `ic ontology list --json`, `ic sbom` and `ic profile cnsa-2.0` describe what the library implements and what CNSA 2.0 excludes. The default `ic_rustls::provider()` is TLS 1.3 with SecP384r1MLKEM1024 first, the two ML-KEM-768 hybrids as post-quantum fallbacks and no classical group, and `TLS13_AES_256_GCM_SHA384` first with no AES-128; `ic_rustls::cnsa2_provider` uses the CNSA 2.0 choices exclusively, and `compat_provider`, the classical opt-out, must be named. `ic recommend` answers from CNSA 2.0 with no flags. `ic_pkix::cert` issues certificates under ECDSA P-384 or ML-DSA-87, not under RSA. ML-DSA-87, ECDSA P-384 and SLH-DSA sign; LMS and XMSS only verify. **Gaps:** no RSA-signed certificate issuance, no LMS or XMSS signing, and no TLS codepoint yet for the ML-DSA-87 + ECDSA P-384 composite (`ic_sig::composite`), so TLS authenticates with ECDSA P-384. Inventory, server configuration, CAs, re-signing and live detection are the operator's. ([mapping](SECURITY.md#the-advisorys-six-actions-and-what-this-library-provides)) |
 | ONCD/NSA/CISA joint statement | Its assessment is that "recent SI advances do not present an immediate and widespread threat to that cryptography"; it calls on industry and government "to expeditiously upgrade our digital infrastructure". | Recorded in `Assumption::findings()` on `rsa`, `ec-discrete-log`, `ff-discrete-log`, `module-lwe` and `module-sis`, each with `reaches_implemented_parameters: false`. What the library offers toward that upgrade is in the CIRG row below. |
 | CISA alert | Nothing about cryptography. Its measures, such as "Implement effective patch management", "Use principles of least privilege" and "Segment networks", are for whoever runs services. | Those measures belong to operators, not to a library. The project's own practices bear on the same risks without being CISA requirements: no third-party dependencies (`scripts/no-third-party.sh`), RustSec advisory floors (`scripts/advisories.sh`), legacy primitives refused under policy, and authentication building blocks (OPAQUE, Argon2id, Ed25519, ECDSA and ML-DSA). ([mapping](SECURITY.md#the-cisa-alert), [what belongs to the rest of the stack](SECURITY.md#what-belongs-to-the-rest-of-the-stack)) |
 | Anthropic's lattice paper | A result, not a request. Its authors state the algorithms are not practical for ML-KEM's and ML-DSA's parameter sets, whose ring degree is 256; the formalization proves its statements from degree 2^29 or 2^30. | Recorded, with its bounds and sources, in `Assumption::findings()` on `module-lwe` and `module-sis`, with `reaches_implemented_parameters: false`. Nothing implemented here is broken by it. |
-| CIRG assessment | "We recommend continuing the transition to post-quantum cryptography." "We recommend that those adopting the current NIST standards choose the highest security level each application can support." "We also encourage hybrids that combine schemes based on different mathematical foundations", "and we recommend designing agile systems so that individual schemes can be replaced quickly if the need arises." | **Hybrids:** `ic recommend --post-quantum` answers key agreement with MLKEM1024-P384 (`ic_hpke::mlkem1024_p384`), with X-Wing (`ic_hpke::xwing`) as the alternative, and signing with the ML-DSA-87 + Ed448 composite, with SLH-DSA as the alternative that rests on no lattice; under `--fips`, where neither hybrid is approved, it names the lattice scheme with the rule to pair it with a P-384 curve scheme. Every ML-KEM and ML-DSA entry carries the critical constraint `deploy-post-quantum-in-a-hybrid`, and the rule `no-lattice-alone` ("Never deploy ML-KEM or ML-DSA alone.") is in `ic rules`. `ic-rustls` offers RFC 10024's hybrid groups and no ML-KEM-only group. **Highest level:** post-quantum answers are at category 5, and ML-KEM-512 and -768, X-Wing, ML-DSA-44 and -65 and their composites carry `prefer-the-highest-security-level` (serious). **Agility:** `ic_fips::disable_assumption` refuses everything resting on one hardness assumption at run time, hybrids included, and `Policy::without` and `ic recommend --without` carry that into selection. ([mapping](SECURITY.md#research-results-and-expert-assessments-2026-11-30)) |
+| CIRG assessment | "We recommend continuing the transition to post-quantum cryptography." "We recommend that those adopting the current NIST standards choose the highest security level each application can support." "We also encourage hybrids that combine schemes based on different mathematical foundations", "and we recommend designing agile systems so that individual schemes can be replaced quickly if the need arises." | **Hybrids:** `ic recommend`, with no flags, answers key agreement with MLKEM1024-P384 (`ic_hpke::mlkem1024_p384`), with X-Wing (`ic_hpke::xwing`) as the post-quantum fallback, and signing with the ML-DSA-87 + ECDSA P-384 composite, with SLH-DSA as the alternative that rests on no lattice; under `--fips`, where neither hybrid is approved, it declines and says to run ML-KEM-1024 or ML-DSA-87 beside the P-384 scheme. Every ML-KEM and ML-DSA entry carries the critical constraint `deploy-post-quantum-in-a-hybrid`, and the rule `no-lattice-alone` ("Never deploy ML-KEM or ML-DSA alone.") is in `ic rules`. `ic-rustls` offers RFC 10024's hybrid groups and no ML-KEM-only group. **Highest level:** post-quantum answers are at category 5, and ML-KEM-512 and -768, X-Wing, ML-DSA-44 and -65 and their composites carry `prefer-the-highest-security-level` (serious). **Agility:** `ic_fips::disable_assumption` refuses everything resting on one hardness assumption at run time, hybrids included, and `Policy::without` and `ic recommend --without` carry that into selection. ([mapping](SECURITY.md#research-results-and-expert-assessments-2026-11-30)) |
 
 ### Beyond the advisories: built for agents
 
@@ -265,7 +369,7 @@ and use them correctly, and refuses what it should not do:
 - **Refusals, not silence.** RC4, RC2, IDEA, CAST5, SEED, DSA and P-192 are in
   the ontology as excluded, with reasons; none is implemented.
 - **Self-tests that latch.** `ic_fips::initialize` runs the pre-operational
-  self-tests (`TEST_COUNT` 129, known-answer and pairwise-consistency tests),
+  self-tests (`TEST_COUNT` 130, known-answer and pairwise-consistency tests),
   and a failure latches the module in an error state that refuses service.
 - **A compiled-code constant-time gate.** `scripts/check-ct.py` inspects the
   compiled probes on x86-64, aarch64, thumbv6m, thumbv7em and riscv32imac, and
@@ -375,22 +479,41 @@ configuration in the process.
 
 | rustls slot | what IronCrypto supplies |
 |---|---|
-| AEAD | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 — TLS 1.3 and TLS 1.2 |
+| AEAD | AES-256-GCM, then ChaCha20-Poly1305, TLS 1.3, by default; AES-128-GCM and TLS 1.2 as well in `compat_provider` |
 | Hash | SHA-256, SHA-384 |
 | MAC | HMAC-SHA256, HMAC-SHA384 |
 | KDF | HKDF, as rustls's `HkdfUsingHmac` over the above |
 | Signatures | ECDSA P-256/SHA-256, P-384/SHA-384 and P-521/SHA-512; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512, 2048 to 4096 bits — all verified and produced |
-| Key exchange | X25519, ECDH P-256, ECDH P-384 |
-| Hybrid key exchange (opt-in, TLS 1.3) | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768 (RFC 10024), category 5 first |
+| Hybrid key exchange (the default, TLS 1.3) | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768 (RFC 10024), category 5 first |
+| Key exchange | X25519, ECDH P-256, ECDH P-384, in `compat_provider` and `hybrid_preferred_provider` only |
 | Session tickets | AES-256-GCM ticketer, keys from the OS-seeded DRBG, rotated (`ic_rustls::ticketer::Ticketer`) |
-| Randomness | SP 800-90A HMAC\_DRBG, OS-seeded |
+| Randomness | SP 800-90A HMAC\_DRBG over SHA-512, OS-seeded |
 
-The hybrid groups are opt-in. `post_quantum_provider` offers only
-SecP384r1MLKEM1024; `hybrid_provider` adds the two ML-KEM-768 hybrids for
-peers that implement nothing else; `hybrid_preferred_provider` puts all three
-ahead of the classical groups. Each takes the ML-KEM implementation as a type
-parameter, `ic_mlkem::MlKem1024` and `ic_mlkem::MlKem768`. ML-KEM alone is
-not offered, nor ML-DSA in TLS: either would rest on lattices alone.
+The default, `provider()`, follows CNSA 2.0 first: TLS 1.3 only,
+SecP384r1MLKEM1024 first with X25519MLKEM768 and SecP256r1MLKEM768 as
+post-quantum fallbacks and no classical group, and `TLS13_AES_256_GCM_SHA384`
+then `TLS13_CHACHA20_POLY1305_SHA256`, with no AES-128. A peer that offers
+only classical groups or only TLS 1.2 cannot connect to it. It still verifies
+the classical certificates of the web PKI, and `ic_rustls::diagnostics::assess`
+reports, as JSON if wanted, whether a handshake reached the CNSA 2.0 choice or
+fell back and why. A rustls server follows the client's order, so a browser
+that offers X25519MLKEM768 first gets X25519MLKEM768.
+
+For the client side, `client_provider()` keeps that preference and adds a
+last resort, because much of the public web offers no hybrid group yet:
+P-384, X25519 and P-256 after the hybrids, and TLS 1.2 with ECDHE and
+AES-256-GCM or ChaCha20-Poly1305 for a server without TLS 1.3. Each such
+connection is reported `not-quantum-safe` by `diagnostics::assess`. It is
+for clients only; servers run `provider()` and stay post-quantum only.
+
+The other providers are chosen by name. `cnsa2_provider` offers the CNSA 2.0
+choices and nothing else. `compat_provider` is the default from before:
+X25519, P-256 and P-384, every suite, TLS 1.2. `post_quantum_provider` offers
+only SecP384r1MLKEM1024; `hybrid_provider` adds the two ML-KEM-768 hybrids;
+`hybrid_preferred_provider` puts all three ahead of the classical groups.
+These take the ML-KEM implementation as a type parameter, `ic_mlkem::MlKem1024`
+and `ic_mlkem::MlKem768`; the default uses `ic_mlkem`'s. ML-KEM alone is not
+offered, nor ML-DSA in TLS: either would rest on lattices alone.
 
 HKDF is rustls's own extract-and-expand over IronCrypto's HMAC rather than a
 second HKDF written for the occasion — HKDF is a construction, HMAC is the
@@ -409,7 +532,8 @@ modules, opposite `ic-pkix` calls — and both halves were mutation-checked:
 handing back the fixed-width `r || s` instead of the DER, and choosing a scheme
 that was never offered, each break it.
 
-ChaCha20-Poly1305 is offered for both TLS versions, after the AES suites —
+ChaCha20-Poly1305 is the default's second suite, and in `compat_provider` is
+offered for both TLS versions, after the AES suites —
 most hardware here has AES instructions, and on hardware that doesn't, having
 it in the list at all is what keeps the connection alive. TLS 1.2 frames it
 differently from AES-GCM, which is the part worth stating: RFC 7905 gives it

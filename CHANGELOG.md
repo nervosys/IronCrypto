@@ -3,6 +3,102 @@
 All twenty-three crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+CNSA 2.0 is the default: CNSA 2.0 first, post-quantum fallback, never
+classical key establishment alone and never a lattice scheme alone. This
+breaks code that builds `ic_ontology::Policy` with a struct literal naming
+every field, and changes what `recommend`, `ic_drbg::Rng` and
+`ic_rustls::provider()` do, so it needs a minor version. It follows NSA's
+CNSA 2.0 profile and advisory PP-26-4956; IronCrypto is not CMVP validated.
+
+### Breaking
+
+- **`ic_ontology::Policy` gains a public field, `prefer`**, an
+  `ic_ontology::Preference`: `Cnsa2` (the default) or `Compat`. A struct
+  literal naming every field fails with E0063; add `..Policy::DEFAULT`.
+- **`recommend` answers from the CNSA 2.0 profile with no flags.**
+  `Policy::DEFAULT`, `POST_QUANTUM` and `FIPS_APPROVED` now rank by
+  `Preference::Cnsa2`:
+
+  | intent | 0.5.0 default | now |
+  |---|---|---|
+  | encrypt-message | ChaCha20-Poly1305, or AES-256-GCM with AES instructions | AES-256-GCM on any CPU |
+  | hash-data | SHA-256 | SHA-384 (SHA-512 under `POST_QUANTUM`) |
+  | authenticate-message | HMAC-SHA-256 | HMAC-SHA-384 |
+  | derive-key | HKDF-SHA-256 | HKDF-SHA-384 |
+  | hash-password | Argon2id | PBKDF2-HMAC-SHA-512 |
+  | generate-random | HMAC\_DRBG SHA-256 | HMAC\_DRBG SHA-512 |
+  | agree-key | X25519 | MLKEM1024-P384 |
+  | sign-data | Ed25519 | ML-DSA-87 + ECDSA P-384 composite |
+
+  `ic recommend`, the MCP `crypto_recommend` tool and
+  `ironcrypto::recommend` follow. `--post-quantum` gives the same answers,
+  except SHA-512 for hashing: the registry rates SHA-384 at 96 bits against a
+  quantum adversary, under that policy's 128-bit floor. The rejected
+  alternatives name X-Wing (X25519MLKEM768) and the ML-DSA + EdDSA composites
+  as the post-quantum fallback, not the default.
+- **Under `FIPS_APPROVED`, or in an approved-only build, agree-key and
+  sign-data decline** (`NothingSatisfiesPolicy`, `status: impossible`),
+  because neither hybrid is approved-mode and the default answers with
+  neither a lattice scheme nor a curve alone. The new
+  `ic_ontology::select::decline_reason` gives the text, which says how to run
+  the approved halves together. The other intents answer as before, with
+  CNSA 2.0's choices.
+- **`ic_drbg::Rng` runs HMAC\_DRBG over SHA-512**, not SHA-256, so that what
+  `ic recommend generate-random` names is what `Rng::from_os` runs. Output
+  for a given seed changes; nothing that seeds from the OS can tell.
+  `HmacDrbgSha256` is still there.
+- **`ic_rustls::provider()` is CNSA 2.0 first, TLS 1.3 only.** Key exchange
+  offers SecP384r1MLKEM1024, then X25519MLKEM768 and SecP256r1MLKEM768, and
+  no classical group; cipher suites are `TLS13_AES_256_GCM_SHA384`, then
+  `TLS13_CHACHA20_POLY1305_SHA256`, and no AES-128. A peer offering only
+  classical groups, or only TLS 1.2, is refused. Classical certificates still
+  verify, and ECDSA P-384 is now first among the schemes advertised.
+  `default_kx_groups()` and `default_cipher_suites()` return the new lists.
+  `ic-rustls` now depends on `ic-mlkem`, a workspace crate, for the default's
+  ML-KEM. This is the server default: servers stay post-quantum only.
+
+### Added
+
+- **`Policy::compat`, `Preference::Compat` and `ic recommend --compat`**
+  (MCP: `compat: true`): the rankings from before, unchanged.
+- **`ic_rustls::compat_provider` and `arc_compat_provider`**: the default
+  from before (X25519, P-256 and P-384, all nine suites, TLS 1.2), as the
+  named opt-out. `classical_kx_groups()` returns its groups.
+  `hybrid_preferred_provider`, `hybrid_provider` and `post_quantum_provider`
+  keep their suites, AES-128 included.
+- **`ic_rustls::client_provider` and `arc_client_provider`, for the client
+  side only**: `provider()`'s hybrids and suites first, then classical key
+  exchange (P-384, X25519, P-256) for a server that offers no hybrid, and
+  TLS 1.2 with ECDHE and AES-256-GCM or ChaCha20-Poly1305 as a last resort
+  (no AES-128, no CBC, no RSA key transport). `client_kx_groups()` returns
+  its groups. Every classical connection is reported not quantum-safe.
+- **`ic_rustls::diagnostics`**: `assess` reads a finished connection and says
+  whether it reached the CNSA 2.0 choice (`cnsa-2.0`), fell back to another
+  hybrid, suite or a classical peer certificate (`pq-fallback`), or ran
+  classical key exchange (`not-quantum-safe`), with what was negotiated, why,
+  and what the peer can enable; `quantum_safe()` and `to_json` (with
+  `quantumSafe`) carry it. It never alters what is sent.
+- `ironcrypto` documents the defaults; `ic-hpke`'s example names
+  AES-256-GCM and points to `mlkem1024_p384`.
+
+### Migration
+
+- A `Policy` struct literal: add `..Policy::DEFAULT`, or `prefer:
+  Preference::Cnsa2`.
+- To keep 0.5.0's answers: `Policy::DEFAULT.compat()` (or
+  `FIPS_APPROVED.compat()`, `POST_QUANTUM.compat()`), `ic recommend
+  <intent> --compat`. Code that read `FIPS_APPROVED`'s answer for agree-key or
+  sign-data must handle `NothingSatisfiesPolicy`, or ask with `.compat()`.
+- TLS clients that must reach servers without a hybrid group or TLS 1.3:
+  `ic_rustls::client_provider()`, and check `diagnostics::assess` after each
+  handshake. Servers that must accept classical clients:
+  `ic_rustls::compat_provider()`, or `hybrid_preferred_provider`, which still
+  offers the hybrids first.
+- Nothing to do for `ic_drbg::Rng` unless a test pinned its output for a
+  fixed seed; seed `HmacDrbgSha256` directly for that.
+
 ## 0.5.0
 
 0.5.0, not 0.4.1: it breaks compilation for code outside the workspace that

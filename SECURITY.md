@@ -443,10 +443,18 @@ as an interim, the CNSA 1.0 ones.
    the default list of signature verification algorithms, which includes
    P-256, Ed25519 and RSA: narrowing those to the suite's is the operator's
    configuration (the `CryptoProvider` fields are public), not something this
-   crate does for them. `provider()`, the classical default, offers X25519 and
-   P-256 before P-384, which the action asks to remove. Configuring servers,
-   validating the configuration and documenting the change are the
-   operator's.
+   crate does for them. `provider()`, the default, is TLS 1.3 with
+   SecP384r1MLKEM1024 first, X25519MLKEM768 and SecP256r1MLKEM768 as
+   post-quantum fallbacks and no classical group, and
+   `TLS13_AES_256_GCM_SHA384` then `TLS13_CHACHA20_POLY1305_SHA256` with no
+   AES-128; it still verifies P-256, Ed25519 and RSA signatures for the web
+   PKI, and `ic_rustls::diagnostics` reports when it does. `cnsa2_provider`
+   offers SecP384r1MLKEM1024, `TLS13_AES_256_GCM_SHA384` and ECDSA P-384
+   alone. `client_provider`, for clients only, adds P-384, X25519 and P-256
+   and a TLS 1.2 ECDHE + AEAD last resort for servers that offer no hybrid,
+   and reports each such connection not quantum-safe. `compat_provider`,
+   which offers X25519 and P-256 on both sides, must be chosen by name. Configuring servers, validating the configuration and documenting
+   the change are the operator's.
 3. *"Stand up PQC Certificate Authorities and roots of trust"*. **Operator**,
    with the library supplying parts. It asks to "Verify the use of RSA 3K or
    P-384 as the base size for roots when updating infrastructure", with the
@@ -465,22 +473,26 @@ as an interim, the CNSA 1.0 ones.
    P-384 (`ic_ec::p384`) and SLH-DSA (`ic_slhdsa`), and `ic_sig` verifies any
    of them over an X.509 public key. It verifies LMS (`ic-lms`) and XMSS
    (`ic-xmss`) signatures but **does not create them**: stateful signing
-   needs state management that belongs in hardware. Its composite signatures
-   pair ML-DSA only with Ed25519 or Ed448, which are EdDSA and outside both
-   CNSA suites; **there is no ML-DSA-87 + ECDSA P-384 composite**, so under
-   `--fips --post-quantum` `ic recommend` names ML-DSA-87 with the rule to
-   pair it with ECDSA P-384, and the pairing is the caller's. Re-signing
-   packages and tracking certificate owners are the operator's.
+   needs state management that belongs in hardware. The ML-DSA-87 + ECDSA
+   P-384 composite (`ic_sig::composite`) is the default answer of `ic
+   recommend sign-data`; the ML-DSA + EdDSA composites are the post-quantum
+   fallback. The composite is not an approved-mode algorithm, so under
+   `--fips` `ic recommend` declines and says to sign with ML-DSA-87 and ECDSA
+   P-384 separately and require both. Re-signing packages and tracking
+   certificate owners are the operator's.
 5. *"Update and upgrade software and firmware to enable PQC"*. **Both.** It
    asks: "After upgrading, configure the product to exclusively use the
    approved cryptography profile. Do not leave non-PQC defaults in place."
-   This library's defaults are classical where interoperability needs them:
-   `ic_rustls::provider()` negotiates classical groups, and only
-   `post_quantum_provider` and `hybrid_provider` refuse a peer without a
-   hybrid group; an application has to choose one of them. `ic recommend
-   --post-quantum` and `ic profile cnsa-2.0` give the post-quantum answer,
-   and `--cfg ic_approved_only` builds only the FIPS-approved algorithms, a
-   different set from CNSA 2.0's. Updating products is the operator's.
+   This library's defaults follow CNSA 2.0 first, with a post-quantum
+   fallback: `ic recommend` answers from the profile with no flags, and
+   `ic_rustls::provider()` refuses a peer without a hybrid group. Clients
+   built from `client_provider` reach a classical-only server as a last
+   resort, reported not quantum-safe; servers stay post-quantum only. The
+   classical rankings and groups remain, chosen by name (`Policy::compat`,
+   `ic recommend --compat`, `ic_rustls::compat_provider`), and
+   `cnsa2_provider` is the exclusive profile the action asks for. `--cfg
+   ic_approved_only` builds only the FIPS-approved algorithms, a different
+   set from CNSA 2.0's. Updating products is the operator's.
 6. *"Triage non-upgradable systems and add live detection for residual weak
    cryptography"*. **Operator.** Mitigation plans, isolation and live traffic
    detection are deployment measures. For its interim, "update to use CNSA
@@ -568,9 +580,9 @@ recorded, with the exact bounds and sources, in `Assumption::findings()` on
 CIRG's recommendations, quoted, with this library's bearing on each:
 
 - *"We recommend continuing the transition to post-quantum cryptography."*
-  `ic recommend --post-quantum` answers key agreement and signing with
-  post-quantum hybrids, and under `--fips` names the lattice scheme with the
-  rule to pair it with a P-384 curve scheme.
+  `ic recommend`, with no flags, answers key agreement and signing with
+  post-quantum hybrids, and under `--fips`, where neither hybrid is approved,
+  declines and says to run the lattice scheme beside a P-384 curve scheme.
 - *"We recommend that those adopting the current NIST standards choose the
   highest security level each application can support."* Post-quantum answers
   are at category 5, and the lower ML-KEM and ML-DSA sets carry
@@ -579,7 +591,7 @@ CIRG's recommendations, quoted, with this library's bearing on each:
   security by rank at degree 256.
 - *"We also encourage hybrids that combine schemes based on different
   mathematical foundations"*. `MLKEM1024-P384` and X-Wing pair ML-KEM with an
-  elliptic curve, and the ML-DSA + EdDSA composites pair ML-DSA with one;
+  elliptic curve, and the composites pair ML-DSA with ECDSA P-384 or EdDSA;
   SLH-DSA rests on hash functions alone. No lattice-plus-lattice pairing is
   offered.
 - *"and we recommend designing agile systems so that individual schemes can be

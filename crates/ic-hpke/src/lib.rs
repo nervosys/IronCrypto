@@ -13,8 +13,8 @@
 //! use ic_hpke::{setup_receiver, setup_sender, Aead, KeyPair};
 //! let mut rng = ic_drbg::Rng::from_os()?;
 //! let recipient = KeyPair::generate(&mut rng)?;
-//! let (enc, mut sender) = setup_sender(recipient.public(), b"app/v1", Aead::Aes128Gcm, &mut rng)?;
-//! let mut receiver = setup_receiver(&enc, &recipient, b"app/v1", Aead::Aes128Gcm)?;
+//! let (enc, mut sender) = setup_sender(recipient.public(), b"app/v1", Aead::Aes256Gcm, &mut rng)?;
+//! let mut receiver = setup_receiver(&enc, &recipient, b"app/v1", Aead::Aes256Gcm)?;
 //!
 //! let mut message = *b"hello";
 //! let mut tag = [0u8; ic_hpke::TAG_LEN];
@@ -26,6 +26,16 @@
 //! # #[cfg(ic_approved_only)]
 //! # fn main() {}
 //! ```
+//!
+//! # Under the CNSA 2.0 default
+//!
+//! HPKE has no default suite here: the caller names the AEAD on every call.
+//! Name AES-256-GCM, CNSA 2.0's, as the example does. Every HPKE KEM here
+//! establishes its key on a curve alone, so no HPKE suite is in the CNSA 2.0
+//! profile: to encrypt to a public key under the library's default, use
+//! [`mlkem1024_p384`], ML-KEM-1024 with ECDH on P-384, which is what
+//! `ic recommend agree-key` answers, and AES-256-GCM over the derived key.
+//! [`xwing`] is the post-quantum fallback.
 //!
 //! # What is here, and what is not
 //!
