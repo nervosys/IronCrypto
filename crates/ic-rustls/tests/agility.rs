@@ -85,6 +85,8 @@ fn a_disabled_assumption_is_honoured_without_the_fips_module() {
     before.kx_groups[0].start().unwrap();
     let cnsa_before = ic_rustls::cnsa2_provider::<ic_mlkem::MlKem1024>();
     assert_eq!(groups(&cnsa_before), [SECP384R1_MLKEM1024]);
+    let default_before = ic_rustls::provider();
+    assert_eq!(groups(&default_before)[0], SECP384R1_MLKEM1024);
 
     disable_assumption(Assumption::ModuleLwe);
 
@@ -107,18 +109,22 @@ fn a_disabled_assumption_is_honoured_without_the_fips_module() {
     assert!(groups(&cnsa).is_empty(), "{:?}", groups(&cnsa));
     let preferred =
         ic_rustls::hybrid_preferred_provider::<ic_mlkem::MlKem1024, ic_mlkem::MlKem768>();
-    let classical: Vec<u16> = ic_rustls::default_kx_groups()
+    let classical: Vec<u16> = ic_rustls::classical_kx_groups()
         .iter()
         .map(|g| u16::from(g.name()))
         .collect();
     assert_eq!(groups(&preferred), classical);
+    // The default offers hybrids only, so it is left with no group at all,
+    // rather than falling back to a classical one.
+    assert!(groups(&ic_rustls::provider()).is_empty());
+    assert!(default_before.kx_groups[0].start().is_err());
     // And one built before refuses to start it, rather than fall back.
     assert!(before.kx_groups[0].start().is_err());
     assert!(cnsa_before.kx_groups[0]
         .start_and_complete(&[0u8; 97 + 1568])
         .is_err());
     // The classical groups and the suites are untouched.
-    let p = ic_rustls::provider();
+    let p = ic_rustls::compat_provider();
     assert_eq!(groups(&p), classical);
     assert!(suites(&p).contains(&"TLS13_AES_256_GCM_SHA384".to_string()));
     let (signed, verified) = p384_sign_and_verify(&p);
@@ -138,7 +144,8 @@ fn a_disabled_assumption_is_honoured_without_the_fips_module() {
         .unwrap()
         .start()
         .is_err());
-    assert!(groups(&ic_rustls::provider()).is_empty());
+    assert!(groups(&ic_rustls::compat_provider()).is_empty());
     // AES is not a curve: the suites stay.
+    assert!(suites(&ic_rustls::compat_provider()).contains(&"TLS13_AES_256_GCM_SHA384".to_string()));
     assert!(suites(&ic_rustls::provider()).contains(&"TLS13_AES_256_GCM_SHA384".to_string()));
 }

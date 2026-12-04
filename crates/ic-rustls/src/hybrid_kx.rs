@@ -235,7 +235,23 @@ pub(crate) fn group<Q: Kem, L: Layout>() -> &'static dyn SupportedKxGroup {
     &HybridGroup::<Q, L>(PhantomData)
 }
 
-struct HybridGroup<Q, L>(PhantomData<fn() -> (Q, L)>);
+pub(crate) struct HybridGroup<Q, L>(PhantomData<fn() -> (Q, L)>);
+
+/// The default provider's groups, over this workspace's ML-KEM, as statics so
+/// that `crate::default_kx_groups` can be a `&'static` slice.
+pub(crate) static DEFAULT_SECP384R1_MLKEM1024: HybridGroup<
+    Kem1024<ic_mlkem::MlKem1024>,
+    SecP384r1MlKem1024,
+> = HybridGroup(PhantomData);
+/// X25519MLKEM768 over this workspace's ML-KEM-768.
+#[cfg(not(ic_approved_only))]
+pub(crate) static DEFAULT_X25519_MLKEM768: HybridGroup<Kem768<ic_mlkem::MlKem768>, X25519MlKem768> =
+    HybridGroup(PhantomData);
+/// SecP256r1MLKEM768 over this workspace's ML-KEM-768.
+pub(crate) static DEFAULT_SECP256R1_MLKEM768: HybridGroup<
+    Kem768<ic_mlkem::MlKem768>,
+    SecP256r1MlKem768,
+> = HybridGroup(PhantomData);
 
 impl<Q, L: Layout> core::fmt::Debug for HybridGroup<Q, L> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

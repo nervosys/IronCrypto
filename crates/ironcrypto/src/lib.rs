@@ -36,6 +36,21 @@
 //! [`ic_ontology`] registry as data — with severities, consequences, and
 //! parameter bounds — and the library refuses at runtime when it can.
 //!
+//! ## Defaults
+//!
+//! The default is NSA's CNSA 2.0 profile, deployed hybrid: [`recommend`] with
+//! [`Policy::DEFAULT`] answers AES-256-GCM, SHA-384, HMAC-SHA-384,
+//! HKDF-SHA-384, MLKEM1024-P384 and the ML-DSA-87 + ECDSA P-384 composite,
+//! with PBKDF2-HMAC-SHA-512 and HMAC_DRBG over SHA-512 (which
+//! `ic_drbg::Rng` runs) for the two intents the profile does not name. The
+//! post-quantum hybrids on X25519, Ed25519 and Ed448 are the fallback, and
+//! key agreement and signatures are never answered lattice-only, nor
+//! classical-only outside a FIPS policy. Under one, where neither hybrid is
+//! approved-mode, they are answered with ECDH and ECDSA on P-384, flagged
+//! not quantum-safe (`Recommendation::quantum_safe`), with how to reach CNSA
+//! 2.0. [`Policy::compat`] opts back to the rankings before. This follows the
+//! profile; it is not a validation of it.
+//!
 //! ## The four entry points
 //!
 //! | goal | entry point |
@@ -135,8 +150,9 @@
 //! * **Post-quantum means every parameter set of ML-KEM and ML-DSA.**
 //!   ML-KEM-512, -768 and -1024 are each checked against NIST's ACVP vectors,
 //!   50 cases apiece, and ML-DSA-44, -65 and -87 against 55 apiece. All are
-//!   available in the approved mode; [`recommend`] offers the middle sets,
-//!   ML-KEM-768 and ML-DSA-65, with a constraint to deploy them in a hybrid.
+//!   available in the approved mode. [`recommend`] answers with none of them
+//!   alone: by default with MLKEM1024-P384 and the ML-DSA-87 + ECDSA P-384
+//!   composite, CNSA 2.0's sets deployed hybrid.
 //!   SLH-DSA is not implemented; the ontology lists it as `planned` so that a
 //!   request for it resolves to an absence rather than to nothing.
 //! * **ARM acceleration is behind a feature and unmeasured.** x86-64 gets
@@ -144,9 +160,11 @@
 //!   `PMULL`, SHA-256 and SHA-512 instructions are used behind the
 //!   off-by-default `aarch64-crypto` feature; they have been run under QEMU
 //!   emulation, not on ARM hardware, and their speed has not been measured.
-//!   Without the feature an ARM build is portable throughout, and [`recommend`]
-//!   prefers ChaCha20-Poly1305 there. Everywhere else runs the portable
-//!   constant-time code.
+//!   Without the feature an ARM build is portable throughout, and
+//!   [`recommend`] still answers AES-256-GCM, CNSA 2.0's, naming
+//!   ChaCha20-Poly1305 as the faster second option (`Policy::compat` prefers
+//!   it there, as before). Everywhere else runs the portable constant-time
+//!   code.
 //!
 //! Each of those is queryable at runtime through
 //! [`ic_ontology::runtime::capabilities`], so an agent can discover them
@@ -232,12 +250,12 @@ pub mod prelude {
     pub use ic_drbg::Rng;
 
     pub use crate::{assumption_allowed, recommend};
-    pub use ic_ontology::select::{Intent, NoRecommendation, Policy, Recommendation};
+    pub use ic_ontology::select::{Intent, NoRecommendation, Policy, Preference, Recommendation};
     pub use ic_ontology::{Class, FipsStatus, Purpose, Query};
 }
 
 pub use ic_fips::assumption_allowed;
-pub use ic_ontology::select::{Intent, Policy};
+pub use ic_ontology::select::{Intent, Policy, Preference};
 
 /// Ask what to use for `intent` under `policy`, leaving out everything that
 /// rests on an assumption disabled with [`ic_fips::disable_assumption`].

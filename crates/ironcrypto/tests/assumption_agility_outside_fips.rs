@@ -54,8 +54,11 @@ fn the_facade_follows_a_disabled_assumption_without_the_module() {
         "{}",
         sign.primary.id
     );
-    // Classical answers are untouched.
-    let classical = recommend(Intent::AgreeKey, Policy::DEFAULT).unwrap();
+    // The CNSA 2.0 default has no hybrid key agreement left, and does not
+    // fall back to a classical curve alone.
+    assert!(recommend(Intent::AgreeKey, Policy::DEFAULT).is_err());
+    // Classical answers under compat are untouched.
+    let classical = recommend(Intent::AgreeKey, Policy::DEFAULT.compat()).unwrap();
     assert!(assumption_allowed(classical.primary.id));
     // Still not operational: nothing above initialized the module.
     assert!(!matches!(state(), State::Operational(_)));

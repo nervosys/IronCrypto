@@ -1,7 +1,8 @@
 //! An OS-seeded, self-reseeding random number generator.
 //!
 //! This is the generator every other crate should reach for. It owns an
-//! [`HmacDrbg`] seeded from [`ic_core::entropy`], tracks the reseed interval,
+//! [`HmacDrbg`] over HMAC-SHA-512 ([`HmacDrbgSha512`]) seeded from
+//! [`ic_core::entropy`], tracks the reseed interval,
 //! and pulls fresh entropy automatically when the interval is reached — so the
 //! `CounterExhausted` failure mode never surfaces to ordinary callers.
 //!
@@ -16,7 +17,7 @@
 //! the module into its error state. A source that is merely weak, or one
 //! that replays an earlier state as a restored virtual machine does, passes.
 
-use crate::{HmacDrbgSha256, MIN_ENTROPY_LEN};
+use crate::{HmacDrbgSha512, MIN_ENTROPY_LEN};
 use ic_core::traits::{Drbg, RandomSource};
 use ic_core::{ensure, Result, Zeroize, Zeroizing};
 
@@ -55,8 +56,14 @@ fn os_entropy(out: &mut [u8]) -> Result<()> {
 }
 
 /// A ready-to-use CSPRNG: OS entropy in, approved DRBG output out.
+///
+/// The DRBG is HMAC_DRBG over SHA-512, at 256-bit security strength. SHA-512
+/// rather than SHA-256 because CNSA 2.0 names SHA-384 and SHA-512, and the
+/// library's default follows it; the strength is the same, and on a 64-bit
+/// CPU without SHA extensions SHA-512 is the faster of the two per byte.
+/// Until CNSA 2.0 became the default this was HMAC_DRBG over SHA-256.
 pub struct Rng {
-    drbg: HmacDrbgSha256,
+    drbg: HmacDrbgSha512,
     calls_since_reseed: u64,
 }
 
@@ -82,7 +89,7 @@ impl Rng {
         } else {
             Ok(())
         })?;
-        let drbg = HmacDrbgSha256::instantiate(&seed[..], &nonce[..], b"IronCrypto/Rng")?;
+        let drbg = HmacDrbgSha512::instantiate(&seed[..], &nonce[..], b"IronCrypto/Rng")?;
         Ok(Self {
             drbg,
             calls_since_reseed: 0,
@@ -96,7 +103,7 @@ impl Rng {
     /// least 256 bits of real entropy.
     pub fn from_entropy(entropy: &[u8], personalization: &[u8]) -> Result<Self> {
         ic_core::module::operational()?;
-        let drbg = HmacDrbgSha256::instantiate(entropy, &[], personalization)?;
+        let drbg = HmacDrbgSha512::instantiate(entropy, &[], personalization)?;
         Ok(Self {
             drbg,
             calls_since_reseed: 0,
@@ -182,6 +189,31 @@ mod tests {
         }
         // Shorter than the cutoff, nothing can be said.
         not_stuck(&[0u8; STUCK_RUN - 1]).unwrap();
+    }
+
+    /// The generator is HMAC_DRBG over SHA-512, the CNSA 2.0 choice: seeded
+    /// the same way, it produces what that DRBG produces, and not what the
+    /// SHA-256 one does.
+    #[test]
+    fn the_generator_runs_hmac_drbg_over_sha512() {
+        let entropy = [0x6bu8; 48];
+        let mut rng = Rng::from_entropy(&entropy, b"which drbg").unwrap();
+        let mut ours = [0u8; 64];
+        rng.fill(&mut ours).unwrap();
+
+        let mut want = [0u8; 64];
+        HmacDrbgSha512::instantiate(&entropy, &[], b"which drbg")
+            .unwrap()
+            .generate(&[], &mut want)
+            .unwrap();
+        assert_eq!(ours, want);
+
+        let mut sha256 = [0u8; 64];
+        crate::HmacDrbgSha256::instantiate(&entropy, &[], b"which drbg")
+            .unwrap()
+            .generate(&[], &mut sha256)
+            .unwrap();
+        assert_ne!(ours, sha256);
     }
 
     #[test]

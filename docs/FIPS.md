@@ -145,7 +145,8 @@ policy, so `recommend` stops naming what `check` would refuse. `Policy::without`
 and `ic recommend --without <assumption>` (repeatable; the MCP tool takes a
 `without` array) do the same per call. If nothing remains, the answer is
 "impossible", never a substitute: every post-quantum KEM here is lattice-based,
-so `--post-quantum` key agreement without Module-LWE has no answer.
+so key agreement without Module-LWE has no answer under the CNSA 2.0 default
+or `--post-quantum`; `Policy::compat` still answers a classical curve.
 
 Outside FIPS mode. `check` refuses everything until the module is
 operational, so a caller that never initializes it cannot ask `check` about
@@ -163,6 +164,61 @@ mutations fails one of them (measured): `check_assumptions` reading an empty
 set instead of the disabled one; the facade's `recommend` dropping
 `policy_with_disabled`; the provider filter removed; the ECDSA verifier's
 use-time refusal removed.
+
+### The CNSA 2.0 default, and what holds it
+
+`recommend` ranks by `Policy::prefer`, CNSA 2.0 first by default, and
+`ic_rustls::provider()` is CNSA 2.0 first for servers. These are choices, not
+algorithms, so no vector applies; the tests check them against the rule
+rather than against a value, and each was broken on purpose to see it fail
+(measured, each file restored byte for byte afterwards):
+
+- `ic_ontology::select`'s `the_default_answers_are_the_cnsa_2_0_profiles_choices`
+  compares every no-flag answer, under `DEFAULT`, `POST_QUANTUM`, `detected()`
+  and `default()`, with `profile::CNSA_2_0.choose`; `no_default_answer_is_classical_or_lattice_alone`
+  holds the two rules outside FIPS. Setting `DEFAULT.prefer` to `Compat`
+  fails five tests; putting X-Wing ahead of MLKEM1024-P384 fails two; adding
+  ML-DSA-87 alone to the approved-mode signing candidates fails two.
+- Under a FIPS policy, by the owner's decision of 2026-12-03, key agreement
+  and signing answer ECDH and ECDSA on P-384, flagged not quantum-safe.
+  `under_fips_the_cnsa_ranking_answers_p384_flagged_not_quantum_safe` holds
+  the answer, the flag, the rationale's pairing text, the entry's pairing
+  constraint, the absence of anything weaker, and the refusal when P-384 is
+  ruled out; the CLI and MCP tests hold the JSON `quantumSafe` field and the
+  printed flag, and the approved-only build runs the ontology test too.
+  Answering P-256 under `--fips`, for either intent, fails the ontology test
+  and three CLI and MCP tests; dropping the flag from `quantum_safe()`, from
+  the rationale, from the entry's constraint, from the JSON, or from the
+  printed line each fails a test (measured, each file restored byte for
+  byte).
+- `ic_drbg::Rng` runs HMAC\_DRBG over SHA-512. `the_generator_runs_hmac_drbg_over_sha512`
+  compares `Rng::from_entropy`'s output with `HmacDrbgSha512` instantiated
+  the same way and with the SHA-256 DRBG; aliasing SHA-256 in for SHA-512
+  fails it. The HMAC\_DRBG vectors above cover SHA-512, and the SHA-256
+  CAST exercises the same generic code with HMAC-SHA-512's own CAST beside
+  it; there is no CAST of HMAC\_DRBG over SHA-512 itself.
+- `ic-rustls`: `the_default_provider_is_cnsa_first_with_a_pq_fallback` pins
+  the groups, suites and signature order. Adding X25519 to the default's
+  groups fails three tests, adding AES-128 two, putting ECDSA P-256 first
+  two. `the_client_provider_adds_a_classical_last_resort_in_order` and the
+  handshake test `the_client_default_falls_back_flagged_and_the_server_default_does_not`
+  hold the client side (owner amendment D5a): removing its classical groups,
+  putting X25519 before P-384, and adding TLS 1.2 AES-128 each fail; adding
+  P-384 to the server default fails the server's refusal of a classical
+  client.
+- `ic_rustls::diagnostics`: counting X25519MLKEM768 as the CNSA 2.0 group,
+  ignoring the peer's certificate key, reporting classical key exchange as a
+  post-quantum fallback, calling it quantum-safe, and dropping the TLS 1.2
+  finding each fail a handshake test. The last first survived, because the
+  test matched "TLS 1.2" in the suite's finding too; it now checks the
+  protocol's own finding.
+- Against OpenSSL 3.6.0 (`IC_OPENSSL`), `openssl_interop.rs` shows the
+  default negotiating SecP384r1MLKEM1024 with `TLS_AES_256_GCM_SHA384` both
+  ways when OpenSSL offers it, X25519MLKEM768 when that is all it offers or
+  when its client lists it first, and refusing an X25519-only peer both ways;
+  the client provider reaching P-384-, X25519- and TLS 1.2-only servers,
+  each reported `not-quantum-safe`; and the default server refusing
+  classical-only clients.
 
 ### A build with only the approved algorithms
 
@@ -188,7 +244,11 @@ rustdocflags = ["--cfg", "ic_approved_only"]
   both ways.
 - **The ontology agrees.** Each of those entries reports `excluded` with no
   Rust path, `ic_ontology::runtime::has("approved-only")` is true, and
-  `recommend` answers every policy as `FIPS_APPROVED` does. An entry that is
+  `recommend` answers every policy as `FIPS_APPROVED` does: under the CNSA
+  2.0 default that means ECDH and ECDSA on P-384 for key agreement and
+  signing, flagged not quantum-safe, since neither hybrid is in this build
+  and the default answers with no lattice half alone; `Policy::compat`
+  answers ECDH and ECDSA on P-256. An entry that is
   not approved takes its status from one constant, and a test that runs only
   in this build fails if any entry not approved still says `available`.
 - **The self-tests agree.** The CAST table drops the same twenty-one entries:
@@ -214,12 +274,13 @@ rustdocflags = ["--cfg", "ic_approved_only"]
 - **What arrives as data cannot be refused at compile time.** An Ed25519 public
   key in a certificate, or an Ed25519 private key handed to `ic_sig`'s signer
   or to `ic_rustls`'s key provider, is refused with `NotApprovedInFipsMode` at
-  run time. The default `ic_rustls` provider offers its six AES-GCM suites,
-  P-256 and P-384 for key exchange, and ECDSA and RSA signatures. The opt-in
-  hybrid provider uses the TLS 1.3 AES-GCM suites and SecP384r1MLKEM1024
-  with the supplied ML-KEM-1024 backend. The other opt-in hybrid providers
-  offer SecP384r1MLKEM1024 and SecP256r1MLKEM768 in this build;
-  X25519MLKEM768 is left out with X25519.
+  run time. The default `ic_rustls` provider offers `TLS13_AES_256_GCM_SHA384`
+  alone, SecP384r1MLKEM1024 and SecP256r1MLKEM768 over `ic_mlkem`, and ECDSA
+  and RSA signatures. `compat_provider` offers its six AES-GCM suites, P-256
+  and P-384 for key exchange. The post-quantum provider uses the TLS 1.3
+  AES-GCM suites and SecP384r1MLKEM1024 with the supplied ML-KEM-1024
+  backend. The other hybrid providers offer SecP384r1MLKEM1024 and
+  SecP256r1MLKEM768 in this build; X25519MLKEM768 is left out with X25519.
 - **`ic-cli` is not part of it.** It is a tool that offers every algorithm.
 
 A cfg rather than a Cargo feature. Removing API is not additive, and Cargo

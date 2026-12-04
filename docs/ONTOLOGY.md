@@ -29,7 +29,7 @@ only the enums.
 ```console
 $ ic ontology show aes-256-gcm
 AES-256-GCM (aes-256-gcm)
-The default choice for authenticated encryption under a FIPS requirement.
+The default authenticated encryption: CNSA 2.0's, and approved.
 
   class:      aead
   family:     AES-GCM
@@ -101,8 +101,20 @@ let _ = r.rejected(); // what was passed over, with reasons
 let _ = r.must_observe; // constraints the caller has to honour
 ```
 
-The ranking is context-sensitive. Without AES hardware the portable AES backend
-is far slower than ChaCha20, so `EncryptMessage` resolves to
+The default ranking follows NSA's CNSA 2.0 profile, CNSA 2.0 first with a
+post-quantum fallback: `EncryptMessage` resolves to `aes-256-gcm` on any CPU,
+`HashData` to `sha2-384`, `AgreeKey` to `mlkem1024-p384` and `SignData` to
+the ML-DSA-87 + ECDSA P-384 composite, and no answer is a lattice scheme or a
+classical key agreement alone. A test holds every no-flag answer to
+`ic_ontology::profile::CNSA_2_0.choose`. Under `require_fips: true`, where
+neither hybrid is approved, `AgreeKey` answers `ecdh-p384` and `SignData`
+`ecdsa-p384-sha384`, with `quantum_safe()` false and a rationale that says
+so and how to reach CNSA 2.0 (`select::decline_reason`'s text); nothing
+weaker than P-384.
+
+`Policy::DEFAULT.compat()` (`ic recommend --compat`) is the earlier ranking,
+which is context-sensitive: without AES hardware the portable AES backend is
+far slower than ChaCha20, so `EncryptMessage` resolves to
 `chacha20-poly1305`; pass `aes_hardware: true` or `require_fips: true` and it
 flips to `aes-256-gcm`. The rationale string changes with it, so the reasoning
 stays attached to the answer.

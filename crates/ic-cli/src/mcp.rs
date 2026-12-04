@@ -178,6 +178,14 @@ fn tools() -> Vec<Tool> {
                         ("post_quantum", bool_prop("Require resistance to a quantum adversary.")),
                         ("aes_hardware", bool_prop("The target has AES hardware acceleration.")),
                         (
+                            "compat",
+                            bool_prop(
+                                "Rank as before CNSA 2.0 became the default (X25519, Ed25519, \
+                                 SHA-256, ChaCha20 without AES hardware). Omit for the CNSA 2.0 \
+                                 default.",
+                            ),
+                        ),
+                        (
                             "without",
                             array_prop(
                                 "Assumption ids to exclude, as `ic ontology assumptions` lists them \
@@ -195,6 +203,7 @@ fn tools() -> Vec<Tool> {
                     flag(args, "fips"),
                     flag(args, "post_quantum"),
                     flag(args, "aes_hardware"),
+                    flag(args, "compat"),
                     &string_list(args, "without")?,
                 )
             },
@@ -1567,12 +1576,32 @@ mod tests {
 
     #[test]
     fn recommend_tool_declines_rather_than_substituting() {
-        // A FIPS policy must yield the approved scheme, not the convenient one.
+        // Under the CNSA 2.0 default a FIPS policy has no approved hybrid
+        // signature: the tool answers ECDSA P-384, flagged not quantum-safe,
+        // rather than naming ML-DSA-87 alone or P-256.
         let r = call(
             "crypto_recommend",
             Json::object([
                 ("intent", Json::str("sign-data")),
                 ("fips", Json::Bool(true)),
+            ]),
+        );
+        let b = body(&r);
+        assert_eq!(b.get("status").unwrap().as_str(), Some("ok"));
+        assert_eq!(
+            b.get("recommended").unwrap().as_str(),
+            Some("ecdsa-p384-sha384")
+        );
+        assert_eq!(b.get("quantumSafe"), Some(&Json::Bool(false)));
+
+        // Under compat, a FIPS policy must yield the approved scheme, not the
+        // convenient one.
+        let r = call(
+            "crypto_recommend",
+            Json::object([
+                ("intent", Json::str("sign-data")),
+                ("fips", Json::Bool(true)),
+                ("compat", Json::Bool(true)),
             ]),
         );
         let b = body(&r);

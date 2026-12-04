@@ -48,8 +48,8 @@
 //! | MAC | HMAC-SHA256, HMAC-SHA384 |
 //! | KDF | HKDF, as rustls's `HkdfUsingHmac` over the above |
 //! | Signatures | ECDSA P-256/SHA-256, P-384/SHA-384 and P-521/SHA-512; Ed25519; RSA PKCS#1 v1.5 and PSS over SHA-256/384/512. All verified and produced |
-//! | Key exchange | X25519, ECDH P-256, ECDH P-384 |
-//! | Hybrid key exchange | TLS 1.3 SecP384r1MLKEM1024, X25519MLKEM768 and SecP256r1MLKEM768 (RFC 10024), opt-in; see below |
+//! | Key exchange | X25519, ECDH P-256, ECDH P-384, in [`compat_provider`] and [`hybrid_preferred_provider`] only |
+//! | Hybrid key exchange | TLS 1.3 SecP384r1MLKEM1024, X25519MLKEM768 and SecP256r1MLKEM768 (RFC 10024), the default; see below |
 //! | Session tickets | AES-256-GCM, keys from the OS-seeded DRBG, rotated: [`ticketer::Ticketer`] |
 //! | Randomness | SP 800-90A HMAC\_DRBG, seeded from the OS |
 //! | QUIC | Packet and header protection for all three AEADs, RFC 9001 |
@@ -59,17 +59,55 @@
 //! checked against RFC 5869 in the `hmac` module's tests, so the composition is verified
 //! and not just assumed.
 //!
-//! # Hybrid key exchange
+//! # The default: CNSA 2.0 first, post-quantum fallback
 //!
-//! Five providers, by what they ask of the peer:
+//! [`provider`] follows NSA's CNSA 2.0 profile first and falls back only to
+//! another post-quantum hybrid, never to classical key exchange:
+//!
+//! | | the default, in the order offered |
+//! |---|---|
+//! | protocol | TLS 1.3 only |
+//! | key exchange | SecP384r1MLKEM1024 (0x11ED, RFC 10024), then X25519MLKEM768 and SecP256r1MLKEM768 |
+//! | cipher suites | `TLS13_AES_256_GCM_SHA384`, then `TLS13_CHACHA20_POLY1305_SHA256`; no AES-128 |
+//! | signatures verified | ECDSA P-384, P-521 and P-256, Ed25519, RSA PKCS#1 v1.5 and PSS, for the web PKI |
+//! | signature schemes advertised | ECDSA P-384 first |
+//!
+//! It still *verifies* classical peer signatures and certificates, because
+//! signatures are not open to harvest-now-decrypt-later and the public web
+//! PKI is classical. [`diagnostics::assess`] reports, after a handshake,
+//! whether it reached the CNSA 2.0 choice, fell back to another hybrid or
+//! suite, or accepted a classical peer certificate, and recommends the CNSA
+//! option to the peer. A peer that offers only classical groups, or only TLS
+//! 1.2, cannot connect to it, so it is what a server should run. The ML-KEM
+//! is `ic_mlkem`'s.
+//!
+//! # Clients: the same preference, and a flagged classical last resort
+//!
+//! Much of the public web offers no post-quantum hybrid yet, and some of it
+//! only TLS 1.2. [`client_provider`] is for the client side only: it offers
+//! [`provider`]'s hybrids and suites first, then classical key exchange
+//! (P-384, X25519, P-256) and, as a last resort, TLS 1.2 with ECDHE and an
+//! AEAD (AES-256-GCM, then ChaCha20-Poly1305; no AES-128, no CBC, no RSA key
+//! transport). A connection that ends up classical is reported by
+//! [`diagnostics::assess`] as `not-quantum-safe`, with what was negotiated,
+//! why, and what the server can enable. Do not build a server from it:
+//! servers stay post-quantum only with [`provider`], and [`cnsa2_provider`]
+//! stays CNSA 2.0 only for both roles. [`compat_provider`] is the classical
+//! opt-out for a server that must accept classical clients.
+//!
+//! # Every provider
+//!
+//! Eight providers, by what they ask of the peer:
 //!
 //! | provider | key exchange groups, in the order a client offers them | TLS 1.2 |
 //! |---|---|---|
-//! | [`provider`] | X25519, P-256, P-384 | yes |
+//! | [`provider`] | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768, with AES-256-GCM then ChaCha20-Poly1305 | no |
+//! | [`client_provider`], client side only | [`provider`]'s, then P-384, X25519, P-256, reported not quantum-safe | client last resort, ECDHE + AES-256-GCM or ChaCha20-Poly1305 |
+//! | [`cnsa2_provider`] | SecP384r1MLKEM1024, with TLS13\_AES\_256\_GCM\_SHA384 and ECDSA P-384 alone | no |
+//! | [`compat_provider`] | X25519, P-256, P-384, every suite: the default before CNSA 2.0 | yes |
 //! | [`hybrid_preferred_provider`] | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768, then the three classical groups | yes, over the classical groups |
 //! | [`hybrid_provider`] | SecP384r1MLKEM1024, X25519MLKEM768, SecP256r1MLKEM768 | no |
 //! | [`post_quantum_provider`] | SecP384r1MLKEM1024 | no |
-//! | [`cnsa2_provider`] | SecP384r1MLKEM1024, with TLS13\_AES\_256\_GCM\_SHA384 and ECDSA P-384 alone | no |
 //!
 //! Wherever a provider prefers post-quantum key exchange, SecP384r1MLKEM1024
 //! comes first. After the 2026 quantum result on Module-LWE, CIRG recommends
@@ -83,14 +121,18 @@
 //!
 //! The order governs what this crate *offers* as a client. A rustls 0.23
 //! server picks from the client's list in the client's order, so a server
-//! running [`hybrid_provider`] answers a browser that offers X25519MLKEM768
-//! first with X25519MLKEM768. A server that must have category 5 should run
-//! [`post_quantum_provider`].
+//! running [`provider`] answers a browser that offers X25519MLKEM768 first
+//! with X25519MLKEM768: browsers get the post-quantum fallback, and
+//! SecP384r1MLKEM1024 needs a client that offers it, such as this crate or
+//! OpenSSL 3.5 and later. A server that must have category 5 should run
+//! [`post_quantum_provider`] or [`cnsa2_provider`].
 //!
-//! The ML-KEM implementation is the application's: pass `ic_mlkem::MlKem1024`
-//! and `ic_mlkem::MlKem768`, or any other implementation of the
-//! `ic_core::traits` interfaces, so this crate depends on no KEM itself.
-//! Under `ic_approved_only` X25519MLKEM768 is left out, with X25519.
+//! [`provider`] and [`compat_provider`] use `ic_mlkem`. For the generic
+//! providers the ML-KEM implementation is the application's: pass
+//! `ic_mlkem::MlKem1024` and `ic_mlkem::MlKem768`, or any other
+//! implementation of the `ic_core::traits` interfaces. Under
+//! `ic_approved_only` X25519MLKEM768 is left out, with X25519 and
+//! ChaCha20-Poly1305.
 //!
 //! # Disabled assumptions
 //!
@@ -143,6 +185,8 @@ mod quic;
 mod sign;
 mod verify;
 
+pub mod diagnostics;
+
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -155,11 +199,20 @@ pub mod random;
 pub mod suites;
 pub mod ticketer;
 
-/// The provider.
+/// The default provider: CNSA 2.0 first, post-quantum fallback, TLS 1.3.
 ///
-/// Cipher suites are listed strongest first, which is the order rustls offers
-/// them in. AES-256 before AES-128 on the grounds that both are cheap where
-/// there is hardware for them and the difference matters more than the cost.
+/// Key exchange offers SecP384r1MLKEM1024 first, then X25519MLKEM768 and
+/// SecP256r1MLKEM768, and no classical group; the cipher suites are
+/// `TLS13_AES_256_GCM_SHA384`, then `TLS13_CHACHA20_POLY1305_SHA256`, and no
+/// AES-128. A peer that offers only classical groups, or only TLS 1.2, is
+/// refused; [`compat_provider`] is the opt-out for those. Classical peer
+/// signatures still verify, for the web PKI, and [`diagnostics::assess`]
+/// says when a connection fell short of the CNSA 2.0 choice and why. See the
+/// crate documentation.
+///
+/// Until CNSA 2.0 became the default this was what [`compat_provider`] is
+/// now. It follows the profile and the NSA advisory PP-26-4956; it is not a
+/// validated module.
 pub fn provider() -> CryptoProvider {
     agility::honour_disabled(CryptoProvider {
         cipher_suites: default_cipher_suites().to_vec(),
@@ -168,6 +221,66 @@ pub fn provider() -> CryptoProvider {
         secure_random: &random::Random,
         key_provider: &sign::Keys,
     })
+}
+
+/// The compatibility provider: the default before CNSA 2.0, for peers that
+/// offer only classical key exchange or only TLS 1.2.
+///
+/// X25519, P-256 and P-384 key exchange, all nine suites of [`suites::ALL`]
+/// (AES-128 and TLS 1.2 included), and the same signature verification as
+/// [`provider`]. Nothing here is post-quantum: traffic it protects is open to
+/// harvest-now-decrypt-later. Choose it by name, for a peer that cannot be
+/// upgraded, and prefer [`hybrid_preferred_provider`], which offers the
+/// hybrids first and still reaches a classical peer.
+pub fn compat_provider() -> CryptoProvider {
+    agility::honour_disabled(CryptoProvider {
+        cipher_suites: suites::ALL.to_vec(),
+        kx_groups: classical_kx_groups().to_vec(),
+        signature_verification_algorithms: SUPPORTED_SIG_ALGS,
+        secure_random: &random::Random,
+        key_provider: &sign::Keys,
+    })
+}
+
+/// [`compat_provider`], ready to hand to a rustls builder.
+pub fn arc_compat_provider() -> Arc<CryptoProvider> {
+    Arc::new(compat_provider())
+}
+
+/// The default for the client side: [`provider`]'s preference, with a
+/// classical last resort that is reported. **Client side only.**
+///
+/// Key exchange offers SecP384r1MLKEM1024, X25519MLKEM768 and
+/// SecP256r1MLKEM768 first, then P-384, X25519 and P-256 for a server that
+/// offers no post-quantum hybrid. Suites are `TLS13_AES_256_GCM_SHA384` and
+/// `TLS13_CHACHA20_POLY1305_SHA256`, then, for a TLS 1.2-only server, ECDHE
+/// with AES-256-GCM or ChaCha20-Poly1305 under an ECDSA or RSA certificate.
+/// No AES-128, no CBC, no RSA key transport, no finite-field DH. TLS 1.3 is
+/// preferred whenever the server has it, as rustls always does.
+///
+/// Classical key exchange is not quantum-safe: traffic recorded now could be
+/// decrypted by a future quantum computer. [`diagnostics::assess`] reports
+/// such a connection as [`diagnostics::Outcome::NotQuantumSafe`], with what
+/// was negotiated, why, and what the server can enable; check it after each
+/// handshake and log or refuse as the application decides.
+///
+/// Do not build a `ServerConfig` from this provider: a server built from it
+/// would accept classical clients. Servers run [`provider`] (post-quantum
+/// only) or [`cnsa2_provider`] (CNSA 2.0 only); a server that must accept
+/// classical clients names [`compat_provider`] instead.
+pub fn client_provider() -> CryptoProvider {
+    agility::honour_disabled(CryptoProvider {
+        cipher_suites: CLIENT_SUITES.to_vec(),
+        kx_groups: client_kx_groups().to_vec(),
+        signature_verification_algorithms: SUPPORTED_SIG_ALGS,
+        secure_random: &random::Random,
+        key_provider: &sign::Keys,
+    })
+}
+
+/// [`client_provider`], ready to hand to a rustls `ClientConfig` builder.
+pub fn arc_client_provider() -> Arc<CryptoProvider> {
+    Arc::new(client_provider())
 }
 
 /// The TLS 1.3 provider that requires category-5 hybrid key exchange.
@@ -277,8 +390,8 @@ where
 
 /// The provider that prefers hybrid key exchange and falls back to classical.
 ///
-/// Every suite of [`provider`], with the groups of [`hybrid_kx_groups`] ahead
-/// of [`default_kx_groups`]. Against a peer with a hybrid group it negotiates
+/// Every suite of [`compat_provider`], with the groups of [`hybrid_kx_groups`]
+/// ahead of [`classical_kx_groups`]. Against a peer with a hybrid group it negotiates
 /// one; against a classical peer, or over TLS 1.2, it negotiates a classical
 /// group. So it does not *require* post-quantum key exchange: use
 /// [`hybrid_provider`] or [`post_quantum_provider`] for that.
@@ -287,9 +400,9 @@ where
     K1024: MlKem1024 + 'static,
     K768: MlKem768 + 'static,
 {
-    let mut p = provider();
+    let mut p = compat_provider();
     let mut groups = hybrid_kx_groups::<K1024, K768>();
-    groups.extend_from_slice(default_kx_groups());
+    groups.extend_from_slice(classical_kx_groups());
     p.kx_groups = groups;
     agility::honour_disabled(p)
 }
@@ -347,26 +460,84 @@ pub fn secp256r1_mlkem768<K: MlKem768 + 'static>() -> &'static dyn SupportedKxGr
     hybrid_kx::group::<hybrid_kx::Kem768<K>, hybrid_kx::SecP256r1MlKem768>()
 }
 
-/// [`provider`]'s TLS 1.3 suites, with `groups` as its only key exchange.
+/// [`compat_provider`]'s TLS 1.3 suites, with `groups` as its only key
+/// exchange. These providers keep AES-128, as they had it before CNSA 2.0
+/// became the default.
 fn tls13_only_with(groups: Vec<&'static dyn SupportedKxGroup>) -> CryptoProvider {
-    let mut p = provider();
+    let mut p = compat_provider();
     p.cipher_suites
         .retain(|suite| matches!(suite, SupportedCipherSuite::Tls13(_)));
     p.kx_groups = groups;
     agility::honour_disabled(p)
 }
 
-/// The cipher suites this provider offers, strongest first.
+/// The cipher suites [`provider`] offers: `TLS13_AES_256_GCM_SHA384`, CNSA
+/// 2.0's, then `TLS13_CHACHA20_POLY1305_SHA256` (left out under
+/// `ic_approved_only`). No AES-128 and no TLS 1.2.
 pub fn default_cipher_suites() -> &'static [SupportedCipherSuite] {
-    suites::ALL
+    DEFAULT_SUITES
 }
 
-/// The key exchange groups this provider offers.
+static DEFAULT_SUITES: &[SupportedCipherSuite] = &[
+    suites::TLS13_AES_256_GCM_SHA384,
+    #[cfg(not(ic_approved_only))]
+    suites::TLS13_CHACHA20_POLY1305_SHA256,
+];
+
+/// The key exchange groups [`provider`] offers, over `ic_mlkem`:
+/// SecP384r1MLKEM1024, CNSA 2.0's ML-KEM-1024 with P-384, then the
+/// post-quantum fallbacks X25519MLKEM768 (left out under `ic_approved_only`)
+/// and SecP256r1MLKEM768. No classical group.
+pub fn default_kx_groups() -> &'static [&'static dyn SupportedKxGroup] {
+    DEFAULT_KX_GROUPS
+}
+
+static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    &hybrid_kx::DEFAULT_SECP384R1_MLKEM1024,
+    #[cfg(not(ic_approved_only))]
+    &hybrid_kx::DEFAULT_X25519_MLKEM768,
+    &hybrid_kx::DEFAULT_SECP256R1_MLKEM768,
+];
+
+/// The key exchange groups [`client_provider`] offers: [`default_kx_groups`],
+/// then the classical last resort in the order P-384, X25519 (left out under
+/// `ic_approved_only`), P-256.
+pub fn client_kx_groups() -> &'static [&'static dyn SupportedKxGroup] {
+    CLIENT_KX_GROUPS
+}
+
+static CLIENT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    &hybrid_kx::DEFAULT_SECP384R1_MLKEM1024,
+    #[cfg(not(ic_approved_only))]
+    &hybrid_kx::DEFAULT_X25519_MLKEM768,
+    &hybrid_kx::DEFAULT_SECP256R1_MLKEM768,
+    &kx::SECP384R1,
+    #[cfg(not(ic_approved_only))]
+    &kx::X25519,
+    &kx::SECP256R1,
+];
+
+/// [`client_provider`]'s suites: the default's two TLS 1.3 suites, then
+/// TLS 1.2 ECDHE with an AEAD, AES-256-GCM before ChaCha20-Poly1305.
+static CLIENT_SUITES: &[SupportedCipherSuite] = &[
+    suites::TLS13_AES_256_GCM_SHA384,
+    #[cfg(not(ic_approved_only))]
+    suites::TLS13_CHACHA20_POLY1305_SHA256,
+    suites::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    suites::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    #[cfg(not(ic_approved_only))]
+    suites::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    #[cfg(not(ic_approved_only))]
+    suites::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+];
+
+/// The classical key exchange groups, for [`compat_provider`] and
+/// [`hybrid_preferred_provider`]: what the default offered before CNSA 2.0.
 ///
 /// X25519 first: it is fast, has no point validation to get wrong, and no
 /// invalid-curve attack surface. The NIST curves follow for peers that require
 /// them.
-pub fn default_kx_groups() -> &'static [&'static dyn SupportedKxGroup] {
+pub fn classical_kx_groups() -> &'static [&'static dyn SupportedKxGroup] {
     KX_GROUPS
 }
 
@@ -398,18 +569,22 @@ pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgori
         &verify::RSA_PSS_SHA384 as &dyn SignatureVerificationAlgorithm,
         &verify::RSA_PSS_SHA512 as &dyn SignatureVerificationAlgorithm,
     ],
+    // The order rustls advertises the schemes in: ECDSA P-384 first, CNSA
+    // 1.0's and the composite's classical half, then P-521, then the rest the
+    // web PKI needs. There is no post-quantum scheme to put ahead of it: ML-DSA
+    // alone is refused, and the composite has no TLS codepoint yet.
     mapping: &[
         (
             SignatureScheme::ECDSA_NISTP384_SHA384,
             &[&verify::ECDSA_P384_SHA384 as &dyn SignatureVerificationAlgorithm],
         ),
         (
-            SignatureScheme::ECDSA_NISTP256_SHA256,
-            &[&verify::ECDSA_P256_SHA256 as &dyn SignatureVerificationAlgorithm],
-        ),
-        (
             SignatureScheme::ECDSA_NISTP521_SHA512,
             &[&verify::ECDSA_P521_SHA512 as &dyn SignatureVerificationAlgorithm],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            &[&verify::ECDSA_P256_SHA256 as &dyn SignatureVerificationAlgorithm],
         ),
         #[cfg(not(ic_approved_only))]
         (
@@ -443,7 +618,7 @@ pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgori
     ],
 };
 
-/// The provider, ready to hand to a rustls builder.
+/// [`provider`], ready to hand to a rustls builder.
 pub fn arc_provider() -> Arc<CryptoProvider> {
     Arc::new(provider())
 }
@@ -460,8 +635,8 @@ mod tests {
     /// whoever has to debug it.
     #[cfg(not(ic_approved_only))]
     #[test]
-    fn the_provider_offers_what_it_says_it_does() {
-        let p = provider();
+    fn the_compat_provider_offers_what_it_says_it_does() {
+        let p = compat_provider();
 
         // Nine suites: three AEADs for TLS 1.3, and the same three for TLS 1.2
         // once with an ECDSA certificate and once with an RSA one. The literal
@@ -510,7 +685,7 @@ mod tests {
     fn an_approved_only_provider_offers_only_approved_algorithms() {
         use rustls::crypto::KeyProvider;
 
-        let p = provider();
+        let p = compat_provider();
         let names: alloc::vec::Vec<_> = p
             .cipher_suites
             .iter()
@@ -542,6 +717,15 @@ mod tests {
             .mapping
             .iter()
             .all(|(scheme, _)| *scheme != rustls::SignatureScheme::ED25519));
+
+        // The default: AES-256-GCM alone, and the two hybrids without X25519.
+        let d = provider();
+        let names: alloc::vec::Vec<_> = d.cipher_suites.iter().map(|s| s.suite()).collect();
+        assert_eq!(names, [rustls::CipherSuite::TLS13_AES_256_GCM_SHA384]);
+        assert_eq!(
+            group_codepoints(&d),
+            [SECP384R1_MLKEM1024, SECP256R1_MLKEM768]
+        );
 
         let mut der = [0u8; 128];
         let n = ic_pkix::PrivateKeyInfo::Ed25519(&[9u8; 32])
@@ -581,6 +765,111 @@ mod tests {
         );
     }
 
+    /// The default is CNSA 2.0 first with a post-quantum fallback: TLS 1.3,
+    /// SecP384r1MLKEM1024 first, then the other hybrids and no classical
+    /// group; AES-256-GCM first, ChaCha20-Poly1305 second, no AES-128; and
+    /// ECDSA P-384 first among the schemes it advertises. Classical peer
+    /// signatures still verify.
+    #[test]
+    fn the_default_provider_is_cnsa_first_with_a_pq_fallback() {
+        let p = arc_provider();
+        let hybrids: &[u16] = if cfg!(ic_approved_only) {
+            &[SECP384R1_MLKEM1024, SECP256R1_MLKEM768]
+        } else {
+            &[SECP384R1_MLKEM1024, X25519_MLKEM768, SECP256R1_MLKEM768]
+        };
+        assert_eq!(group_codepoints(&p), hybrids);
+        for group in &p.kx_groups {
+            let ids = agility::group_ids(group.name()).unwrap();
+            assert!(ids.len() == 2, "{:?} is not a hybrid", group.name());
+        }
+
+        let suites: Vec<rustls::CipherSuite> = p.cipher_suites.iter().map(|s| s.suite()).collect();
+        let want: &[rustls::CipherSuite] = if cfg!(ic_approved_only) {
+            &[rustls::CipherSuite::TLS13_AES_256_GCM_SHA384]
+        } else {
+            &[
+                rustls::CipherSuite::TLS13_AES_256_GCM_SHA384,
+                rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+            ]
+        };
+        assert_eq!(suites, want);
+        tls13_only(&p);
+
+        let algs = &p.signature_verification_algorithms;
+        assert_eq!(algs.mapping[0].0, SignatureScheme::ECDSA_NISTP384_SHA384);
+        assert!(algs
+            .mapping
+            .iter()
+            .any(|(s, _)| *s == SignatureScheme::RSA_PSS_SHA256));
+        assert!(algs
+            .mapping
+            .iter()
+            .any(|(s, _)| *s == SignatureScheme::ECDSA_NISTP256_SHA256));
+
+        // The same, through the two functions it is built from.
+        assert_eq!(default_kx_groups().len(), hybrids.len());
+        assert_eq!(default_cipher_suites().len(), want.len());
+    }
+
+    /// The client-side default (owner amendment D5a): the default's hybrids
+    /// and suites first, then P-384, X25519, P-256, then TLS 1.2 ECDHE with
+    /// AES-256-GCM or ChaCha20-Poly1305 only.
+    #[test]
+    fn the_client_provider_adds_a_classical_last_resort_in_order() {
+        let p = client_provider();
+        let mut want: Vec<u16> = group_codepoints(&provider());
+        if cfg!(ic_approved_only) {
+            want.extend([0x0018, 0x0017]);
+        } else {
+            want.extend([0x0018, 0x001d, 0x0017]);
+        }
+        assert_eq!(group_codepoints(&p), want);
+
+        let suites: Vec<rustls::CipherSuite> = p.cipher_suites.iter().map(|s| s.suite()).collect();
+        let tls13 = provider().cipher_suites.len();
+        assert_eq!(&p.cipher_suites[..tls13], &provider().cipher_suites[..]);
+        use rustls::CipherSuite as C;
+        let want_tls12: &[C] = if cfg!(ic_approved_only) {
+            &[
+                C::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+                C::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+            ]
+        } else {
+            &[
+                C::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+                C::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+                C::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+                C::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+            ]
+        };
+        assert_eq!(&suites[tls13..], want_tls12);
+        for s in &suites {
+            let name = s.as_str().unwrap();
+            assert!(!name.contains("AES_128"), "{name}");
+            assert!(!name.contains("CBC"), "{name}");
+        }
+        assert_eq!(client_kx_groups().len(), want.len());
+    }
+
+    /// The compat provider is the default before CNSA 2.0, unchanged: the
+    /// three classical groups and every suite, TLS 1.2 included.
+    #[test]
+    fn the_compat_provider_is_the_old_default() {
+        let p = compat_provider();
+        let classical: Vec<u16> = classical_kx_groups()
+            .iter()
+            .map(|g| u16::from(g.name()))
+            .collect();
+        assert_eq!(group_codepoints(&p), classical);
+        assert!(classical.iter().all(|g| !(0x11eb..=0x11ed).contains(g)));
+        assert_eq!(p.cipher_suites, suites::ALL);
+        assert!(p
+            .cipher_suites
+            .iter()
+            .any(|s| matches!(s, SupportedCipherSuite::Tls12(_))));
+    }
+
     #[test]
     fn the_post_quantum_provider_offers_only_the_category_5_hybrid_in_tls13() {
         let p = arc_post_quantum_provider::<TestKem1024>();
@@ -595,7 +884,8 @@ mod tests {
         let hybrid = arc_hybrid_provider::<TestKem1024, TestKem768>();
         let preferred = arc_hybrid_preferred_provider::<TestKem1024, TestKem768>();
         let pq = arc_post_quantum_provider::<TestKem1024>();
-        for p in [&hybrid, &preferred, &pq] {
+        let default = arc_provider();
+        for p in [&hybrid, &preferred, &pq, &default] {
             assert_eq!(
                 u16::from(p.kx_groups[0].name()),
                 SECP384R1_MLKEM1024,
@@ -614,12 +904,12 @@ mod tests {
 
         // The hybrids, then the classical groups in their own order, and every
         // suite, TLS 1.2's included.
-        let classical: Vec<u16> = default_kx_groups()
+        let classical: Vec<u16> = classical_kx_groups()
             .iter()
             .map(|g| u16::from(g.name()))
             .collect();
         assert_eq!(group_codepoints(&preferred), [hybrids, &classical].concat());
-        assert_eq!(preferred.cipher_suites, provider().cipher_suites);
+        assert_eq!(preferred.cipher_suites, compat_provider().cipher_suites);
     }
 
     /// CSA action 5, "configure the product to exclusively use the approved
@@ -693,6 +983,7 @@ mod tests {
         for p in [
             cnsa2_provider::<TestKem1024>(),
             provider(),
+            compat_provider(),
             post_quantum_provider::<TestKem1024>(),
             hybrid_provider::<TestKem1024, TestKem768>(),
             hybrid_preferred_provider::<TestKem1024, TestKem768>(),
@@ -711,7 +1002,9 @@ mod tests {
     /// `ic_ontology::runtime::has("fips-validated")` follows.
     #[test]
     fn nothing_claims_fips_validation() {
-        let p = provider();
+        assert!(!provider().fips(), "the default provider claims validation");
+        assert!(provider().kx_groups.iter().all(|g| !g.fips()));
+        let p = compat_provider();
         assert!(!p.fips(), "the provider as a whole claims validation");
 
         let mut checked = 0;

@@ -877,18 +877,19 @@ fn drbg_examples_compile_and_match() -> Result<()> {
     let seed48 = [0xbbu8; 48];
 
     // `from_os` reads the platform entropy source, so this exercises the same
-    // path a caller would take rather than a seeded stand-in.
+    // path a caller would take rather than a seeded stand-in. `Rng` runs
+    // HMAC_DRBG over SHA-512, so its example is that entry's.
     let mut rng = drbg::Rng::from_os()?;
     let _key: [u8; 32] = rng.random_array()?;
     check_example(
-        "hmac-drbg-sha2-256",
+        "hmac-drbg-sha2-512",
         "let mut rng = ic_drbg::Rng::from_os()?;\nlet key: [u8; 32] = rng.random_array()?;",
     );
 
-    let mut _d = drbg::HmacDrbgSha512::instantiate(entropy, nonce, b"app")?;
+    let mut _d = drbg::HmacDrbgSha256::instantiate(entropy, nonce, b"app")?;
     check_example(
-        "hmac-drbg-sha2-512",
-        "let mut d = ic_drbg::HmacDrbgSha512::instantiate(entropy, nonce, b\"app\")?;",
+        "hmac-drbg-sha2-256",
+        "let mut d = ic_drbg::HmacDrbgSha256::instantiate(entropy, nonce, b\"app\")?;",
     );
 
     let mut _d = drbg::CtrDrbg::instantiate(&seed48, &[], &[])?;

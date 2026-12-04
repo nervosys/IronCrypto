@@ -186,6 +186,26 @@ const VALIDATE_WEIERSTRASS_PEER_KEY: Constraint = Constraint {
     severity: Severity::Critical,
 };
 
+const PAIR_ECDH_P384_WITH_MLKEM: Constraint = Constraint {
+    id: "pair-with-ml-kem-1024",
+    requirement: "Alone this is not quantum-safe. To reach CNSA 2.0, pair it with ML-KEM-1024 \
+                  and derive the key from both secrets with an approved KDF (SP 800-56C \
+                  combination); in TLS, use SecP384r1MLKEM1024.",
+    consequence: "Shor's algorithm breaks elliptic-curve Diffie-Hellman, so traffic recorded \
+                  now could be decrypted by a future quantum computer.",
+    severity: Severity::Serious,
+};
+
+const PAIR_ECDSA_P384_WITH_MLDSA: Constraint = Constraint {
+    id: "pair-with-ml-dsa-87",
+    requirement: "Alone this is not quantum-safe. To reach CNSA 2.0, sign with ML-DSA-87 as \
+                  well and require both signatures to verify, or use the ML-DSA-87 + ECDSA \
+                  P-384 composite where approved mode is not required.",
+    consequence: "Shor's algorithm breaks ECDSA, so a future quantum computer could forge \
+                  signatures that must still verify then.",
+    severity: Severity::Serious,
+};
+
 const HASH_TRANSCRIPT: Constraint = Constraint {
     id: "bind-shared-secret-to-transcript",
     requirement: "Run the raw shared secret through a KDF together with both public keys.",
@@ -2183,7 +2203,8 @@ pub static REGISTRY: &[Entry] = &[
         "ic_hash::Sha256",
         "let d = ic_hash::Sha256::digest(b\"message\")?;",
         &SHA2_EDGE,
-        "The default general-purpose hash: approved, fast, and universally interoperable.",
+        "Approved, fast, and universally interoperable: the hash most protocols fix. The \
+         default, CNSA 2.0's, is SHA-384.",
     ),
     digest_entry(
         "sha2-384",
@@ -2405,7 +2426,7 @@ let tag = ic_mac::HmacSha224::mac(key, msg)?;",
         id: "hmac-sha2-256",
         name: "HMAC-SHA-256",
         aliases: &["hmac-sha256"],
-        summary: "The default keyed authenticator: approved, fast, and universally supported.",
+        summary: "Approved, fast, and universally supported; the default, CNSA 2.0's, is HMAC-SHA-384.",
         class: Class::Mac,
         family: "HMAC",
         purposes: &[Purpose::Authentication, Purpose::Integrity],
@@ -2775,7 +2796,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         id: "aes-256-gcm",
         name: "AES-256-GCM",
         aliases: &["aes256gcm"],
-        summary: "The default choice for authenticated encryption under a FIPS requirement.",
+        summary: "The default authenticated encryption: CNSA 2.0's, and approved.",
         class: Class::Aead,
         family: "AES-GCM",
         purposes: &[Purpose::Confidentiality, Purpose::Authentication, Purpose::Integrity],
@@ -2932,7 +2953,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         id: "hkdf-sha2-256",
         name: "HKDF-SHA-256",
         aliases: &["hkdf"],
-        summary: "Extract-and-expand KDF; the default way to turn a shared secret into keys.",
+        summary: "Extract-and-expand KDF over HMAC-SHA-256; the default, CNSA 2.0's, is HKDF-SHA-384.",
         class: Class::Kdf,
         family: "HKDF",
         purposes: &[Purpose::KeyDerivation],
@@ -4085,7 +4106,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         id: "hmac-drbg-sha2-256",
         name: "HMAC_DRBG (SHA-256)",
         aliases: &["hmac-drbg"],
-        summary: "The default random bit generator; conditions its own entropy input.",
+        summary: "HMAC_DRBG instantiated with SHA-256; conditions its own entropy input.",
         class: Class::Drbg,
         family: "SP 800-90A",
         purposes: &[Purpose::RandomGeneration],
@@ -4098,14 +4119,16 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         edges: &[Edge { relation: Relation::BuiltOn, target: "hmac-sha2-256" }],
         performance: Performance::Fast,
         rust_path: "ic_drbg::HmacDrbgSha256",
-        example: "let mut rng = ic_drbg::Rng::from_os()?;\nlet key: [u8; 32] = rng.random_array()?;",
-        notes: "Prefer `ic_drbg::Rng`, which seeds this from the OS and reseeds on schedule.",
+        example: "use ic_core::traits::Drbg;\nlet mut d = ic_drbg::HmacDrbgSha256::instantiate(entropy, nonce, b\"app\")?;",
+        notes: "`ic_drbg::Rng` ran on this until CNSA 2.0 became the default; it now runs \
+                HMAC_DRBG over SHA-512. Prefer `ic_drbg::Rng`, which seeds from the OS and \
+                reseeds on schedule.",
     },
     Entry {
         id: "hmac-drbg-sha2-512",
         name: "HMAC_DRBG (SHA-512)",
         aliases: &[],
-        summary: "HMAC_DRBG instantiated with SHA-512.",
+        summary: "The default random bit generator, behind `ic_drbg::Rng`: HMAC_DRBG over SHA-512.",
         class: Class::Drbg,
         family: "SP 800-90A",
         purposes: &[Purpose::RandomGeneration],
@@ -4118,8 +4141,10 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         edges: &[Edge { relation: Relation::BuiltOn, target: "hmac-sha2-512" }],
         performance: Performance::Fast,
         rust_path: "ic_drbg::HmacDrbgSha512",
-        example: "use ic_core::traits::Drbg;\nlet mut d = ic_drbg::HmacDrbgSha512::instantiate(entropy, nonce, b\"app\")?;",
-        notes: "",
+        example: "let mut rng = ic_drbg::Rng::from_os()?;\nlet key: [u8; 32] = rng.random_array()?;",
+        notes: "Prefer `ic_drbg::Rng`, which runs this, seeds it from the OS and reseeds on \
+                schedule. Over SHA-512 rather than SHA-256 because CNSA 2.0 names SHA-384 and \
+                SHA-512; the security strength, 256 bits, is the same.",
     },
     Entry {
         id: "ctr-drbg-aes-256",
@@ -4435,7 +4460,11 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         status: ImplStatus::Available,
         standards: &["SP 800-56A", "SP 800-186"],
         params: &P384_KA_P,
-        constraints: &[VALIDATE_WEIERSTRASS_PEER_KEY, HASH_TRANSCRIPT],
+        constraints: &[
+            VALIDATE_WEIERSTRASS_PEER_KEY,
+            HASH_TRANSCRIPT,
+            PAIR_ECDH_P384_WITH_MLKEM,
+        ],
         edges: &[
             Edge { relation: Relation::PairsWith, target: "hkdf-sha2-384" },
             Edge { relation: Relation::Supersedes, target: "ecdh-p256" },
@@ -4444,7 +4473,9 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         rust_path: "ic_ec::p384::EcdhP384",
         example: "use ic_core::traits::KeyAgreement;\nic_ec::p384::EcdhP384::agree(&my_sk, &peer_pk, &mut shared)?;",
         notes: "Roughly three times the work of P-256 for a security level few threat models \
-                actually need. Choose it when a profile mandates 192-bit strength, not by default. \
+                actually need. It is the classical half of the default key agreement \
+                (MLKEM1024-P384, and SecP384r1MLKEM1024 in TLS); alone, choose it only when a \
+                profile mandates it. \
                 To agree with one peer key many times, build `ic_ec::p384::PreparedPublicKey` \
                 once: it decodes and validates the key and precomputes its multiples at \
                 construction, so each agreement does only the scalar multiplication, in about \
@@ -4490,6 +4521,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                               hash be presented as over another of the same width.",
                 severity: Severity::Serious,
             },
+            PAIR_ECDSA_P384_WITH_MLDSA,
         ],
         edges: &[
             Edge { relation: Relation::BuiltOn, target: "sha2-384" },
