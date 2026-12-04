@@ -194,7 +194,7 @@ impl SoftwareSigner {
 
         // The key built from the primes must be the one the file names.
         let size = key.size();
-        let mut modulus = [0u8; 512];
+        let mut modulus = [0u8; ic_rsa::MAX_MODULUS_BITS / 8];
         key.public_key().modulus_bytes(&mut modulus[..size])?;
         let stated: &[u8] = {
             let skip = n.iter().take_while(|b| **b == 0).count();

@@ -122,6 +122,9 @@ X86_ONLY = (
     # accumulators, at each prime width (1024, 1536, 2048 bits).
     "ct_rsa_select32_2048", "ct_rsa_select32_avx2_1024", "ct_rsa_select32_avx2_1536",
     "ct_rsa_select32_avx2_2048",
+    # The read at 8192 bits, the 128-word capacity's sixteen entries, which
+    # has no vector scan: the portable loop over every word of every entry.
+    "ct_rsa_select_8192",
     # ChaCha20's sixteen-block AVX-512 keystream, one straight-line group and
     # the Rust loop over two of them, Poly1305's four-lane AVX2 step
     # and final lane folding, under the key's r and s, and its
@@ -160,6 +163,9 @@ X86_ONLY = (
     # its loop tests do not fit the 32-bit counter shapes, so it is not
     # required there.
     "ct_rsa_adx_mont_mul_2048", "ct_rsa_ifma_amm_2048", "ct_rsa_cios_2048",
+    # The portable CIOS product at 8192 bits, 128 words: an RSA-8192
+    # modulus without MULX/ADX.
+    "ct_rsa_cios_8192",
     # The MULX/ADCX/ADOX square at 2048 bits, and the straight-line product
     # and square at 1024 bits that RSA-2048 signing runs on. At 2048 bits,
     # RSA-4096's primes, both are one level of Karatsuba over the 1024-bit
@@ -392,6 +398,13 @@ X86_EXCUSE_CEILINGS = {
     # loop's back edge, and the zeroing of the 34-word accumulator.
     "ct_rsa_cios_2048": {"counter loop": 4, "unconditional jump": 2,
                          "constant memset": 1},
+    # The same at 128 words, with one loop more: the masked subtraction's
+    # select, four words a pass, which at 32 words is written out.
+    "ct_rsa_cios_8192": {"counter loop": 5, "unconditional jump": 2,
+                         "constant memset": 1},
+    # The 128-word read: one loop over the words, two a pass, each pass
+    # reading and masking that word of all sixteen entries.
+    "ct_rsa_select_8192": {"counter loop": 1},
     # The whole IFMA exponentiation, following its calls. At 1024 bits: the
     # kernel's row loop (`dec`/`jne` on the 20 rows) three times, inlined
     # for the squaring and the multiplication in the window loop and once in

@@ -31,7 +31,7 @@
 
 use crate::key::{RsaPrivateKey, RsaPublicKey};
 use crate::pss::mgf1;
-use crate::uint::MAX_BYTES;
+use crate::uint::{MAX_BYTES, WIDE_BYTES};
 use ic_core::ct::{self, Choice};
 use ic_core::traits::internal::Digest;
 use ic_core::traits::RandomSource;
@@ -51,10 +51,17 @@ fn capacity<H: Digest>(key_size: usize) -> usize {
     key_size.saturating_sub(2 * H::OUTPUT_LEN + 2)
 }
 
-/// EME-OAEP-ENCODE (RFC 8017 §7.1.1 step 2) with the seed supplied.
-fn encode<H: Digest>(label: &[u8], message: &[u8], seed: &[u8], em: &mut [u8]) -> Result<()> {
+/// EME-OAEP-ENCODE (RFC 8017 §7.1.1 step 2) with the seed supplied, and a
+/// mask buffer of `B` bytes, at least `em`.
+fn encode<H: Digest, const B: usize>(
+    label: &[u8],
+    message: &[u8],
+    seed: &[u8],
+    em: &mut [u8],
+) -> Result<()> {
     let h_len = H::OUTPUT_LEN;
     let k = em.len();
+    ensure!(k <= B, Internal, "rsa buffer");
     ensure!(
         k >= 2 * h_len + 2 && message.len() <= k - 2 * h_len - 2 && seed.len() == h_len,
         InvalidLength,
@@ -76,7 +83,7 @@ fn encode<H: Digest>(label: &[u8], message: &[u8], seed: &[u8], em: &mut [u8]) -
     db[db_len - message.len() - 1] = 0x01;
     db[db_len - message.len()..].copy_from_slice(message);
 
-    let mut mask = [0u8; MAX_BYTES];
+    let mut mask = [0u8; B];
     mgf1::<H>(seed, &mut mask[..db_len]);
     for (slot, m) in db.iter_mut().zip(&mask[..db_len]) {
         *slot ^= m;
@@ -118,8 +125,30 @@ pub(crate) fn encrypt_with_seed<H: Digest>(
 ) -> Result<()> {
     let k = key.size();
     ensure!(out.len() == k, InvalidLength, "rsa-oaep ciphertext buffer");
-    let mut em = [0u8; MAX_BYTES];
-    let result = encode::<H>(label, message, seed, &mut em[..k]);
+    if k <= MAX_BYTES {
+        encrypt_in::<H, MAX_BYTES>(key, message, label, seed, out)
+    } else {
+        encrypt_in::<H, WIDE_BYTES>(key, message, label, seed, out)
+    }
+}
+
+/// [`encrypt_with_seed`] with a buffer of `B` bytes, at least the modulus.
+///
+/// One copy per capacity, and not inlined into its caller, so a key of up
+/// to 4096 bits takes the stack it always did and not the 8192-bit copy's
+/// too.
+#[inline(never)]
+fn encrypt_in<H: Digest, const B: usize>(
+    key: &RsaPublicKey,
+    message: &[u8],
+    label: &[u8],
+    seed: &[u8],
+    out: &mut [u8],
+) -> Result<()> {
+    let k = key.size();
+    ensure!(k <= B, Internal, "rsa buffer");
+    let mut em = [0u8; B];
+    let result = encode::<H, B>(label, message, seed, &mut em[..k]);
     let result = result.and_then(|()| key.raw_public(&em[..k], out));
     em.zeroize();
     result
@@ -159,8 +188,64 @@ pub fn decrypt<H: Digest>(
         return Err(decryption_error());
     }
 
-    // Step 2: RSADP. The same error for a ciphertext not below the modulus.
-    let mut em_buf = [0u8; MAX_BYTES];
+    if k <= MAX_BYTES {
+        decrypt_in::<H, MAX_BYTES>(key, ciphertext, label, out, max)
+    } else {
+        decrypt_in::<H, WIDE_BYTES>(key, ciphertext, label, out, max)
+    }
+}
+
+/// Whether the big-endian `c` lies in 1 < c < n - 1, SP 800-56B Rev. 2,
+/// 7.1.2.1, for an odd big-endian `n` of the same length. Public inputs
+/// only: it returns as soon as it knows.
+fn in_rsadp_range(c: &[u8], n: &[u8]) -> bool {
+    let Some((&c_last, c_rest)) = c.split_last() else {
+        return false;
+    };
+    // c > 1.
+    if c_rest.iter().all(|&b| b == 0) && c_last <= 1 {
+        return false;
+    }
+    // c < n - 1. `n` is odd, so `n - 1` is `n` with its low bit cleared and
+    // no borrow.
+    let Some((&n_last, n_rest)) = n.split_last() else {
+        return false;
+    };
+    match c_rest.cmp(n_rest) {
+        core::cmp::Ordering::Less => true,
+        core::cmp::Ordering::Greater => false,
+        core::cmp::Ordering::Equal => c_last < (n_last & !1),
+    }
+}
+
+/// [`decrypt`] from RFC 8017 §7.1.2 step 2, once the public lengths are
+/// checked, with buffers of `B` bytes, at least the modulus; not inlined, for
+/// the reason [`encrypt_in`] is not. The shift that moves the message to the
+/// front takes one pass per bit of `B`, which bounds `index + 1`.
+#[inline(never)]
+fn decrypt_in<H: Digest, const B: usize>(
+    key: &RsaPrivateKey,
+    ciphertext: &[u8],
+    label: &[u8],
+    out: &mut [u8],
+    max: usize,
+) -> Result<usize> {
+    let h_len = H::OUTPUT_LEN;
+    let k = key.size();
+    if k > B {
+        return Err(decryption_error());
+    }
+    // Step 2: RSADP, which SP 800-56B Rev. 2, 7.1.2.1, defines only for
+    // 1 < c < n - 1. The same error for a ciphertext outside that range as
+    // for every other failure. `c` and `n` are public, so the comparison
+    // may take its time from them.
+    let mut n_buf = [0u8; B];
+    if key.public_key().modulus_bytes(&mut n_buf[..k]).is_err()
+        || !in_rsadp_range(ciphertext, &n_buf[..k])
+    {
+        return Err(decryption_error());
+    }
+    let mut em_buf = [0u8; B];
     if key.raw_private(ciphertext, &mut em_buf[..k]).is_err() {
         em_buf.zeroize();
         return Err(decryption_error());
@@ -169,7 +254,7 @@ pub fn decrypt<H: Digest>(
     let db_len = k - h_len - 1;
 
     // Step 3b-3e: seed = maskedSeed ^ MGF(maskedDB), DB = maskedDB ^ MGF(seed).
-    let mut mask = [0u8; MAX_BYTES];
+    let mut mask = [0u8; B];
     let mut seed_buf = [0u8; MAX_HASH];
     let seed = &mut seed_buf[..h_len];
     mgf1::<H>(&em[1 + h_len..], &mut mask[..h_len]);
@@ -177,7 +262,7 @@ pub fn decrypt<H: Digest>(
         *s = m ^ x;
     }
     mgf1::<H>(seed, &mut mask[..db_len]);
-    let mut db_buf = [0u8; MAX_BYTES];
+    let mut db_buf = [0u8; B];
     for ((d, m), x) in db_buf[..db_len]
         .iter_mut()
         .zip(&mask[..db_len])
@@ -219,10 +304,10 @@ pub fn decrypt<H: Digest>(
     // conditional move per bit of the shift, each over the whole buffer. A
     // failed decryption shifts by whatever `index` held, then is zeroed.
     let shift = index as usize + 1;
-    let mut stage = [0u8; MAX_BYTES];
+    let mut stage = [0u8; B];
     let mut bit = 1usize;
     let mut shift_bit = 0usize;
-    while bit < MAX_BYTES {
+    while bit < B {
         for (i, slot) in stage[..db_len].iter_mut().enumerate() {
             *slot = db.get(i + bit).copied().unwrap_or(0);
         }
@@ -324,6 +409,51 @@ mod tests {
 
     fn rng(label: &[u8]) -> ic_drbg::Rng {
         ic_drbg::Rng::from_entropy(&[0x42u8; 32], label).unwrap()
+    }
+
+    /// SP 800-56B Rev. 2, 7.1.2.1: RSADP takes 1 < c < n - 1. Checked at
+    /// each edge against the rule, on the test key's modulus and on short
+    /// moduli where `n - 1` changes only the last byte, or makes it zero.
+    #[test]
+    fn the_rsadp_range_is_exactly_one_to_n_minus_one_exclusive() {
+        let key = test_public_key();
+        let mut n = vec![0u8; key.size()];
+        key.modulus_bytes(&mut n).unwrap();
+        let k = n.len();
+        let small = |v: u8| {
+            let mut c = vec![0u8; k];
+            c[k - 1] = v;
+            c
+        };
+        let minus = |d: u8| {
+            let mut c = n.clone();
+            let (last, borrow) = c[k - 1].overflowing_sub(d);
+            c[k - 1] = last;
+            assert!(!borrow, "test modulus ends below {d}");
+            c
+        };
+        assert!(!in_rsadp_range(&small(0), &n));
+        assert!(!in_rsadp_range(&small(1), &n));
+        assert!(in_rsadp_range(&small(2), &n));
+        let mut high_one = small(1);
+        high_one[0] = 1;
+        assert!(in_rsadp_range(&high_one, &n), "1 in a high byte is not 1");
+        assert!(in_rsadp_range(&minus(2), &n));
+        assert!(!in_rsadp_range(&minus(1), &n));
+        assert!(!in_rsadp_range(&n, &n));
+
+        // n = 0x8001, n - 1 = 0x8000.
+        let n = [0x80, 0x01];
+        assert!(in_rsadp_range(&[0x7f, 0xff], &n));
+        assert!(!in_rsadp_range(&[0x80, 0x00], &n));
+        assert!(!in_rsadp_range(&[0x80, 0x01], &n));
+        // n = 0x80ff, n - 1 = 0x80fe.
+        let n = [0x80, 0xff];
+        assert!(in_rsadp_range(&[0x80, 0xfd], &n));
+        assert!(!in_rsadp_range(&[0x80, 0xfe], &n));
+        assert!(!in_rsadp_range(&[0x00, 0x01], &n));
+        assert!(in_rsadp_range(&[0x00, 0x02], &n));
+        assert!(!in_rsadp_range(&[], &[]));
     }
 
     #[test]

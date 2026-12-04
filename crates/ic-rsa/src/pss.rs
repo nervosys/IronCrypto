@@ -15,7 +15,7 @@
 //! operation always has a valid input — no rejection sampling, no retry loop.
 
 use crate::key::{RsaPrivateKey, RsaPublicKey};
-use crate::uint::MAX_BYTES;
+use crate::uint::{MAX_BYTES, WIDE_BYTES};
 use ic_core::traits::internal::Digest;
 use ic_core::traits::RandomSource;
 use ic_core::{ct, ensure, Result};
@@ -44,8 +44,14 @@ fn hash_m_prime<H: Digest>(m_hash: &[u8], salt: &[u8]) -> H::Output {
     h.finalize()
 }
 
-/// EMSA-PSS-ENCODE over an already-computed message hash.
-fn encode<H: Digest>(m_hash: &[u8], salt: &[u8], em_bits: usize, em: &mut [u8]) -> Result<()> {
+/// EMSA-PSS-ENCODE over an already-computed message hash, with a mask buffer
+/// of `B` bytes, at least `em`.
+fn encode<H: Digest, const B: usize>(
+    m_hash: &[u8],
+    salt: &[u8],
+    em_bits: usize,
+    em: &mut [u8],
+) -> Result<()> {
     let h_len = H::OUTPUT_LEN;
     let s_len = salt.len();
     let em_len = em.len();
@@ -54,6 +60,7 @@ fn encode<H: Digest>(m_hash: &[u8], salt: &[u8], em_bits: usize, em: &mut [u8]) 
         InvalidParameter,
         "rsa modulus too small for this hash and salt"
     );
+    ensure!(em_len <= B, Internal, "rsa buffer");
 
     let h = hash_m_prime::<H>(m_hash, salt);
     let h = h.as_ref();
@@ -67,7 +74,7 @@ fn encode<H: Digest>(m_hash: &[u8], salt: &[u8], em_bits: usize, em: &mut [u8]) 
     masked_db[db_len - s_len - 1] = 0x01;
     masked_db[db_len - s_len..].copy_from_slice(salt);
 
-    let mut mask = [0u8; MAX_BYTES];
+    let mut mask = [0u8; B];
     mgf1::<H>(h, &mut mask[..db_len]);
     for (slot, m) in masked_db.iter_mut().zip(&mask[..db_len]) {
         *slot ^= m;
@@ -85,10 +92,16 @@ fn encode<H: Digest>(m_hash: &[u8], salt: &[u8], em_bits: usize, em: &mut [u8]) 
 }
 
 /// EMSA-PSS-VERIFY. Returns whether `em` is a valid encoding of `m_hash`.
-fn verify_encoding<H: Digest>(m_hash: &[u8], s_len: usize, em_bits: usize, em: &[u8]) -> bool {
+/// `B`, the size of its buffers, is at least `em`.
+fn verify_encoding<H: Digest, const B: usize>(
+    m_hash: &[u8],
+    s_len: usize,
+    em_bits: usize,
+    em: &[u8],
+) -> bool {
     let h_len = H::OUTPUT_LEN;
     let em_len = em.len();
-    if em_len < h_len + s_len + 2 {
+    if em_len < h_len + s_len + 2 || em_len > B {
         return false;
     }
     if em[em_len - 1] != 0xbc {
@@ -102,11 +115,11 @@ fn verify_encoding<H: Digest>(m_hash: &[u8], s_len: usize, em_bits: usize, em: &
     }
 
     let h = &em[db_len..db_len + h_len];
-    let mut db = [0u8; MAX_BYTES];
+    let mut db = [0u8; B];
     let db = &mut db[..db_len];
     db.copy_from_slice(&em[..db_len]);
 
-    let mut mask = [0u8; MAX_BYTES];
+    let mut mask = [0u8; B];
     mgf1::<H>(h, &mut mask[..db_len]);
     for (slot, m) in db.iter_mut().zip(&mask[..db_len]) {
         *slot ^= m;
@@ -157,18 +170,39 @@ pub(crate) fn sign_with_salt<H: Digest>(
         "rsa signature buffer"
     );
 
+    if size <= MAX_BYTES {
+        sign_in::<H, MAX_BYTES>(key, message, salt, signature)
+    } else {
+        sign_in::<H, WIDE_BYTES>(key, message, salt, signature)
+    }
+}
+
+/// [`sign_with_salt`] with buffers of `B` bytes, at least the modulus.
+///
+/// One copy per capacity, and not inlined into its caller, so a key of up
+/// to 4096 bits takes the stack it always did and not the 8192-bit copy's
+/// too.
+#[inline(never)]
+fn sign_in<H: Digest, const B: usize>(
+    key: &RsaPrivateKey,
+    message: &[u8],
+    salt: &[u8],
+    signature: &mut [u8],
+) -> Result<()> {
+    let size = key.size();
+    ensure!(size <= B, Internal, "rsa buffer");
     let m_hash = H::digest(message);
 
     // emBits is one less than the modulus bit length, so EM < n by construction.
     let em_bits = key.public_key().bits() - 1;
     let em_len = em_bits.div_ceil(8);
-    let mut block = [0u8; MAX_BYTES];
-    encode::<H>(m_hash.as_ref(), salt, em_bits, &mut block[..em_len])?;
+    let mut block = [0u8; B];
+    encode::<H, B>(m_hash.as_ref(), salt, em_bits, &mut block[..em_len])?;
 
     // Right-align the encoding in a full-width block when emLen < modulus size,
     // which happens when the modulus bit length is one more than a multiple of
     // eight.
-    let mut input = [0u8; MAX_BYTES];
+    let mut input = [0u8; B];
     input[size - em_len..size].copy_from_slice(&block[..em_len]);
     key.raw_private(&input[..size], signature)
 }
@@ -183,7 +217,24 @@ pub fn verify<H: Digest>(key: &RsaPublicKey, message: &[u8], signature: &[u8]) -
         "rsa signature length"
     );
 
-    let mut recovered = [0u8; MAX_BYTES];
+    if size <= MAX_BYTES {
+        verify_in::<H, MAX_BYTES>(key, message, signature)
+    } else {
+        verify_in::<H, WIDE_BYTES>(key, message, signature)
+    }
+}
+
+/// [`verify`] with buffers of `B` bytes, at least the modulus; not inlined,
+/// for the reason [`sign_in`] is not.
+#[inline(never)]
+fn verify_in<H: Digest, const B: usize>(
+    key: &RsaPublicKey,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    let size = key.size();
+    ensure!(size <= B, Internal, "rsa buffer");
+    let mut recovered = [0u8; B];
     if key.raw_public(signature, &mut recovered[..size]).is_err() {
         return Err(ic_core::err!(AuthenticationFailed, "rsa signature"));
     }
@@ -197,7 +248,7 @@ pub fn verify<H: Digest>(key: &RsaPublicKey, message: &[u8], signature: &[u8]) -
 
     let m_hash = H::digest(message);
     ensure!(
-        verify_encoding::<H>(
+        verify_encoding::<H, B>(
             m_hash.as_ref(),
             H::OUTPUT_LEN,
             em_bits,
@@ -297,15 +348,25 @@ mod tests {
             let em_len = em_bits.div_ceil(8);
             let mut em = vec![0u8; em_len];
             let salt = [0x11u8; 32];
-            encode::<Sha256>(m_hash.as_ref(), &salt, em_bits, &mut em).unwrap();
+            encode::<Sha256, MAX_BYTES>(m_hash.as_ref(), &salt, em_bits, &mut em).unwrap();
 
             assert_eq!(em[em_len - 1], 0xbc, "trailer");
             assert_eq!(em[0] & 0x80, 0, "top bit cleared so EM < n");
-            assert!(verify_encoding::<Sha256>(m_hash.as_ref(), 32, em_bits, &em));
+            assert!(verify_encoding::<Sha256, MAX_BYTES>(
+                m_hash.as_ref(),
+                32,
+                em_bits,
+                &em
+            ));
 
             // A different message must not verify against this encoding.
             let other = Sha256::digest(b"other");
-            assert!(!verify_encoding::<Sha256>(other.as_ref(), 32, em_bits, &em));
+            assert!(!verify_encoding::<Sha256, MAX_BYTES>(
+                other.as_ref(),
+                32,
+                em_bits,
+                &em
+            ));
         }
     }
 
@@ -314,13 +375,13 @@ mod tests {
         let m_hash = Sha256::digest(b"message");
         let em_bits = 2047;
         let mut em = vec![0u8; 256];
-        encode::<Sha256>(m_hash.as_ref(), &[0x11u8; 32], em_bits, &mut em).unwrap();
+        encode::<Sha256, MAX_BYTES>(m_hash.as_ref(), &[0x11u8; 32], em_bits, &mut em).unwrap();
 
         for index in [0usize, 1, 100, 223, 224, 254, 255] {
             let mut bad = em.clone();
             bad[index] ^= 0x01;
             assert!(
-                !verify_encoding::<Sha256>(m_hash.as_ref(), 32, em_bits, &bad),
+                !verify_encoding::<Sha256, MAX_BYTES>(m_hash.as_ref(), 32, em_bits, &bad),
                 "flipped byte {index}"
             );
         }

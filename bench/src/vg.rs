@@ -89,6 +89,7 @@ fn rows(which: &str) {
         "vg-ec" => ec(),
         "vg-pq" => pq(),
         "vg-rsa" => rsa(&[2048, 3072, 4096]),
+        "vg-rsa-wide" => rsa(&[6144, 8192]),
         "vg-kdf" => kdf(),
         "vg-modes" => modes(),
         "vg-chacha" => chacha_split(),

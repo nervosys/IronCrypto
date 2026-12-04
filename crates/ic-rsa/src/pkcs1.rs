@@ -26,7 +26,7 @@
 //! signatures under a small public exponent with no private key at all.
 
 use crate::key::{RsaPrivateKey, RsaPublicKey};
-use crate::uint::MAX_BYTES;
+use crate::uint::{MAX_BYTES, WIDE_BYTES};
 use ic_core::traits::internal::Digest;
 use ic_core::{ct, ensure, Result};
 
@@ -125,9 +125,27 @@ pub fn sign<S: Pkcs1Hash>(key: &RsaPrivateKey, message: &[u8], signature: &mut [
         InvalidLength,
         "rsa signature buffer"
     );
+    if key.size() <= MAX_BYTES {
+        sign_in::<S, MAX_BYTES>(key, message, signature)
+    } else {
+        sign_in::<S, WIDE_BYTES>(key, message, signature)
+    }
+}
+
+/// [`sign`] with a buffer of `B` bytes, at least the modulus.
+///
+/// One copy per capacity, and not inlined into [`sign`], so a key of up to
+/// 4096 bits takes the stack it always did and not the 8192-bit copy's too.
+#[inline(never)]
+fn sign_in<S: Pkcs1Hash, const B: usize>(
+    key: &RsaPrivateKey,
+    message: &[u8],
+    signature: &mut [u8],
+) -> Result<()> {
     let digest = S::Hash::digest(message);
-    let mut em = [0u8; MAX_BYTES];
+    let mut em = [0u8; B];
     let size = key.size();
+    ensure!(size <= B, Internal, "rsa buffer");
     encode(S::OID, digest.as_ref(), &mut em[..size])?;
     key.raw_private(&em[..size], signature)
 }
@@ -145,11 +163,28 @@ pub fn verify<S: Pkcs1Hash>(key: &RsaPublicKey, message: &[u8], signature: &[u8]
         "rsa signature length"
     );
 
+    if size <= MAX_BYTES {
+        verify_in::<S, MAX_BYTES>(key, message, signature)
+    } else {
+        verify_in::<S, WIDE_BYTES>(key, message, signature)
+    }
+}
+
+/// [`verify`] with buffers of `B` bytes, at least the modulus; not inlined,
+/// for the reason [`sign_in`] is not.
+#[inline(never)]
+fn verify_in<S: Pkcs1Hash, const B: usize>(
+    key: &RsaPublicKey,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    let size = key.size();
+    ensure!(size <= B, Internal, "rsa buffer");
     let digest = S::Hash::digest(message);
-    let mut expected = [0u8; MAX_BYTES];
+    let mut expected = [0u8; B];
     encode(S::OID, digest.as_ref(), &mut expected[..size])?;
 
-    let mut recovered = [0u8; MAX_BYTES];
+    let mut recovered = [0u8; B];
     // A signature numerically >= n is invalid rather than an error worth
     // distinguishing, so fold that case into the failure.
     if key.raw_public(signature, &mut recovered[..size]).is_err() {

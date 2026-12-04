@@ -1,18 +1,33 @@
 //! Fixed-capacity big integers and Montgomery modular arithmetic.
 //!
-//! Every value is a `[u64; MAX_LIMBS]` regardless of the modulus in use, and
-//! the *active* width travels with the [`Modulus`]. That keeps the type simple
+//! Every value is a `[u64; L]` regardless of the modulus in use, and the
+//! *active* width travels with the [`FixedModulus`]. That keeps the type simple
 //! and allocation-free while still letting a 2048-bit key run at 2048-bit cost
 //! rather than 4096-bit cost. A key's size is public, so branching on the width
 //! leaks nothing; nothing here branches on a value.
 //!
+//! # Two capacities
+//!
+//! `L` is one of two capacity classes, and nothing else ([`Capacity`] is
+//! sealed): [`MAX_LIMBS`] = 64 words, [`Uint`] and [`Modulus`], for moduli up
+//! to 4096 bits and for every RSA prime; and [`WIDE_LIMBS`] = 128 words,
+//! [`WideUint`] and [`WideModulus`], for moduli of 4097 to 8192 bits. The
+//! arithmetic is written once over `L`. The 64-word class is the one the
+//! assembly backends below were written, tested and proved for -- their table
+//! reads take entries 512 bytes apart -- and it is what every 2048- to
+//! 4096-bit operation still runs, so a wider capacity costs those sizes
+//! nothing: no larger arrays on their stacks, no change to their code. The
+//! 128-word class runs the portable paths and the width-generic `MULX`/`ADX`
+//! kernels, and exponentiates with a four-bit window, whose sixteen-entry
+//! table is the same 16 KiB as the 64-word class's 32-entry one.
+//!
 //! # Constant-time posture
 //!
-//! [`Modulus::pow`] is the private-key path and is constant-time in the
+//! [`FixedModulus::pow`] is the private-key path and is constant-time in the
 //! exponent: a fixed window of four bits, or on x86-64 five from 16 words
 //! up, as many squarings and one multiplication per window whatever its
 //! value, the multiplier read from a table of sixteen or 32 by a masked scan
-//! of every entry. [`Modulus::pow_public`] is for the public
+//! of every entry. [`FixedModulus::pow_public`] is for the public
 //! exponent, which is not secret, and is allowed to branch on it.
 //!
 //! # Backends
@@ -29,53 +44,66 @@
 //! Montgomery domains meet only at the ends of an exponentiation, where a
 //! value goes in as an ordinary residue and comes out as one.
 //!
-//! [`Uint::bits`] and [`Uint::cmp_vartime`] are, as their names say, variable
+//! [`FixedUint::bits`] and [`FixedUint::cmp_vartime`] are, as their names say, variable
 //! time; they are used only on public values (moduli, byte lengths) and never
 //! on key material.
 
 use ic_core::ct::Choice;
 use ic_core::Zeroize;
 
-/// Largest supported modulus, in 64-bit limbs: 4096 bits.
+/// The 64-word capacity, in 64-bit limbs: moduli up to 4096 bits, and every
+/// RSA prime.
 pub const MAX_LIMBS: usize = 64;
 
-/// Largest supported modulus, in bytes.
+/// The 64-word capacity, in bytes.
 pub const MAX_BYTES: usize = MAX_LIMBS * 8;
 
-/// A fixed-capacity unsigned big integer, little-endian by limb.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Uint(pub [u64; MAX_LIMBS]);
+/// The 128-word capacity, in 64-bit limbs: moduli of 4097 to 8192 bits.
+pub const WIDE_LIMBS: usize = 128;
 
-impl Zeroize for Uint {
+/// The 128-word capacity, in bytes.
+pub const WIDE_BYTES: usize = WIDE_LIMBS * 8;
+
+/// A fixed-capacity unsigned big integer of `L` words, little-endian by limb.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedUint<const L: usize>(pub [u64; L]);
+
+/// An integer of the 64-word capacity, up to 4096 bits.
+pub type Uint = FixedUint<MAX_LIMBS>;
+
+/// An integer of the 128-word capacity, up to 8192 bits.
+pub type WideUint = FixedUint<WIDE_LIMBS>;
+
+impl<const L: usize> Zeroize for FixedUint<L> {
     fn zeroize(&mut self) {
         self.0.zeroize();
     }
 }
 
-impl Uint {
+impl<const L: usize> FixedUint<L> {
     /// Zero.
-    pub const ZERO: Uint = Uint([0u64; MAX_LIMBS]);
+    pub const ZERO: Self = FixedUint([0u64; L]);
 
     /// One.
-    pub fn one() -> Uint {
-        let mut v = Uint::ZERO;
+    pub fn one() -> Self {
+        let mut v = Self::ZERO;
         v.0[0] = 1;
         v
     }
 
     /// Build from a small integer.
-    pub fn from_u64(v: u64) -> Uint {
-        let mut out = Uint::ZERO;
+    pub fn from_u64(v: u64) -> Self {
+        let mut out = Self::ZERO;
         out.0[0] = v;
         out
     }
 
     /// Decode a big-endian byte string, which must fit.
-    pub fn from_be_bytes(bytes: &[u8]) -> Option<Uint> {
-        if bytes.len() > MAX_BYTES {
+    pub fn from_be_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > 8 * L {
             return None;
         }
-        let mut out = Uint::ZERO;
+        let mut out = Self::ZERO;
         for (i, byte) in bytes.iter().rev().enumerate() {
             out.0[i / 8] |= (*byte as u64) << (8 * (i % 8));
         }
@@ -88,15 +116,25 @@ impl Uint {
             *slot = 0;
         }
         let n = out.len();
-        for i in 0..core::cmp::min(n, MAX_BYTES) {
+        for i in 0..core::cmp::min(n, 8 * L) {
             out[n - 1 - i] = (self.0[i / 8] >> (8 * (i % 8))) as u8;
         }
+    }
+
+    /// The same value in a capacity of `M` words, which must hold it: words
+    /// past `M` are dropped, so the caller makes sure they are zero.
+    #[must_use]
+    pub fn resize<const M: usize>(&self) -> FixedUint<M> {
+        let mut out = FixedUint::<M>::ZERO;
+        let n = core::cmp::min(L, M);
+        out.0[..n].copy_from_slice(&self.0[..n]);
+        out
     }
 
     /// Bit `i`, counting from the least significant.
     #[inline]
     pub fn bit(&self, i: usize) -> u8 {
-        if i >= MAX_LIMBS * 64 {
+        if i >= L * 64 {
             return 0;
         }
         ((self.0[i / 64] >> (i % 64)) & 1) as u8
@@ -106,7 +144,7 @@ impl Uint {
     ///
     /// Variable time; used only on public values such as a modulus.
     pub fn bits(&self) -> usize {
-        for i in (0..MAX_LIMBS).rev() {
+        for i in (0..L).rev() {
             if self.0[i] != 0 {
                 return i * 64 + (64 - self.0[i].leading_zeros() as usize);
             }
@@ -124,7 +162,7 @@ impl Uint {
     }
 
     /// Constant-time equality over `limbs` active limbs.
-    pub fn ct_eq(&self, other: &Uint, limbs: usize) -> Choice {
+    pub fn ct_eq(&self, other: &Self, limbs: usize) -> Choice {
         let mut acc = 0u64;
         for i in 0..limbs {
             acc |= self.0[i] ^ other.0[i];
@@ -133,8 +171,8 @@ impl Uint {
     }
 
     /// Whether `self < other`, variable time. Public values only.
-    pub fn cmp_vartime(&self, other: &Uint) -> core::cmp::Ordering {
-        for i in (0..MAX_LIMBS).rev() {
+    pub fn cmp_vartime(&self, other: &Self) -> core::cmp::Ordering {
+        for i in (0..L).rev() {
             match self.0[i].cmp(&other.0[i]) {
                 core::cmp::Ordering::Equal => continue,
                 ord => return ord,
@@ -145,7 +183,7 @@ impl Uint {
 
     /// Constant-time conditional move.
     #[inline]
-    pub fn cmov(a: &mut Uint, b: &Uint, choice: Choice, limbs: usize) {
+    pub fn cmov(a: &mut Self, b: &Self, choice: Choice, limbs: usize) {
         let mask = (choice.unwrap_u8() as u64).wrapping_neg();
         for i in 0..limbs {
             a.0[i] ^= mask & (a.0[i] ^ b.0[i]);
@@ -153,7 +191,7 @@ impl Uint {
     }
 
     /// `self + other` over `limbs` limbs, returning the carry.
-    pub fn add_assign(&mut self, other: &Uint, limbs: usize) -> u64 {
+    pub fn add_assign(&mut self, other: &Self, limbs: usize) -> u64 {
         let mut carry = 0u64;
         for i in 0..limbs {
             (self.0[i], carry) = adc(self.0[i], other.0[i], carry);
@@ -162,7 +200,7 @@ impl Uint {
     }
 
     /// `self - other` over `limbs` limbs, returning the borrow.
-    pub fn sub_assign(&mut self, other: &Uint, limbs: usize) -> u64 {
+    pub fn sub_assign(&mut self, other: &Self, limbs: usize) -> u64 {
         let mut borrow = 0u64;
         for i in 0..limbs {
             (self.0[i], borrow) = sbb(self.0[i], other.0[i], borrow);
@@ -190,7 +228,7 @@ impl Uint {
     /// Remainder modulo a small integer, variable time. Public values only.
     pub fn rem_u64(&self, m: u64) -> u64 {
         let mut rem = 0u128;
-        for i in (0..MAX_LIMBS).rev() {
+        for i in (0..L).rev() {
             rem = ((rem << 64) | self.0[i] as u128) % (m as u128);
         }
         rem as u64
@@ -335,17 +373,18 @@ pub enum Backend {
     /// without the next two.
     Portable,
     /// x86-64 `MULX`, `ADCX` and `ADOX`, for moduli whose width is a multiple
-    /// of 256 bits -- every RSA size this crate accepts, and their primes.
+    /// of 256 bits -- 2048, 3072, 4096, 6144 and 8192-bit moduli, and the
+    /// primes of those -- and, more slowly, of any multiple of four words.
     Adx,
     /// x86-64 AVX-512 IFMA in radix `2^52`, for exponentiation modulo 1024,
-    /// 1536 and 2048-bit moduli: the primes of every RSA size this crate
-    /// accepts, and an RSA-2048 modulus. Single multiplications
-    /// ([`Modulus::mont_mul`]) still use [`Backend::Adx`].
+    /// 1536 and 2048-bit moduli: the primes of RSA-2048, -3072 and -4096, and
+    /// an RSA-2048 modulus. Single multiplications ([`FixedModulus::mont_mul`])
+    /// still use [`Backend::Adx`].
     Ifma,
 }
 
-/// The backend [`Modulus::pow`] and [`Modulus::pow_public`] use for a modulus
-/// of `limbs` 64-bit words.
+/// The backend [`FixedModulus::pow`] and [`FixedModulus::pow_public`] use for
+/// a modulus of `limbs` 64-bit words.
 ///
 /// Depends only on the CPU and the width, never on a value.
 #[must_use]
@@ -363,34 +402,194 @@ pub fn backend_for(limbs: usize) -> Backend {
     Backend::Portable
 }
 
-/// A value's words, at full capacity, as the exponentiation passes them.
+/// A value's words, at the 64-word capacity, as the assembly's table reads
+/// take them.
 pub(crate) type Limbs = [u64; MAX_LIMBS];
 
+mod sealed {
+    /// Closes [`super::Capacity`] to the two capacities implemented here.
+    pub trait Sealed {}
+}
+
+/// The marker [`Capacity`] is implemented on, once per capacity class.
+#[derive(Debug)]
+pub enum Cap {}
+
+impl sealed::Sealed for Cap {}
+
+/// What differs between the two capacity classes, [`MAX_LIMBS`] and
+/// [`WIDE_LIMBS`] words; sealed, and implemented for those two only.
+///
+/// The arithmetic is written once over `L`, with this as its bound. What a
+/// class supplies is what cannot be written that way: the scratch buffer,
+/// `2L + 2` words, which the compiler cannot size from `L`; and the hooks
+/// into the assembly that is specific to the 64-word layout -- IFMA, and the
+/// SSE2 and AVX2 table reads, which take entries 512 bytes apart. The
+/// 128-word class declines all of them and takes the portable forms.
+pub trait Capacity<const L: usize>: sealed::Sealed {
+    /// Scratch for one Montgomery product, `2L + 2` words.
+    #[doc(hidden)]
+    type Scratch: AsMut<[u64]> + Zeroize;
+    /// A zeroed [`Capacity::Scratch`].
+    #[doc(hidden)]
+    fn scratch() -> Self::Scratch;
+    /// Whether [`FixedModulus::pow`] may take its five-bit window here, from
+    /// 16 words up: a 32-entry table, 16 KiB at this capacity.
+    #[doc(hidden)]
+    const WIDE_WINDOW: bool;
+    /// The IFMA exponentiation, where this class and the CPU have it.
+    #[doc(hidden)]
+    fn ifma_pow(
+        m: &FixedModulus<L>,
+        base: &FixedUint<L>,
+        exp: &FixedUint<L>,
+        exp_bits: usize,
+    ) -> Option<FixedUint<L>>;
+    /// The IFMA public-exponent path, where this class and the CPU have it.
+    #[doc(hidden)]
+    fn ifma_pow_public(m: &FixedModulus<L>, base: &FixedUint<L>, e: u64) -> Option<FixedUint<L>>;
+    /// The class's own table read, where it has one -- at 64 words the scan
+    /// in vector registers, where the CPU has them; `false`, having touched
+    /// nothing, otherwise, and [`select`] takes its portable loop.
+    #[doc(hidden)]
+    fn select_fast<const N: usize>(
+        table: &[[u64; L]; N],
+        limbs: usize,
+        masks: &[u64; N],
+        out: &mut [u64; L],
+    ) -> bool;
+}
+
+impl Capacity<MAX_LIMBS> for Cap {
+    type Scratch = [u64; 2 * MAX_LIMBS + 2];
+    #[inline(always)]
+    fn scratch() -> Self::Scratch {
+        [0u64; 2 * MAX_LIMBS + 2]
+    }
+    const WIDE_WINDOW: bool = true;
+    #[inline(always)]
+    fn ifma_pow(m: &Modulus, base: &Uint, exp: &Uint, exp_bits: usize) -> Option<Uint> {
+        #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
+        {
+            ifma::pow(m, base, exp, exp_bits)
+        }
+        #[cfg(not(all(target_arch = "x86_64", feature = "std", not(ic_limb32))))]
+        {
+            let _ = (m, base, exp, exp_bits);
+            None
+        }
+    }
+    #[inline(always)]
+    fn ifma_pow_public(m: &Modulus, base: &Uint, e: u64) -> Option<Uint> {
+        #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
+        {
+            ifma::pow_public(m, base, e)
+        }
+        #[cfg(not(all(target_arch = "x86_64", feature = "std", not(ic_limb32))))]
+        {
+            let _ = (m, base, e);
+            None
+        }
+    }
+    #[inline(always)]
+    fn select_fast<const N: usize>(
+        table: &[Limbs; N],
+        limbs: usize,
+        masks: &[u64; N],
+        out: &mut Limbs,
+    ) -> bool {
+        // The same scan, four words at a time in AVX2 registers where the CPU
+        // has them, else two at a time in SSE2's.
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(feature = "std", feature = "ct-probes"),
+            not(ic_limb32)
+        ))]
+        {
+            x86::select_avx2(table, limbs, masks, out) || x86::select(table, limbs, masks, out)
+        }
+        #[cfg(not(all(
+            target_arch = "x86_64",
+            any(feature = "std", feature = "ct-probes"),
+            not(ic_limb32)
+        )))]
+        {
+            let _ = (table, limbs, masks, out);
+            false
+        }
+    }
+}
+
+impl Capacity<WIDE_LIMBS> for Cap {
+    type Scratch = [u64; 2 * WIDE_LIMBS + 2];
+    #[inline(always)]
+    fn scratch() -> Self::Scratch {
+        [0u64; 2 * WIDE_LIMBS + 2]
+    }
+    // Four bits: sixteen entries of 1 KiB, the stack the 64-word class's
+    // 32-entry table takes, and not twice it.
+    const WIDE_WINDOW: bool = false;
+    #[inline(always)]
+    fn ifma_pow(_: &WideModulus, _: &WideUint, _: &WideUint, _: usize) -> Option<WideUint> {
+        None
+    }
+    #[inline(always)]
+    fn ifma_pow_public(_: &WideModulus, _: &WideUint, _: u64) -> Option<WideUint> {
+        None
+    }
+    /// Word by word, each the OR of every entry's word under its mask: the
+    /// same reads as [`select`]'s portable loop, in the other order, so that
+    /// each output word is written once rather than cleared first. Cleared
+    /// first, the 1 KiB `out` becomes a `memset` to the caller's buffer.
+    #[inline(always)]
+    fn select_fast<const N: usize>(
+        table: &[[u64; WIDE_LIMBS]; N],
+        limbs: usize,
+        masks: &[u64; N],
+        out: &mut [u64; WIDE_LIMBS],
+    ) -> bool {
+        for (i, o) in out[..limbs].iter_mut().enumerate() {
+            let mut acc = 0u64;
+            for (entry, &mask) in table.iter().zip(masks) {
+                acc |= entry[i] & mask;
+            }
+            *o = acc;
+        }
+        true
+    }
+}
+
 /// One Montgomery domain's multiplication, as [`pow_windowed`] needs it.
-trait Engine {
+trait Engine<const L: usize> {
     /// Words that carry a value; the rest are zero.
     fn width(&self) -> usize;
     /// `a * b`, in the domain.
-    fn mul(&mut self, a: &Limbs, b: &Limbs, out: &mut Limbs);
+    fn mul(&mut self, a: &[u64; L], b: &[u64; L], out: &mut [u64; L]);
     /// `a * a`, in the domain.
-    fn sqr(&mut self, a: &Limbs, out: &mut Limbs);
+    fn sqr(&mut self, a: &[u64; L], out: &mut [u64; L]);
 }
 
-/// The 64-bit Montgomery form of [`Modulus`], on whichever of the portable and
-/// ADX multiplications applies.
-struct Mont64<'a> {
-    m: &'a Modulus,
-    scratch: Scratch,
+/// The 64-bit Montgomery form of [`FixedModulus`], on whichever of the
+/// portable and ADX multiplications applies.
+struct Mont64<'a, const L: usize>
+where
+    Cap: Capacity<L>,
+{
+    m: &'a FixedModulus<L>,
+    scratch: Scratch<L>,
 }
 
-impl Engine for Mont64<'_> {
+impl<const L: usize> Engine<L> for Mont64<'_, L>
+where
+    Cap: Capacity<L>,
+{
     fn width(&self) -> usize {
         self.m.limbs
     }
-    fn mul(&mut self, a: &Limbs, b: &Limbs, out: &mut Limbs) {
+    fn mul(&mut self, a: &[u64; L], b: &[u64; L], out: &mut [u64; L]) {
         self.m.mul_into(a, b, out, &mut self.scratch);
     }
-    fn sqr(&mut self, a: &Limbs, out: &mut Limbs) {
+    fn sqr(&mut self, a: &[u64; L], out: &mut [u64; L]) {
         self.m.sqr_into(a, out, &mut self.scratch);
     }
 }
@@ -399,23 +598,26 @@ impl Engine for Mont64<'_> {
 /// `exp_bits` bits; `one` and `base` are already in the domain.
 ///
 /// A fixed window of four bits, or on x86-64 with `std` of five from
-/// [`WIDE_WINDOW_LIMBS`] words up, where a multiplication costs enough more
-/// than reading the larger table that the fifth bit pays; the width is
-/// public. See [`pow_window`].
-fn pow_windowed<E: Engine>(
+/// [`WIDE_WINDOW_LIMBS`] words up at the 64-word capacity, where a
+/// multiplication costs enough more than reading the larger table that the
+/// fifth bit pays; the width and the capacity are public. See
+/// [`pow_window`].
+fn pow_windowed<const L: usize, E: Engine<L>>(
     e: &mut E,
-    one: &Limbs,
-    base: &Limbs,
-    exp: &Uint,
+    one: &[u64; L],
+    base: &[u64; L],
+    exp: &FixedUint<L>,
     exp_bits: usize,
-    acc: &mut Limbs,
-) {
+    acc: &mut [u64; L],
+) where
+    Cap: Capacity<L>,
+{
     #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
-    if e.width() >= WIDE_WINDOW_LIMBS {
-        pow_window::<E, 5, 32>(e, one, base, exp, exp_bits, acc);
+    if <Cap as Capacity<L>>::WIDE_WINDOW && e.width() >= WIDE_WINDOW_LIMBS {
+        pow_window::<L, E, 5, 32>(e, one, base, exp, exp_bits, acc);
         return;
     }
-    pow_window::<E, 4, 16>(e, one, base, exp, exp_bits, acc);
+    pow_window::<L, E, 4, 16>(e, one, base, exp, exp_bits, acc);
 }
 
 /// The width from which [`pow_windowed`] reads the exponent five bits at a
@@ -433,17 +635,19 @@ const WIDE_WINDOW_LIMBS: usize = 16;
 /// `exp_bits`; the window's value reaches only [`select`], which reads every
 /// entry and keeps one by masking. A zero window multiplies by one rather
 /// than skipping.
-fn pow_window<E: Engine, const B: usize, const N: usize>(
+fn pow_window<const L: usize, E: Engine<L>, const B: usize, const N: usize>(
     e: &mut E,
-    one: &Limbs,
-    base: &Limbs,
-    exp: &Uint,
+    one: &[u64; L],
+    base: &[u64; L],
+    exp: &FixedUint<L>,
     exp_bits: usize,
-    acc: &mut Limbs,
-) {
+    acc: &mut [u64; L],
+) where
+    Cap: Capacity<L>,
+{
     const { assert!(N == 1 << B) };
     let w = e.width();
-    let mut table = [[0u64; MAX_LIMBS]; N];
+    let mut table = [[0u64; L]; N];
     table[0] = *one;
     table[1] = *base;
     for k in 2..N {
@@ -456,17 +660,17 @@ fn pow_window<E: Engine, const B: usize, const N: usize>(
     }
 
     *acc = *one;
-    let mut tmp = [0u64; MAX_LIMBS];
-    let mut sel = [0u64; MAX_LIMBS];
+    let mut tmp = [0u64; L];
+    let mut sel = [0u64; L];
     // Each product goes into the other buffer and the two swap roles, rather
     // than copying back. Whether the result ends in `acc` or `tmp` depends on
     // the number of windows, which is public.
-    let mut x: &mut Limbs = acc;
-    let mut y: &mut Limbs = &mut tmp;
+    let mut x: &mut [u64; L] = acc;
+    let mut y: &mut [u64; L] = &mut tmp;
     let mut swapped = false;
     let windows = exp_bits.div_ceil(B);
     for i in (0..windows).rev() {
-        let mut digit = window::<B>(exp, i);
+        let mut digit = window::<L, B>(exp, i);
         if i == windows - 1 {
             // The top window may run past exp_bits; those bits are not part of
             // the exponent. Which ones they are is public.
@@ -527,15 +731,23 @@ pub(crate) fn with_portable<T>(f: impl FnOnce() -> T) -> T {
 
 /// Scratch for one Montgomery product: the accumulator, at the size the
 /// widest backend needs.
-struct Scratch([u64; 2 * MAX_LIMBS + 2]);
+struct Scratch<const L: usize>(<Cap as Capacity<L>>::Scratch)
+where
+    Cap: Capacity<L>;
 
-impl Scratch {
-    fn new() -> Scratch {
-        Scratch([0u64; 2 * MAX_LIMBS + 2])
+impl<const L: usize> Scratch<L>
+where
+    Cap: Capacity<L>,
+{
+    fn new() -> Self {
+        Scratch(<Cap as Capacity<L>>::scratch())
     }
 }
 
-impl Drop for Scratch {
+impl<const L: usize> Drop for Scratch<L>
+where
+    Cap: Capacity<L>,
+{
     fn drop(&mut self) {
         self.0.zeroize();
     }
@@ -560,7 +772,7 @@ pub(crate) fn finish(out: &mut [u64], t: &[u64], top: u64, n: &[u64]) {
 
 /// Portable CIOS product of `a` and `b`, `n.len()` words, into `out`.
 ///
-/// `#[inline(always)]` so that the width dispatch in [`Modulus::mul_into`]
+/// `#[inline(always)]` so that the width dispatch in [`FixedModulus::mul_into`]
 /// gets a copy per common width with the loop bounds constant.
 #[inline(always)]
 #[allow(clippy::needless_range_loop)]
@@ -650,7 +862,7 @@ pub(crate) fn sqr(t: &mut [u64], a: &[u64], n: &[u64], n0inv: u64, out: &mut [u6
 /// below 64. Which words are read depends only on `w` and `B`, which are
 /// public.
 #[inline(always)]
-fn window<const B: usize>(exp: &Uint, w: usize) -> u64 {
+fn window<const L: usize, const B: usize>(exp: &FixedUint<L>, w: usize) -> u64 {
     let bit = B * w;
     let (k, s) = (bit / 64, bit % 64);
     let lo = exp.0.get(k).map_or(0, |&word| word >> s);
@@ -682,22 +894,20 @@ pub(crate) fn select_masks<const N: usize>(digit: u64) -> [u64; N] {
 /// over the low `limbs` words of each entry.
 ///
 /// Every entry is read and masked; which one survives is arithmetic on
-/// `digit`, which is secret, and the addresses are not.
-pub(crate) fn select<const N: usize>(
-    table: &[Limbs; N],
+/// `digit`, which is secret, and the addresses are not. At the 64-word
+/// capacity the scan runs in vector registers where the CPU has them, and at
+/// the 128-word one word by word ([`Capacity::select_fast`]); otherwise it is
+/// the loop below.
+pub(crate) fn select<const L: usize, const N: usize>(
+    table: &[[u64; L]; N],
     limbs: usize,
     digit: u64,
-    out: &mut Limbs,
-) {
+    out: &mut [u64; L],
+) where
+    Cap: Capacity<L>,
+{
     let masks = select_masks::<N>(digit);
-    // The same scan, four words at a time in AVX2 registers where the CPU
-    // has them, else two at a time in SSE2's.
-    #[cfg(all(
-        target_arch = "x86_64",
-        any(feature = "std", feature = "ct-probes"),
-        not(ic_limb32)
-    ))]
-    if x86::select_avx2(table, limbs, &masks, out) || x86::select(table, limbs, &masks, out) {
+    if <Cap as Capacity<L>>::select_fast(table, limbs, &masks, out) {
         return;
     }
     let out = &mut out[..limbs];
@@ -720,26 +930,121 @@ pub(crate) const fn neg_inv(m0: u64) -> u64 {
     inv.wrapping_neg()
 }
 
-/// An odd modulus, prepared for Montgomery arithmetic.
+/// `R^2 mod n` for `R = 2^(64 limbs)`, by schoolbook long division of
+/// `2^(128 limbs)` by `n`; `n` odd and of `limbs` words, its top word
+/// non-zero.
+///
+/// The divisor is first shifted left until its top bit is set, `v = n 2^sh`,
+/// and the remainder of `2^(128 limbs) 2^sh` modulo `v` found word by word
+/// from the top: each step takes `r < v` to `(r 2^64 + w) mod v`. The quotient
+/// digit of a step is estimated from the top two words of `r 2^64 + w` over
+/// the top word of `v`, and with `v` normalised that estimate is never low and
+/// at most two high (Knuth, TAOCP vol. 2, 4.3.1, Theorem B); a high one shows
+/// as a borrow out of the subtraction, and `v` is added back until there is
+/// none. The remainder, shifted back down, is `R^2 mod n`, since
+/// `(a 2^sh) mod (n 2^sh) = (a mod n) 2^sh`.
+///
+/// Variable time in `n`, which is public: this is for preparing a modulus,
+/// and no secret reaches it. Tested against [`FixedModulus::new`]'s
+/// doublings and squarings at every width of both capacities.
+fn r2_by_division<const L: usize>(n: &FixedUint<L>, limbs: usize) -> FixedUint<L> {
+    let sh = n.0[limbs - 1].leading_zeros();
+    // v = n << sh, still `limbs` words since the top `sh` bits were clear.
+    let mut v = FixedUint::<L>::ZERO;
+    let mut carry = 0u64;
+    for (o, &w) in v.0[..limbs].iter_mut().zip(&n.0[..limbs]) {
+        *o = (w << sh) | carry;
+        carry = if sh == 0 { 0 } else { w >> (64 - sh) };
+    }
+    let v_top = v.0[limbs - 1] as u128;
+
+    // The dividend 2^(128 limbs + sh), from its top word down: `1 << sh`,
+    // then 2 limbs zero words.
+    let mut r = FixedUint::<L>::ZERO;
+    for step in 0..=2 * limbs {
+        let w = if step == 0 { 1u64 << sh } else { 0 };
+        // x = r 2^64 + w, as `limbs` low words in `r` and the word above in
+        // `top`.
+        let top = r.0[limbs - 1];
+        r.0.copy_within(0..limbs - 1, 1);
+        r.0[0] = w;
+        let x_next = r.0[limbs - 1];
+        let q = ((top as u128) << 64 | x_next as u128) / v_top;
+        let q = if q > u64::MAX as u128 {
+            u64::MAX
+        } else {
+            q as u64
+        };
+        if q == 0 {
+            // x < v already: nothing to subtract, and `top` was zero.
+            continue;
+        }
+        // x -= q v.
+        let mut mul_carry = 0u64;
+        let mut borrow = 0u64;
+        for (o, &vw) in r.0[..limbs].iter_mut().zip(&v.0[..limbs]) {
+            let lo;
+            (lo, mul_carry) = mac(0, q, vw, mul_carry);
+            (*o, borrow) = sbb(*o, lo, borrow);
+        }
+        let (mut top, b1) = sbb(top, mul_carry, borrow);
+        // A borrow out of the top word means q was high: add v back, at most
+        // twice, until the top word returns to zero.
+        let mut negative = b1;
+        while negative != 0 {
+            let c = r.add_assign(&v, limbs);
+            let (t, c2) = adc(top, 0, c);
+            top = t;
+            // The sum wrapped past zero exactly when the carry ran out of the
+            // top word.
+            negative = 1 - c2;
+        }
+        debug_assert_eq!(top, 0, "the remainder is below v");
+    }
+
+    // r = (R^2 2^sh) mod v; shift it back down.
+    let mut out = FixedUint::<L>::ZERO;
+    for i in 0..limbs {
+        let hi = if sh == 0 || i + 1 == limbs {
+            0
+        } else {
+            r.0[i + 1] << (64 - sh)
+        };
+        out.0[i] = (r.0[i] >> sh) | hi;
+    }
+    out
+}
+
+/// An odd modulus, prepared for Montgomery arithmetic, in a capacity of `L`
+/// words.
 #[derive(Clone, Copy)]
-pub struct Modulus {
-    n: Uint,
+pub struct FixedModulus<const L: usize> {
+    n: FixedUint<L>,
     /// Active width in limbs. Public: it is a function of the key size.
     limbs: usize,
     n0inv: u64,
-    r2: Uint,
+    r2: FixedUint<L>,
 }
 
-impl Zeroize for Modulus {
+/// A modulus of the 64-word capacity, up to 4096 bits.
+pub type Modulus = FixedModulus<MAX_LIMBS>;
+
+/// A modulus of the 128-word capacity, up to 8192 bits.
+pub type WideModulus = FixedModulus<WIDE_LIMBS>;
+
+impl<const L: usize> Zeroize for FixedModulus<L> {
     fn zeroize(&mut self) {
         self.n.zeroize();
         self.r2.zeroize();
     }
 }
 
-impl Modulus {
+impl<const L: usize> FixedModulus<L>
+where
+    Cap: Capacity<L>,
+{
     /// Prepare `n` for Montgomery arithmetic. `n` must be odd and non-zero.
-    pub fn new(n: Uint) -> Option<Modulus> {
+    pub fn new(n: FixedUint<L>) -> Option<Self> {
         if !n.is_odd() {
             return None;
         }
@@ -749,14 +1054,40 @@ impl Modulus {
         }
         let limbs = bits.div_ceil(64);
 
-        let mut m = Modulus {
+        let mut m = FixedModulus {
             n,
             limbs,
             n0inv: neg_inv(n.0[0]),
-            r2: Uint::ZERO,
+            r2: FixedUint::ZERO,
         };
         m.r2 = m.compute_r2();
         Some(m)
+    }
+
+    /// [`FixedModulus::new`], with `R^2 mod n` found by long division
+    /// (`r2_by_division`) rather than by doublings and squarings: the same
+    /// value, for less work at the 128-word capacity, where those squarings
+    /// are thirteen 8192-bit products.
+    ///
+    /// For a modulus prepared once per operation, which is what a key of the
+    /// 128-word capacity does: it keeps only its value, the size of a 64-word
+    /// [`Modulus`], and derives these constants on the stack each time.
+    /// Variable time in `n`, which is public.
+    pub fn new_by_division(n: FixedUint<L>) -> Option<Self> {
+        if !n.is_odd() {
+            return None;
+        }
+        let bits = n.bits();
+        if bits == 0 {
+            return None;
+        }
+        let limbs = bits.div_ceil(64);
+        Some(FixedModulus {
+            n,
+            limbs,
+            n0inv: neg_inv(n.0[0]),
+            r2: r2_by_division(&n, limbs),
+        })
     }
 
     /// Calls `f` with the address and length of the parts of this modulus that
@@ -768,21 +1099,21 @@ impl Modulus {
     /// [`crate::key::RsaPrivateKey::for_each_secret_region`].
     pub(crate) fn for_each_secret_region(&self, mut f: impl FnMut(*const u8, usize)) {
         f(
-            &self.n as *const Uint as *const u8,
-            core::mem::size_of::<Uint>(),
+            &self.n as *const FixedUint<L> as *const u8,
+            core::mem::size_of::<FixedUint<L>>(),
         );
         f(
             &self.n0inv as *const u64 as *const u8,
             core::mem::size_of::<u64>(),
         );
         f(
-            &self.r2 as *const Uint as *const u8,
-            core::mem::size_of::<Uint>(),
+            &self.r2 as *const FixedUint<L> as *const u8,
+            core::mem::size_of::<FixedUint<L>>(),
         );
     }
 
     /// The modulus itself.
-    pub fn value(&self) -> &Uint {
+    pub fn value(&self) -> &FixedUint<L> {
         &self.n
     }
 
@@ -797,9 +1128,9 @@ impl Modulus {
     }
 
     /// `x = 2x mod n`, for `x < n`, with a masked subtraction.
-    fn double_mod(&self, x: &mut Uint) {
+    fn double_mod(&self, x: &mut FixedUint<L>) {
         let l = self.limbs;
-        let mut doubled = [0u64; MAX_LIMBS];
+        let mut doubled = [0u64; L];
         let mut top = 0u64;
         for (d, &w) in doubled.iter_mut().zip(&x.0[..l]) {
             *d = (w << 1) | top;
@@ -819,22 +1150,22 @@ impl Modulus {
     /// of two dividing `64L` makes `k` the odd part of `L`: a few dozen
     /// doublings and about ten squarings, where doubling all the way from one
     /// took `128L` steps -- most of the cost of parsing a public key.
-    fn compute_r2(&self) -> Uint {
+    fn compute_r2(&self) -> FixedUint<L> {
         let limbs = self.limbs;
         let bits = self.n.bits();
         let total = 64 * limbs;
         let s = total.trailing_zeros() as usize;
         let k = total >> s;
 
-        let mut x = Uint::ZERO;
+        let mut x = FixedUint::<L>::ZERO;
         x.0[(bits - 1) / 64] = 1u64 << ((bits - 1) % 64);
         // Only n = 1 equals its top bit; reduce that to zero.
         let mut x = self.reduce_once(&x);
         for _ in 0..(total + k + 1 - bits) {
             self.double_mod(&mut x);
         }
-        let mut scratch = Scratch::new();
-        let mut y = Uint::ZERO;
+        let mut scratch = Scratch::<L>::new();
+        let mut y = FixedUint::<L>::ZERO;
         for _ in 0..s {
             self.sqr_into(&x.0[..limbs], &mut y.0[..limbs], &mut scratch);
             x = y;
@@ -847,10 +1178,10 @@ impl Modulus {
     /// The width is public, so dispatching on it is too: the common RSA widths
     /// and their primes each get a copy of the portable loop with constant
     /// bounds, and the x86-64 backend takes any multiple of four words.
-    fn mul_into(&self, a: &[u64], b: &[u64], out: &mut [u64], scratch: &mut Scratch) {
+    fn mul_into(&self, a: &[u64], b: &[u64], out: &mut [u64], scratch: &mut Scratch<L>) {
         let l = self.limbs;
         let (a, b, n, out) = (&a[..l], &b[..l], &self.n.0[..l], &mut out[..l]);
-        let t = &mut scratch.0[..];
+        let t = scratch.0.as_mut();
 
         #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
         if !force_portable() && x86::mont_mul(t, a, b, n, self.n0inv, out) {
@@ -866,10 +1197,10 @@ impl Modulus {
     }
 
     /// `a^2 / R mod n` into `out`, all `limbs` words.
-    fn sqr_into(&self, a: &[u64], out: &mut [u64], scratch: &mut Scratch) {
+    fn sqr_into(&self, a: &[u64], out: &mut [u64], scratch: &mut Scratch<L>) {
         let l = self.limbs;
         let (a, n, out) = (&a[..l], &self.n.0[..l], &mut out[..l]);
-        let t = &mut scratch.0[..];
+        let t = scratch.0.as_mut();
 
         #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
         if !force_portable() && x86::mont_sqr(t, a, n, self.n0inv, out) {
@@ -885,16 +1216,16 @@ impl Modulus {
     }
 
     /// Montgomery multiplication: `a * b / R mod n`, for `a * b < R * n`.
-    pub fn mont_mul(&self, a: &Uint, b: &Uint) -> Uint {
-        let mut out = Uint::ZERO;
+    pub fn mont_mul(&self, a: &FixedUint<L>, b: &FixedUint<L>) -> FixedUint<L> {
+        let mut out = FixedUint::ZERO;
         self.mul_into(&a.0, &b.0, &mut out.0, &mut Scratch::new());
         out
     }
 
     /// Montgomery squaring: `a^2 / R mod n`, the same value as
     /// `mont_mul(a, a)`, for `a < n`.
-    pub fn mont_sqr(&self, a: &Uint) -> Uint {
-        let mut out = Uint::ZERO;
+    pub fn mont_sqr(&self, a: &FixedUint<L>) -> FixedUint<L> {
+        let mut out = FixedUint::ZERO;
         self.sqr_into(&a.0, &mut out.0, &mut Scratch::new());
         out
     }
@@ -902,29 +1233,29 @@ impl Modulus {
     /// The portable multiplication, whatever the CPU: the reference the
     /// assembly is tested against.
     #[cfg(test)]
-    fn mont_mul_portable(&self, a: &Uint, b: &Uint) -> Uint {
+    fn mont_mul_portable(&self, a: &FixedUint<L>, b: &FixedUint<L>) -> FixedUint<L> {
         with_portable(|| self.mont_mul(a, b))
     }
 
     /// Convert into Montgomery form (`a * R mod n`).
-    pub fn to_mont(&self, a: &Uint) -> Uint {
+    pub fn to_mont(&self, a: &FixedUint<L>) -> FixedUint<L> {
         self.mont_mul(a, &self.r2)
     }
 
     /// Convert out of Montgomery form.
-    pub fn from_mont(&self, a: &Uint) -> Uint {
-        self.mont_mul(a, &Uint::one())
+    pub fn from_mont(&self, a: &FixedUint<L>) -> FixedUint<L> {
+        self.mont_mul(a, &FixedUint::one())
     }
 
     /// Reduce `a` modulo `n`, for `a < n^2`.
     ///
     /// Used to bring a decoded message into range; callers that need a strict
     /// range check should compare first.
-    pub fn reduce_once(&self, a: &Uint) -> Uint {
+    pub fn reduce_once(&self, a: &FixedUint<L>) -> FixedUint<L> {
         let mut out = *a;
         let mut reduced = out;
         let borrow = reduced.sub_assign(&self.n, self.limbs);
-        Uint::cmov(
+        FixedUint::cmov(
             &mut out,
             &reduced,
             Choice::from_u8((1 - borrow) as u8),
@@ -945,25 +1276,35 @@ impl Modulus {
     /// operations depends only on `exp_bits` and the width. Against a square
     /// and a multiplication on every bit, it is a fifth of the
     /// multiplications (a quarter, with four). The IFMA exponentiation keeps
-    /// its own four-bit window.
+    /// its own four-bit window, and so does the 128-word capacity.
     ///
     /// Runs on AVX-512 IFMA where [`backend_for`] says so, and on the 64-bit
     /// Montgomery multiplication otherwise.
-    pub fn pow(&self, base: &Uint, exp: &Uint, exp_bits: usize) -> Uint {
+    pub fn pow(&self, base: &FixedUint<L>, exp: &FixedUint<L>, exp_bits: usize) -> FixedUint<L> {
         #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
         if !force_portable() {
-            if let Some(out) = ifma::pow(self, base, exp, exp_bits) {
+            if let Some(out) = <Cap as Capacity<L>>::ifma_pow(self, base, exp, exp_bits) {
                 return out;
             }
         }
+        self.pow_mont(base, exp, exp_bits)
+    }
 
+    /// [`FixedModulus::pow`] on the 64-bit Montgomery multiplication.
+    ///
+    /// Out of line, so that its frame -- the window table, 16 KiB -- and the
+    /// IFMA exponentiation's are not one frame holding both: inlined into
+    /// [`FixedModulus::pow`], the two did not share their space, and a
+    /// signature on IFMA paid for both.
+    #[inline(never)]
+    fn pow_mont(&self, base: &FixedUint<L>, exp: &FixedUint<L>, exp_bits: usize) -> FixedUint<L> {
         let mut engine = Mont64 {
             m: self,
             scratch: Scratch::new(),
         };
-        let mut one = self.to_mont(&Uint::one());
+        let mut one = self.to_mont(&FixedUint::one());
         let mut base_mont = self.to_mont(base);
-        let mut acc = Uint::ZERO;
+        let mut acc = FixedUint::ZERO;
         pow_windowed(&mut engine, &one.0, &base_mont.0, exp, exp_bits, &mut acc.0);
         let out = self.from_mont(&acc);
         one.zeroize();
@@ -988,13 +1329,14 @@ impl Modulus {
     /// fixes.
     ///
     /// `wide` must be less than `n^2`, and `n` must occupy the full `limbs`
-    /// words, which is what [`Modulus::is_full_width`] checks.
-    pub fn reduce_wide(&self, wide: &Uint) -> Uint {
+    /// words, which is what [`FixedModulus::is_full_width`] checks. It may be
+    /// of either capacity: an 8192-bit value is reduced by a 4096-bit prime.
+    pub fn reduce_wide<const W: usize>(&self, wide: &FixedUint<W>) -> FixedUint<L> {
         let limbs = self.limbs;
 
-        let mut lo = Uint::ZERO;
+        let mut lo = FixedUint::<L>::ZERO;
         lo.0[..limbs].copy_from_slice(&wide.0[..limbs]);
-        let mut hi = Uint::ZERO;
+        let mut hi = FixedUint::<L>::ZERO;
         for (i, slot) in hi.0[..limbs].iter_mut().enumerate() {
             *slot = wide.0.get(limbs + i).copied().unwrap_or(0);
         }
@@ -1008,11 +1350,11 @@ impl Modulus {
         let mut reduced = acc;
         let borrow = reduced.sub_assign(&self.n, limbs);
         let need = Choice::from_u8((carry | (1 - borrow)) as u8);
-        Uint::cmov(&mut acc, &reduced, need, limbs);
+        FixedUint::cmov(&mut acc, &reduced, need, limbs);
         acc
     }
 
-    /// Whether the modulus fills its top limb, which [`Modulus::reduce_wide`]
+    /// Whether the modulus fills its top limb, which [`FixedModulus::reduce_wide`]
     /// relies on.
     ///
     /// A prime from [`crate::key::generate`] always does, because the candidate
@@ -1025,14 +1367,14 @@ impl Modulus {
     }
 
     /// `a - b mod n`, for `a, b < n`.
-    pub fn sub_mod(&self, a: &Uint, b: &Uint) -> Uint {
+    pub fn sub_mod(&self, a: &FixedUint<L>, b: &FixedUint<L>) -> FixedUint<L> {
         let mut out = *a;
         let borrow = out.sub_assign(b, self.limbs);
         // On underflow, add the modulus back. Both branches run; the choice is
         // a conditional move.
         let mut wrapped = out;
         wrapped.add_assign(&self.n, self.limbs);
-        Uint::cmov(
+        FixedUint::cmov(
             &mut out,
             &wrapped,
             Choice::from_u8(borrow as u8),
@@ -1042,42 +1384,50 @@ impl Modulus {
     }
 
     /// `a * b mod n`, for `a, b < n`.
-    pub fn mul_mod(&self, a: &Uint, b: &Uint) -> Uint {
+    pub fn mul_mod(&self, a: &FixedUint<L>, b: &FixedUint<L>) -> FixedUint<L> {
         // Two Montgomery multiplications: the R factors cancel.
         let a_mont = self.to_mont(a);
         self.mont_mul(&a_mont, b)
     }
 }
 
-impl Modulus {
+impl<const L: usize> FixedModulus<L>
+where
+    Cap: Capacity<L>,
+{
     /// Modular inverse of `a` modulo this odd modulus, by the binary extended
     /// GCD. Variable time.
     ///
     /// Used once per key, to derive `qInv` during generation. Never on a
     /// message. Returns `None` when `a` and the modulus are not coprime.
-    pub fn invert_vartime(&self, a: &Uint) -> Option<Uint> {
+    pub fn invert_vartime(&self, a: &FixedUint<L>) -> Option<FixedUint<L>> {
         let limbs = self.limbs;
         let m = &self.n;
 
-        // The accumulators need one word more than the modulus. Halving a value
-        // modulo an odd `m` goes through `x + m`, and when `m` fills its top
-        // limb — which every prime from `generate` does — that sum carries out
-        // of the modulus width. The extra word returns to zero after the shift,
-        // since `(x + m) / 2 < m`.
-        let wide = limbs + 1;
-        if wide > MAX_LIMBS {
-            return None;
-        }
-
         // Halving modulo an odd modulus: if x is odd, adding m makes it even
-        // without changing its residue.
-        fn half_mod(x: &mut Uint, m: &Uint, limbs: usize) {
+        // without changing its residue. When `m` fills its top limb -- which
+        // every prime from `generate` does -- `x + m` carries out of the
+        // modulus width, and the carry is the bit the shift brings back in at
+        // the top: `(x + m) / 2 < m`, so the result fits. This once kept a word
+        // above the modulus for the carry instead, and so declined a modulus
+        // that filled the whole capacity: a 4096-bit prime, which an
+        // RSA-8192 key has.
+        fn half_mod<const L: usize>(x: &mut FixedUint<L>, m: &FixedUint<L>, limbs: usize) {
+            let mut carry = 0;
             if x.is_odd() {
-                x.add_assign(m, limbs);
+                carry = x.add_assign(m, limbs);
             }
             x.shr1(limbs);
+            x.0[limbs - 1] |= carry << 63;
         }
-        fn sub_mod_vartime(x: &mut Uint, y: &Uint, m: &Uint, limbs: usize) {
+        // `x - y mod m` for `x, y < m`: on a borrow the sum with `m` wraps
+        // back into range, and the carry out of it is the borrow's.
+        fn sub_mod_vartime<const L: usize>(
+            x: &mut FixedUint<L>,
+            y: &FixedUint<L>,
+            m: &FixedUint<L>,
+            limbs: usize,
+        ) {
             if x.sub_assign(y, limbs) == 1 {
                 x.add_assign(m, limbs);
             }
@@ -1085,9 +1435,9 @@ impl Modulus {
 
         let mut u = self.reduce_once(a);
         let mut v = *m;
-        let mut x1 = Uint::one();
-        let mut x2 = Uint::ZERO;
-        let one = Uint::one();
+        let mut x1 = FixedUint::<L>::one();
+        let mut x2 = FixedUint::<L>::ZERO;
+        let one = FixedUint::<L>::one();
 
         // Bounded so a non-coprime input terminates rather than spinning.
         for _ in 0..(limbs * 64 * 4) {
@@ -1097,25 +1447,25 @@ impl Modulus {
             if v.cmp_vartime(&one) == core::cmp::Ordering::Equal {
                 return Some(x2);
             }
-            if u.cmp_vartime(&Uint::ZERO) == core::cmp::Ordering::Equal {
+            if u.cmp_vartime(&FixedUint::ZERO) == core::cmp::Ordering::Equal {
                 return None;
             }
 
             while !u.is_odd() {
                 u.shr1(limbs);
-                half_mod(&mut x1, m, wide);
+                half_mod(&mut x1, m, limbs);
             }
             while !v.is_odd() {
                 v.shr1(limbs);
-                half_mod(&mut x2, m, wide);
+                half_mod(&mut x2, m, limbs);
             }
 
             if u.cmp_vartime(&v) != core::cmp::Ordering::Less {
                 u.sub_assign(&v, limbs);
-                sub_mod_vartime(&mut x1, &x2, m, wide);
+                sub_mod_vartime(&mut x1, &x2, m, limbs);
             } else {
                 v.sub_assign(&u, limbs);
-                sub_mod_vartime(&mut x2, &x1, m, wide);
+                sub_mod_vartime(&mut x2, &x1, m, limbs);
             }
         }
         None
@@ -1124,24 +1474,29 @@ impl Modulus {
     /// `base^e mod n` for a small public exponent.
     ///
     /// The public exponent is not secret, so this may branch on it.
-    pub fn pow_public(&self, base: &Uint, e: u64) -> Uint {
-        if e == 0 {
-            return self.from_mont(&self.to_mont(&Uint::one()));
-        }
-
+    pub fn pow_public(&self, base: &FixedUint<L>, e: u64) -> FixedUint<L> {
         #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
-        if !force_portable() {
-            if let Some(out) = ifma::pow_public(self, base, e) {
+        if e != 0 && !force_portable() {
+            if let Some(out) = <Cap as Capacity<L>>::ifma_pow_public(self, base, e) {
                 return out;
             }
         }
+        self.pow_public_mont(base, e)
+    }
 
+    /// [`FixedModulus::pow_public`] on the 64-bit Montgomery multiplication;
+    /// out of line for the reason [`FixedModulus::pow_mont`] is.
+    #[inline(never)]
+    fn pow_public_mont(&self, base: &FixedUint<L>, e: u64) -> FixedUint<L> {
+        if e == 0 {
+            return self.from_mont(&self.to_mont(&FixedUint::one()));
+        }
         let mut engine = Mont64 {
             m: self,
             scratch: Scratch::new(),
         };
         let base_mont = self.to_mont(base);
-        let mut acc = Uint::ZERO;
+        let mut acc = FixedUint::ZERO;
         pow_public_in(&mut engine, &base_mont.0, e, &mut acc.0);
         self.from_mont(&acc)
     }
@@ -1149,11 +1504,16 @@ impl Modulus {
 
 /// `base^e` in the engine's domain, for a non-zero public `e`: left to right,
 /// branching on its bits.
-fn pow_public_in<E: Engine>(engine: &mut E, base: &Limbs, e: u64, acc: &mut Limbs) {
+fn pow_public_in<const L: usize, E: Engine<L>>(
+    engine: &mut E,
+    base: &[u64; L],
+    e: u64,
+    acc: &mut [u64; L],
+) {
     let w = engine.width();
     // The top bit is set, so start from the base rather than squaring one.
     *acc = *base;
-    let mut tmp = [0u64; MAX_LIMBS];
+    let mut tmp = [0u64; L];
     let bits = 64 - e.leading_zeros() as usize;
     for i in (0..bits.saturating_sub(1)).rev() {
         engine.sqr(acc, &mut tmp);
@@ -1485,8 +1845,8 @@ mod tests {
         }
 
         /// A random value below `n`, which fills `limbs` words.
-        fn below(&mut self, n: &Uint, limbs: usize) -> Uint {
-            let mut x = Uint::ZERO;
+        fn below<const L: usize>(&mut self, n: &FixedUint<L>, limbs: usize) -> FixedUint<L> {
+            let mut x = FixedUint::<L>::ZERO;
             for w in x.0[..limbs].iter_mut() {
                 *w = self.next();
             }
@@ -1499,10 +1859,10 @@ mod tests {
     /// Odd moduli of `limbs` words in the shapes that stress carries: random
     /// with the top bit set (every RSA modulus and prime), all ones, a lone
     /// top bit plus one, and a top word of one (far from full width).
-    fn moduli(g: &mut Gen, limbs: usize) -> std::vec::Vec<Uint> {
+    fn moduli<const L: usize>(g: &mut Gen, limbs: usize) -> std::vec::Vec<FixedUint<L>> {
         let mut out = std::vec::Vec::new();
         for _ in 0..3 {
-            let mut n = Uint::ZERO;
+            let mut n = FixedUint::<L>::ZERO;
             for w in n.0[..limbs].iter_mut() {
                 *w = g.next();
             }
@@ -1510,14 +1870,14 @@ mod tests {
             n.0[limbs - 1] |= 1 << 63;
             out.push(n);
         }
-        let mut ones = Uint::ZERO;
+        let mut ones = FixedUint::<L>::ZERO;
         ones.0[..limbs].fill(u64::MAX);
         out.push(ones);
-        let mut lone = Uint::ZERO;
+        let mut lone = FixedUint::<L>::ZERO;
         lone.0[0] = 1;
         lone.0[limbs - 1] |= 1 << 63;
         out.push(lone);
-        let mut short = Uint::ZERO;
+        let mut short = FixedUint::<L>::ZERO;
         for w in short.0[..limbs].iter_mut() {
             *w = g.next();
         }
@@ -1528,12 +1888,16 @@ mod tests {
     }
 
     /// Operands for a modulus: the edges, then random values.
-    fn operands(g: &mut Gen, n: &Uint, limbs: usize) -> std::vec::Vec<Uint> {
-        let mut v = std::vec![Uint::ZERO];
+    fn operands<const L: usize>(
+        g: &mut Gen,
+        n: &FixedUint<L>,
+        limbs: usize,
+    ) -> std::vec::Vec<FixedUint<L>> {
+        let mut v = std::vec![FixedUint::<L>::ZERO];
         for k in 1..=2u64 {
             let mut minus = *n;
-            minus.sub_assign(&Uint::from_u64(k), limbs);
-            for x in [Uint::from_u64(k), minus] {
+            minus.sub_assign(&FixedUint::from_u64(k), limbs);
+            for x in [FixedUint::from_u64(k), minus] {
                 if x.cmp_vartime(n) == core::cmp::Ordering::Less {
                     v.push(x);
                 }
@@ -1600,6 +1964,208 @@ mod tests {
                         let want = m.mont_mul_portable(a, b);
                         assert_eq!(m.mont_mul(a, b), want, "{limbs} limbs: mul");
                     }
+                }
+            }
+        }
+    }
+
+    /// The 128-word capacity: the default multiplication and squaring -- the
+    /// width-generic ADX and Karatsuba kernels where the width and the CPU
+    /// allow -- against the portable ones, at widths that are and are not a
+    /// multiple of four and eight words, the full 128 included.
+    #[test]
+    fn the_multiplication_backends_agree_at_the_wide_capacity() {
+        let mut g = Gen(11);
+        for limbs in [65usize, 66, 67, 68, 72, 80, 96, 100, 120, 127, 128] {
+            for n in moduli::<WIDE_LIMBS>(&mut g, limbs) {
+                let m = WideModulus::new(n).unwrap();
+                assert_eq!(m.limbs(), limbs);
+                let ops = operands(&mut g, &n, limbs);
+                for a in ops.iter().step_by(2) {
+                    let want = with_portable(|| m.mont_sqr(a));
+                    assert_eq!(m.mont_sqr(a), want, "{limbs} limbs: sqr");
+                    assert_eq!(m.mont_mul(a, a), want, "{limbs} limbs: sqr as mul");
+                    for b in ops.iter().step_by(5) {
+                        let want = m.mont_mul_portable(a, b);
+                        assert_eq!(m.mont_mul(a, b), want, "{limbs} limbs: mul");
+                    }
+                }
+            }
+        }
+    }
+
+    /// `R^2 mod n` by long division against the doublings and squarings
+    /// [`FixedModulus::new`] uses, at every width of both capacities and in
+    /// every shape of modulus [`moduli`] makes: a full top word, all ones, a
+    /// top word of one (the largest normalising shift).
+    #[test]
+    fn r2_by_division_matches_the_squarings() {
+        fn check<const L: usize>(g: &mut Gen)
+        where
+            Cap: Capacity<L>,
+        {
+            for limbs in 1..=L {
+                for n in moduli::<L>(g, limbs) {
+                    let squared = FixedModulus::<L>::new(n).unwrap();
+                    let divided = FixedModulus::<L>::new_by_division(n).unwrap();
+                    assert_eq!(divided.r2, squared.r2, "{L}-word capacity, {limbs} limbs");
+                    assert_eq!(divided.limbs, squared.limbs);
+                    assert_eq!(divided.n0inv, squared.n0inv);
+                }
+            }
+            let mut even = FixedUint::<L>::from_u64(4);
+            assert!(FixedModulus::<L>::new_by_division(even).is_none(), "even");
+            even = FixedUint::ZERO;
+            assert!(FixedModulus::<L>::new_by_division(even).is_none(), "zero");
+        }
+        let mut g = Gen(12);
+        check::<MAX_LIMBS>(&mut g);
+        check::<WIDE_LIMBS>(&mut g);
+    }
+
+    /// The same modulus at both capacities gives the same answers: the
+    /// 128-word class, which has no assembly of its own beyond the
+    /// width-generic products, against the 64-word one, whose kernels the
+    /// tests above and the KATs pin. At widths up to 64, where both apply.
+    #[test]
+    fn the_two_capacities_agree() {
+        let mut g = Gen(13);
+        for limbs in [1usize, 5, 16, 17, 24, 32, 33, 48, 63, 64] {
+            for n in moduli::<MAX_LIMBS>(&mut g, limbs).into_iter().take(4) {
+                let std_m = Modulus::new(n).unwrap();
+                let wide_m = WideModulus::new_by_division(n.resize()).unwrap();
+                for a in operands(&mut g, &n, limbs).into_iter().take(6) {
+                    let b = g.below(&n, limbs);
+                    let e = g.below(&n, limbs);
+                    let wa: WideUint = a.resize();
+                    let (wb, we): (WideUint, WideUint) = (b.resize(), e.resize());
+                    assert_eq!(wide_m.mont_mul(&wa, &wb), std_m.mont_mul(&a, &b).resize());
+                    assert_eq!(wide_m.mul_mod(&wa, &wb), std_m.mul_mod(&a, &b).resize());
+                    assert_eq!(
+                        wide_m.pow(&wa, &we, 64 * limbs),
+                        std_m.pow(&a, &e, 64 * limbs).resize(),
+                        "{limbs} limbs: pow"
+                    );
+                    assert_eq!(
+                        wide_m.pow_public(&wa, 65537),
+                        std_m.pow_public(&a, 65537).resize(),
+                        "{limbs} limbs: pow_public"
+                    );
+                    assert_eq!(
+                        wide_m.invert_vartime(&wa),
+                        std_m.invert_vartime(&a).map(|x| x.resize()),
+                        "{limbs} limbs: invert"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Exponentiation past 64 words, where nothing of the 64-word class
+    /// applies to compare with: against the portable backend, and against the
+    /// rules `x^a x^b = x^(a+b)` and `x^65537` by the public path.
+    #[test]
+    fn exponentiation_holds_its_identities_at_the_wide_capacity() {
+        let mut g = Gen(14);
+        for limbs in [65usize, 68, 96, 127, 128] {
+            for n in moduli::<WIDE_LIMBS>(&mut g, limbs).into_iter().take(3) {
+                let m = WideModulus::new_by_division(n).unwrap();
+                for base in operands(&mut g, &n, limbs).into_iter().skip(4).take(2) {
+                    let mut a = g.below(&n, limbs);
+                    let mut b = g.below(&n, limbs);
+                    // Clear the top bits so a + b does not carry out.
+                    a.0[limbs - 1] >>= 2;
+                    b.0[limbs - 1] >>= 2;
+                    let mut sum = a;
+                    assert_eq!(sum.add_assign(&b, limbs), 0);
+                    let bits = 64 * limbs;
+                    let lhs = m.mul_mod(&m.pow(&base, &a, bits), &m.pow(&base, &b, bits));
+                    assert_eq!(lhs, m.pow(&base, &sum, bits), "{limbs} limbs: x^a x^b");
+                    assert_eq!(
+                        with_portable(|| m.pow(&base, &sum, bits)),
+                        m.pow(&base, &sum, bits),
+                        "{limbs} limbs: backends"
+                    );
+                    assert_eq!(
+                        m.pow(&base, &WideUint::from_u64(65537), 17),
+                        m.pow_public(&base, 65537),
+                        "{limbs} limbs: x^65537"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The modular inverse of a modulus that fills its capacity, which once
+    /// returned `None` for want of a spare word: 64 words is a 4096-bit
+    /// prime, half an RSA-8192 key, and 128 is the widest modulus there is.
+    /// Checked by `a a^-1 = 1`, and against the 128-word class at 64 words.
+    #[test]
+    fn inversion_works_at_full_capacity() {
+        let mut g = Gen(15);
+        // Random moduli, so almost every value is coprime to them; counted, so
+        // the test cannot pass by finding nothing to invert.
+        let mut inverted = 0;
+        for n in moduli::<MAX_LIMBS>(&mut g, MAX_LIMBS).into_iter().take(4) {
+            let m = Modulus::new(n).unwrap();
+            let wide = WideModulus::new(n.resize()).unwrap();
+            for _ in 0..3 {
+                let a = g.below(&n, MAX_LIMBS);
+                if let Some(inv) = m.invert_vartime(&a) {
+                    assert_eq!(m.mul_mod(&a, &inv), Uint::one(), "64 words");
+                    assert_eq!(wide.invert_vartime(&a.resize()), Some(inv.resize()));
+                    inverted += 1;
+                }
+            }
+        }
+        for n in moduli::<WIDE_LIMBS>(&mut g, WIDE_LIMBS).into_iter().take(4) {
+            let m = WideModulus::new_by_division(n).unwrap();
+            let a = g.below(&n, WIDE_LIMBS);
+            if let Some(inv) = m.invert_vartime(&a) {
+                assert_eq!(m.mul_mod(&a, &inv), WideUint::one(), "128 words");
+                inverted += 1;
+            }
+        }
+        assert!(inverted >= 10, "only {inverted} inverses found");
+    }
+
+    /// An 8192-bit value reduced by a 4096-bit modulus, as the CRT path does
+    /// with an RSA-8192 input: against `a * b + c mod n` by the modular
+    /// operations, with `a * b + c` built by schoolbook multiplication.
+    #[test]
+    fn a_wide_value_reduces_by_a_half_width_modulus() {
+        let mut g = Gen(16);
+        for limbs in [17usize, 32, 48, 64] {
+            for n in moduli::<MAX_LIMBS>(&mut g, limbs).into_iter().take(3) {
+                let m = Modulus::new(n).unwrap();
+                if !m.is_full_width() {
+                    continue;
+                }
+                for _ in 0..4 {
+                    let (a, b, c) = (g.below(&n, limbs), g.below(&n, limbs), g.below(&n, limbs));
+                    let mut wide = WideUint::ZERO;
+                    for i in 0..limbs {
+                        let mut carry = 0u64;
+                        for j in 0..limbs {
+                            (wide.0[i + j], carry) = mac(wide.0[i + j], a.0[i], b.0[j], carry);
+                        }
+                        wide.0[i + limbs] = carry;
+                    }
+                    // a b + c < n^2, since a, b, c < n.
+                    wide.add_assign(&c.resize(), 2 * limbs);
+                    let want = m.reduce_once(&{
+                        let ab = m.mul_mod(&a, &b);
+                        let mut s = ab;
+                        let carry = s.add_assign(&c, limbs);
+                        let mut t = s;
+                        let borrow = t.sub_assign(&n, limbs);
+                        if carry == 1 || borrow == 0 {
+                            t
+                        } else {
+                            s
+                        }
+                    });
+                    assert_eq!(m.reduce_wide(&wide), want, "{limbs} limbs");
                 }
             }
         }

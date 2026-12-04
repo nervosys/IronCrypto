@@ -117,9 +117,10 @@ fn every_bundled_source_file_has_its_recorded_sha256() {
         n += 1;
     }
     // 36 AES, 6 GCM, 15 CCM, 6 CMAC, 2 RSA, the two XTS files, the nine
-    // Wycheproof ML-DSA files, the SP 800-135 SSH and X9.63 KDF files, and
-    // the twelve SP 800-38F KW and KWP files.
-    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9 + 2 + 12);
+    // Wycheproof ML-DSA files, the SP 800-135 SSH and X9.63 KDF files, the
+    // twelve SP 800-38F KW and KWP files, and the three Wycheproof RSA files
+    // for 8192 bits and the sizes between the standard ones.
+    assert_eq!(n, 36 + 6 + 15 + 6 + 2 + 2 + 9 + 2 + 12 + 3);
 }
 
 // --- AES: ECB and CBC --------------------------------------------------------

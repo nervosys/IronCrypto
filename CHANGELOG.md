@@ -217,6 +217,46 @@ all of them.
   or seed is not the one the first half used, and one with a coefficient at
   or above q.
 
+- **RSA to 8192 bits.** `ic_rsa` verifies, signs (PKCS#1 v1.5 and PSS),
+  encrypts and decrypts with OAEP, and generates keys, from 2048 to 8192
+  bits; a public key may be any length in that range, and `generate` takes
+  multiples of 128. Nothing below 2048, and still no RSAES-PKCS1-v1_5. The
+  arithmetic is written once over a capacity of `L` words
+  (`FixedUint<L>`, `FixedModulus<L>`): 64 words, up to 4096 bits and every
+  prime, as before, and 128 words for a modulus of 4097 to 8192 bits, so an
+  8192-bit key's CRT halves run on the existing 2048-bit kernels and only
+  the operations modulo `n` run at 128 words (the width-generic MULX/ADX
+  code, or CIOS). A wide public key holds only `n` and finds `R^2 mod n` by
+  long division per operation, so `RsaPublicKey` stays 1056 bytes and
+  `Copy`, and `RsaPrivateKey` shrinks from 5200 to 4688 bytes (a CRT key
+  no longer stores `d`). Up to 4096 bits the compiled RSA probes are
+  unchanged with every function they call, and the deepest stack falls,
+  measured by the bench's stack painting (`ic-bench stack rsa`): signing
+  30.4 to 18.1 KiB, OAEP decryption 32.1 to 19.8, key generation 61.6 to
+  59.5, 2048-bit verification 8.3 to 7.0; 3072/4096 verification is within
+  64 bytes, and parsing a public key rises 8.6 to 9.8, the bench closure
+  holding the key once more now that `from_components` is not inlined into
+  it. At 8192 bits: signing 43.0 KiB, verification 21.2, generation 76.9.
+  `invert_vartime` gained the carry its halving lost at a full-capacity
+  modulus, which used to decline a 4096-bit prime. New probes
+  `ct_rsa_select_8192` and `ct_rsa_cios_8192`. Verification at 8192 and
+  OAEP decryption at 2048 to 8192 are checked against Wycheproof; there are
+  no published vectors for PSS, signing, generation or 6144 bits at these
+  sizes, which property tests cover instead (docs/FIPS.md). `ic-sig` and
+  `ic-rustls` take 8192-bit keys and certificates.
+
+### Fixed
+
+- **RSA-OAEP decryption accepted a ciphertext of 0, 1 or n - 1.** SP 800-56B
+  Rev. 2, 7.1.2.1, defines RSADP only for 1 < c < n - 1; `ic_rsa` checked only
+  c < n. A ciphertext outside the range is now refused before the private
+  operation, with the error every other failure gives (`c` and `n` are
+  public, so the comparison is not constant time and need not be). Found by
+  Wycheproof's three SmallIntegerCiphertext cases in `rsa_oaep_misc_test.json`
+  (tcIds 376, 385, 392), which it marks acceptable and which constructed
+  labels make decrypt: they are now refused, and leaving the check out fails
+  that test.
+
 ## 0.5.0
 
 0.5.0, not 0.4.1: it breaks compilation for code outside the workspace that
@@ -568,8 +608,8 @@ change, so others are not ruled out.
 
 - **ECDSA P-521 with SHA-512 in `ic-rustls`**, signed and verified
   (`ecdsa_secp521r1_sha512`, 0x0603), in TLS 1.3 and in the TLS 1.2 ECDSA
-  suites. Only the matched pairing, as for P-256 and P-384. RSA stays at 2048
-  to 4096 bits, the range `ic_rsa` takes; RSA-8192 certificates are refused.
+  suites. Only the matched pairing, as for P-256 and P-384. RSA takes 2048
+  to 8192 bits, the range `ic_rsa` takes (see "RSA to 8192 bits" below).
 
 - **A session ticketer in `ic-rustls`**, `ic_rustls::ticketer::Ticketer`, for
   `ServerConfig::ticketer`. AES-256-GCM under keys drawn from

@@ -248,8 +248,99 @@ macro_rules! sig_rows {
     }};
 }
 
+/// RSA at one modulus size: the key types' sizes, then each operation through
+/// its public entry point. The key comes from `generate` with a fixed seed;
+/// sizes this build does not take are skipped with a note.
+fn rsa_rows(bits: usize) {
+    use ic_rsa::{OaepSha256, Pkcs1Sha256, PssSha256, RsaPrivateKey, RsaPublicKey};
+    let mut rng = ironcrypto::drbg::Rng::from_entropy(&[bits as u8; 32], b"stack rsa").unwrap();
+    let Ok(key) = ic_rsa::generate(bits, &mut rng) else {
+        println!("RSA-{bits}: not supported by this build");
+        return;
+    };
+    let size = key.size();
+    let mut n = vec![0u8; size];
+    key.public_key().modulus_bytes(&mut n).unwrap();
+    let mut sig = vec![0u8; size];
+    Pkcs1Sha256::sign(&key, b"stack", &mut sig).unwrap();
+    let mut pss = vec![0u8; size];
+    PssSha256::sign(&key, b"stack", &mut rng, &mut pss).unwrap();
+    let mut ct = vec![0u8; size];
+    OaepSha256::encrypt(key.public_key(), b"stack", b"", &mut rng, &mut ct).unwrap();
+    let pk = key.public_key();
+    println!(
+        "RSA-{bits}: size_of RsaPublicKey {} B, RsaPrivateKey {} B",
+        core::mem::size_of::<RsaPublicKey>(),
+        core::mem::size_of::<RsaPrivateKey>()
+    );
+    let name = |op: &str| format!("RSA-{bits} {op}");
+    row(
+        &name("parse public"),
+        &mut || {
+            black_box(RsaPublicKey::from_components(black_box(&n), 65537).unwrap());
+        },
+        2000,
+    );
+    row(
+        &name("pkcs1 sign"),
+        &mut || {
+            let mut out = [0u8; 1024];
+            Pkcs1Sha256::sign(black_box(&key), b"stack", &mut out[..size]).unwrap();
+            black_box(&out);
+        },
+        20,
+    );
+    row(
+        &name("pkcs1 verify"),
+        &mut || Pkcs1Sha256::verify(black_box(pk), b"stack", black_box(&sig)).unwrap(),
+        500,
+    );
+    row(
+        &name("pss sign"),
+        &mut || {
+            let mut out = [0u8; 1024];
+            let mut r = ironcrypto::drbg::Rng::from_entropy(&[7u8; 32], b"pss").unwrap();
+            PssSha256::sign(black_box(&key), b"stack", &mut r, &mut out[..size]).unwrap();
+            black_box(&out);
+        },
+        20,
+    );
+    row(
+        &name("pss verify"),
+        &mut || PssSha256::verify(black_box(pk), b"stack", black_box(&pss)).unwrap(),
+        500,
+    );
+    row(
+        &name("oaep encrypt"),
+        &mut || {
+            let mut out = [0u8; 1024];
+            let mut r = ironcrypto::drbg::Rng::from_entropy(&[8u8; 32], b"oaep").unwrap();
+            OaepSha256::encrypt(black_box(pk), b"stack", b"", &mut r, &mut out[..size]).unwrap();
+            black_box(&out);
+        },
+        500,
+    );
+    row(
+        &name("oaep decrypt"),
+        &mut || {
+            let mut out = [0u8; 1024];
+            let max = OaepSha256::max_message_len(size);
+            OaepSha256::decrypt(black_box(&key), black_box(&ct), b"", &mut out[..max]).unwrap();
+            black_box(&out);
+        },
+        20,
+    );
+    row(
+        &name("generate"),
+        &mut || {
+            black_box(ic_rsa::generate(bits, &mut rng).unwrap());
+        },
+        1,
+    );
+}
+
 pub fn run() {
-    // `stack [mldsa] [mlkem] [ec] [hmac]`: groups to run, all of them by default.
+    // `stack [mldsa] [mlkem] [ec] [hmac] [rsa]`: groups to run, all of them by default.
     let which: Vec<String> = std::env::args().skip(2).collect();
     let wants = move |group: &str| which.is_empty() || which.iter().any(|w| w == group);
     let worker = std::thread::Builder::new()
@@ -316,6 +407,11 @@ pub fn run() {
                 sig_rows!("ECDSA P-384", ic_ec::p384::EcdsaP384Sha384);
                 sig_rows!("ECDSA P-521", ic_ec::p521::EcdsaP521Sha512);
                 sig_rows!("Ed25519", ic_ec::ed25519::Ed25519);
+            }
+            if wants("rsa") {
+                for bits in [2048, 3072, 4096, 6144, 8192] {
+                    rsa_rows(bits);
+                }
             }
         })
         .expect("spawn measurement thread");

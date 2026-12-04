@@ -112,8 +112,11 @@ release profile; this is not the workspace binary's overflow-checked profile.
   at 1024 bits the straight-line product and square
   (`ct_rsa_adx_mont_mul_1024`, `ct_rsa_adx_mont_sqr_1024`); and the AVX2
   table read from 32 entries at each prime width
-  (`ct_rsa_select32_avx2_1024`, `_1536`, `_2048`). The loops over the width
-  are excused by the x86-64 counter-loop rule, per probe, up to a ceiling.
+  (`ct_rsa_select32_avx2_1024`, `_1536`, `_2048`); and at 8192 bits, the
+  128-word capacity, the portable table read (`ct_rsa_select_8192`) and
+  CIOS product (`ct_rsa_cios_8192`). The loops over the width are excused by
+  the x86-64 counter-loop rule, per probe, up to a ceiling. See "RSA from
+  4097 to 8192 bits" below.
   See "Loops on x86-64", "RSA on MULX/ADX in eight-word blocks" and
   "RSA-4096's primes by Karatsuba" below.
 - On x86-64 only, RSA's whole exponentiation on AVX-512 IFMA, from the
@@ -3410,3 +3413,76 @@ AES-128-CBC decryption at 1 KiB (10905 to 7682, 6088..12799 and
 6239..14406); none of these clears its spread. AES-GCM on AES-NI, whose
 bulk runs in `gcm_x86` and not in these kernels, measured 6761 and 6727 MiB/s at 4 MiB, 5196
 and 5167 at 1 KiB, 1350 and 1314 at 64 bytes: parity.
+
+## RSA from 4097 to 8192 bits, 2026-12-03
+
+`ic_rsa` now takes moduli to 8192 bits. Up to 4096 bits nothing changed in
+compiled code: the arithmetic is written once over a capacity of `L` words
+(`FixedUint<L>`, `FixedModulus<L>` in `ic-rsa/src/uint.rs`), the 64-word
+instantiation is the one every existing RSA probe reads, and those probes
+compile to the same instructions as before. A modulus of 4097 to 8192 bits
+is held at 128 words. Its primes, 2048 to 4096 bits, are of the 64-word
+class, so an 8192-bit signature's two half exponentiations run the kernels
+already read here; only the operations modulo `n` itself -- the public
+operation, the check after the CRT, the private operation of a key without
+its primes -- run at 128 words. There, the products go to the
+width-generic MULX/ADX code (`mont_mul_8n`, `mont_sqr_8n`, `redc_8n`,
+which take the width at run time and are the same compiled functions the
+3072 and 4096-bit moduli use) or, without ADX, to CIOS; and the table read
+has no vector form, since the SSE2 and AVX2 reads take entries 512 bytes
+apart. Two probes read what is new:
+
+- `ct_rsa_select_8192` (`ic-rsa/src/uint.rs`, `Capacity<128>::select_fast`
+  through `select`, via `ic_rsa::ct_probes::select_8192`): entry `digit` of
+  sixteen 128-word entries, read word by word, each output word the OR of
+  that word of all sixteen entries under their masks. It is written that way
+  round, rather than as the 64-word class's portable loop (clear the
+  output, then OR each masked entry in), because cleared first the 1 KiB
+  output becomes a `memset` to the caller's buffer, which the constant-memset
+  rule does not take (its destination must be on the stack). One finding,
+  excused as a counter loop: `addq $2, %rax; cmpq $128, %rax; jne`, two words
+  a pass over all 128. The masks come from `select_masks`, as at 64 words,
+  through `black_box`, and are `cmp`/`sete`/`neg` on the digit with no
+  branch.
+- `ct_rsa_cios_8192` (`cios` at 128 words, via
+  `ic_rsa::ct_probes::cios_8192`): the same shape as `ct_rsa_cios_2048` with
+  one loop more, since at 32 words LLVM writes the final masked select out
+  and at 128 it keeps it a loop, four words a pass. Five counter loops (the
+  outer loop's exit on `cmpq $128, %rbp`, the multiply pass on
+  `cmpq $129, %rsi`, the reduction pass's exit on `cmpq $128, %r8`, the
+  subtraction on `cmpq $128, %rcx`, the select on `cmpq $128, %rax`), two
+  unconditional jumps (into the outer loop, and the reduction pass's back
+  edge), and `memset` of 1040 bytes at `(%rsp)`, the 130-word accumulator.
+
+Both are in `X86_ONLY` beside their 2048-bit counterparts, with ceilings in
+`X86_EXCUSE_CEILINGS`:
+
+| Probe | counter loop | unconditional jump | constant memset |
+| --- | --- | --- | --- |
+| `ct_rsa_select_8192` | 1 | 0 | 0 |
+| `ct_rsa_cios_8192` | 5 | 2 | 1 |
+
+The windowed exponentiation at 128 words uses a four-bit window: sixteen
+entries of 1 KiB, the 16 KiB the 64-word class's five-bit table takes, so
+the deepest stack of a private operation does not grow. The window's
+sequence of squarings and multiplications depends only on the exponent's
+bit length, which for a key without its primes is the modulus's, as at 64
+words.
+
+`R^2 mod n` for a 128-word modulus is found by long division
+(`r2_by_division`), once per operation, since such a key keeps only `n`. It
+branches on the quotient estimates, and so on `n`; `n` is public, and no
+secret reaches it.
+
+Mutation: `if masks[0] & 1 != 0 { black_box(table[0][0]) }` at the top of
+`Capacity<128>::select_fast`, a branch on the secret digit's mask, fails
+`ct_rsa_select_8192: je .LBB219_2`; restored.
+
+### Probes whose code changed
+
+None. Each existing `ct_rsa_*` probe was compared on x86-64 against the
+baseline (integrate-vg2 054f2c2), with every function reachable from it by
+call, after renumbering local labels and replacing callee names by visit
+order: all 24 are identical. A probe that differs in one callee instruction
+is reported, which was confirmed by changing one. 228 probes on x86-64, 0
+failures.

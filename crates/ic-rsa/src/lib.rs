@@ -17,8 +17,18 @@
 //!
 //! # Sizes
 //!
-//! 2048, 3072, and 4096-bit moduli. Anything below 2048 is refused outright
-//! rather than offered with a warning, per SP 800-131A.
+//! Moduli of 2048 to 8192 bits. A key read from elsewhere may be any length
+//! in that range; [`generate`] makes keys of 2048 to 8192 bits in steps of
+//! 128, so that each prime is a whole number of 64-bit words. Anything below
+//! 2048 is refused outright rather than offered with a warning, per SP
+//! 800-131A, and so is anything above 8192.
+//!
+//! Up to 4096 bits a key runs on the same compiled kernels as it did when
+//! that was the limit. Above it, the modulus is held at twice the capacity
+//! and its operations take the portable or width-generic paths, while the
+//! CRT halves of a signature, being primes of at most 4096 bits, keep the
+//! fast ones. See [`uint`] for how the two capacities share one
+//! implementation.
 //!
 //! # Example
 //!

@@ -482,6 +482,13 @@ pub fn ct_rsa_select32_2048(table: &[[u64; 64]; 32], digit: u64, out: &mut [u64;
     ic_rsa::ct_probes::select32_2048(table, digit, out)
 }
 
+// The table read at 8192 bits, the 128-word capacity's: no vector scan
+// there, so the portable loop over every word of all sixteen entries.
+#[no_mangle]
+pub fn ct_rsa_select_8192(table: &[[u64; 128]; 16], digit: u64, out: &mut [u64; 128]) {
+    ic_rsa::ct_probes::select_8192(table, digit, out)
+}
+
 // x86-64: P-256's MULX/ADX field sequences and the point formulas made of
 // them. Compiled to be read, never run: they need BMI2 and ADX.
 #[cfg(target_arch = "x86_64")]
@@ -1219,6 +1226,19 @@ pub fn ct_rsa_cios_2048(
     out: &mut [u64; 32],
 ) {
     ic_rsa::ct_probes::cios_2048(a, b, n, n0inv, out)
+}
+
+// The same product at 8192 bits, 128 words: what an RSA-8192 modulus takes
+// without MULX/ADX.
+#[no_mangle]
+pub fn ct_rsa_cios_8192(
+    a: &[u64; 128],
+    b: &[u64; 128],
+    n: &[u64; 128],
+    n0inv: u64,
+    out: &mut [u64; 128],
+) {
+    ic_rsa::ct_probes::cios_8192(a, b, n, n0inv, out)
 }
 
 #[cfg(target_arch = "x86_64")]
