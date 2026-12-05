@@ -763,8 +763,10 @@ pub(crate) fn finish(out: &mut [u64], t: &[u64], top: u64, n: &[u64]) {
     for ((o, &w), &m) in out.iter_mut().zip(t).zip(n) {
         (*o, borrow) = sbb(w, m, borrow);
     }
-    // Keep `t` when nothing overflowed and the subtraction borrowed.
-    let keep = core::hint::black_box((1 ^ top) & borrow).wrapping_neg();
+    // Keep `t` when nothing overflowed and the subtraction borrowed. The
+    // barrier keeps the bit in a register: `black_box` stored it to the
+    // stack, where the last product's outlived the call.
+    let keep = ic_core::ct::value_barrier((1 ^ top) & borrow).wrapping_neg();
     for (o, &w) in out.iter_mut().zip(t) {
         *o = (w & keep) | (*o & !keep);
     }
@@ -874,20 +876,29 @@ fn window<const L: usize, const B: usize>(exp: &FixedUint<L>, w: usize) -> u64 {
     (lo | hi) & ((1u64 << B) - 1)
 }
 
-/// The masks of [`select`]: all ones for entry `digit`, zero for the rest,
-/// by arithmetic on `digit`, which is secret.
+/// The masks of [`select`], into `masks`: all ones for entry `digit`, zero
+/// for the rest, by arithmetic on `digit`, which is secret. The caller wipes
+/// `masks` once it has scanned with them.
+///
+/// The digit passes through [`ic_core::ct::value_barrier`], which hides its
+/// value from the optimiser as `black_box` did, without storing it to the
+/// stack (docs/CONSTANT_TIME.md, "Register-only barriers in RSA, ML-KEM and
+/// FrodoKEM").
 #[inline(always)]
-pub(crate) fn select_masks<const N: usize>(digit: u64) -> [u64; N] {
-    let digit = core::hint::black_box(digit);
-    let mut masks = [0u64; N];
+pub(crate) fn select_masks<const N: usize>(digit: u64, masks: &mut [u64; N]) {
+    let digit = ic_core::ct::value_barrier(digit);
     for (k, mask) in masks.iter_mut().enumerate() {
         let x = (k as u64) ^ digit;
         // All ones when x == 0, zero otherwise.
         *mask = ((x | x.wrapping_neg()) >> 63).wrapping_sub(1);
     }
     // One barrier for all of them, so the compiler cannot see that exactly
-    // one mask is set and turn the scan into an indexed load.
-    core::hint::black_box(masks)
+    // one mask is set and turn the scan into an indexed load. It takes the
+    // array's address, so the compiler must assume the barrier rewrote every
+    // word there; that is what `black_box(masks)` by value does too, but
+    // through a stack copy of its own that nothing wiped. This way the only
+    // copy is the caller's, which the caller wipes.
+    core::hint::black_box(&mut *masks);
 }
 
 /// Constant-time read of entry `digit` of a table of `N` entries, 16 or 32,
@@ -906,17 +917,20 @@ pub(crate) fn select<const L: usize, const N: usize>(
 ) where
     Cap: Capacity<L>,
 {
-    let masks = select_masks::<N>(digit);
-    if <Cap as Capacity<L>>::select_fast(table, limbs, &masks, out) {
-        return;
-    }
-    let out = &mut out[..limbs];
-    out.fill(0);
-    for (entry, &mask) in table.iter().zip(&masks) {
-        for (o, &e) in out.iter_mut().zip(entry) {
-            *o |= e & mask;
+    let mut masks = [0u64; N];
+    select_masks::<N>(digit, &mut masks);
+    if !<Cap as Capacity<L>>::select_fast(table, limbs, &masks, out) {
+        let out = &mut out[..limbs];
+        out.fill(0);
+        for (entry, &mask) in table.iter().zip(&masks) {
+            for (o, &e) in out.iter_mut().zip(entry) {
+                *o |= e & mask;
+            }
         }
     }
+    // The masks encode the digit, and nothing later in the frame overwrites
+    // them.
+    masks.zeroize();
 }
 
 /// `-m^-1 mod 2^64`, by Newton iteration.
@@ -1528,6 +1542,62 @@ fn pow_public_in<const L: usize, E: Engine<L>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `select_masks` sets exactly the mask its digit names, for every digit
+    /// of both table sizes.
+    #[test]
+    fn the_select_masks_are_one_hot() {
+        fn check<const N: usize>() {
+            for digit in 0..N as u64 {
+                let mut masks = [0x5a5a_5a5a_5a5a_5a5au64; N];
+                select_masks::<N>(digit, &mut masks);
+                for (k, &mask) in masks.iter().enumerate() {
+                    let want = if k as u64 == digit { u64::MAX } else { 0 };
+                    assert_eq!(mask, want, "N = {N}, digit {digit}, mask {k}");
+                }
+            }
+        }
+        check::<16>();
+        check::<32>();
+    }
+
+    /// `select` returns the entry its digit names, over the low `limbs` words
+    /// and nothing else, for every digit: through the vector scans where this
+    /// build and CPU have them (even widths at 64 words), the portable loop
+    /// (an odd width), and the 128-word capacity's own scan.
+    #[test]
+    fn select_reads_the_entry_its_digit_names() {
+        fn check<const L: usize, const N: usize>(limbs: usize)
+        where
+            Cap: Capacity<L>,
+        {
+            let mut table = [[0u64; L]; N];
+            for (k, entry) in table.iter_mut().enumerate() {
+                for (i, w) in entry.iter_mut().enumerate() {
+                    *w = ((k as u64) << 32 | i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                }
+            }
+            for digit in 0..N {
+                let mut out = [u64::MAX; L];
+                select(&table, limbs, digit as u64, &mut out);
+                assert_eq!(
+                    out[..limbs],
+                    table[digit][..limbs],
+                    "L {L}, N {N}, limbs {limbs}, digit {digit}"
+                );
+                assert!(
+                    out[limbs..].iter().all(|&w| w == u64::MAX),
+                    "words above limbs touched"
+                );
+            }
+        }
+        for limbs in [16, 17, 24, 32, MAX_LIMBS] {
+            check::<MAX_LIMBS, 16>(limbs);
+            check::<MAX_LIMBS, 32>(limbs);
+        }
+        check::<WIDE_LIMBS, 16>(WIDE_LIMBS);
+        check::<WIDE_LIMBS, 16>(65);
+    }
 
     /// The 32-bit-half word operations against the `u128` ones, on edges and
     /// on a counter's worth of mixed values. `--cfg ic_limb32` then runs every

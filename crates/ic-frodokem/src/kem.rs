@@ -189,7 +189,10 @@ pub(crate) fn verify(packed: &[u8], words: &[u16]) -> Choice {
         diff |= unpack_entry(bytes) ^ *w;
     }
     // `diff | -diff` has its top bit set exactly when `diff` is not zero.
-    let nonzero = (core::hint::black_box(diff | diff.wrapping_neg()) >> 15) as u8;
+    // The barrier keeps the register: `black_box` stored the value to the
+    // stack (docs/CONSTANT_TIME.md, "Register-only barriers in RSA, ML-KEM
+    // and FrodoKEM").
+    let nonzero = (ic_core::ct::value_barrier(diff | diff.wrapping_neg()) >> 15) as u8;
     Choice::from_u8(nonzero).not()
 }
 

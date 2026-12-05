@@ -16,7 +16,7 @@ use ic_core::traits::BlockCipher;
 use ic_core::Result;
 use ic_hash::{KeccakX4, Shake128};
 
-use core::hint::black_box;
+use ic_core::ct::value_barrier;
 
 /// `n`, the dimension of `A`.
 pub(crate) const N: usize = 1344;
@@ -64,15 +64,18 @@ pub(crate) const ROWS: usize = if cfg!(feature = "std") { 4 } else { 1 };
 /// `T_chi(i) - t`, both being below 2^15, and the sign is applied as
 /// `(e ^ -s) + s`. The barriers stop the compiler rebuilding either step
 /// as a branch, as it did for ML-KEM's compression on Cortex-M0
-/// (docs/CONSTANT_TIME.md).
+/// (docs/CONSTANT_TIME.md). They are register-only barriers: `black_box`
+/// here stored the random word, each comparison and the sign to the stack,
+/// where the last of each outlived the call (docs/CONSTANT_TIME.md,
+/// "Register-only barriers in RSA, ML-KEM and FrodoKEM").
 #[inline]
 pub fn sample(r: u16) -> u16 {
-    let t = black_box(r) >> 1;
+    let t = value_barrier(r) >> 1;
     let mut e: u16 = 0;
     for &bound in &T_CHI[..D_CHI] {
-        e = e.wrapping_add(black_box(bound.wrapping_sub(t)) >> 15);
+        e = e.wrapping_add(value_barrier(bound.wrapping_sub(t)) >> 15);
     }
-    let sign = black_box(r & 1);
+    let sign = value_barrier(r & 1);
     (e ^ sign.wrapping_neg()).wrapping_add(sign)
 }
 

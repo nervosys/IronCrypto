@@ -2353,11 +2353,19 @@ cases.
   `public_key` and `agree`, each with its work in an `#[inline(never)]`
   inner function. Since 2026-12-05; see "Stack scrubbing after X25519",
   below.
+- RSA, `ic-rsa/src/key.rs`, `std` builds: `RsaPrivateKey::raw_private`,
+  which every signature and decryption goes through, with its work in an
+  `#[inline(never)]` inner function; `STACK_SCRUB = 32768` for a modulus to
+  4096 bits and `STACK_SCRUB_WIDE = 65536` above. And `ic-rsa/src/oaep.rs`
+  (`STACK_SCRUB = 8192`), `std` builds: OAEP `decrypt`, after decoding.
+  Since 2026-12-05; see "Stack scrubbing after the RSA private operation",
+  below.
 - Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,
   `PreparedDecapsulationKey`), which are a follow-up; the public SHA-3,
   SHAKE and cSHAKE functions; X448, ECDH on the Weierstrass curves and
   Ed25519 and Ed448 signing, which leave secret-dependent residue too (the
-  section below measures three of them); and every verification path.
+  section below measures three of them); RSA key generation and finite-field
+  Diffie-Hellman, not measured; and every verification path.
 
 ### Residue after the per-operation sizes, 2026-10-16
 
@@ -2539,6 +2547,80 @@ entry point. Without `std` none of the X25519 entry points scrubs; its
 portable ladder reached 1.6 to 2.1 KiB on x86-64, which a 2 KiB scrub, as
 KMAC's, would not quite cover, and the depth on a Cortex-M was not
 measured.
+
+### Stack scrubbing after the RSA private operation, 2026-12-05
+
+ic-rsa never scrubbed. `pow_window` and the IFMA exponentiation wipe their
+named buffers (the window table, the accumulator, the selected entry, the
+exponent copy), but the reductions of `c` modulo the primes, the two
+half-results, `h`, the products' scratch copies and the last window's
+select masks sat in plain stack arrays and spill slots that nothing
+overwrote. `c mod p` alone factors `n`.
+
+Measured as for X25519: a scratch harness, not in the repository, 192 KiB
+painted with `0xA5` below its frame, one call through a closure holding
+only references, the region read back with no call in between; then the
+same with a second key and the same input. A byte that differs between the
+two keys is key-dependent. Release, fat LTO, x86-64 on the Zen 5 part,
+rustc 1.100.0; the default build (IFMA for the 16-, 24- and 32-word
+primes) and `--cfg ic_no_avx512` (MULX/ADX). Keys from `ic_rsa::generate`;
+the plain-exponent keys are the same keys rebuilt from `n`, `e` and `d`.
+Deepest key-dependent byte below the harness's frame, and the count of such
+bytes, with no scrub (this branch's barrier changes in place; before them
+the figures were within 32 bytes of these):
+
+| Operation | IFMA | MULX/ADX |
+| --- | --- | --- |
+| RSA-2048 `raw_private`, CRT | 16239 / 1362 | 28031 / 1985 |
+| RSA-2048 `raw_private`, plain `d` | 16239 / 681 | 28095 / 383 |
+| RSA-3072 `raw_private`, CRT | 16239 / 2731 | 28055 / 2839 |
+| RSA-4096 `raw_private`, CRT | 16239 / 3555 | 28095 / 3761 |
+| RSA-8192 `raw_private`, CRT (128-word capacity, no IFMA) | 41047 / 12352 | the same |
+| RSA-8192 `raw_private`, plain `d` | 44479 / 5200 | the same |
+| RSA-3072 PKCS#1 v1.5 sign | 16975 / 2744 | 28791 / 2854 |
+| RSA-3072 PSS sign | 17919 / 2735 | 29735 / 2839 |
+| RSA-3072 OAEP decrypt | 19439 / 3724 | 31255 / 3834 |
+
+`stack_scrub::<N>` called by the harness straight after the operation: at
+16 KiB the IFMA rows below 4096 bits are clear and MULX/ADX still leaves
+198 to 366 bytes; 24 KiB leaves the same on MULX/ADX; 32 KiB clears every
+row to 4096 bits on both. At 8192 bits 32 KiB leaves 551 (CRT) and 1076
+(plain `d`) bytes; 48 KiB clears both. The base build, before the barrier
+changes, measured the same way, reached 28279 on MULX/ADX (RSA-4096) and
+44479 at 8192 bits, and the same sizes clear it. So 32 KiB, the next power
+of two above 28279, for the 64-word capacity, 4.4 KiB of margin over the
+deepest byte measured, and 64 KiB for the 128-word one, 20.6 KiB over
+44479. `raw_private` scrubs with
+the size of its key's capacity, which is public.
+
+Decryption decodes after the private operation returns, so its residue is
+not below `raw_private`. To see it, the same key decrypting two
+ciphertexts of two different messages (two keys with the same message
+give the same encoded message): with `raw_private`'s scrub in place,
+decoding left 110 message-dependent bytes, none of them copies of the
+ciphertexts, as deep as 1087 bytes at 3072 bits and 5695 at 8192, where
+`decrypt_in`'s buffers are of the wider capacity. 4 KiB left 94 of them at
+8192 bits, 8 KiB none, so `decrypt` scrubs 8 KiB after decoding.
+
+With both scrubs in the library, the same harness finds: `raw_private`, two
+key-dependent bytes at 79 bytes, at every size, on both backends; OAEP
+decryption, six at 111 or less; PKCS#1 v1.5 and PSS signing, 16 to 22 bytes
+as deep as 1807, every one of them the low bytes of a pointer (the two keys
+sit at different addresses) in the signing functions' own frames, above
+`raw_private`. The bytes at 79 and 111 are the harness's closure frame,
+which no scrub inside the operation reaches by design.
+
+Cost: a 32 KiB `rep stosb` is some 130 ns by the per-call figures above,
+against an RSA-2048 signature of about 0.3 ms on IFMA (two 1024-bit
+exponentiations of about 150 microseconds each; under 0.1 percent); RSA-3072 signing and OAEP decryption measured at parity
+(below, in "Register-only barriers in RSA, ML-KEM and FrodoKEM").
+
+Not done: no scrub without `std`, as for the others. The portable backend
+on x86-64 (a CPU with neither IFMA nor MULX/ADX) was not measured; its
+table is the same 5-bit one as MULX/ADX's, but its frames are its own.
+AArch64 and the other targets were not measured. Key generation, whose
+Miller-Rabin exponentiations run on secret candidates, and finite-field
+Diffie-Hellman, are not scrubbed.
 
 ## Ed448 on the 64-bit targets, 2026-11-03
 
@@ -4099,3 +4181,185 @@ each barrier no longer makes: `Decompose` at ML-DSA-65's `gamma2` runs six
 barriers, so twelve memory operations, a coefficient, over the 1536
 coefficients of `w`. Peak stack is unchanged (17 KiB verify, 67 KiB
 sign, 74 KiB keygen, as measured by the same tool).
+
+## Register-only barriers in RSA, ML-KEM and FrodoKEM, 2026-12-05
+
+Hardening, not constant time: the same change as "Register-only value
+barrier" above, at the secret-carrying `black_box` sites of ic-rsa,
+ic-mlkem and ic-frodokem. Each barrier on a secret-derived value stored
+that value to a stack slot, and the last one stayed in dead stack after
+the call. Each still hides its value's range at the same point, so nothing
+the barrier prevented (a branch, a flag-selected move, a table index) is
+newly possible; `check-ct.py` passes on all nine targets with no change to
+any probe, rule or ceiling.
+
+### Sites
+
+- `ic-rsa/src/uint.rs`, `select_masks`: the exponent window `digit`, the
+  private exponent's bits verbatim (or an FFDH exponent's), through
+  `value_barrier`. The sixteen or 32 one-hot masks keep an array barrier,
+  `black_box`, which `value_barrier` has no form for: passing each mask
+  through separately would not obviously stop the compiler seeing that
+  exactly one is set and turning the scan into an indexed load. It is now
+  `black_box(&mut masks)` on the caller's array rather than
+  `black_box(masks)` by value. The compiler must assume the block rewrote
+  every word either way; by value it did so through a copy of its own, a
+  stack slot nothing wiped, and now the only copy is the caller's, which
+  `select` (and FFDH's exponentiation) wipe after the scan.
+- `ic-rsa/src/uint/ifma.rs`, `select`: the digit through `value_barrier`;
+  the masks into a new `Work::masks` field, so that `Work::wipe` clears
+  the last window's, behind `black_box(&mut masks)` as above, then read
+  once into a local before the scan. Read from `Work::masks` inside the
+  scan instead, the compiler reloaded and re-broadcast all sixteen masks
+  for every pair of words: the scan loop of `ct_rsa_ifma_pow_1536` went
+  from 51 instructions to 83. With the local it is 51 again, and the rest
+  of the window loop (626 instructions at 1536 bits, 746 at 2048) is eight
+  longer, the stores to `Work::masks` and the barrier's address.
+- `ic-rsa/src/uint.rs`, `finish`: the final subtraction's keep bit of every
+  portable Montgomery product, private exponentiation included.
+- `ic-mlkem/src/encode.rs`, `compress` (both barriers) and `reduce_12` (both;
+  `ByteDecode_12` of the secret vector `s`). `reduce_12` was `i16`, which
+  `value_barrier` does not take and ic-core was not changed here: it now
+  computes in `i32`, the difference `(x & 0xfff) - q` in `[-q, 4095 - q]`,
+  its sign at bit 31 rather than 15, and the sum, in `[0, q)`, narrowed
+  back. Outputs are unchanged, checked on every `u16`.
+- `ic-frodokem/src/matrix.rs`, `sample`: the random word, each of the six
+  CDF comparisons and the sign, all `u16`; `ic-frodokem/src/kem.rs`,
+  `verify`: the folded difference between the ciphertext and its
+  re-encryption.
+
+Left: `ifma.rs`'s `black_box(&mut w.exp)`, which forces a buffer to memory
+on purpose and spills only a pointer; `Uint::cmov`, `select_key` and OAEP's
+`inside.mask() & good.mask()`, whose barriers are `Choice::unwrap_u8` and
+`Choice::mask` in ic-core, changed separately; and ML-KEM's
+`where_the_time_goes`, a test. ML-KEM and FrodoKEM have no other
+`black_box`.
+
+### Compiled code
+
+`check-ct.py`'s harness, rustc 1.100.0. `ct_compress_10` on
+`x86_64-unknown-linux-gnu`, the correction, before:
+
+```text
+movl    %edx, -4(%rsp)
+leaq    -4(%rsp), %rcx
+#APP
+#NO_APP
+movl    -4(%rsp), %ecx
+shrl    $31, %ecx
+movl    %ecx, -8(%rsp)
+leaq    -8(%rsp), %rcx
+#APP
+#NO_APP
+addl    -8(%rsp), %eax
+```
+
+After:
+
+```text
+#APP
+# rax
+#NO_APP
+shrl    $31, %eax
+#APP
+# rax
+#NO_APP
+addl    %edx, %eax
+```
+
+Lines with a stack operand, before and after, x86-64 (`rsp`) and AArch64
+(`sp`): `ct_reduce_12` 7 to 0 and 9 to 0; each of `ct_compress_1`, `_4`,
+`_5`, `_10` and `_11` 6 to 0 and 8 to 0; `ct_frodo_sample` 19 to 0 and 21
+to 0 (AArch64 had a 16-byte frame, now none); `ct_frodo_verify_select` 9
+to 6 and 11 to 8, the rest being `Choice::mask`'s two barriers.
+`ct_reduce_12` on `thumbv6m-none-eabi` loses its 8-byte frame and both
+`strh`/`ldrh` pairs, and has no branch:
+
+```text
+ands    r1, r0
+ldr     r0, .LCPI51_1
+adds    r0, r1, r0
+@APP
+@ r0
+@NO_APP
+asrs    r1, r0, #31
+@APP
+@ r1
+@NO_APP
+ldr     r2, .LCPI51_2
+ands    r2, r1
+adds    r0, r2, r0
+```
+
+RSA. `ct_rsa_select_2048` on x86-64 before stored the digit
+(`movq %rsi, -96(%rsp)`, an empty block, then a reload), built the sixteen
+masks with `cmp`/`sete`/`neg`, spilled two of them, and copied all sixteen
+to the barrier's slot at `160(%rsp)` to `280(%rsp)`, which nothing cleared.
+After, the digit stays in `rsi` through the block, the masks are stored
+once, into the array the scan reads, and sixteen `movq $0` clear it after
+the scan; the only new stack store is the array's address for
+`black_box(&mut masks)`. The function no longer saves six callee-saved
+registers. On AArch64 (`ct_rsa_select_8192`, the portable scan) the
+`str x1, [sp, #136]` of the digit is gone, the masks are built with `cmeq`
+and stored to the array as before, the scan still broadcasts each mask once
+(`ld1r`) and reads every entry at the same offsets, its loop is the same 51
+instructions, and sixteen `str xzr` clear the array after it. Neither
+target has a load whose address depends on the digit, or a branch on it.
+`ct_rsa_ifma_pow_2048` before stored the digit to `(%rsp)` and the masks to
+an unwiped slot; after, the digit goes from `andl $15, %eax` through the
+block in `rax` to `movq %rax, %xmm0`, and the masks are stored into
+`Work::masks`, inside the range of the wipe loop at the end. Three of the
+sixteen broadcast masks are still spilled for the scan, as before, to
+slots of the exponentiation's frame that `Work::wipe` does not reach; the
+private operation's stack scrub does ("Stack scrubbing after the RSA
+private operation"), and IFMA runs only with `std`. In `ct_rsa_cios_2048`
+the keep bit's store and reload (`movq %rdx, 8(%rsp)` on x86-64,
+`str x8, [sp, #280]` on AArch64) are gone.
+
+### Checks
+
+- `check-ct.py`, all nine targets: passes.
+- New tests: `reduce_12_is_the_low_twelve_bits_mod_q_everywhere`
+  (ic-mlkem, every `u16`), `the_select_masks_are_one_hot` and
+  `select_reads_the_entry_its_digit_names` (ic-rsa, every digit, through
+  the vector scans, the portable loop and the 128-word scan), and
+  `the_crt_check_withholds_a_faulted_result` (a flipped bit of `dp`: the
+  operation fails and writes nothing; the result it withholds is now
+  wiped too).
+- Mutations, each restored: `select_masks` inverted fails both select
+  tests; naming the wrong entry fails `select_reads_the_entry_its_digit_names`; the
+  IFMA mask pairs swapped fails the CRT/plain agreement test; `finish`'s
+  keep bit taken from `top` alone fails the `uint` tests; the CRT check
+  disabled fails the new fault test; `reduce_12` masking thirteen bits, or
+  without its correction, fails the new test; `compress`'s correction
+  off by one fails `compression_matches_the_formula`; `sample`'s shift or
+  sign bit changed fails `sample_matches_the_specification_loop_everywhere`;
+  `verify` testing only the top bit fails FrodoKEM's `behaviour` tests.
+
+### Speed
+
+Scratch timing harness, the base (234cd73) and this branch built from the
+same tree minutes apart, run alternately six times; mean of a batch, best
+of nine batches (best of 60 for `pow`), in microseconds, lowest and highest
+over the six runs. The machine was fully loaded by other builds throughout,
+so the spreads are wide:
+
+| Operation | Before | After | Read |
+| --- | --- | --- | --- |
+| IFMA `Modulus::pow`, 1024-bit | 132.9 to 165.2 | 124.9 to 156.7 | parity |
+| IFMA `Modulus::pow`, 1536-bit | 349.6 to 425.2 | 311.1 to 399.7 | parity |
+| IFMA `Modulus::pow`, 2048-bit | 678.8 to 834.6 | 670.5 to 835.4 | parity |
+| RSA-3072 PKCS#1 v1.5 sign | 753 to 1288 | 811 to 1295 | parity |
+| RSA-3072 OAEP decrypt | 789 to 1062 | 740 to 962 | parity |
+| ML-KEM-768 encapsulate | 5.60 to 6.34 | 4.86 to 6.12 | parity |
+| ML-KEM-768 decapsulate | 7.07 to 8.86 | 5.91 to 8.03 | parity |
+| ML-KEM-1024 encapsulate | 8.14 to 24.85 | 7.79 to 9.27 | parity |
+| ML-KEM-1024 decapsulate | 9.08 to 18.78 | 9.23 to 11.22 | parity |
+| FrodoKEM-1344-SHAKE decapsulate | 2383 to 2738 | 2291 to 3063 | parity |
+
+ML-KEM on this machine compresses and decodes in the AVX2 blocks, so the
+scalar functions changed here are off its path; those rows are a control.
+An earlier build of this branch, with the IFMA scan reading the masks from
+`Work` (83 instructions a pass), was not resolved from noise by timing,
+which is why the instruction count above, not these figures, is the
+evidence that the final form costs nothing there.

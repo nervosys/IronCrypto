@@ -165,6 +165,11 @@ fn lt(a: usize, b: usize) -> Choice {
 /// can carry; the whole of that is written, the message first and zeros after
 /// it, and the message's length is returned. On any failure `out` is all zeros
 /// and the error is the same whatever went wrong inside.
+///
+/// With `std`, the stack below this function is overwritten on return
+/// (`ic_core::stack_scrub`), after [`RsaPrivateKey::raw_private`] has
+/// scrubbed below itself: decoding leaves values derived from the seed and
+/// the message in its own dead frames.
 pub fn decrypt<H: Digest>(
     key: &RsaPrivateKey,
     ciphertext: &[u8],
@@ -188,12 +193,24 @@ pub fn decrypt<H: Digest>(
         return Err(decryption_error());
     }
 
-    if k <= MAX_BYTES {
+    let outcome = if k <= MAX_BYTES {
         decrypt_in::<H, MAX_BYTES>(key, ciphertext, label, out, max)
     } else {
         decrypt_in::<H, WIDE_BYTES>(key, ciphertext, label, out, max)
-    }
+    };
+    #[cfg(feature = "std")]
+    ic_core::stack_scrub::<STACK_SCRUB>();
+    outcome
 }
+
+/// Bytes of stack below [`decrypt`] scrubbed on return, in hosted builds.
+/// The deepest message-dependent byte decoding left below its caller, with
+/// the private operation's own scrub in place, measured on x86-64, was 1087
+/// bytes at 3072 bits and 5695 at 8192, where the buffers are of the wider
+/// capacity; 4 KiB left 94 bytes at 8192 and 8 KiB none (docs/CONSTANT_TIME.md,
+/// "Stack scrubbing after the RSA private operation").
+#[cfg(feature = "std")]
+const STACK_SCRUB: usize = 8192;
 
 /// Whether the big-endian `c` lies in 1 < c < n - 1, SP 800-56B Rev. 2,
 /// 7.1.2.1, for an odd big-endian `n` of the same length. Public inputs
