@@ -2710,7 +2710,7 @@ Not established:
   0601), read on Arm's site by IronProof's owner on 2026-12-04, in place of
   this transcription. By that page integer and vector `ADD`/`SUB`, `DUP`,
   `UMOV` and `MOVK` are listed and `MOVZ`/`MOVN`, `MOVI`, `ADRP` and the
-  branches are not, and DDI 0487 is unread there too (IronProof e9ed9c6,
+  branches are not, and DDI 0487 is unread there too (IronProof f0817e1,
   `ontology/platforms/aarch64/timing/SOURCES.md`). That is IronProof's
   reading, not one made here.
 - **That the mode makes anything constant time.** It speaks to the timing of
