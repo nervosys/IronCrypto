@@ -199,7 +199,11 @@ answers:
   entry declares. An excluded component counts for nothing rather than for a
   weakened figure, because the policy said to take it as broken. Quantum
   safety under a policy is that strength's quantum figure being above zero,
-  which holds only when a standing component is quantum-safe.
+  which holds only when a standing component is quantum-safe. The figure means
+  something only for an entry that stands. `select::Recommendation::strength`
+  is the answer's strength under the policy (`primary.strength` stays the
+  rating), `quantum_safe()` reads it, and the CLI and MCP JSON carry it as
+  `classicalBits` and `quantumBits`.
 
 The ic-ratchet suites are not modelled as hybrids: they key messages from both
 a curve and ML-KEM, but authenticate with a classical signature alone, so a

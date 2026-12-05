@@ -15,9 +15,15 @@
 //!   algorithms sit in rustls's `&'static` tables, which cannot be filtered
 //!   at run time, so this is where they are refused.
 //!
-//! A hybrid is refused when either half's assumption is, as `ic_fips::check`
-//! refuses one: falling back to the classical half without saying so is what
-//! disabling forbids.
+//! A hybrid group is refused when either half's assumption is: falling back
+//! to the classical half without saying so is what disabling forbids. For
+//! the two-part groups TLS defines this is the answer `ic_ontology::stands`
+//! gives, since with one half gone a single part is left and a hybrid needs
+//! two. It checks the halves one by one rather than asking `stands`, because
+//! no TLS group has an ontology entry of its own, and that is stricter than
+//! `stands` on purpose: a group of three parts, should one appear, would be
+//! refused when any part fell, until it is given an entry. The key
+//! schedule's hash is checked with the cipher suite.
 
 use rustls::crypto::CryptoProvider;
 use rustls::{CipherSuite, NamedGroup, SignatureScheme, SupportedCipherSuite};

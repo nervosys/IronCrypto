@@ -319,6 +319,11 @@ pub fn recommend_json(
             // ranking answers key agreement and signing with P-384, flagged,
             // because neither hybrid is approved-mode.
             ("quantumSafe", Json::Bool(r.quantum_safe())),
+            // The answer's strength under this policy: for a hybrid whose
+            // exclusions removed a component, what the rest give, which can
+            // be below the entry's rating (`ic ontology show`).
+            ("classicalBits", Json::num(r.strength.classical)),
+            ("quantumBits", Json::num(r.strength.quantum)),
             ("rustPath", Json::str(r.primary.rust_path)),
             ("example", Json::str(r.primary.example)),
             ("rationale", Json::str(r.rationale)),
@@ -1389,6 +1394,16 @@ mod tests {
         assert_eq!(ok.get("preference").unwrap().as_str(), Some("cnsa-2.0"));
 
         assert_eq!(ok.get("quantumSafe"), Some(&Json::Bool(true)));
+        // With nothing excluded the strength reported is the entry's rating.
+        let gcm = ic_ontology::get("aes-256-gcm").unwrap().strength;
+        assert_eq!(
+            ok.get("classicalBits").unwrap().as_i64(),
+            Some(i64::from(gcm.classical))
+        );
+        assert_eq!(
+            ok.get("quantumBits").unwrap().as_i64(),
+            Some(i64::from(gcm.quantum))
+        );
 
         // Under a FIPS policy the CNSA 2.0 ranking has no approved hybrid, so
         // it answers P-384, approved, flagged not quantum-safe, with how to

@@ -49,9 +49,9 @@
 //! [`Policy::compat`] opts back to the rankings this library used before,
 //! which answer those with ECDH and ECDSA on P-256.
 
-use crate::assumptions::{rests_on, stands, Assumption, Assumptions};
+use crate::assumptions::{rests_on, stands, strength_under, Assumption, Assumptions};
 use crate::query::Query;
-use crate::types::{Class, Constraint, Entry, FipsStatus, ImplStatus, Purpose};
+use crate::types::{Class, Constraint, Entry, FipsStatus, ImplStatus, Purpose, Strength};
 
 /// What the caller is trying to accomplish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -322,6 +322,11 @@ pub struct Recommendation {
     pub intent: Intent,
     /// The recommended algorithm.
     pub primary: &'static Entry,
+    /// `primary`'s strength under the policy: the entry's own rating, or, for
+    /// a hybrid the policy's exclusions have cut down, what its standing
+    /// components give ([`strength_under`]). `primary.strength` is the
+    /// rating, which does not change with the policy; report this one.
+    pub strength: Strength,
     /// Why this one.
     pub rationale: &'static str,
     /// A second choice, when one exists.
@@ -344,8 +349,11 @@ impl Recommendation {
     /// signing with ECDH and ECDSA on P-384, flagged this way, because
     /// neither hybrid is approved-mode; the rationale and the entry's
     /// constraints say how to reach CNSA 2.0 from there.
+    /// With assumptions excluded, a hybrid is quantum-safe only through a
+    /// standing quantum-safe component, which [`Recommendation::strength`]
+    /// accounts for.
     pub fn quantum_safe(&self) -> bool {
-        self.primary.strength.quantum > 0
+        self.strength.quantum > 0
     }
 }
 
@@ -454,6 +462,9 @@ pub fn recommend(intent: Intent, policy: Policy) -> Result<Recommendation, NoRec
     }
 
     let mut rec = rank(intent, policy, excluding)?;
+    // An answer always stands under the policy, so its strength under it is
+    // meaningful (`strength_under`'s condition).
+    rec.strength = strength_under(rec.primary.id, policy.excluded).unwrap_or(rec.primary.strength);
     if !policy.excluded.is_empty() {
         // What the answer would have been without the exclusion, so that each
         // candidate it removed is named rather than silently absent.
@@ -839,6 +850,7 @@ fn cnsa(intent: Intent, policy: Policy, base: Query) -> Result<Recommendation, N
     Ok(Recommendation {
         intent,
         primary,
+        strength: primary.strength,
         rationale: cnsa_rationale(primary.id),
         alternative,
         rejected,
@@ -1582,6 +1594,7 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
     };
 
     Recommendation {
+        strength: primary.strength,
         intent,
         primary,
         rationale,
@@ -2479,6 +2492,57 @@ mod exclusion_tests {
                 NoRecommendation::NothingSatisfiesPolicy,
                 "{policy:?}"
             );
+        }
+    }
+
+    /// The strength a recommendation reports is the answer's under the
+    /// policy, not its rating. With Module-LWE excluded the three-way hybrid
+    /// answers on FrodoKEM-1344 and P-384, and reports the larger of theirs,
+    /// field by field, capped by its rating: computed here from the two
+    /// entries, not from `strength_under`. Every answer over a grid of
+    /// policies reports `strength_under` for its policy, and `quantum_safe`
+    /// follows the reported figure.
+    #[test]
+    fn a_recommendation_reports_its_strength_under_the_policy() {
+        let p = Policy::POST_QUANTUM.without(Assumption::ModuleLwe);
+        if !cfg!(ic_approved_only) {
+            let r = recommend(Intent::AgreeKey, p).unwrap();
+            assert_eq!(r.primary.id, TRIPLE);
+            let frodo = crate::get("frodokem-1344-shake").unwrap().strength;
+            let p384 = crate::get("ecdh-p384").unwrap().strength;
+            let rating = r.primary.strength;
+            let want = Strength {
+                classical: frodo.classical.max(p384.classical).min(rating.classical),
+                quantum: frodo.quantum.max(p384.quantum).min(rating.quantum),
+            };
+            assert_eq!(r.strength, want);
+            assert!(r.quantum_safe());
+        }
+        let mut sets = std::vec![Assumptions::EMPTY];
+        sets.extend(Assumption::ALL.iter().map(|a| Assumptions::EMPTY.with(*a)));
+        sets.push(
+            Assumptions::EMPTY
+                .with(Assumption::ModuleLwe)
+                .with(Assumption::Lwe),
+        );
+        for excluded in sets {
+            for base in [Policy::DEFAULT, Policy::POST_QUANTUM] {
+                for policy in [base, base.compat()] {
+                    let policy = Policy { excluded, ..policy };
+                    for intent in Intent::ALL {
+                        let Ok(r) = recommend(*intent, policy) else {
+                            continue;
+                        };
+                        assert_eq!(
+                            Some(r.strength),
+                            strength_under(r.primary.id, excluded),
+                            "{} under {policy:?}",
+                            r.primary.id
+                        );
+                        assert_eq!(r.quantum_safe(), r.strength.quantum > 0);
+                    }
+                }
+            }
         }
     }
 

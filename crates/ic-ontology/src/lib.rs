@@ -182,7 +182,8 @@ pub mod errors {
             ErrorKind::AssumptionDisabled,
             "The algorithm rests on a hardness assumption the operator disabled at run time with \
              ic_fips::disable_assumption. A hybrid that rests on it is refused too, unless at \
-             least two of its components stand without it and one of them is quantum-safe \
+             least two of its components stand without it, one of them quantum-safe if the \
+             hybrid was, and what all of them rely on, such as the combiner's hash, stands \
              (ic_ontology::stands).",
             "Choose an algorithm that does not rest on it: ask `ic recommend` with --without. The \
              switch is one-way for the life of the process.",

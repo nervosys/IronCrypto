@@ -84,8 +84,12 @@ CMVP validated.
   assumptions taken as broken (a hybrid only falls when every component does),
   `ic_ontology::stands` whether it may still be used (a hybrid needs at least
   two surviving components, one quantum-safe if it was), and
-  `ic_ontology::strength_under` its strength then. `Query::excluding`,
-  `recommend` and `ic_fips::disable_assumption` apply `stands`. `rests_on` and
+  `ic_ontology::strength_under` its strength then, which means something only
+  for an entry that stands. `Query::excluding`, `recommend` and
+  `ic_fips::disable_assumption` apply `stands`. `Recommendation::strength`
+  is the answer's strength under the policy and `quantum_safe()` reads it;
+  `ic recommend --json` and MCP `crypto_recommend` report it as
+  `classicalBits` and `quantumBits`. `rests_on` and
   `affected_by` still report the union, so the lists of affected algorithms do
   not change. For every two-component hybrid `stands` is the old rule, and
   with nothing excluded every `recommend` answer is unchanged, held by a new

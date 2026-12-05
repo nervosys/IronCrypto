@@ -612,8 +612,33 @@ pub fn affected_by(a: Assumption) -> impl Iterator<Item = &'static Entry> {
         .filter(move |e| Assumptions(collect(e.id, MAX_DEPTH)).contains(a))
 }
 
-fn entry(id: &str) -> Option<&'static Entry> {
-    REGISTRY.iter().find(|e| e.id == id)
+/// Where [`survives`], [`stands`] and [`strength_under`] look entries and
+/// their declared assumptions up: the registry ([`LIVE`]), or in the tests a
+/// synthetic table that reaches branches no registry hybrid does.
+#[derive(Clone, Copy)]
+struct Table {
+    entries: &'static [Entry],
+    direct: &'static [(&'static str, &'static [Assumption])],
+}
+
+/// The registry and [`DIRECT`].
+const LIVE: Table = Table {
+    entries: REGISTRY,
+    direct: DIRECT,
+};
+
+impl Table {
+    fn entry(self, id: &str) -> Option<&'static Entry> {
+        self.entries.iter().find(|e| e.id == id)
+    }
+
+    fn direct(self, id: &str) -> &'static [Assumption] {
+        self.direct
+            .iter()
+            .find(|(e, _)| *e == id)
+            .map(|(_, a)| *a)
+            .unwrap_or(&[])
+    }
 }
 
 /// The components of the hybrid `name`, the targets of its
@@ -629,27 +654,34 @@ pub fn components(name: &str) -> impl Iterator<Item = &'static str> {
 
 /// Whether the entry `id` is broken when every assumption in `excluded` is
 /// taken to be broken.
-fn broken(id: &str, excluded: Assumptions, depth: usize) -> bool {
-    if direct(id).iter().any(|a| excluded.contains(*a)) {
+///
+/// An entry built on a hybrid, such as the ic-ratchet suites, which are
+/// `built-on` both ML-KEM-1024 and a curve rather than combining them, is
+/// broken when anything it is built on is: `built-on` means every part is
+/// needed. Only `combines` edges are alternatives, which is why the ratchets,
+/// whose messages are authenticated by a classical signature alone, are
+/// modelled with `built-on`: a curve break is a break of the suite.
+fn broken(t: Table, id: &str, excluded: Assumptions, depth: usize) -> bool {
+    if t.direct(id).iter().any(|a| excluded.contains(*a)) {
         return true;
     }
     if depth == 0 {
         return false;
     }
-    let Some(e) = entry(id) else {
+    let Some(e) = t.entry(id) else {
         return false;
     };
     let (mut parts, mut broken_parts) = (0, 0);
     for edge in e.edges {
         match edge.relation {
             Relation::BuiltOn | Relation::Specializes => {
-                if broken(edge.target, excluded, depth - 1) {
+                if broken(t, edge.target, excluded, depth - 1) {
                     return true;
                 }
             }
             Relation::Combines => {
                 parts += 1;
-                if broken(edge.target, excluded, depth - 1) {
+                if broken(t, edge.target, excluded, depth - 1) {
                     broken_parts += 1;
                 }
             }
@@ -661,33 +693,33 @@ fn broken(id: &str, excluded: Assumptions, depth: usize) -> bool {
 
 /// Whether the entry `id` may still be used with `excluded` broken; see
 /// [`stands`].
-fn standing(id: &str, excluded: Assumptions, depth: usize) -> bool {
+fn standing(t: Table, id: &str, excluded: Assumptions, depth: usize) -> bool {
     if excluded.is_empty() {
         return true;
     }
-    if direct(id).iter().any(|a| excluded.contains(*a)) {
+    if t.direct(id).iter().any(|a| excluded.contains(*a)) {
         return false;
     }
     if depth == 0 {
         return true;
     }
-    let Some(e) = entry(id) else {
+    let Some(e) = t.entry(id) else {
         return true;
     };
     let (mut parts, mut left, mut quantum_safe_left) = (0, 0, false);
     for edge in e.edges {
         match edge.relation {
             Relation::BuiltOn | Relation::Specializes => {
-                if !standing(edge.target, excluded, depth - 1) {
+                if !standing(t, edge.target, excluded, depth - 1) {
                     return false;
                 }
             }
             Relation::Combines => {
                 parts += 1;
-                if standing(edge.target, excluded, depth - 1) {
+                if standing(t, edge.target, excluded, depth - 1) {
                     left += 1;
-                    if let Some(c) = entry(edge.target) {
-                        quantum_safe_left |= effective(c, excluded, depth - 1).quantum > 0;
+                    if let Some(c) = t.entry(edge.target) {
+                        quantum_safe_left |= effective(t, c, excluded, depth - 1).quantum > 0;
                     }
                 }
             }
@@ -698,7 +730,10 @@ fn standing(id: &str, excluded: Assumptions, depth: usize) -> bool {
 }
 
 /// `e`'s strength with `excluded` broken; see [`strength_under`].
-fn effective(e: &Entry, excluded: Assumptions, depth: usize) -> Strength {
+///
+/// Meaningful only for an entry that stands: for one that does not, it is
+/// what its standing components would give, which no caller should rely on.
+fn effective(t: Table, e: &Entry, excluded: Assumptions, depth: usize) -> Strength {
     if excluded.is_empty() || depth == 0 {
         return e.strength;
     }
@@ -708,9 +743,9 @@ fn effective(e: &Entry, excluded: Assumptions, depth: usize) -> Strength {
     };
     let mut all_left = true;
     for edge in e.edges.iter().filter(|x| x.relation == Relation::Combines) {
-        match entry(edge.target) {
-            Some(c) if standing(c.id, excluded, depth - 1) => {
-                let s = effective(c, excluded, depth - 1);
+        match t.entry(edge.target) {
+            Some(c) if standing(t, c.id, excluded, depth - 1) => {
+                let s = effective(t, c, excluded, depth - 1);
                 best.classical = best.classical.max(s.classical);
                 best.quantum = best.quantum.max(s.quantum);
             }
@@ -737,7 +772,7 @@ fn effective(e: &Entry, excluded: Assumptions, depth: usize) -> Strength {
 /// two agree for everything that is not a hybrid. A hybrid that survives may
 /// still not be usable: see [`stands`].
 pub fn survives(name: &str, excluded: Assumptions) -> Option<bool> {
-    crate::get(name).map(|e| !broken(e.id, excluded, MAX_DEPTH))
+    crate::get(name).map(|e| !broken(LIVE, e.id, excluded, MAX_DEPTH))
 }
 
 /// Whether the algorithm `name` may still be used, or offered, when every
@@ -754,7 +789,7 @@ pub fn survives(name: &str, excluded: Assumptions) -> Option<bool> {
 /// Module-LWE excluded, on FrodoKEM and P-384, and does not with plain LWE
 /// excluded too.
 pub fn stands(name: &str, excluded: Assumptions) -> Option<bool> {
-    crate::get(name).map(|e| standing(e.id, excluded, MAX_DEPTH))
+    crate::get(name).map(|e| standing(LIVE, e.id, excluded, MAX_DEPTH))
 }
 
 /// The strength of the algorithm `name` when every assumption in `excluded`
@@ -765,9 +800,15 @@ pub fn stands(name: &str, excluded: Assumptions) -> Option<bool> {
 /// than its entry declares, so a combiner the entry rates lower still caps it.
 /// A component that is excluded counts for nothing, not for a weakened
 /// figure: the policy said to take it as broken. `None` if `name` names
-/// nothing. Meaningful only for an entry that [`stands`].
+/// nothing.
+///
+/// Meaningful only for an entry that [`stands`] under the same `excluded`:
+/// for one that does not, the figure is what its remaining components would
+/// give, and the entry must not be used at all. [`crate::select::recommend`]
+/// reports it ([`crate::select::Recommendation::strength`]) only for an
+/// answer, which always stands.
 pub fn strength_under(name: &str, excluded: Assumptions) -> Option<Strength> {
-    crate::get(name).map(|e| effective(e, excluded, MAX_DEPTH))
+    crate::get(name).map(|e| effective(LIVE, e, excluded, MAX_DEPTH))
 }
 
 #[cfg(test)]
@@ -1201,6 +1242,119 @@ mod tests {
 
     /// The hybrids are modelled as hybrids: their components are `Combines`
     /// edges, and their combiners' hashes stay `BuiltOn`.
+    /// A synthetic table for the branches no registry hybrid reaches. Every
+    /// entry is a copy of `sha2-256`'s with its id, strength and edges
+    /// replaced; only those, and the declared assumptions, are read.
+    fn synthetic() -> Table {
+        use Assumption::*;
+        let base = *crate::get("sha2-256").unwrap();
+        let s = |classical, quantum| Strength { classical, quantum };
+        let parts = |ids: &'static [&'static str]| -> &'static [crate::Edge] {
+            std::boxed::Box::leak(
+                ids.iter()
+                    .map(|id| crate::Edge {
+                        relation: Relation::Combines,
+                        target: id,
+                    })
+                    .collect::<std::vec::Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
+        let entry = |id, strength, edges| Entry {
+            id,
+            strength,
+            edges,
+            ..base
+        };
+        let entries = std::vec![
+            // Two classical parts and one lattice part, rated quantum-safe.
+            entry("cc-l", s(128, 128), parts(&["curve", "rsa", "lattice"])),
+            // Three parts of different strengths, rated as the strongest.
+            entry(
+                "strong-mid-weak",
+                s(256, 256),
+                parts(&["strong", "mid", "weak"])
+            ),
+            // The same parts, rated lower than the two that survive.
+            entry("capped", s(160, 100), parts(&["strong", "mid", "weak"])),
+            entry("curve", s(128, 0), &[]),
+            entry("rsa", s(128, 0), &[]),
+            entry("lattice", s(192, 192), &[]),
+            entry("strong", s(256, 256), &[]),
+            entry("mid", s(192, 128), &[]),
+            entry("weak", s(128, 0), &[]),
+        ];
+        let direct: &'static [(&'static str, &'static [Assumption])] = &[
+            ("curve", &[EcDiscreteLog]),
+            ("rsa", &[Rsa]),
+            ("lattice", &[ModuleLwe]),
+            ("strong", &[Lwe]),
+            ("mid", &[ModuleLwe]),
+            ("weak", &[EcDiscreteLog]),
+        ];
+        Table {
+            entries: std::boxed::Box::leak(entries.into_boxed_slice()),
+            direct,
+        }
+    }
+
+    fn stands_in(t: Table, id: &str, excluded: Assumptions) -> bool {
+        standing(t, id, excluded, MAX_DEPTH)
+    }
+
+    fn strength_in(t: Table, id: &str, excluded: Assumptions) -> Strength {
+        effective(t, t.entry(id).unwrap(), excluded, MAX_DEPTH)
+    }
+
+    /// Rule (b): a hybrid rated quantum-safe that keeps two components, but
+    /// no quantum-safe one, does not stand. With its lattice part excluded,
+    /// two classical parts remain and it is refused; with a classical part
+    /// excluded instead, a classical and the lattice part remain and it
+    /// stands. No registry hybrid has two classical parts, so only this
+    /// table reaches the check.
+    #[test]
+    fn two_classical_parts_left_do_not_make_a_quantum_safe_hybrid() {
+        use Assumption::*;
+        let t = synthetic();
+        let none = Assumptions::EMPTY;
+        assert!(stands_in(t, "cc-l", none));
+        assert!(!broken(t, "cc-l", none.with(ModuleLwe), MAX_DEPTH));
+        assert!(!stands_in(t, "cc-l", none.with(ModuleLwe)));
+        assert_eq!(strength_in(t, "cc-l", none.with(ModuleLwe)).quantum, 0);
+        assert!(stands_in(t, "cc-l", none.with(EcDiscreteLog)));
+        assert!(stands_in(t, "cc-l", none.with(Rsa)));
+        // Two parts gone: one left, which is never a hybrid.
+        assert!(!stands_in(t, "cc-l", none.with(EcDiscreteLog).with(Rsa)));
+    }
+
+    /// Rule (c): a three-part hybrid that loses a part takes the larger of
+    /// what is left, field by field, and never more than it is rated. Losing
+    /// the strongest part leaves 192/128; losing the weakest leaves the
+    /// rating; a hybrid rated below its parts stays at its rating.
+    #[test]
+    fn a_hybrid_that_loses_a_part_takes_the_strength_left() {
+        use Assumption::*;
+        let t = synthetic();
+        let s = |classical, quantum| Strength { classical, quantum };
+        let none = Assumptions::EMPTY;
+        assert_eq!(strength_in(t, "strong-mid-weak", none), s(256, 256));
+        assert_eq!(
+            strength_in(t, "strong-mid-weak", none.with(Lwe)),
+            s(192, 128)
+        );
+        assert!(stands_in(t, "strong-mid-weak", none.with(Lwe)));
+        assert_eq!(
+            strength_in(t, "strong-mid-weak", none.with(EcDiscreteLog)),
+            s(256, 256)
+        );
+        assert_eq!(
+            strength_in(t, "strong-mid-weak", none.with(ModuleLwe)),
+            s(256, 256)
+        );
+        assert_eq!(strength_in(t, "capped", none.with(Lwe)), s(160, 100));
+        assert_eq!(strength_in(t, "capped", none), s(160, 100));
+    }
+
     #[test]
     fn the_hybrids_name_their_components() {
         for (id, parts) in [

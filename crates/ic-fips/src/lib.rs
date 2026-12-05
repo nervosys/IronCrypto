@@ -566,6 +566,61 @@ mod tests {
     /// what `ic_ontology::stands` says stands -- the rule a policy's excluded
     /// set applies in `select::recommend` -- and names an assumption the
     /// entry rests on when it refuses.
+    /// The switch against answers written down from the rule, not computed
+    /// by `ic_ontology::stands`, which `check_assumptions_under` calls: a
+    /// hybrid is allowed only while at least two of its components, one
+    /// quantum-safe if the hybrid was, and everything all of them rely on
+    /// (the combiner's hash) stand.
+    #[test]
+    fn the_switch_follows_the_rule_written_out() {
+        use Assumption::*;
+        let e = Assumptions::EMPTY;
+        let triple = "mlkem1024-frodokem1344-ecdh-p384";
+        let table: &[(Assumptions, &str, bool)] = &[
+            // X-Wing: ML-KEM-768 + X25519, over SHA3-256 and SHAKE256.
+            (e, "x-wing", true),
+            (e.with(ModuleLwe), "x-wing", false),
+            (e.with(EcDiscreteLog), "x-wing", false),
+            (e.with(Keccak), "x-wing", false),
+            (e.with(ModuleSis), "x-wing", true),
+            (e.with(Lwe), "x-wing", true),
+            (e.with(Sha2), "x-wing", true),
+            // MLKEM1024-P384: ML-KEM-1024 + P-384, over SHA3-256.
+            (e, "mlkem1024-p384", true),
+            (e.with(ModuleLwe), "mlkem1024-p384", false),
+            (e.with(EcDiscreteLog), "mlkem1024-p384", false),
+            (e.with(Keccak), "mlkem1024-p384", false),
+            (e.with(Lwe), "mlkem1024-p384", true),
+            (e.with(Rsa), "mlkem1024-p384", true),
+            // The ML-DSA-87 + ECDSA P-384 composite, over SHA-512.
+            (e, "mldsa87-ecdsa-p384-sha512", true),
+            (e.with(ModuleLwe), "mldsa87-ecdsa-p384-sha512", false),
+            (e.with(ModuleSis), "mldsa87-ecdsa-p384-sha512", false),
+            (e.with(EcDiscreteLog), "mldsa87-ecdsa-p384-sha512", false),
+            (e.with(Sha2), "mldsa87-ecdsa-p384-sha512", false),
+            (e.with(Lwe), "mldsa87-ecdsa-p384-sha512", true),
+            // ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384, over SHA-512.
+            (e, triple, true),
+            (e.with(ModuleLwe), triple, true),
+            (e.with(EcDiscreteLog), triple, true),
+            (e.with(Lwe), triple, true),
+            (e.with(ModuleSis), triple, true),
+            (e.with(ModuleLwe).with(ModuleSis), triple, true),
+            (e.with(ModuleLwe).with(Lwe), triple, false),
+            (e.with(ModuleLwe).with(EcDiscreteLog), triple, false),
+            (e.with(Lwe).with(EcDiscreteLog), triple, false),
+            (e.with(Keccak), triple, false),
+            (e.with(Sha2), triple, false),
+        ];
+        for (disabled, id, allowed) in table {
+            let got = check_assumptions_under(id, *disabled);
+            assert_eq!(got.is_ok(), *allowed, "{id} with {disabled:?}: {got:?}");
+            if let Err(err) = got {
+                assert_eq!(err.kind(), ErrorKind::AssumptionDisabled, "{id}");
+            }
+        }
+    }
+
     #[test]
     fn the_switch_agrees_with_the_ontology() {
         use Assumption::*;
