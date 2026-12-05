@@ -30,7 +30,8 @@ mod sealed {
 ///
 /// # Why not `core::hint::black_box`
 ///
-/// `black_box` does the same job and is what [`Choice`](super::Choice) uses.
+/// `black_box` does the same job, and is what [`Choice`](super::Choice) used
+/// until it moved to this barrier.
 /// LLVM lowers it by storing the value to a stack slot and passing the slot's
 /// address to an empty assembly block that may read and write all memory. The
 /// store stays behind when the function returns: ML-DSA's rounding left the

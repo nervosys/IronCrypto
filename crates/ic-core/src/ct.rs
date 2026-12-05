@@ -1,16 +1,16 @@
 //! Constant-time primitives.
 //!
 //! These routines avoid branches and table lookups on secret data (lengths are
-//! considered public). Input and output barriers using [`core::hint::black_box`]
-//! prevent known optimizer transformations back into branches. Compiled-code
-//! regression probes check fixed-size cases; this is not a guarantee for every
-//! compiler, optimization profile or caller.
+//! considered public). Input and output barriers prevent known optimizer
+//! transformations back into branches. Compiled-code regression probes check
+//! fixed-size cases; this is not a guarantee for every compiler, optimization
+//! profile or caller.
 //!
-//! [`value_barrier`] is the same input/output barrier for one integer, kept in
-//! a register: `black_box` stores its argument to the stack, where it outlives
-//! the call. See the `barrier` module for what it guarantees.
-
-use core::hint::black_box;
+//! The barriers are [`value_barrier`]: an optimizer barrier for one integer
+//! that keeps it in a register. [`core::hint::black_box`] does the same job by
+//! storing its argument to the stack, where it outlives the call, so every
+//! `Choice` that left through it left its bit behind in dead stack. See the
+//! `barrier` module for what the barrier guarantees.
 
 // A barrier that keeps its value in a register is an inline-assembly block,
 // which is unsafe by construction.
@@ -44,7 +44,7 @@ impl Choice {
     /// API boundary.
     #[inline]
     pub fn unwrap_u8(self) -> u8 {
-        black_box(self.0)
+        value_barrier(self.0)
     }
 
     /// Full-width mask: `0x00` when false, `0xFF` when true.
@@ -52,7 +52,7 @@ impl Choice {
     pub fn mask(self) -> u8 {
         // An output barrier alone lets LTO branch while constructing the mask
         // on Cortex-M0. Hide the input range before negation as well.
-        black_box(black_box(self.0).wrapping_neg())
+        value_barrier(value_barrier(self.0).wrapping_neg())
     }
 
     /// Logical negation, branch-free.
@@ -192,7 +192,17 @@ mod tests {
         for flag in 0..=u8::MAX {
             let choice = Choice::from_u8(flag);
             let truth = flag != 0;
+            assert_eq!(choice.unwrap_u8(), u8::from(truth));
+            assert_eq!(bool::from(choice), truth);
             assert_eq!(choice.mask(), if truth { u8::MAX } else { 0 });
+            assert_eq!(
+                select_u32(choice, 0xa5a5_a5a5, 0x5a5a_5a5a),
+                if truth { 0xa5a5_a5a5 } else { 0x5a5a_5a5a }
+            );
+            assert_eq!(
+                select_u64(choice, u64::MAX, 1),
+                if truth { u64::MAX } else { 1 }
+            );
             assert_eq!(
                 select_u8(choice, 0xa5, 0x5a),
                 if truth { 0xa5 } else { 0x5a }

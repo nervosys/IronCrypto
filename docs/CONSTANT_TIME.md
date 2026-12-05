@@ -4000,8 +4000,9 @@ hide anything computed before it; or replace `black_box(&mut buffer)`, which
 forces a buffer to memory on purpose.
 
 `sign_mask` now uses it for both barriers. Nothing else in the library was
-changed: `Choice::mask`, `Choice::unwrap_u8` and the other crates' uses of
-`black_box` are inventoried, not switched.
+changed here: `Choice::mask`, `Choice::unwrap_u8` and the other crates' uses of
+`black_box` were inventoried, not switched. `Choice` and AES-KWP's padding
+mask moved later; see "`Choice` in registers".
 
 ### Compiled code
 
@@ -4099,3 +4100,137 @@ each barrier no longer makes: `Decompose` at ML-DSA-65's `gamma2` runs six
 barriers, so twelve memory operations, a coefficient, over the 1536
 coefficients of `w`. Peak stack is unchanged (17 KiB verify, 67 KiB
 sign, 74 KiB keygen, as measured by the same tool).
+
+## `Choice` in registers, 2026-12-05
+
+Hardening, not constant time, as above. `Choice::unwrap_u8` and
+`Choice::mask` were the library's widest `black_box` users: every way out of
+a `Choice` goes through one of them. `select_u32`, `select_u64`, `bool::from`
+(so `ct::verify`, every MAC and AEAD tag check) and each crate's own
+`(choice.unwrap_u8() as uN).wrapping_neg()` go through `unwrap_u8`;
+`select_u8`, `cmov` and `cswap` go through `mask`. `eq`, `is_zero` and
+`lt_be` have no barrier of their own and return a `Choice`. So each spill
+was one secret bit, the `Choice`, and from `mask` also its `0x00`/`0xFF`
+mask: Ed25519, Ed448 and X448's table selects, the P-256 field `cmov`, RSA
+OAEP's padding verdict, ML-KEM's and FrodoKEM's implicit-rejection choice,
+and every tag comparison. Each now uses `value_barrier`, and `mask` keeps
+both of its barriers ("Core mask regression"). AES-KWP's unwrap
+(`ic-cipher/src/keywrap.rs`) masks each byte of the last semiblock in or out
+of the padding check with `black_box(is_pad.wrapping_neg())`, from the
+decrypted, not yet authenticated length; it is `value_barrier` too, an
+output barrier only, as before.
+
+Left as they are: `codec.rs`'s `hex_decode` and `base64_decode` validity
+masks. Each is one slot overwritten on every iteration, and the last value
+written is the verdict the function returns, so the slot holds nothing the
+caller is not told.
+
+### Compiled code
+
+From `check-ct.py`'s assembly, rustc 1.100.0, before and after on the same
+tree. `ct_select_u8` on `x86_64-unknown-linux-gnu`, before:
+
+```text
+testb   %dil, %dil
+setne   -1(%rsp)
+leaq    -1(%rsp), %rcx
+#APP
+#NO_APP
+xorl    %ecx, %ecx
+subb    -1(%rsp), %cl
+movb    %cl, -2(%rsp)
+leaq    -2(%rsp), %rcx
+#APP
+#NO_APP
+xorl    %edx, %esi
+andb    -2(%rsp), %sil
+```
+
+After:
+
+```text
+xorl    %eax, %eax
+testb   %dil, %dil
+setne   %al
+#APP
+# rax
+#NO_APP
+negl    %eax
+movzbl  %al, %eax
+#APP
+# rax
+#NO_APP
+xorl    %edx, %esi
+andb    %sil, %al
+```
+
+On `aarch64-unknown-linux-gnu` the 16-byte frame (`strb w8, [sp, #12]` and
+`[sp, #8]`, each reloaded) is gone: `cset w8, ne`, a block on `x8`, `neg`,
+`and x8, x8, #0xff`, a block on `x8`. Stack operands in the core probes
+(`ct_select_u8/u32/u64`, `ct_cmov_4`, `ct_cswap_4`, `ct_eq_4`,
+`ct_zero_4`, `ct_lt_be_4`), before and after: 33 to 0 on both x86-64
+targets, 22 to 0 on all four AArch64 targets. `ct_frodo_verify_select`
+goes from 9 to 3 on x86-64 and from 6 to 2 on AArch64; what is left is
+FrodoKEM's own `black_box` in `kem::verify`, not this change's. On
+`thumbv6m-none-eabi` `ct_select_u8` loses its frame (`sub sp, #8` and two
+`strb` through `r3`), and `ct_frodo_verify_select`'s frame drops from 52 to
+36 bytes; Cortex-M0 still spills the mask once there under register
+pressure, as it did before. Elsewhere the probes that reach a `Choice` lose
+stack operands and gain no branch: the Ed448 table select (624 to 616 on
+x86-64), the X448 ladder (82 to 75), P-521's two scalar multiplications
+(9 each), the P-256 field `cmov`, `eq` and `is_odd`. No probe gained a
+conditional branch on any target, and the excused-by-rule counts are the
+same line for line. The x86-64 probe file as a whole has 310 fewer
+`rsp`-relative operands.
+
+`Aes256Kwp::unwrap`, from `cargo rustc --release -p ic-cipher -- --emit asm`:
+on x86-64 the eight padding barriers were each `movb %rN, 72(%rsp)`, an
+address and an `andb 72(%rsp)`, and the verdict's `bool::from` one more;
+after, 27 references to `72(%rsp)` become 7, all of them the semiblock `A`
+being staged, and each barrier is a block on a register. On AArch64 the
+function has 14 stores to `sp` before and 5 after. Conditional branches
+(28 on x86-64, 22 on AArch64), `cmov` and `csel` counts are unchanged.
+
+### Checks
+
+- `check-ct.py` on all nine targets passes, with no change to any probe,
+  rule or ceiling.
+- Mutation: `mask` without its input barrier
+  (`value_barrier(self.0.wrapping_neg())`) reproduces "Core mask
+  regression" exactly: `ct_select_u8`, `ct_cmov_4` and `ct_cswap_4` each
+  gain a `beq` on `thumbv6m-none-eabi`. Restored, it passes. The register
+  barrier hides the range before the negation as the memory one did.
+- `choice_masks_preserve_nonzero_semantics_for_every_byte` now also checks
+  `unwrap_u8`, `bool::from`, `select_u32` and `select_u64` for every input
+  byte. Mutations, each restored: `unwrap_u8` returning `self.0 & 0` fails it
+  and four other `ct` tests; `mask` negating `self.0 ^ 1` fails it and three
+  others.
+- AES-KWP: the padding mask forced to zero
+  (`value_barrier(is_pad.wrapping_neg() & 0)`) fails
+  `kwp_rejects_every_implausible_length_and_dirty_padding`; restored, every
+  key-wrap test passes.
+
+### Speed
+
+A scratch binary over the public entry points (release, fat LTO), the two
+builds run alternately four times on the Zen 5 machine while it was also
+compiling other work; best of seven to nine batches, microseconds, ranges
+over the four runs:
+
+| Operation | Before | After |
+| --- | --- | --- |
+| ML-KEM-768 decapsulate | 6.44 to 6.86 | 6.55 to 6.76 |
+| ML-KEM-768 decapsulate, rejected | 6.42 to 8.20 | 6.66 to 8.45 |
+| X25519 agree | 12.37 to 13.10 | 12.15 to 13.81 |
+| Ed25519 sign, held key | 4.46 to 5.78 | 4.44 to 4.66 |
+| Ed25519 sign, from seed | 8.40 to 9.47 | 8.22 to 9.99 |
+| X448 agree | 111.5 to 123.0 | 105.5 to 181.8 |
+| Ed448 sign | 111.0 to 136.1 | 103.8 to 181.9 |
+| AES-256-GCM open, 64 bytes | 0.046 to 0.056 | 0.045 to 0.051 |
+| RSA-2048 OAEP decrypt | 328 to 440 | 334 to 601 |
+
+Parity: every pair of ranges overlaps, and a second round, run in the
+other order, overlapped as well. The machine was loaded, so these say no
+large change, not that there is no small one. What changed per call is a
+store and a reload per barrier, a few cycles against operations of
+microseconds.

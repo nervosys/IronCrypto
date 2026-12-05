@@ -379,7 +379,7 @@ macro_rules! key_wrap {
                 for (i, &byte) in r[last].iter().enumerate() {
                     let pos = (last * 8 + i) as u32;
                     let is_pad = (lt_u32(pos, declared) as u8) ^ 1;
-                    zeros |= byte & core::hint::black_box(is_pad.wrapping_neg());
+                    zeros |= byte & ic_core::ct::value_barrier(is_pad.wrapping_neg());
                 }
                 ok = ok.and(ic_core::ct::is_zero(&[zeros]));
 
