@@ -259,6 +259,10 @@ pub mod ct_probes {
 }
 
 pub mod encode;
+// Test-only support for IronProof's Lean proof of the NTT: a FIPS 204
+// reference file from the portable transform, and a pin on the AVX2 driver.
+#[cfg(test)]
+mod ironproof;
 // Only builds with `std` hold what the parallel samplers fill; see `lanes`.
 #[cfg(any(test, feature = "std"))]
 mod lanes;
