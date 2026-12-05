@@ -1,5 +1,6 @@
 //! FrodoKEM-1344's key generation, encapsulation and decapsulation, sections
-//! 7.1 to 7.3 of draft-longa-cfrg-frodokem-03, once, generic over the
+//! 7.1 to 7.3 of draft-longa-cfrg-frodokem-04 (implemented from -03, whose
+//! sections and pseudocode -04 repeats unchanged), once, generic over the
 //! generator of `A` (section 8): the AES and SHAKE variants differ there and
 //! nowhere else.
 

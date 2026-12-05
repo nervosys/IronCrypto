@@ -2195,8 +2195,8 @@ const MLKEM1024_P: [Param; 4] = [
     },
 ];
 
-/// FrodoKEM-1344's sizes, draft-longa-cfrg-frodokem-03 Table 6; the AES and
-/// SHAKE variants share them.
+/// FrodoKEM-1344's sizes, draft-longa-cfrg-frodokem-04 Table 6 (the same as
+/// -03's); the AES and SHAKE variants share them.
 const FRODOKEM1344_P: [Param; 4] = [
     Param {
         name: "public-key",
@@ -2247,7 +2247,7 @@ const FRODOKEM1344_CONSTRAINTS: [Constraint; 2] = [
                       the hybrid use (see Section 2.2) of quantum-safe methods in combination \
                       with classical methods.\" Its designers say \"it is RECOMMENDED to use \
                       FrodoKEM in combination with a classical scheme\" \
-                      (draft-longa-cfrg-frodokem-03, section 10). Both name a classical \
+                      (draft-longa-cfrg-frodokem-04, section 10). Both name a classical \
                       partner, so a combination with ML-KEM alone diversifies the lattice \
                       assumption but does not meet their wording; ECDH does. The ontology \
                       never recommends FrodoKEM on its own for this reason.",
@@ -5249,7 +5249,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         strength: Strength { classical: 128, quantum: 128 },
         fips: FipsStatus::NotApproved,
         status: ImplStatus::Planned,
-        standards: &["draft-longa-cfrg-frodokem-03", "NIST IR 8413-upd1"],
+        standards: &["draft-longa-cfrg-frodokem-04", "NIST IR 8413-upd1"],
         params: &NO_PARAMS,
         constraints: &[Constraint {
             id: "frodokem-976-or-1344",
@@ -5272,7 +5272,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
                 18033-2:2006/Amd 2:2026\"; the amendment is not cited here because its text \
                 was not read. BSI TR-02102-1 recommends FrodoKEM-976 and FrodoKEM-1344. \
                 eFrodoKEM drops the salt and must not be used where one public key may \
-                produce 2^8 ciphertexts or more (draft-longa-cfrg-frodokem-03, section 8), a \
+                produce 2^8 ciphertexts or more (draft-longa-cfrg-frodokem-04, section 8), a \
                 condition an API cannot enforce. Not FIPS approved.",
     },
     Entry {
@@ -5288,7 +5288,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         strength: Strength { classical: 256, quantum: 256 },
         fips: FipsStatus::NotApproved,
         status: NOT_APPROVED_STATUS,
-        standards: &["draft-longa-cfrg-frodokem-03", "FIPS 202", "NIST IR 8413-upd1"],
+        standards: &["draft-longa-cfrg-frodokem-04", "FIPS 202", "NIST IR 8413-upd1"],
         params: &FRODOKEM1344_P,
         constraints: &FRODOKEM1344_CONSTRAINTS,
         edges: &[
@@ -5304,8 +5304,9 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         performance: Performance::Slow,
         rust_path: if_built("ic_frodokem::FrodoKem1344Shake"),
         example: if_built("let mut pk = vec![0u8; ic_frodokem::PUBLIC_KEY_LEN];\nlet mut sk = vec![0u8; ic_frodokem::SECRET_KEY_LEN];\nic_frodokem::FrodoKem1344Shake::keygen_slices(&mut rng, &mut pk, &mut sk)?;\nlet mut ct = vec![0u8; ic_frodokem::CIPHERTEXT_LEN];\nic_frodokem::FrodoKem1344Shake::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;\nic_frodokem::FrodoKem1344Shake::decapsulate_slices(&sk, &ct, &mut secret)?;"),
-        notes: "Salted FrodoKEM-1344 from draft-longa-cfrg-frodokem-03, an Internet-Draft; its \
-                authors say that revision is aligned with ISO/IEC 18033-2:2006/Amd 2:2026 for \
+        notes: "Salted FrodoKEM-1344 from draft-longa-cfrg-frodokem-03, an Internet-Draft, cited \
+                now as -04, whose technical text is -03's unchanged; its authors say -03 is \
+                aligned with ISO/IEC 18033-2:2006/Amd 2:2026 for \
                 FrodoKEM-976 and -1344 (draft-irtf-cfrg-frodokem-security-considerations-00, \
                 section 5.1), but the ISO text was not read. Its security rests on plain LWE, \
                 not on the module lattices ML-KEM rests on, which is why it is here: key \
@@ -5331,7 +5332,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         strength: Strength { classical: 256, quantum: 256 },
         fips: FipsStatus::NotApproved,
         status: NOT_APPROVED_STATUS,
-        standards: &["draft-longa-cfrg-frodokem-03", "FIPS 197", "FIPS 202", "NIST IR 8413-upd1"],
+        standards: &["draft-longa-cfrg-frodokem-04", "FIPS 197", "FIPS 202", "NIST IR 8413-upd1"],
         params: &FRODOKEM1344_P,
         constraints: &FRODOKEM1344_CONSTRAINTS,
         edges: &[
@@ -5379,7 +5380,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
             "SP 800-227",
             "SP 800-56C",
             "FIPS 203",
-            "draft-longa-cfrg-frodokem-03",
+            "draft-longa-cfrg-frodokem-04",
             "SP 800-56A",
             "SP 800-186",
             "FIPS 180-4",

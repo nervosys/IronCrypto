@@ -1,4 +1,5 @@
-//! The FrodoPKE arithmetic for FrodoKEM-1344, from draft-longa-cfrg-frodokem-03.
+//! The FrodoPKE arithmetic for FrodoKEM-1344, from draft-longa-cfrg-frodokem-03,
+//! cited now as -04, whose sections and pseudocode are the same.
 //!
 //! Section numbers below are the draft's. Every matrix entry is an integer
 //! modulo q = 2^16, so a `u16` with wrapping arithmetic is exactly Z_q, and no

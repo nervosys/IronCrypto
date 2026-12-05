@@ -42,7 +42,7 @@ VARIANTS = {
             "1c866df7985ef3e3ca1402d046778d49c643ec584b8bf25b30baf7a34bcdde34"),
 }
 
-# Table 6 of draft-longa-cfrg-frodokem-03.
+# Table 6 of draft-longa-cfrg-frodokem-03 (identical in -04).
 LENGTHS = {"seed": 48, "pk": 21520, "sk": 43088, "ct": 21696, "ss": 32}
 
 
