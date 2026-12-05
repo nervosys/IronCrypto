@@ -484,6 +484,7 @@ pub type PreparedPublicKey = crate::nist::ecdh::PreparedPublicKey<P256>;
 mod tests {
     use super::*;
     use ic_core::codec::{hex, unhex};
+    use std::vec;
 
     /// Where P-256's time goes, piece by piece. A measurement, not a check:
     /// run with `cargo test --release -p ic-ec -- --ignored --nocapture

@@ -213,6 +213,7 @@ pub fn related(id: &str) -> impl Iterator<Item = &'static Entry> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec::Vec;
 
     #[test]
     fn lookup_handles_ids_names_and_aliases() {

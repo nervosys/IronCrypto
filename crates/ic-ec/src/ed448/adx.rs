@@ -121,6 +121,7 @@ pub mod probes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec;
 
     /// The blocks against the portable formulas, on points built from
     /// random scalars, the identity and points with coordinates given in

@@ -526,6 +526,7 @@ pub fn is_canonical(s: &[u8; 32]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec::Vec;
 
     fn from_u64(v: u64) -> [u8; 32] {
         let mut b = [0u8; 32];

@@ -55,6 +55,10 @@
 #[cfg(feature = "std")]
 extern crate std;
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 pub mod assumptions;
 pub mod profile;
 pub mod query;

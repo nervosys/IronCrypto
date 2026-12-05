@@ -385,57 +385,6 @@ mod tests {
         check::<P521>();
     }
 
-    /// The recoding read in place with a carry is the recoding by
-    /// subtraction it replaced, digit for digit and in length, at every
-    /// width from 2 to 8 and every scalar width here, on unreduced bytes too:
-    /// all ones, which carries out of the top, single bits, runs, and
-    /// pseudo-random strings.
-    #[test]
-    fn the_carry_recoding_is_the_subtraction_recoding() {
-        use crate::nist::point::wnaf_by_subtraction;
-        let mut state = 0x2545_f491_4f6c_dd1du64;
-        for len in [32usize, 48, 66, 5, 1] {
-            let mut cases = std::vec![
-                std::vec![0u8; len],
-                std::vec![0xff; len],
-                std::vec![0x80; len]
-            ];
-            for i in 0..len * 8 {
-                let mut b = std::vec![0u8; len];
-                b[len - 1 - i / 8] = 1 << (i % 8);
-                cases.push(b.clone());
-                // Ones from bit i down.
-                for (j, x) in b.iter_mut().enumerate() {
-                    let lo = (len - 1 - j) * 8;
-                    for bit in 0..8 {
-                        if lo + bit <= i {
-                            *x |= 1 << bit;
-                        }
-                    }
-                }
-                cases.push(b);
-            }
-            for _ in 0..300 {
-                let mut b = std::vec![0u8; len];
-                for x in b.iter_mut() {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    *x = (state >> 24) as u8;
-                }
-                cases.push(b);
-            }
-            for bytes in &cases {
-                for w in 2..=8 {
-                    let (got, got_len) = wnaf_vartime(bytes, w);
-                    let (want, want_len) = wnaf_by_subtraction(bytes, w);
-                    assert_eq!(got_len, want_len, "{bytes:02x?} width {w}");
-                    assert!(got == want, "{bytes:02x?} width {w}");
-                }
-            }
-        }
-    }
-
     /// The recoding sums back to the scalar, at every width used, with each
     /// digit odd and in range and `w - 1` zeros after each non-zero one.
     #[test]

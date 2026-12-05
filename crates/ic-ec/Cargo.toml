@@ -48,3 +48,5 @@ ic-mac = { workspace = true }
 # only the tests read it.
 [dev-dependencies]
 ic-json = { workspace = true }
+# For the hex in the tests' vectors, without `std`.
+ic-core = { workspace = true, features = ["alloc"] }

@@ -273,6 +273,7 @@ impl SelfTest for X448 {
 mod tests {
     use super::*;
     use ic_core::codec::{hex, unhex};
+    use std::vec;
 
     fn arr(s: &str) -> [u8; LEN] {
         unhex(s).unwrap().try_into().unwrap()

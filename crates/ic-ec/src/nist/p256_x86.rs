@@ -1874,7 +1874,8 @@ mod tests {
     /// Scalars for the multiplications: zero, `1 .. 40` and `n - 1 .. n -
     /// 40`, where the last, complete addition is needed and where an
     /// incomplete one would fail if the argument for it did not hold, and
-    /// `count` random ones.
+    /// `count` random ones. Only the tests under `std` use them.
+    #[cfg(feature = "std")]
     fn scalars(
         count: usize,
     ) -> std::vec::Vec<<crate::p256::P256 as crate::nist::point::Curve>::Scalar> {
@@ -1905,6 +1906,9 @@ mod tests {
     /// word for word, since they are the same operations on the same values.
     /// `mul_scalar` on the generator, another point and the identity;
     /// `table_mul` on the generator table.
+    // `table_mul_adx_for_tests` and the generic table multiplication are
+    // compiled only with `std`.
+    #[cfg(feature = "std")]
     #[test]
     fn the_buffer_multiplications_agree_with_the_generic_ones() {
         use crate::nist::gentable::HasGeneratorTable;
@@ -1940,6 +1944,8 @@ mod tests {
     /// digits, and the selected entry or entry's coordinates), each clear.
     /// Without the wipe in `Secret`'s `Drop` the second count is non-zero;
     /// without the guards the first is short.
+    // Its probes are compiled only with `std`.
+    #[cfg(feature = "std")]
     #[test]
     fn the_buffer_multiplications_wipe_their_buffers() {
         use super::ladder_probe as probe;
@@ -1967,11 +1973,25 @@ mod tests {
     fn both_instruction_sequences_agree_with_the_rust() {
         let adx = std::is_x86_feature_detected!("bmi2") && std::is_x86_feature_detected!("adx");
         // The dispatch must follow the CPU: where it has the instructions,
-        // the faster sequence is the one that runs.
+        // the faster sequence is the one that runs. Without `std` there is no
+        // run-time detection, and the build's target features decide; the
+        // sequences are still called directly where the CPU has them.
+        #[cfg(feature = "std")]
         assert_eq!(has_adx(), adx);
+        #[cfg(not(feature = "std"))]
+        assert_eq!(
+            has_adx(),
+            cfg!(all(target_feature = "bmi2", target_feature = "adx"))
+        );
         std::println!(
             "p256 x86-64 field: mulx/adx {}",
-            if adx { "selected" } else { "unavailable" }
+            if has_adx() {
+                "selected"
+            } else if adx {
+                "on the CPU, not selected"
+            } else {
+                "unavailable"
+            }
         );
 
         let one = [1u64, 0, 0, 0];

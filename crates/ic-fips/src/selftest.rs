@@ -1170,6 +1170,9 @@ const INTEGRITY_TAG: &str = "50022488d8ae2a32c42e56b37935b0bb6dcf57ea05d6a02c1f6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::format;
+    use std::string::String;
+    use std::vec::Vec;
 
     #[test]
     fn table_length_matches_the_declared_count() {

@@ -42,6 +42,10 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 #[cfg(not(target_has_atomic = "32"))]
 use core::sync::atomic::AtomicBool;
 #[cfg(target_has_atomic = "32")]
@@ -561,6 +565,7 @@ holds no certificate number. Do not represent it as FIPS validated.";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::format;
 
     /// The run-time switch and `recommend` apply one rule. For every entry
     /// and every set of disabled assumptions tried, `check` allows exactly
