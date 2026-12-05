@@ -5,8 +5,18 @@
 //! prevent known optimizer transformations back into branches. Compiled-code
 //! regression probes check fixed-size cases; this is not a guarantee for every
 //! compiler, optimization profile or caller.
+//!
+//! [`value_barrier`] is the same input/output barrier for one integer, kept in
+//! a register: `black_box` stores its argument to the stack, where it outlives
+//! the call. See the `barrier` module for what it guarantees.
 
 use core::hint::black_box;
+
+// A barrier that keeps its value in a register is an inline-assembly block,
+// which is unsafe by construction.
+#[allow(unsafe_code)]
+mod barrier;
+pub use barrier::{value_barrier, ValueBarrier};
 
 /// A branch-free boolean whose value is never observable through control flow.
 ///

@@ -268,7 +268,9 @@ decomposition. Their source masks were turned back into conditional choices.
 The gate rejected that output before the fixes were made.
 
 The affected operations now hide the operand's range before sign extraction
-and the mask's range afterwards with `core::hint::black_box`. An output-only
+and the mask's range afterwards with `core::hint::black_box` (ML-DSA's, since
+2026-12-05, with the register-only `ic_core::ct::value_barrier`; see
+"Register-only value barrier"). An output-only
 barrier was tried and still branched while constructing the mask. The final
 original thirteen probes have no forbidden instructions on any of the four targets.
 Numerical correctness is checked independently by the existing exhaustive
@@ -3894,3 +3896,138 @@ linux-gnu under "The ARMv8 backends":
   not include it.
 - **The `armv7-linux-androideabi` and `i686-linux-android` ABIs.** Not
   targets here.
+
+## Register-only value barrier, 2026-12-05
+
+Hardening, not constant time. IronProof's `wipe_stack` check, which asks
+whether a function leaves secret-derived values in dead stack, found at
+054f2c2 that ML-DSA's `reduce_q`, `power2round` and `decompose` (both
+`gamma2`) left four bytes in the x86-64 red zone, `[rsp-4, rsp-1]`:
+`reduce_q(0)` left `ff ff ff ff`, `reduce_q(8380417)` left `00 00 00 00`.
+The cause was `sign_mask` in `ic-mldsa/src/rounding.rs`,
+`black_box(black_box(value) >> 31)`. LLVM lowers `core::hint::black_box` by
+storing its argument to a stack slot and handing the slot's address to an
+empty assembly block that may touch all memory, so every barrier was a store
+of the operand or of the mask to `-4(%rsp)`, and the last one stayed there.
+With `std`, signing and key generation scrub 64 KiB afterwards; without
+`std`, and on any path that calls these functions outside those operations,
+nothing overwrote it.
+
+`ic_core::ct::value_barrier` (`ic-core/src/ct/barrier.rs`) is the same
+barrier without the store: `asm!("/* {0} */", inout(reg) x, options(nomem,
+nostack, preserves_flags))` on a pointer-sized word, for `u8`, `u16`, `u32`,
+`u64`, `i32` and `i64`. The block executes nothing; the optimiser still has
+to treat its output as an unknown value, so value-range and known-bits
+reasoning stop there. It is not `pure`, so it is neither merged with another
+barrier on the same value nor hoisted, which `black_box` is not either.
+`u8` to `u32` are widened to the word and narrowed back; on the 32-bit
+targets a `u64` is two words, two blocks. Register form on x86-64, x86,
+AArch64, 32-bit Arm (Thumb included) and RISC-V 32 and 64; `black_box`
+everywhere else (WebAssembly among them, where it is a store to the shadow
+stack in linear memory) and under Miri and Kani.
+
+What it does not do: stop the register allocator from spilling the value, or
+anything derived from it, under register pressure elsewhere in the function;
+hide anything computed before it; or replace `black_box(&mut buffer)`, which
+forces a buffer to memory on purpose.
+
+`sign_mask` now uses it for both barriers. Nothing else in the library was
+changed: `Choice::mask`, `Choice::unwrap_u8` and the other crates' uses of
+`black_box` are inventoried, not switched.
+
+### Compiled code
+
+`ct_reduce_q` on `x86_64-unknown-linux-gnu`, from `check-ct.py`'s assembly
+(rustc 1.100.0), the first barrier pair. Before:
+
+```text
+movl    %ecx, -4(%rsp)
+leaq    -4(%rsp), %rax
+#APP
+#NO_APP
+movl    -4(%rsp), %eax
+sarl    $31, %eax
+movl    %eax, -4(%rsp)
+leaq    -4(%rsp), %rax
+#APP
+#NO_APP
+movl    $8380417, %edx
+andl    -4(%rsp), %edx
+```
+
+After:
+
+```text
+movq    %rcx, %rdx
+#APP
+# rdx
+#NO_APP
+sarl    $31, %edx
+#APP
+# rdx
+#NO_APP
+andl    $8380417, %edx
+```
+
+Across the four probes, before: 12, 12, 18 and 24 `-4(%rsp)` operands
+for 4, 4, 6 and 8 barriers (a store, an address and a reload each); after,
+the same number of blocks and no stack operand at all. On `aarch64-unknown-linux-gnu` the
+four functions had a 16-byte frame (`sub sp, sp, #16`, `str w9, [sp, #12]`
+before each barrier, reloaded after); after, no frame and no `sp`
+reference. The x86-64 assembly as a whole has 66 fewer `rsp`-relative
+operands. On `thumbv6m-none-eabi`, `riscv32imac-unknown-none-elf` and
+`thumbv7em-none-eabihf` the barriers are register comments with no stack
+access.
+
+A scratch crate calling the barrier at every width, built for
+`x86_64-unknown-linux-gnu`, `x86_64-unknown-none`, `i686-unknown-linux-musl`,
+`aarch64-unknown-linux-gnu`, `armv7-unknown-linux-musleabihf`,
+`thumbv7em-none-eabihf`, `thumbv6m-none-eabi`, `riscv32imac-unknown-none-elf`,
+`riscv64gc-unknown-linux-gnu` and `wasm32-unknown-unknown`: every register
+target assembles, and none touches the stack for the barrier (the stack
+references in the i686 and Thumb-1 output are the argument loads and the
+frame-pointer push). On i686 and Thumb-2 a `u64` stays in its register
+pair, one block per half. On `wasm32` the fallback stores to the shadow
+stack, as documented.
+
+### Checks
+
+- `check-ct.py` on all nine targets passes, with no change to any probe,
+  rule or ceiling.
+- Mutation: the input barrier removed from `sign_mask`
+  (`value_barrier(value >> 31)`) reproduces the Cortex-M0 branch of
+  "The first regression found": `ct_decompose_32` and `ct_decompose_88`
+  each gain a `ble` on `thumbv6m-none-eabi`. Restored, it passes. The
+  register barrier hides the range as the memory one did.
+- `ic-core`: `every_width_passes_through_unchanged` (every `u8`, edge values
+  of the rest), `a_sign_mask_through_it_is_all_or_nothing`, and
+  `the_other_forms_pass_through_unchanged` (the 32-bit targets' two-word
+  `u64` and the `black_box` fallback, which the host would not otherwise
+  run). Mutations, each restored: the block's output XORed with 1 fails all
+  three; the two-word `u64` with its halves swapped fails the third; the
+  narrowing through `u8` fails the first two. The first also fails ML-DSA's
+  signing tests (`sign87::tests::sign_and_verify_agree` among them).
+- ML-DSA's ACVP cases (`ironcrypto/tests/vectors.rs`, `ml_dsa_*`, all three
+  parameter sets) and `ic-ffi`'s ML-DSA-87 vectors pass.
+
+### Speed
+
+`bench/` (`ic-bench stack mldsa`), two release builds of the same tree
+with and without this change, run alternately four times each within a few
+minutes on the Zen 5 machine; mean of a batch, best of five batches, in
+microseconds, ranges over the four runs:
+
+| Operation | Before | After | Read |
+| --- | --- | --- | --- |
+| ML-DSA-65 sign | 63.6 to 65.6 | 60.7 to 69.7 | parity |
+| ML-DSA-65 verify | 29.3 to 29.7 | 26.4 to 27.5 | faster, outside the spread |
+| ML-DSA-65 keygen | 160.8 to 179.6 | 153.2 to 180.7 | parity |
+
+On this machine signing's rounding runs in the AVX2 blocks of
+`avx2_round.rs`, so `sign_mask` is barely on its path; verification's
+`UseHint` and key generation's `Power2Round` are scalar and do run it. The
+verification gain, about 2.5 microseconds of 29, is the store and reload
+each barrier no longer makes: `Decompose` at ML-DSA-65's `gamma2` runs six
+barriers, so twelve memory operations, a coefficient, over the 1536
+coefficients of `w`. Peak stack is unchanged (17 KiB verify, 67 KiB
+sign, 74 KiB keygen, as measured by the same tool).

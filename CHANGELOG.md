@@ -147,6 +147,13 @@ CMVP validated.
   application signature can stand for no prekey, binding, mailbox key or
   identity set, and one made under one label verifies under no other. ic-ratchet is still
   not externally reviewed.
+- ic-core: `ct::value_barrier`, an optimisation barrier for `u8`, `u16`,
+  `u32`, `u64`, `i32` and `i64` that keeps its value in a register: an empty
+  `nomem`, `nostack` assembly block on x86-64, x86, AArch64, 32-bit Arm and
+  RISC-V, and `core::hint::black_box`, which stores its argument to the
+  stack, on every other target (docs/CONSTANT_TIME.md, "Register-only value
+  barrier"). It hides the value's range from the optimiser at that point; it
+  does not stop the compiler spilling the value elsewhere.
 
 ### Changed
 
@@ -166,6 +173,14 @@ CMVP validated.
   code matching on the old identifier has to change. `ic recommend` no longer
   says to pin revision 19. No signature logic changed, and the composites are
   still not approved-mode: the construction is not a NIST-approved scheme.
+- **ML-DSA's rounding no longer leaves a sign mask on the stack.**
+  `reduce_q`, `power2round` and `decompose` hid their masks' ranges with
+  `black_box`, which stored each to the stack; on x86-64 the last four bytes,
+  derived from the secret, stayed in the red zone after the call (found by
+  IronProof's dead-stack check). They now use `ct::value_barrier`, and the
+  compiled code has no stack access on x86-64, AArch64, Cortex-M or RISC-V.
+  Outputs are unchanged; ML-DSA-65 verification measured about 8 percent
+  faster on one machine, signing and key generation at parity.
 
 ## 0.6.0
 

@@ -51,14 +51,19 @@
 //! publishes or verification computes from public data, and may branch.
 
 use crate::poly::{Poly, N, Q};
-use core::hint::black_box;
+use ic_core::ct::value_barrier;
 use ic_core::Zeroize;
 
 /// Hide both the input's range and the sign mask's range. A barrier only on
 /// the output still lets LLVM compute the mask with a comparison and branch.
+///
+/// The barriers are register-only. `core::hint::black_box`, used here
+/// before, stores its argument to the stack, and on x86-64 that left the
+/// four bytes of a secret-derived mask in the red zone below the stack
+/// pointer after `reduce_q`, `power2round` and `decompose` returned.
 #[inline]
 fn sign_mask(value: i32) -> i32 {
-    black_box(black_box(value) >> 31)
+    value_barrier(value_barrier(value) >> 31)
 }
 
 /// Dropped bits in the public key, `d` in FIPS 204. The same for every
