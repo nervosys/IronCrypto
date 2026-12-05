@@ -680,7 +680,7 @@ impl Drop for Core512 {
         self.h.zeroize();
         self.buf.zeroize();
         self.w.zeroize();
-        #[cfg(all(test, feature = "std"))]
+        #[cfg(test)]
         tests::SCHEDULE_AT_DROP.with(|c| c.set(Some(self.w.iter().all(|x| *x == 0))));
         self.buffered = 0;
         self.len = 0;
@@ -1131,8 +1131,8 @@ sha2_64!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{println, vec::Vec};
 
-    #[cfg(feature = "std")]
     std::thread_local! {
         /// Whether the last `Core512` dropped on this thread left its schedule
         /// all zero, as its `Drop` saw it after wiping.
@@ -1145,7 +1145,6 @@ mod tests {
     /// and may never finalize, and the schedule's first sixteen words are
     /// then the key XOR the pad. Checked: with the wipe removed from `Drop`,
     /// this fails.
-    #[cfg(feature = "std")]
     #[test]
     fn an_unfinalized_sha512_state_wipes_its_schedule_on_drop() {
         let mut core = Core512::new([1, 2, 3, 4, 5, 6, 7, 8]);

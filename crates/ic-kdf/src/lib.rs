@@ -45,6 +45,10 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 // Argon2 needs a large contiguous arena, so it is the one KDF here that
 // requires an allocator — `alloc`, not the whole standard library, so it still
 // builds for bare-metal targets that provide a global allocator.

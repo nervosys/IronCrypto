@@ -523,6 +523,7 @@ pub fn blake2b_long(input: &[&[u8]], out: &mut [u8]) -> Result<()> {
 mod tests {
     use super::*;
     use ic_core::codec::hex;
+    use std::{vec, vec::Vec};
 
     /// RFC 7693 Appendix A: BLAKE2b-512 of "abc".
     #[test]

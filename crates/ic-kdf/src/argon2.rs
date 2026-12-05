@@ -1136,6 +1136,7 @@ mod tests {
     /// which otherwise only a target without `std` takes.
     static SEQUENTIAL: AtomicBool = AtomicBool::new(false);
 
+    #[cfg(feature = "std")]
     pub(super) fn sequential_only() -> bool {
         SEQUENTIAL.load(Ordering::Relaxed)
     }
@@ -1280,6 +1281,7 @@ mod tests {
         );
     }
     use ic_core::codec::hex;
+    use std::string::String;
 
     /// RFC 9106 §5 uses one input set for all three variants.
     fn rfc_inputs() -> ([u8; 32], [u8; 16], [u8; 8], [u8; 12], Argon2Params) {

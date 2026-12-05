@@ -523,6 +523,7 @@ mod tests {
     use crate::{Sha3_256, Shake128, Shake256};
     use ic_core::codec::hex;
     use ic_core::traits::Digest;
+    use std::{vec, vec::Vec};
 
     // -- the encodings ----------------------------------------------------
 
@@ -839,6 +840,7 @@ mod tests {
 mod tuple_parallel_tests {
     use super::*;
     use ic_core::traits::SelfTest;
+    use std::{vec, vec::Vec};
 
     fn enc(x: u64) -> Vec<u8> {
         let mut bytes = x.to_be_bytes().to_vec();

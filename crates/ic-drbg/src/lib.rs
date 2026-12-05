@@ -12,17 +12,23 @@
 //! is also the easy thing:
 //!
 //! ```no_run
+//! # #[cfg(feature = "std")] {
 //! use ic_drbg::Rng;
 //!
 //! let mut rng = Rng::from_os()?;
 //! let mut key = [0u8; 32];
 //! rng.fill(&mut key)?;
+//! # }
 //! # Ok::<(), ic_core::Error>(())
 //! ```
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 #![warn(clippy::all)]
+
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 mod ctr;
 mod hmac_drbg;

@@ -165,7 +165,11 @@ impl Drop for Wipe {
 
 /// What a function left in the vector and mask registers; from
 /// [`residue_after`].
-#[cfg(all(feature = "std", target_arch = "x86_64", target_feature = "sse"))]
+#[cfg(all(
+    any(test, feature = "std"),
+    target_arch = "x86_64",
+    target_feature = "sse"
+))]
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Residue {
@@ -195,7 +199,11 @@ pub struct Residue {
 /// upper halves and the AVX-512 registers (volatile in both conventions) can
 /// show what they left; on other x86-64 targets all can. `k0` is not read:
 /// [`clear`] cannot clear it.
-#[cfg(all(feature = "std", target_arch = "x86_64", target_feature = "sse"))]
+#[cfg(all(
+    any(test, feature = "std"),
+    target_arch = "x86_64",
+    target_feature = "sse"
+))]
 #[doc(hidden)]
 pub fn residue_after(f: extern "sysv64" fn(*mut ()), ctx: *mut ()) -> Option<Residue> {
     use crate::x86_state::{has_avx, has_avx512bw, has_avx512f};
@@ -366,7 +374,11 @@ pub fn residue_after(f: extern "sysv64" fn(*mut ()), ctx: *mut ()) -> Option<Res
 /// `0xff`, `0xffff`, `0xffffffff`, all ones, when the test copies an output
 /// out, which is after any clear. A length is public; a secret mask of that
 /// form is passed over too.
-#[cfg(all(feature = "std", target_arch = "x86_64", target_feature = "sse"))]
+#[cfg(all(
+    any(test, feature = "std"),
+    target_arch = "x86_64",
+    target_feature = "sse"
+))]
 #[doc(hidden)]
 pub fn stray_words(regs: &Residue, allowed: &[&[u8]]) -> std::vec::Vec<(usize, usize, u64)> {
     let marker = 0u8;
@@ -403,7 +415,7 @@ pub fn stray_words(regs: &Residue, allowed: &[&[u8]]) -> std::vec::Vec<(usize, u
     stray
 }
 
-#[cfg(all(test, feature = "std", target_arch = "x86_64", target_feature = "sse"))]
+#[cfg(all(test, target_arch = "x86_64", target_feature = "sse"))]
 mod tests {
     use super::*;
 

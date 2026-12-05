@@ -411,6 +411,7 @@ hmac_alias!(
 mod tests {
     use super::*;
     use ic_core::codec::hex;
+    use std::vec::Vec;
 
     /// The generic one-pass HMAC wipes its pad when it returns. The pad is
     /// observed at its drop by `scratch`'s probe: with the wipe deleted from

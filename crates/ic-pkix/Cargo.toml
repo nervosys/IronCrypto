@@ -22,7 +22,3 @@ ic-core = { workspace = true }
 ic-kdf = { workspace = true }
 ic-cipher = { workspace = true }
 ic-mac = { workspace = true }
-
-# The fuzz harness base64-encodes its own PEM inputs.
-[dev-dependencies]
-ic-core = { workspace = true, features = ["std"] }

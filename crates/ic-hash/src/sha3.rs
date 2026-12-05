@@ -1047,6 +1047,7 @@ shake!(
 mod tests {
     use super::*;
     use ic_core::codec::hex;
+    use std::{println, vec, vec::Vec};
 
     #[test]
     fn sha3_abc_vectors() {
