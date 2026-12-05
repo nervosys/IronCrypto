@@ -95,9 +95,9 @@ const COMPONENTS: &[Component] = &[
     },
     Component {
         name: "ic-frodokem",
-        description: "FrodoKEM-1344-SHAKE and -AES (draft-longa-cfrg-frodokem-03), each checked \
-                      against the designers' 100 known-answer cases; not FIPS approved, for use \
-                      only in a hybrid.",
+        description: "FrodoKEM-1344-SHAKE and -AES (draft-longa-cfrg-frodokem-04, implemented \
+                      from -03), each checked against the designers' 100 known-answer cases; \
+                      not FIPS approved, for use only in a hybrid.",
     },
     Component {
         name: "ic-mldsa",

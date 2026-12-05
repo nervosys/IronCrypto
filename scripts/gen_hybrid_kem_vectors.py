@@ -54,7 +54,7 @@ KAT_SHA256 = "05cdb3dad681f448da3b86eaa8404e6555593199b4311b6738fcfabf79f288dd"
 KAT_SOURCE = ("https://github.com/microsoft/PQCrypto-LWEKE commit "
               "6f92cb7bb5e1a060c8b40913a003ed0aa63bd080, FrodoKEM/KAT/" + KAT_NAME)
 
-# Sizes: FIPS 203 Table 3 (ML-KEM-1024), draft-longa-cfrg-frodokem-03 Table 6
+# Sizes: FIPS 203 Table 3 (ML-KEM-1024), draft-longa-cfrg-frodokem-04 Table 6
 # (FrodoKEM-1344), SEC 1 uncompressed points and field elements on P-384.
 EK_MLKEM, CT_MLKEM, SS_MLKEM = 1568, 1568, 32
 PK_FRODO, CT_FRODO, SS_FRODO = 21520, 21696, 32

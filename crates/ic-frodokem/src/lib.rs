@@ -8,9 +8,9 @@
 //! derive the session key from its shared secret together with an ECDH one,
 //! never from FrodoKEM's alone. Its designers write that "it is RECOMMENDED
 //! to use FrodoKEM in combination with a classical scheme"
-//! (draft-longa-cfrg-frodokem-03, section 10), and BSI TR-02102-1 "currently
-//! only recommends the hybrid use (see Section 2.2) of quantum-safe methods
-//! in combination with classical methods" (section 2.4). Both name a
+//! (draft-longa-cfrg-frodokem-04, section 10, as in -03), and BSI
+//! TR-02102-1 "currently only recommends the hybrid use (see Section 2.2) of
+//! quantum-safe methods in combination with classical methods" (section 2.4). Both name a
 //! classical partner, so pairing it with ML-KEM alone would diversify the
 //! lattice assumption without meeting their wording.
 //!
@@ -29,7 +29,10 @@
 //! # What was implemented, and how it is checked
 //!
 //! From draft-longa-cfrg-frodokem-03 (2026-06-22), whose authors say it is
-//! aligned with the ISO amendment for FrodoKEM-976 and FrodoKEM-1344. Read
+//! aligned with the ISO amendment for FrodoKEM-976 and FrodoKEM-1344. Cited
+//! now as draft-longa-cfrg-frodokem-04 (5 December 2026; implemented from
+//! -03, with which -04 agrees on every point the implementation depends on:
+//! see docs/FIPS.md). Read
 //! [`VERIFICATION`] for what has been checked. In short: every one of the
 //! designers' 100 known-answer cases for each variant, from
 //! microsoft/PQCrypto-LWEKE, reproduced exactly (the public key, secret key,

@@ -20,9 +20,11 @@ CMVP validated.
 
 - **`ic-frodokem`**, a new crate (so there are twenty-six): salted
   FrodoKEM-1344-SHAKE and FrodoKEM-1344-AES from
-  draft-longa-cfrg-frodokem-03, key generation, encapsulation and
-  decapsulation, `no_std`, with the 1344 x 1344 matrix generated a few rows
-  at a time and never held. Each variant reproduces all 100 of the
+  draft-longa-cfrg-frodokem-03, cited as draft-longa-cfrg-frodokem-04 (5
+  December 2026; implemented from -03, with which -04 agrees on every point
+  the implementation depends on: see docs/FIPS.md), key generation,
+  encapsulation and decapsulation, `no_std`, with the 1344 x 1344 matrix
+  generated a few rows at a time and never held. Each variant reproduces all 100 of the
   designers' known-answer cases (microsoft/PQCrypto-LWEKE at 6f92cb7), every
   byte of key pair, ciphertext and shared secret; the bundled vectors keep
   the seed, the shared secret and SHA-256 of the rest
@@ -46,8 +48,12 @@ CMVP validated.
 - **Three constant-time probes**, `ct_frodo_sample`, `ct_frodo_decode` and
   `ct_frodo_verify_select`, in `scripts/check-ct.py`.
 - **`Zeroize` for `[u16]` and `[u16; N]`** in `ic-core`.
-- **draft-longa-cfrg-frodokem-03** in the standards knowledgebase, as an
-  informational Internet-Draft.
+- **draft-longa-cfrg-frodokem-04** in the standards knowledgebase, as an
+  informational Internet-Draft. It was added as -03 and replaced by -04 (5
+  December 2026), which changes only the draft's front matter: its algorithms,
+  parameters, tables and section numbers are -03's, so no code or vector
+  changed (docs/FIPS.md records the comparison). The FrodoKEM entries, the
+  hybrid and the crate documentation cite -04.
 
 - **`hqc`** (HQC; aliases include `hqc-128` and `hqc-1`), **`frodokem`**
   (`frodokem-640`, `-976`, `-1344`, `efrodokem`) and **`fn-dsa`** (FN-DSA,
