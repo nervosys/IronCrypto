@@ -154,8 +154,37 @@ CMVP validated.
   stack, on every other target (docs/CONSTANT_TIME.md, "Register-only value
   barrier"). It hides the value's range from the optimiser at that point; it
   does not stop the compiler spilling the value elsewhere.
+- ic-ontology: **the `one-way-functions` assumption**, which every other
+  assumption implies (`Assumption::implies`, `Assumption::falls_under`), so
+  `ic recommend --without one-way-functions`, `Policy::without` and
+  `ic_fips::disable_assumption` ask what is left if one-way functions do not
+  exist, as they would not if P = NP. Every computational primitive is then
+  taken as broken, every hybrid with it, and only the unconditional entries
+  stand. With it, two planned entries with no code behind them:
+  `one-time-pad` (Shannon 1949) and `wegman-carter-mac` (Wegman and Carter
+  1981), secure against an unbounded adversary, each with critical
+  constraints never to reuse a key and, under that threat model, to draw keys
+  from a physical entropy source through an information-theoretic extractor
+  rather than a DRBG, and a serious one to distribute keys out of band. Both
+  papers enter the standards knowledgebase as literature. `shamir-gf256` and
+  `poly1305` gain a serious constraint saying the same of their randomness:
+  Shamir's `split` takes the caller's `RandomSource`, and `ic_drbg::Rng` is
+  only computationally random. With the exclusion `recommend` answers no
+  intent under the CNSA 2.0 ranking; under `--compat`, outside FIPS, it
+  answers `authenticate-message` with Poly1305, through the generic fallback,
+  and the planned entries are never named (they are not FIPS approved). With
+  nothing excluded every answer is unchanged. No implementation was added.
+  `ic ontology assumptions --json` gives each assumption's `implies`.
 
 ### Changed
+
+- **`rests_on` and `affected_by` include `one-way-functions`** for every
+  entry that rests on a hardness assumption, and the `restsOn` field of
+  `ic ontology show --json` lists it last: `pkcs8-pbes2` now rests on
+  `aes`, `sha-2` and `one-way-functions`. Code comparing those sets for
+  equality has to allow for it; code intersecting them with an excluded set
+  gets the right answer unchanged. Only the four unconditional entries rest
+  on nothing.
 
 - **`KnownButUnavailable` names only an algorithm a caller could rely on
   elsewhere**: an `experimental` entry, or a `planned` one that a published

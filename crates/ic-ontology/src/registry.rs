@@ -136,6 +136,34 @@ const ONE_TIME_KEY: Constraint = Constraint {
     severity: Severity::Critical,
 };
 
+/// The one-time pad and the Wegman-Carter MAC: what makes either
+/// information-theoretic is a uniformly random key, which a DRBG cannot give
+/// without a hardness assumption of its own.
+const IT_KEY_FROM_PHYSICAL_ENTROPY: Constraint = Constraint {
+    id: "it-key-from-physical-entropy",
+    requirement: "When the threat model excludes one-way functions, draw every key bit from a \
+                  physical entropy source through an information-theoretic randomness \
+                  extractor, such as a universal hash under the leftover hash lemma, never from \
+                  a DRBG, a stream cipher or an operating system's random-number interface.",
+    consequence: "Output expanded from a short seed by a DRBG or a cipher is only \
+                  computationally random. Without one-way functions that expansion can be \
+                  predicted, and the scheme is no stronger than its generator.",
+    severity: Severity::Critical,
+};
+
+/// The one-time pad and the Wegman-Carter MAC: without one-way functions there
+/// is no key agreement, so keys travel in advance.
+const KEY_DISTRIBUTION_OUT_OF_BAND: Constraint = Constraint {
+    id: "key-distribution-out-of-band",
+    requirement: "Distribute the keys in advance, out of band, over a channel the adversary can \
+                  neither read nor alter, and store them as secretly as the data they will \
+                  protect.",
+    consequence: "Without one-way functions no key agreement exists to deliver them over the \
+                  network, and keys sent over a computationally protected channel are only as \
+                  secure as that channel.",
+    severity: Severity::Serious,
+};
+
 const CT_COMPARE: Constraint = Constraint {
     id: "constant-time-tag-comparison",
     requirement: "Compare tags with ic_core::ct::verify, never with ==.",
@@ -2895,13 +2923,94 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         status: NOT_APPROVED_STATUS,
         standards: &["RFC 8439"],
         params: &[P_KEY_32, P_TAG_16],
-        constraints: &[ONE_TIME_KEY, CT_COMPARE],
+        constraints: &[
+            ONE_TIME_KEY,
+            CT_COMPARE,
+            // Poly1305 rests on no hardness assumption, so it is what stands
+            // for this intent with one-way functions excluded, and it is
+            // only as random as its key.
+            Constraint {
+                id: "poly1305-physical-entropy-without-one-way-functions",
+                requirement: "When the threat model excludes one-way functions, draw each \
+                              32-byte one-time key from a physical entropy source through an \
+                              information-theoretic extractor, not from ChaCha20 or a DRBG.",
+                consequence: "With a uniformly random one-time key Poly1305 is a Wegman-Carter \
+                              authenticator, secure against an unbounded forger. A key derived \
+                              by ChaCha20, as the AEAD derives it, or drawn from a DRBG is only \
+                              computationally random, and without one-way functions it can be \
+                              predicted and tags forged.",
+                severity: Severity::Serious,
+            },
+        ],
         edges: &[Edge { relation: Relation::PairsWith, target: "chacha20-poly1305" }],
         performance: Performance::Fast,
         rust_path: if_built("ic_cipher::Poly1305"),
         example: if_built("use ic_core::traits::Mac;\nlet tag = ic_cipher::Poly1305::mac(one_time_key, msg)?;"),
         notes: "Almost always the wrong thing to call directly; use the AEAD, which derives a fresh \
                 one-time key per message.",
+    },
+    Entry {
+        id: "wegman-carter-mac",
+        name: "Wegman-Carter MAC",
+        aliases: &["wegman-carter", "universal-hash-mac"],
+        summary: "A one-time MAC from a strongly universal hash family, whose forgery \
+                  probability is bounded whatever the forger's computing power (Wegman and \
+                  Carter 1981). Planned: not implemented.",
+        class: Class::Mac,
+        family: "Wegman-Carter",
+        purposes: &[Purpose::Authentication, Purpose::Integrity],
+        // Not a key length: a 128-bit tag from a strongly universal family
+        // lets each forgery attempt succeed with probability 2^-128 at most,
+        // against a classical or a quantum forger alike.
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Planned,
+        standards: &["Wegman-Carter 1981"],
+        params: &NO_PARAMS,
+        constraints: &[
+            Constraint {
+                id: "wegman-carter-one-time-key",
+                requirement: "Use each key for one message only. Where the hash key is reused \
+                              across messages, as Wegman and Carter also allow, mask every tag \
+                              with fresh one-time-pad bits, and never reuse those.",
+                consequence: "The bound holds for one message per key. Tags on two messages \
+                              under one key typically determine the key, and arbitrary forgery \
+                              follows.",
+                severity: Severity::Critical,
+            },
+            IT_KEY_FROM_PHYSICAL_ENTROPY,
+            Constraint {
+                id: "wegman-carter-forgery-bound",
+                requirement: "Choose the family and tag length for the forgery probability you \
+                              accept, and limit verification attempts: each attempt succeeds \
+                              with probability up to the family's bound, 2^-t for a strongly \
+                              universal family onto t-bit tags, and repeated attempts add up.",
+                consequence: "A short tag or a loose family leaves a forger a chance that no \
+                              computational cost stands in front of.",
+                severity: Severity::Serious,
+            },
+            KEY_DISTRIBUTION_OUT_OF_BAND,
+            CT_COMPARE,
+        ],
+        edges: &[Edge { relation: Relation::PairsWith, target: "one-time-pad" }],
+        // Not measured here: there is no code. Universal hashing is fast; the
+        // key material it consumes is the cost.
+        performance: Performance::Fast,
+        rust_path: "",
+        example: "",
+        notes: "Planned, not implemented. Wegman and Carter (1981) authenticate a message by \
+                hashing it with a function drawn at random from a strongly universal family: \
+                a forger who sees one tag succeeds with probability bounded by the family, \
+                whatever their computing power. It is the authentication that survives if \
+                one-way functions do not exist, the question `ic recommend --without \
+                one-way-functions` asks, and the way to authenticate a one-time-pad \
+                ciphertext. Poly1305, which is implemented (poly1305), is a construction of \
+                this kind: a polynomial-evaluation hash masked by a one-time value, whose \
+                forgery probability Bernstein bounds by 8*ceil(L/16)/2^106 for an L-byte \
+                message under a uniformly random one-time key; as ChaCha20-Poly1305 uses it, \
+                that key comes from ChaCha20, so the AEAD is computational. This entry is the \
+                general construction, keyed from physical randomness for a threat model that \
+                excludes one-way functions. Not FIPS approved.",
     },
     // -- Block ciphers and modes -------------------------------------------
     Entry {
@@ -3004,6 +3113,66 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         rust_path: "ic_cipher::ctr_xor",
         example: "ic_cipher::ctr_xor(&cipher, &iv, &mut data)?;",
         notes: "The counter half of GCM. Reusing a counter value under one key is fatal.",
+    },
+    Entry {
+        id: "one-time-pad",
+        name: "One-time pad",
+        aliases: &["vernam", "vernam-cipher"],
+        summary: "XOR with a uniformly random pad as long as the message, used once: perfectly \
+                  secret against an unbounded adversary (Shannon 1949). Not a mode of a block \
+                  cipher, and unauthenticated. Planned: not implemented.",
+        class: Class::CipherMode,
+        family: "One-time pad",
+        purposes: &[Purpose::Confidentiality],
+        // Perfect secrecy, so not a key length: an adversary learns nothing
+        // about the message at any computational cost. Quoted at the
+        // registry's ceiling, as for shamir-gf256.
+        strength: Strength { classical: 256, quantum: 256 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Planned,
+        standards: &["Shannon 1949"],
+        params: &NO_PARAMS,
+        constraints: &[
+            Constraint {
+                id: "one-time-pad-never-reused",
+                requirement: "Use each pad bit for exactly one message bit: hold at least as much \
+                              pad as all the data it will ever encrypt, and destroy each part \
+                              as it is used, on both ends.",
+                consequence: "Two ciphertexts under the same pad XOR to the XOR of their \
+                              plaintexts, which the plaintexts' redundancy breaks, as VENONA \
+                              broke reused Soviet pads.",
+                severity: Severity::Critical,
+            },
+            IT_KEY_FROM_PHYSICAL_ENTROPY,
+            Constraint {
+                id: "requires-separate-mac",
+                requirement: "Authenticate every ciphertext with a one-time MAC under its own \
+                              fresh key, such as a Wegman-Carter MAC. No AEAD survives a threat \
+                              model without one-way functions.",
+                consequence: "The pad hides the message but not changes to it: flipping a \
+                              ciphertext bit flips the same plaintext bit, undetected.",
+                severity: Severity::Critical,
+            },
+            KEY_DISTRIBUTION_OUT_OF_BAND,
+        ],
+        edges: &[Edge { relation: Relation::PairsWith, target: "wegman-carter-mac" }],
+        // Not measured here: there is no code. One XOR per byte; the pad is
+        // the cost.
+        performance: Performance::Fast,
+        rust_path: "",
+        example: "",
+        notes: "Planned, not implemented. Shannon (1949) proved that adding a uniformly random \
+                key as long as the message, used once, gives perfect secrecy: the ciphertext \
+                is independent of the plaintext, so no amount of computation helps an \
+                adversary. He also proved the price: perfect secrecy needs at least as much \
+                key as message. It is the encryption that survives if one-way functions do not \
+                exist, the question `ic recommend --without one-way-functions` asks, and is \
+                registered so that the question has an answer to name. It gives no integrity; \
+                pair it with wegman-carter-mac. Keys can only be distributed in advance: \
+                quantum key distribution, which this library does not implement, distributes \
+                them with security resting on quantum mechanics rather than on computational \
+                hardness, and still needs an authenticated classical channel. Not FIPS \
+                approved.",
     },
     // -- AEADs --------------------------------------------------------------
     Entry {
@@ -4506,6 +4675,19 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 consequence: "Predictable coefficients let fewer than threshold shares recover \
                               the secret.",
                 severity: Severity::Critical,
+            },
+            Constraint {
+                id: "shamir-physical-entropy-without-one-way-functions",
+                requirement: "When the threat model excludes one-way functions, pass split a \
+                              RandomSource backed by a physical entropy source through an \
+                              information-theoretic extractor, not ic_drbg::Rng.",
+                consequence: "split draws its coefficients from whatever RandomSource it is \
+                              given. ic_drbg::Rng is HMAC_DRBG, whose output is only \
+                              computationally random, and so, on mainstream systems, is what \
+                              the operating system's random-number interface returns. Without \
+                              one-way functions those coefficients can be predicted, and fewer \
+                              than threshold shares recover the secret.",
+                severity: Severity::Serious,
             },
         ],
         edges: &[],
@@ -7732,7 +7914,9 @@ mod tests {
             assert!(!e.fips.permitted_in_approved_mode(), "{id}");
             assert!(e.strength.quantum > 0, "{id} is post-quantum");
             let rests: std::vec::Vec<_> = rests_on(id).unwrap().iter().collect();
-            assert_eq!(rests, [assumption], "{id}");
+            // Its own assumption, and the one every hardness assumption
+            // implies.
+            assert_eq!(rests, [assumption, Assumption::OneWayFunctions], "{id}");
             // the notes open with the status, in words
             let opening = if status == ImplStatus::Planned {
                 "Planned, not implemented."

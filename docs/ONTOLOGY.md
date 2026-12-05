@@ -164,8 +164,8 @@ figure is a claim about. Primitives declare their assumptions in
 `specializes` edges, so a composite's list follows from what the registry
 already says it is built from. The reading is conservative: an entry rests on
 an assumption if a break would affect any parameter set or suite it offers.
-Poly1305 and Shamir's scheme assume no hard problem and are listed as
-unconditional; `rests_on` returns `None` for a name it does not know, so an
+Poly1305, Shamir's scheme, and the planned one-time pad and Wegman-Carter MAC
+assume no hard problem and are listed as unconditional; `rests_on` returns `None` for a name it does not know, so an
 unknown name is never read as one of them. `ic ontology assumptions [<id>]`, the `crypto_assumptions` MCP
 tool, and the `restsOn` field of `ic ontology show --json` give the same answer.
 
@@ -228,6 +228,43 @@ excluded its combiner is broken and nothing of it stands. It is never the
 alternative and never answers when nothing is excluded, which the snapshot
 test above holds; FrodoKEM itself stays out of every answer
 (`select::NEVER_STANDALONE`).
+
+#### One-way functions: what is left without any hardness assumption
+
+Every hardness assumption in the table implies that one-way functions exist
+(`Assumption::implies`): a hard factoring, discrete-log or lattice problem, a
+pseudorandom permutation, or a collision-resistant hash each gives one. So
+`one-way-functions` is an assumption too, and the edge is followed both ways:
+every entry that rests on a hardness assumption also rests on
+`one-way-functions` (`rests_on`, `affected_by`, `restsOn`), and excluding it
+takes every hardness assumption as broken (`survives`, `stands`,
+`strength_under`). `ic recommend --without one-way-functions` therefore asks
+what is left if one-way functions do not exist, as they would not if P = NP.
+The reading is conservative: such a world guarantees inverting algorithms that
+run in polynomial time, not fast ones, and the exclusion takes every
+computational primitive as broken. The converse does not hold, so excluding
+`aes` leaves `one-way-functions` alone.
+
+What stands is the unconditional list: Shamir's scheme, Poly1305 with a
+one-time key, and the planned `one-time-pad` (Shannon 1949) and
+`wegman-carter-mac` (Wegman and Carter 1981), whose papers are cited as
+literature, not as standards. Every hybrid falls, since each of its components
+does. Each of the four is secure against an unbounded adversary only if its
+key is uniformly random, which a DRBG's output is not without a hardness
+assumption of its own; each carries a constraint to draw keys from a physical
+entropy source through an information-theoretic extractor (critical on the
+planned entries, serious on the implemented ones, where it binds only under
+that threat model). Without one-way functions there is no key agreement or
+signature, so keys are distributed out of band; quantum key distribution,
+whose security rests on standard quantum mechanics, is one way, and is not in
+this library.
+
+`recommend` with the exclusion answers nothing under the CNSA 2.0 ranking.
+Under `--compat`, outside FIPS and with no quantum floor, it answers
+`authenticate-message` with Poly1305, the only implemented entry that matches,
+through the generic fallback; every other intent gets `NothingSatisfiesPolicy`.
+The planned entries are never named, since `KnownButUnavailable` names only a
+planned entry a published FIPS approves.
 
 ## Exports
 

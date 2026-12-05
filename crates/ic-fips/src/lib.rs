@@ -526,6 +526,7 @@ disabled_messages! {
     Lwe => "lwe",
     QcSyndromeDecoding => "qc-syndrome-decoding",
     GoppaDecoding => "goppa-decoding",
+    OneWayFunctions => "one-way-functions",
 }
 
 /// Run `op` only if `algorithm_id` is permitted, returning the result along
@@ -611,6 +612,15 @@ mod tests {
             (e.with(Lwe).with(EcDiscreteLog), triple, false),
             (e.with(Keccak), triple, false),
             (e.with(Sha2), triple, false),
+            // Without one-way functions every hardness assumption falls, so
+            // every hybrid does, and only what rests on none stands.
+            (e.with(OneWayFunctions), "x-wing", false),
+            (e.with(OneWayFunctions), triple, false),
+            (e.with(OneWayFunctions), "aes-256-gcm", false),
+            (e.with(OneWayFunctions), "slh-dsa", false),
+            (e.with(OneWayFunctions), "shamir-gf256", true),
+            (e.with(OneWayFunctions), "poly1305", true),
+            (e.with(Aes), "shamir-gf256", true),
         ];
         for (disabled, id, allowed) in table {
             let got = check_assumptions_under(id, *disabled);

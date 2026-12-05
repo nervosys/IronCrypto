@@ -775,6 +775,12 @@ The ontology registers algorithms this library does **not** provide, marked
   it in its process, and BSI's note of 2026-09-29 says it "should currently no
   longer be used in new developments or when planning new cryptographic
   applications". It rests on `goppa-decoding`.
+- **The one-time pad and the Wegman-Carter MAC** — `planned`, not
+  implemented, and not FIPS approved. They are secure against an unbounded
+  adversary, and are registered so that `ic recommend --without
+  one-way-functions`, which asks what is left if no hardness assumption holds,
+  has something to name besides Shamir's scheme and Poly1305. `recommend`
+  never offers either, with or without that exclusion.
 - **Blowfish, the Salsa20/8 core and HChaCha20** — `excluded` as primitives
   of their own. Each is implemented only inside something else: Blowfish in
   bcrypt verification, Salsa20/8 in scrypt and yescrypt, HChaCha20 in

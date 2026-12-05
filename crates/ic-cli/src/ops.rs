@@ -78,6 +78,14 @@ pub fn assumptions_json(only: Option<&str>) -> Result<Json, String> {
                         Json::object([
                             ("id", Json::str(a.id())),
                             ("summary", Json::str(a.summary())),
+                            // What holding it implies: one-way-functions,
+                            // for every hardness assumption.
+                            (
+                                "implies",
+                                Json::Array(
+                                    a.implies().iter().map(|x| Json::str(x.id())).collect(),
+                                ),
+                            ),
                             (
                                 "findings",
                                 Json::Array(

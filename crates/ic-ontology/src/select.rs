@@ -1044,6 +1044,7 @@ excluded_reasons! {
     Lwe => "lwe",
     QcSyndromeDecoding => "qc-syndrome-decoding",
     GoppaDecoding => "goppa-decoding",
+    OneWayFunctions => "one-way-functions",
 }
 
 /// Rank the available candidates for an intent.
@@ -2905,5 +2906,99 @@ mod exclusion_tests {
             .find(|x| x.id == "chacha20-poly1305")
             .expect("chacha20-poly1305 is listed as rejected");
         assert!(c.reason.contains("chacha"), "{}", c.reason);
+    }
+
+    /// With one-way functions excluded, no answer, alternative or
+    /// unavailable name rests on any assumption. Every computational
+    /// primitive falls, so most intents have nothing, and the one-time pad
+    /// and the Wegman-Carter MAC are never named: they are planned and not
+    /// FIPS approved, which `suitable_elsewhere` requires. The one answer is
+    /// Poly1305, which rests on nothing, for authenticating a message under
+    /// the rankings before CNSA 2.0, whose generic fallback reaches it,
+    /// outside FIPS and with no quantum floor; the CNSA 2.0
+    /// ranking answers only from the profile's HMACs, and refuses.
+    #[test]
+    fn without_one_way_functions_no_computational_primitive_is_an_answer() {
+        use Assumption::OneWayFunctions;
+        let mut answered = 0;
+        for named in [
+            Policy::DEFAULT,
+            Policy::FIPS_APPROVED,
+            Policy::CNSA,
+            Policy::POST_QUANTUM,
+        ] {
+            for aes_hardware in [false, true] {
+                for p in [named, named.compat()] {
+                    let p = Policy { aes_hardware, ..p }.without(OneWayFunctions);
+                    for intent in Intent::ALL {
+                        let poly1305 = *intent == Intent::AuthenticateMessage
+                            && p.prefer == Preference::Compat
+                            && !p.require_fips
+                            && !cfg!(ic_approved_only)
+                            && p.min_quantum_bits == 0;
+                        match recommend(*intent, p) {
+                            Ok(r) => {
+                                assert!(poly1305, "{} under {p:?}: {}", intent.id(), r.primary.id);
+                                assert_eq!(r.primary.id, "poly1305");
+                                assert_eq!(rests_on(r.primary.id), Some(Assumptions::EMPTY));
+                                assert!(r.alternative.is_none());
+                                assert_eq!(r.strength, r.primary.strength);
+                                assert!(r.must_observe.iter().any(|c| {
+                                    c.id == "poly1305-physical-entropy-without-one-way-functions"
+                                }));
+                                // What the unexcluded ranking chose is named,
+                                // with the assumption it fell to.
+                                let hmac = r
+                                    .rejected()
+                                    .find(|x| x.id == "hmac-sha2-256")
+                                    .expect("HMAC-SHA-256 is listed as rejected");
+                                assert!(
+                                    hmac.reason.contains("one-way-functions"),
+                                    "{}",
+                                    hmac.reason
+                                );
+                                answered += 1;
+                            }
+                            Err(NoRecommendation::KnownButUnavailable { id }) => {
+                                panic!("{} under {p:?} names {id}", intent.id())
+                            }
+                            Err(NoRecommendation::NothingSatisfiesPolicy) => {
+                                assert!(!poly1305, "{} under {p:?}", intent.id());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The default policy under the old rankings, with and without AES
+        // hardware: of the policies tried, the only ones that are neither
+        // FIPS nor post-quantum.
+        let expected = if cfg!(ic_approved_only) { 0 } else { 2 };
+        assert_eq!(answered, expected);
+        // With nothing excluded, neither information-theoretic entry is ever
+        // named, as the primary, the alternative or the one to get elsewhere.
+        for named in [
+            Policy::DEFAULT,
+            Policy::FIPS_APPROVED,
+            Policy::CNSA,
+            Policy::POST_QUANTUM,
+        ] {
+            for p in [named, named.compat()] {
+                for intent in Intent::ALL {
+                    let named: Vec<&str> = match recommend(*intent, p) {
+                        Ok(r) => [Some(r.primary), r.alternative]
+                            .into_iter()
+                            .flatten()
+                            .map(|e| e.id)
+                            .collect(),
+                        Err(NoRecommendation::KnownButUnavailable { id }) => vec![id],
+                        Err(NoRecommendation::NothingSatisfiesPolicy) => vec![],
+                    };
+                    for id in ["one-time-pad", "wegman-carter-mac"] {
+                        assert!(!named.contains(&id), "{} under {p:?}", intent.id());
+                    }
+                }
+            }
+        }
     }
 }
