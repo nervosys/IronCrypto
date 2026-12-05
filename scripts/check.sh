@@ -131,6 +131,17 @@ step "compiled-code constant-time probes"
 python scripts/test-check-ct.py
 python scripts/check-ct.py
 
+step "tests without std"
+# The cross-compilation below builds the library without std, never its tests,
+# and every other step here tests with std, so the tests of a no_std build went
+# unbuilt: ic-mldsa's stopped compiling and nothing noticed. These are the crates
+# whose tests build and pass without std; add one when its tests do. One cargo
+# per crate, so a dev-dependency of one cannot unify `std` onto another.
+for crate in ic-cipher ic-lms ic-mldsa ic-ratchet ic-xmss; do
+    echo "-- $crate"
+    cargo test -p "$crate" --no-default-features
+done
+
 step "no_std cross-compilation"
 # The same five CI builds. `wasm32-unknown-unknown` used to be in CI's list and
 # not here, so it was never cross-compiled locally -- which mattered the moment

@@ -822,10 +822,10 @@ macro_rules! ml_dsa {
         /// `A`, sampled once and held on the heap, entry `[r][s]` at
         /// `r * l + s`: four or eight streams at a time where the CPU runs
         /// them as one.
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         struct HeldMatrix(std::vec::Vec<Poly>);
 
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         impl HeldMatrix {
             fn new(rho: &[u8; 32]) -> Self {
                 let mut a = std::vec![Poly::ZERO; K * L];
@@ -834,7 +834,7 @@ macro_rules! ml_dsa {
             }
         }
 
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         impl MatrixSource for HeldMatrix {
             fn mul_acc(&self, acc: &mut Poly, r: usize, s: usize, v: &Poly) {
                 HeldRows(&self.0).mul_acc(acc, r, s, v)
@@ -844,7 +844,7 @@ macro_rules! ml_dsa {
         /// All of `A` into `a`, entry `[r][s]` at `r * l + s`, four or eight
         /// streams at a time where the CPU runs them as one. `a` holds
         /// `k * l` polynomials.
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         fn sample_a(rho: &[u8; 32], a: &mut [Poly]) {
             if $crate::lanes::parallel() {
                 let mut tasks = std::vec::Vec::with_capacity(K * L);
@@ -866,10 +866,10 @@ macro_rules! ml_dsa {
         }
 
         /// `A` held somewhere else, entry `[r][s]` at `r * l + s`.
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         struct HeldRows<'a>(&'a [Poly]);
 
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         impl MatrixSource for HeldRows<'_> {
             fn mul_acc(&self, acc: &mut Poly, r: usize, s: usize, v: &Poly) {
                 acc.pointwise_acc(&self.0[r * L + s], v);
@@ -946,20 +946,20 @@ macro_rules! ml_dsa {
         /// wiped on drop, which runs on every return from signing, the
         /// retry cap and a refused key included (a key whose secrets are out
         /// of range is refused before this is built).
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         struct SignHeap(std::vec::Vec<Poly>);
 
         /// Where each part of a [`SignHeap`] starts, and its length.
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         const HEAP_S: usize = K * L;
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         const HEAP_Z: usize = HEAP_S + L + K;
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         const HEAP_W: usize = HEAP_Z + L;
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         const HEAP_LEN: usize = HEAP_W + K;
 
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         impl SignHeap {
             /// `None`, with nothing secret left behind, if `s1` or `s2` in
             /// `sk` has a coefficient outside [-eta, eta]: the refusal
@@ -993,7 +993,7 @@ macro_rules! ml_dsa {
             }
         }
 
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         impl SignHeap {
             /// Wipes every polynomial after `A`: the secrets, `y`/`z` and `w`.
             fn wipe(&mut self) {
@@ -1003,7 +1003,7 @@ macro_rules! ml_dsa {
             }
         }
 
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         impl Drop for SignHeap {
             fn drop(&mut self) {
                 self.wipe();
@@ -1024,10 +1024,10 @@ macro_rules! ml_dsa {
         }
 
         /// `NTT(s1)` then `NTT(s2)`, held in a [`SignHeap`].
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         struct HeldSecrets<'a>(&'a [Poly]);
 
-        #[cfg(feature = "std")]
+        #[cfg(any(test, feature = "std"))]
         impl SecretSource for HeldSecrets<'_> {
             fn c_s1(&self, c_hat: &Poly, i: usize) -> Poly {
                 scale(c_hat, &self.0[i])

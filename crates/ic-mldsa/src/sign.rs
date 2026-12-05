@@ -45,6 +45,7 @@ crate::scheme::ml_dsa!(6, 5, 4, ETA4_BITS, 49, 1 << 19, GAMMA2_32, 55, 48);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{vec, vec::Vec};
 
     /// Key generation and signing leave nothing in the vector registers but
     /// their outputs (`ic_core::vregs`), read by one asm block straight after

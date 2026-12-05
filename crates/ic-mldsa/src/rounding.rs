@@ -425,12 +425,12 @@ mod proofs;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec::Vec;
 
     /// `hint_bits` refuses `c t0` at `|c t0| = gamma2` and accepts it one
     /// below, on either sign and for both `gamma2`, on whichever path this
     /// CPU takes. Random signing almost never reaches this check, so the
     /// vectors do not exercise it.
-    #[cfg(feature = "std")]
     #[test]
     fn the_ct0_check_refuses_at_gamma2() {
         for gamma2 in [GAMMA2_32, GAMMA2_88] {
