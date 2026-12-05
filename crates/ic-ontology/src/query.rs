@@ -107,7 +107,7 @@ impl Query {
     /// Take every assumption in `excluded` as broken: drop each entry that
     /// does not [`stand`](crate::assumptions::stands) without them, and judge
     /// a hybrid that has lost a component by
-    /// [`strength_under`](crate::assumptions::strength_under) in the strength
+    /// [`strength_under`] in the strength
     /// filters. For anything that is not a hybrid this drops exactly the
     /// entries that rest on one of them.
     pub const fn excluding(mut self, excluded: Assumptions) -> Self {
