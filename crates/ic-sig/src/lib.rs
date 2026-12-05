@@ -78,6 +78,10 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 // ML-DSA beside EdDSA. Approved mode does not permit EdDSA, so an approved-only
 // build keeps the names and refuses the operations.
 pub mod composite;
@@ -647,6 +651,7 @@ mod tests {
     use ic_core::ErrorKind;
     use ic_pkix::cert::{write_ml_dsa_public_key, SignatureAlgorithm as CertAlgorithm};
     use ic_pkix::der::Writer;
+    use std::{string::ToString, vec, vec::Vec};
 
     fn kind<T: core::fmt::Debug>(r: Result<T>) -> ErrorKind {
         r.expect_err("must be refused").kind()

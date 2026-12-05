@@ -31,3 +31,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ic_approved_only)", "cfg(i
 
 [dependencies]
 ic-core = { workspace = true }
+
+[dev-dependencies]
+# For the hex in the tests' vectors, without `std`.
+ic-core = { workspace = true, features = ["alloc"] }

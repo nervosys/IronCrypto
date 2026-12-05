@@ -188,6 +188,7 @@ kmac!(Kmac256, ic_hash::CShake256, "kmac256", "KMAC256", "256");
 mod tests {
     use super::*;
     use ic_hash::sp800_185::{left_encode, CShake128, CShake256};
+    use std::{vec, vec::Vec};
 
     /// SP 800-185's definition, assembled literally, with no shared code.
     ///

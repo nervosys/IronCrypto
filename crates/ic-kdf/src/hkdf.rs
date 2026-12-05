@@ -143,6 +143,7 @@ mod tests {
     use super::*;
     use ic_core::codec::{hex, unhex};
     use ic_mac::{HmacSha256, HmacSha512};
+    use std::{vec, vec::Vec};
 
     /// RFC 5869 test case 1 (SHA-256, with salt and info).
     #[test]

@@ -230,6 +230,7 @@ cmac_variant!(
 mod tests {
     use super::*;
     use ic_core::codec::{hex, unhex};
+    use std::vec::Vec;
 
     /// The SP 800-38B example message, from which each case takes a prefix.
     const MSG: &str = "6bc1bee22e409f96e93d7e117393172a\

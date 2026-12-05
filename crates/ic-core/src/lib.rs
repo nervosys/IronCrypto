@@ -23,6 +23,15 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// `codec`'s `String` and `Vec` helpers, with `std` or `alloc`, and in this
+// crate's own tests, which a build without either still runs.
+#[cfg(any(test, feature = "std", feature = "alloc"))]
+extern crate alloc;
+
+// The tests unwind, time and print, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 pub mod codec;
 pub mod cpu;
 pub mod ct;

@@ -243,9 +243,12 @@ fn base64_value(c: u8) -> (u8, u8) {
     (value, m_upper | m_lower | m_digit | m_plus | m_slash)
 }
 
-#[cfg(feature = "std")]
+// With `alloc` as well as `std`, so that crates without `std` can decode the
+// hex in their tests.
+#[cfg(any(test, feature = "std", feature = "alloc"))]
 mod alloc_helpers {
     use super::*;
+    use alloc::{string::String, vec, vec::Vec};
 
     /// Encode `input` as a lowercase hex `String`.
     pub fn hex(input: &[u8]) -> String {
@@ -277,12 +280,13 @@ mod alloc_helpers {
     }
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(test, feature = "std", feature = "alloc"))]
 pub use alloc_helpers::{b64, hex, unb64, unhex};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn hex_roundtrip() {

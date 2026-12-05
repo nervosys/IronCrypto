@@ -201,7 +201,7 @@ mod x86 {
     }
 
     /// `LDMXCSR` of any value STMXCSR produced; for the tests.
-    #[cfg(all(test, feature = "std"))]
+    #[cfg(test)]
     pub(super) fn set(v: u32) {
         // SAFETY: as in `leave`.
         unsafe {
@@ -214,7 +214,7 @@ mod x86 {
     }
 }
 
-#[cfg(all(test, feature = "std", target_arch = "x86_64", target_feature = "sse"))]
+#[cfg(all(test, target_arch = "x86_64", target_feature = "sse"))]
 mod tests {
     use super::*;
 
