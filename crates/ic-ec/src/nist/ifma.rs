@@ -68,7 +68,7 @@
 use ic_core::ct::Choice;
 use ic_core::Zeroize;
 
-use super::arith::{masks_for, select_ct, Field};
+use super::arith::{select_ct, Field, ScanMasks};
 use super::gentable::{
     comb_span, digit_count, signed_digits_w, AffineWindow, ENTRIES, TEETH, WIDTH,
 };
@@ -483,9 +483,13 @@ fn store<C: LaneCurve>(t: Ifma, v: &C::V, s: &mut C::S) -> Point<C> {
 unsafe fn select<V: Vector>(w: &[V; ENTRIES], digit: i8, out: &mut V) -> (u64, u64) {
     let negative = u64::from((digit as u8) >> 7);
     let magnitude = ((digit as i16 ^ (digit as i16 >> 7)) - (digit as i16 >> 7)) as u32;
-    let masks = masks_for::<ENTRIES>(magnitude, 1);
-    // SAFETY: the caller guarantees AVX2.
-    unsafe { V::scan(w, &masks, out) };
+    {
+        // Wiped where they are as the block ends (`ScanMasks`).
+        let mut masks = ScanMasks::<ENTRIES>::zeroed();
+        masks.set(magnitude, 1);
+        // SAFETY: the caller guarantees AVX2.
+        unsafe { V::scan(w, masks.get(), out) };
+    }
     (negative.wrapping_neg(), zero_mask(digit))
 }
 

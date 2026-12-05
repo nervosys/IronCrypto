@@ -206,6 +206,22 @@ CMVP validated.
   Outputs are unchanged. ECDSA P-256 and P-384 signing, ECDH P-256 and
   P-384 and X448 measured at parity; ECDH P-521 about 10 percent faster on
   one machine.
+- **The NIST table scans' one-hot masks no longer stay on the stack.**
+  `masks_for`'s 128-byte array (256 for P-256's generator table), which
+  encodes each secret digit's magnitude, is now `ScanMasks`: built in place,
+  read by reference, and wiped with volatile stores as soon as the scan has
+  read it, in every caller and in builds without `std`. The portable scans
+  no longer copy it either. The AVX2 and IFMA scan kernels, the P-256 one
+  among them, are unchanged and get the same address. ECDSA P-256 and P-384
+  signing and ECDH P-256, P-384 and P-521 measured at parity
+  (docs/CONSTANT_TIME.md, "NIST probe gaps and the scan masks").
+- **Compiled-code probes for the NIST barriers that had none**:
+  `ct_p256_add_unequal` and `ct_p256_add_affine_or_keep` (the generic
+  additions' identity masks), the P-256 and P-384 divsteps inversions on
+  aarch64 as well as x86-64 (the Rust `hdstep` and `divstep`), and
+  `ct_p384_mul_scalar_start` (P-384's top digit under `top_zero`, now
+  `p384_x86::start`). `check-ct.py` passes on all nine targets with no
+  ceiling raised.
 
 ## 0.6.0
 

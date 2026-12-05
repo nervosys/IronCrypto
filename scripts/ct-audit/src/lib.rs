@@ -209,6 +209,48 @@ p256_probes!(
     m::{ fn_reduce, fn_add, fn_sub, fn_mul, fn_neg, fn_cmov, fn_eq, fn_is_odd }
 );
 
+// The generic curves' incomplete additions, on P-256: the Jacobian one the
+// generic multiplication adds each digit with, and the mixed one with its
+// keep mask that the generator table and a prepared key add with. Each
+// selects its result by two identity masks, each behind a register barrier.
+// Montgomery-form words in and out.
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_add_unequal(p: &[[u64; 4]; 3], q: &[[u64; 4]; 3]) -> [[u64; 4]; 3] {
+    ic_ec::ct_probes::p256_add_unequal(p, q)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_add_affine_or_keep(
+    p: &[[u64; 4]; 3],
+    q: &[[u64; 4]; 2],
+    keep: u64,
+) -> [[u64; 4]; 3] {
+    ic_ec::ct_probes::p256_add_affine_or_keep(p, q, keep)
+}
+
+// The divsteps inversions of P-256's two rings and P-384's field, on every
+// 64-bit target: x86-64 runs the steps in assembly (`safegcd_x86`), the
+// others in Rust (`safegcd::hdstep` for P-256, `divstep` for P-384).
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_fp_invert(a: &[u64; 4]) -> [u64; 4] {
+    ic_ec::ct_probes::p256_fp_invert(a)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_fn_invert(a: &[u64; 4]) -> [u64; 4] {
+    ic_ec::ct_probes::p256_fn_invert(a)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p384_fp_invert(a: &[u64; 6]) -> [u64; 6] {
+    ic_ec::ct_probes::p384_fp_invert(a)
+}
+
 // Ed448's signing, portable on every target: the field, the table read and
 // the recoding of the secret nonce, the group operations, the windowed
 // multiplication, and the scalar arithmetic modulo L.
@@ -735,25 +777,6 @@ mod x86_p256 {
         unsafe { ic_ec::ct_probes::p384_fp_sqr_adx(buf) }
     }
 
-    /// P-384's field inversion by divsteps: ECDH's shared secret and every
-    /// public key pass through it, on a secret-derived Z.
-    #[no_mangle]
-    pub fn ct_p384_fp_invert(a: &[u64; 6]) -> [u64; 6] {
-        ic_ec::ct_probes::p384_fp_invert(a)
-    }
-
-    /// P-256's field inversion by divsteps.
-    #[no_mangle]
-    pub fn ct_p256_fp_invert(a: &[u64; 4]) -> [u64; 4] {
-        ic_ec::ct_probes::p256_fp_invert(a)
-    }
-
-    /// P-256's scalar inversion by divsteps: ECDSA's secret nonce.
-    #[no_mangle]
-    pub fn ct_p256_fn_invert(a: &[u64; 4]) -> [u64; 4] {
-        ic_ec::ct_probes::p256_fn_invert(a)
-    }
-
     /// P-521's field multiplication and squaring, reduced by its Mersenne
     /// prime.
     #[no_mangle]
@@ -888,6 +911,20 @@ mod x86_p256 {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires BMI2 and ADX.
         unsafe { ic_ec::ct_probes::p256_table_add(table, digit, buf) }
+    }
+
+    /// The start of P-384's multiplication on MULX/ADX, the top digit
+    /// secret: the entry's read, as in `ct_p384_ladder_add`, and the
+    /// accumulator set from it, or to the identity for a zero digit, by the
+    /// `top_zero` mask. Its loop over the sixteen entries is excused by rule
+    /// in check-ct.py, up to a ceiling.
+    #[no_mangle]
+    pub fn ct_p384_mul_scalar_start(
+        comb: &ic_ec::ct_probes::P384Comb,
+        digit: i8,
+        buf: &mut [MaybeUninit<u64>; 126],
+    ) {
+        ic_ec::ct_probes::p384_mul_scalar_start(comb, digit, buf)
     }
 }
 

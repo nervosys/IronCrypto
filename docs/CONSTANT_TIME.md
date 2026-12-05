@@ -113,13 +113,21 @@ release profile; this is not the workspace binary's overflow-checked profile.
   and ECDH's multiplication on it (`ct_p521_58_mul`, `ct_p521_58_square`,
   `ct_p521_58_double`, `ct_p521_58_add_affine`, `ct_p521_58_mul_scalar`)
   are read on both 64-bit targets; see "P-521 on a 58-bit field" below.
-- On x86-64 only, the divsteps inversions, on the integer as the field or
-  ring gives it to them: P-384's field (`ct_p384_fp_invert`), P-256's
-  field and scalar ring (`ct_p256_fp_invert`, `ct_p256_fn_invert`, the
-  last the ECDSA nonce's) and P-521's (`ct_p521_fp_invert`,
-  `ct_p521_fn_invert`). They exist on 64-bit targets only, and x86-64 is
-  the 64-bit target the gate reads. See "P-384 specialised to its prime"
-  below.
+- On both 64-bit targets, the divsteps inversions of P-384's field
+  (`ct_p384_fp_invert`) and P-256's field and scalar ring
+  (`ct_p256_fp_invert`, `ct_p256_fn_invert`, the last the ECDSA nonce's),
+  on the integer as the field or ring gives it to them: on x86-64 the steps
+  are assembly (`safegcd_x86`), on aarch64 `safegcd`'s Rust `divstep` and
+  `hdstep`. On x86-64 only, P-521's (`ct_p521_fp_invert`,
+  `ct_p521_fn_invert`); on aarch64 its portable steps are read inside
+  `ct_p521_58_mul_scalar`. They exist on 64-bit targets only. See "P-384
+  specialised to its prime" and "NIST probe gaps and the scan masks" below.
+- On both 64-bit targets, the generic curves' incomplete additions on
+  P-256, each selecting its result by two identity masks behind register
+  barriers: `Point::add_unequal` (`ct_p256_add_unequal`), the generic
+  multiplication's, and `Point::add_affine_unequal_or_keep`
+  (`ct_p256_add_affine_or_keep`), the generator table's and a prepared
+  key's. See "NIST probe gaps and the scan masks" below.
 - On x86-64 only, ChaCha20's sixteen-block AVX-512 keystream over one
   group and over two (`ct_chacha20_zmm_group`, `ct_chacha20_zmm_groups2`),
   Poly1305's four-lane AVX2 step and the
@@ -161,8 +169,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
   `ct_p384_point_double_in_place_adx`) and one digit's addition in each --
   the entry's read, the formula and the masks after it
   (`ct_p384_ladder_add`, `ct_p256_ladder_add`, and the generator table's
-  `ct_p256_table_add`). See "P-256 and P-384 without IFMA, on one buffer"
-  below.
+  `ct_p256_table_add`), and the start of P-384's, the top digit's read and
+  its zero-digit select (`ct_p384_mul_scalar_start`). See "P-256 and P-384
+  without IFMA, on one buffer" below.
 
 - On x86-64 only, on AVX2, P-256's generator table scan
   (`ct_p256_scan_avx2`), SHA-512's compression (`ct_sha512_avx2_compress`) and
@@ -4241,6 +4250,7 @@ down in `ct_p256_ladder_add` (6 to 0), `ct_p384_ladder_add` (24 to 20) and
   scan, the proved AVX2 kernel's caller among them, and is not done here.
   Until then 128 bytes encoding the last digit's magnitude stay on the stack
   after each multiplication; a scrub at the operation's entry clears them.
+  (Since cleared after each scan: "NIST probe gaps and the scan masks".)
 - **`p384_x86::mul_scalar` `base_inf`, `p521_58` `add_unequal_assign`.** The
   input point and the window's base: public.
 - **`p521_58` and `p521_58::adx` canonicalisation, `p521_field::is_p`,
@@ -4266,7 +4276,7 @@ Not probed: `Point::add_unequal` and `Point::add_affine_unequal_or_keep`
 `p384_x86::mul_scalar` as a whole (so `top_zero`), and P-256's and P-384's
 portable divsteps (`hdstep`, `divstep`), whose inversion probes are x86-64
 only. Scratch probes on the first and the last were read for this change and
-not kept.
+not kept. (All now probed: "NIST probe gaps and the scan masks".)
 
 ### Checks
 
@@ -4301,3 +4311,119 @@ runs:
 | X448 | 111.0 to 115.8 | 103.9 to 113.6 | parity |
 
 P-521's gain was not isolated.
+
+## NIST probe gaps and the scan masks, 2026-12-05
+
+The two items "NIST curves and Ed448: register barriers" left open.
+
+### Probes for the barriers it moved
+
+Each function that commit put a register barrier into without a probe now
+has one in `scripts/ct-audit`, read by `check-ct.py`:
+
+| Probe | What it holds | Targets |
+| --- | --- | --- |
+| `ct_p256_add_unequal` | `Point::add_unequal` on P-256: the formula and the two identity masks (`barrier2`) | 64-bit (`NIST_64`) |
+| `ct_p256_add_affine_or_keep` | `Point::add_affine_unequal_or_keep` on P-256: the mixed formula, the accumulator-at-infinity and keep masks | 64-bit |
+| `ct_p256_fp_invert`, `ct_p256_fn_invert`, `ct_p384_fp_invert` | the divsteps inversions; on aarch64 the Rust `hdstep` (P-256) and `divstep` (P-384) | 64-bit, moved out of `X86_ONLY` |
+| `ct_p384_mul_scalar_start` | `p384_x86::start`: the top digit's read of the affine window and the `top_zero` select | x86-64 |
+
+The divsteps exist only on 64-bit targets. The generic additions are
+declared 64-bit like Ed448's and P-521's 58-bit field: on the 32-bit
+targets their field is the Montgomery word loop the P-256 field probes
+already read there, whose rolled loops are excused by a shared ceiling.
+
+`p384_x86::mul_scalar` as a whole is not a probe. Built as one (the check
+split off, as `ct_p521_adx_mul_scalar` does), it calls `memcpy` sixteen
+times to build the public point's window, branches on the bit offset inside
+the recoding's loop (`cmpq $59; jbe`), and runs the complete addition's
+generic field loops: none of it secret, all of it rejected by rules this
+change would have had to widen. The secret part that only it held, the
+start under `top_zero`, is now `p384_x86::start`, `#[inline(always)]`, which
+`mul_scalar` calls and the probe reads with the same window read as
+`ct_p384_ladder_add` (ceiling: that read's one counter loop). The doublings
+and the additions after it were already probed.
+
+`check-ct.py` passes on all nine targets: x86-64 253 probes, aarch64 76,
+no ceiling raised. Break-checks, each restored: an early return on the
+identity test in `add_unequal`, on `keep` in `add_affine_unequal_or_keep`,
+and on a zero digit in `start` each failed the audit (`je`/`jmp` on
+x86-64, `cbz`/`b` on aarch64 for the two additions). Removing the barriers
+from `hdstep` and `divstep` did not: LLVM still emitted `csel` on aarch64.
+A swap written as an `if` in each did, in all three inversion probes (59 `b`
+and 19 `tbz` in P-256's batch, 54 `b.hi` in P-384's), and in
+`ct_p521_58_mul_scalar` too.
+
+### The table scans' one-hot masks
+
+`arith::masks_for` built the array by value and returned it through
+`black_box`. It has to be in memory -- the rolled scans read it by a
+counter and the AVX2 and IFMA scans take its address -- so the last
+multiplication's digit stayed in the dead frame. It also moved: the
+portable loops took it by value (`zip(masks)`), which on AArch64 copied
+it (P-521's `select`: `[sp]` to `[sp, #128]`, again at `[sp, #192]` to
+`[sp, #320]`).
+
+`arith::ScanMasks<E>` replaces it. It is made zeroed, filled in place by
+`set`, whose barrier is `black_box(&mut array)` (the pointer escapes into a
+memory-clobbering block, so nothing about the contents is known; the only
+store for it is the pointer's), read by `get`, and wiped on drop by
+`ic_core::Zeroize` -- volatile stores and a fence. Every caller holds it
+in a block that closes right after the scan. The scan kernels are not
+touched: the P-256 AVX2 kernel and both IFMA `scan_avx2` instances compile
+to the same instructions as before, and are called with the same address.
+
+Two mistakes the compiled code caught, both worth knowing:
+
+- `drop(masks)` moves the value into `drop`'s argument. The wipe then
+  cleared the copy, at `-96(%rsp)` to `16(%rsp)` in P-384's
+  `AffineWindow::select`, and the masks at `24(%rsp)` to `144(%rsp)` were
+  left. The block's end drops in place.
+- Dropped at the end of the function, after the result was computed and
+  stored, the wipe cost ECDSA P-384 signing about a tenth on the Zen 5
+  (q1 41.0 to 47.2 us, twelve alternating rounds), against 42.6 without
+  any wipe; the same stores at the same addresses right after the scan
+  cost nothing measurable. Not isolated further.
+
+Compiled, x86-64 (`check-ct.py`'s assembly): P-384's
+`AffineWindow::select` stores the masks at `-96(%rsp)` to `24(%rsp)`, reads
+them as `movq -96(%rsp,%rax,8)` with `rax` the entry counter, then
+`movq $0` to each of the sixteen words, then `#MEMBARRIER`, before the
+conditional negation and the output stores. The same in
+`ct_p256_ifma_select` and `ct_p384_ifma_select` (`8(%rsp)` to `128(%rsp)`,
+passed to `scan_avx2` in `rsi`), `ct_p256_ladder_add` (`(%rsp)` to
+`120(%rsp)`), `ct_p256_table_add` (thirty-two words) and P-521's
+`select`. AArch64: P-521's `select` stores them at `[sp]` to `[sp, #120]`
+and clears exactly those with `str xzr`; the copy is gone, and the frame
+from 352 to 144 bytes. A scratch probe of the generic `AffineWindow<P256,
+32>::select` and `Window<P256>::select` on AArch64 (not kept) showed the
+same: one copy, read by `ld1r` at `sp` plus the counter, cleared word by
+word; the frame of the first from 576 bytes to 272. Every changed function
+has the indexed loads it had before (the counter-indexed mask read and the
+entry walk) and no new branch; stack operands rose only by the wipes and,
+on x86-64, the spilled pointer.
+
+`Fp::pow` uses the same type; its exponent is public. The test
+`scan_masks_are_one_hot_and_wiped_on_drop` checks each index against each
+entry and the zeros left after drop; with the wipe removed it fails.
+
+What is still left in these frames, unchanged: two of the selected
+entry's words and the digit's sign that P-384's select spills (`-112(%rsp)`
+to `-124(%rsp)`), and the sign byte `Choice::unwrap_u8`'s `black_box`
+stores (into the wiped masks' first word, `-96(%rsp)`), which a scrub at
+the operation's entry clears in `std` builds only.
+
+### Speed
+
+A scratch binary over the public entry points (release, fat LTO), the tree
+at 2f12207 against this one, alternated twenty times on the Zen 5 while
+other builds ran; best of seven batches, microseconds, lowest to third
+highest:
+
+| Operation | Before | After | Read |
+| --- | --- | --- | --- |
+| ECDSA P-256 sign | 7.42 to 8.81 | 7.60 to 9.07 | parity |
+| ECDSA P-384 sign | 40.2 to 46.1 | 39.4 to 44.4 | parity |
+| ECDH P-256 | 25.0 to 29.3 | 24.9 to 29.6 | parity |
+| ECDH P-384 | 72.5 to 88.8 | 74.0 to 82.2 | parity |
+| ECDH P-521 | 190 to 230 | 171 to 224 | parity |

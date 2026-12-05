@@ -52,8 +52,8 @@
 
 use ic_core::ct::Choice;
 
-use super::arith::masks_for;
 use super::arith::Field;
+use super::arith::ScanMasks;
 use super::point::AffinePoint;
 use super::point::Curve;
 use super::point::Point;
@@ -84,15 +84,20 @@ impl<C: Curve> Window<C> {
 
         // From all zeros, which is a point at infinity (Z = 0) and so the
         // answer for a zero digit, which matches no entry.
-        let masks = masks_for::<ENTRIES>(magnitude as u32, 1);
-        let mut out = match C::scan_point(&self.0, &masks) {
-            Some([x, y, z]) => Point::from_coordinates(x, y, z),
-            None => {
-                let mut out = Point::zero();
-                for (entry, mask) in self.0.iter().zip(masks) {
-                    Point::or_masked(&mut out, entry, mask);
+        // The masks are wiped where they are as the block ends, before the
+        // result is worked on (`ScanMasks`).
+        let mut out = {
+            let mut masks = ScanMasks::<ENTRIES>::zeroed();
+            masks.set(magnitude as u32, 1);
+            match C::scan_point(&self.0, masks.get()) {
+                Some([x, y, z]) => Point::from_coordinates(x, y, z),
+                None => {
+                    let mut out = Point::zero();
+                    for (entry, &mask) in self.0.iter().zip(masks.get()) {
+                        Point::or_masked(&mut out, entry, mask);
+                    }
+                    out
                 }
-                out
             }
         };
         out.conditional_negate(negative);
@@ -315,17 +320,20 @@ impl<C: Curve, const E: usize> AffineWindow<C, E> {
         let magnitude = ((digit as i16 ^ (digit as i16 >> 7)) - (digit as i16 >> 7)) as u8;
         // A zero digit matches no entry and leaves (0, 0), which the caller
         // discards.
-        let masks = masks_for::<E>(magnitude as u32, 1);
-        let (x, mut y) = match C::scan_affine(&self.0, &masks) {
-            Some(p) => (p.x, p.y),
-            None => {
-                let mut x = C::Field::ZERO;
-                let mut y = C::Field::ZERO;
-                for (entry, mask) in self.0.iter().zip(masks) {
-                    C::Field::or_masked(&mut x, &entry.x, mask);
-                    C::Field::or_masked(&mut y, &entry.y, mask);
+        let (x, mut y) = {
+            let mut masks = ScanMasks::<E>::zeroed();
+            masks.set(magnitude as u32, 1);
+            match C::scan_affine(&self.0, masks.get()) {
+                Some(p) => (p.x, p.y),
+                None => {
+                    let mut x = C::Field::ZERO;
+                    let mut y = C::Field::ZERO;
+                    for (entry, &mask) in self.0.iter().zip(masks.get()) {
+                        C::Field::or_masked(&mut x, &entry.x, mask);
+                        C::Field::or_masked(&mut y, &entry.y, mask);
+                    }
+                    (x, y)
                 }
-                (x, y)
             }
         };
         let ny = y.neg();

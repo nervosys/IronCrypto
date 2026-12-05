@@ -409,7 +409,7 @@ pub(crate) fn select_ct<const N: usize>(mask: u64, a: [u64; N], b: [u64; N]) -> 
 /// removed. What the pair's `black_box` also did was store both to the stack,
 /// where the last pair, whether the last digit was zero, stayed after the
 /// call returned. The table scans' one-hot masks, where the array does
-/// matter, keep theirs: [`masks_for`].
+/// matter, keep theirs: [`ScanMasks`].
 #[inline(always)]
 pub(crate) fn barrier2(masks: [u64; 2]) -> [u64; 2] {
     [
@@ -418,22 +418,68 @@ pub(crate) fn barrier2(masks: [u64; 2]) -> [u64; 2] {
     ]
 }
 
-/// The masks for a scan of `E` entries, for [`Field::or_masked`]: entry
-/// `i`'s mask is all ones when `i + offset == index` and zero otherwise, all
-/// of them behind one barrier. One barrier for the whole scan rather than one
-/// per entry, and the scan itself is then plain masking the compiler can
-/// vectorise.
+/// The masks for a scan of `E` entries, for [`Field::or_masked`] and the
+/// curves' vector scans: entry `i`'s mask is all ones when
+/// `i + offset == index` and zero otherwise, all of them behind one barrier.
+/// One barrier for the whole scan rather than one per entry, and the scan
+/// itself is then plain masking the compiler can vectorise.
 ///
-/// The xor is zero exactly when the two are equal, and only zero minus one
-/// sets the top bit of a value below 2^32; nothing is compared.
-#[inline]
-pub(crate) fn masks_for<const E: usize>(index: u32, offset: u32) -> [u64; E] {
-    let mut masks = [0u64; E];
-    for (i, m) in masks.iter_mut().enumerate() {
-        let bit = (((i as u32 + offset) ^ index) as u64).wrapping_sub(1) >> 63;
-        *m = bit.wrapping_neg();
+/// The array stays where the caller declared it and is wiped when dropped.
+/// It has to be in memory: the rolled scan loops read it by a counter, and
+/// the AVX2 and IFMA scans take it by address. Made in place and read by
+/// reference, it is never moved or copied, so the wipe on drop clears the
+/// only place it was: without it, the one-hot encoding of the last digit's
+/// magnitude stayed in the dead stack after each multiplication, and a
+/// build without `std` scrubs nothing. Callers hold it in a block that
+/// ends as soon as the scan has read it, so the wipe comes before their
+/// result is worked on: wiped at the end of the function instead, after
+/// the result's stores, it cost ECDSA P-384 signing about a tenth on a Zen 5
+/// (docs/CONSTANT_TIME.md, "The table scans' one-hot masks"). Never end it
+/// with `drop(masks)`: that moves the array into `drop`'s argument, and the
+/// wipe clears the copy and leaves the original.
+///
+/// The barrier is on the array's address, not its value: the empty
+/// assembly block behind `black_box` sees the pointer and clobbers memory,
+/// so the compiler can know nothing of what the array holds, as when the
+/// array itself went through `black_box` -- and it stores nothing to the
+/// stack for it but, at most, the address.
+pub(crate) struct ScanMasks<const E: usize>([u64; E]);
+
+impl<const E: usize> ScanMasks<E> {
+    /// All zeros, which selects no entry: public, so a copy of it is
+    /// nothing to wipe. [`ScanMasks::set`] fills it where it is.
+    #[inline(always)]
+    pub(crate) fn zeroed() -> Self {
+        Self([0u64; E])
     }
-    core::hint::black_box(masks)
+
+    /// Set the masks for `index`, in place, behind the barrier.
+    ///
+    /// The xor is zero exactly when the two are equal, and only zero minus
+    /// one sets the top bit of a value below 2^32; nothing is compared.
+    #[inline(always)]
+    pub(crate) fn set(&mut self, index: u32, offset: u32) {
+        for (i, m) in self.0.iter_mut().enumerate() {
+            let bit = (((i as u32 + offset) ^ index) as u64).wrapping_sub(1) >> 63;
+            *m = bit.wrapping_neg();
+        }
+        core::hint::black_box(&mut self.0);
+    }
+
+    /// The masks, by reference.
+    #[inline(always)]
+    pub(crate) fn get(&self) -> &[u64; E] {
+        &self.0
+    }
+}
+
+impl<const E: usize> Drop for ScanMasks<E> {
+    /// Volatile stores and a compiler fence ([`ic_core::Zeroize`]), which
+    /// the optimiser keeps.
+    #[inline(always)]
+    fn drop(&mut self) {
+        ic_core::Zeroize::zeroize(&mut self.0);
+    }
 }
 
 /// Double `x` modulo `m`, in constant time.
@@ -560,7 +606,7 @@ pub trait Field: Copy + Clone + core::fmt::Debug + PartialEq + Eq + Sized {
     /// Constant-time conditional move.
     fn cmov(a: &mut Self, b: &Self, choice: Choice);
     /// `a |= b & mask`, word by word, for a mask that is all ones or zero and
-    /// that the caller has already put behind a barrier ([`masks_for`]).
+    /// that the caller has already put behind a barrier ([`ScanMasks`]).
     ///
     /// A table scan: start from zero, and with exactly one mask set the
     /// accumulator ends as that entry. One mask per entry covers every
@@ -766,9 +812,12 @@ macro_rules! mont_field {
                 // The window's power, by a scan with conditional moves.
                 let select = |nibble: u64| {
                     let mut out = <Self as $crate::nist::arith::Field>::ZERO;
-                    let masks = $crate::nist::arith::masks_for::<16>(nibble as u32, 0);
-                    for (entry, mask) in table.iter().zip(masks) {
-                        <Self as $crate::nist::arith::Field>::or_masked(&mut out, entry, mask);
+                    {
+                        let mut masks = $crate::nist::arith::ScanMasks::<16>::zeroed();
+                        masks.set(nibble as u32, 0);
+                        for (entry, &mask) in table.iter().zip(masks.get()) {
+                            <Self as $crate::nist::arith::Field>::or_masked(&mut out, entry, mask);
+                        }
                     }
                     out
                 };
@@ -968,6 +1017,36 @@ mod proofs;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each index sets exactly the entry `index - offset`, or none when it
+    /// is out of range; and dropping the masks leaves zeros where they were.
+    #[test]
+    #[allow(unsafe_code)]
+    fn scan_masks_are_one_hot_and_wiped_on_drop() {
+        for offset in [0u32, 1] {
+            for index in 0u32..=20 {
+                let mut slot = core::mem::MaybeUninit::new(ScanMasks::<16>::zeroed());
+                // SAFETY: `slot` was initialised on the line above.
+                let masks = unsafe { slot.assume_init_mut() };
+                masks.set(index, offset);
+                for (i, &m) in masks.get().iter().enumerate() {
+                    let want = if i as u32 + offset == index {
+                        u64::MAX
+                    } else {
+                        0
+                    };
+                    assert_eq!(m, want, "index {index}, offset {offset}, entry {i}");
+                }
+                // SAFETY: `slot` holds an initialised value that is dropped
+                // once, here, and not read as a `ScanMasks` afterwards.
+                unsafe { slot.assume_init_drop() };
+                // SAFETY: the storage is still `slot`'s, and every bit
+                // pattern is a valid `[u64; 16]`.
+                let left: [u64; 16] = unsafe { core::mem::transmute_copy(&slot) };
+                assert_eq!(left, [0u64; 16], "index {index}, offset {offset}");
+            }
+        }
+    }
 
     #[test]
     fn newton_inverse_satisfies_its_defining_equation() {

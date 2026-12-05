@@ -293,7 +293,7 @@ pub(crate) fn mul_scalar(
     scalar: &<crate::p384::P384 as crate::nist::point::Curve>::Scalar,
 ) -> Option<crate::nist::point::Point<crate::p384::P384>> {
     use super::gentable::{digit_count, signed_digits_w, AffineWindow, ENTRIES, WIDTH};
-    use crate::nist::arith::{select, Field};
+    use crate::nist::arith::Field;
     use crate::nist::point::Point;
     use crate::p384::{Fp, P384};
     use ic_core::ct::Choice;
@@ -309,22 +309,10 @@ pub(crate) fn mul_scalar(
     let mut xy = Secret::new((Fp::ZERO, Fp::ZERO));
 
     let mut buf = Ladder::<LADDER>::new();
-    let put = |buf: &mut [MaybeUninit<u64>; LADDER], slot: usize, w: &[u64; 6]| {
-        for (j, x) in w.iter().enumerate() {
-            buf[6 * slot + j].write(*x);
-        }
-    };
     let identity = Point::<P384>::identity();
     *xy = window.select(digits[n - 1]);
     let top: &(Fp, Fp) = &xy;
-    let top_zero = ic_core::ct::value_barrier(zero_digit(digits[n - 1]));
-    put(
-        &mut buf,
-        super::p384_x86_point::DOUBLE_IN_PLACE_X,
-        &select(top_zero, identity.x().0, top.0 .0),
-    );
-    put(&mut buf, 1, &select(top_zero, identity.y().0, top.1 .0));
-    put(&mut buf, 2, &select(top_zero, identity.z().0, Fp::ONE.0));
+    start(&mut buf, &top.0 .0, &top.1 .0, digits[n - 1]);
     let doublings = |buf: &mut [MaybeUninit<u64>; LADDER]| {
         let ip: &mut [MaybeUninit<u64>; 78] = (&mut buf[..78])
             .try_into()
@@ -352,6 +340,31 @@ pub(crate) fn mul_scalar(
     let base_inf = core::hint::black_box(p.z().zero_mask());
     Point::cmov(&mut out, &identity, Choice::from_u8((base_inf & 1) as u8));
     Some(out)
+}
+
+/// The accumulator's start in [`mul_scalar`]: the top digit's entry `(x, y)`
+/// lifted to `Z = 1`, or the identity where the digit is zero, into slots 0
+/// to 2, chosen by the zero-digit mask behind a register barrier. The
+/// `ct_p384_mul_scalar_start` probe is this and the entry's read.
+#[inline(always)]
+pub(crate) fn start(buf: &mut [MaybeUninit<u64>; LADDER], x: &[u64; 6], y: &[u64; 6], digit: i8) {
+    use crate::nist::arith::{select, Field};
+    use crate::nist::point::Point;
+    use crate::p384::{Fp, P384};
+    let put = |buf: &mut [MaybeUninit<u64>; LADDER], slot: usize, w: &[u64; 6]| {
+        for (j, v) in w.iter().enumerate() {
+            buf[6 * slot + j].write(*v);
+        }
+    };
+    let identity = Point::<P384>::identity();
+    let top_zero = ic_core::ct::value_barrier(zero_digit(digit));
+    put(
+        buf,
+        super::p384_x86_point::DOUBLE_IN_PLACE_X,
+        &select(top_zero, identity.x().0, *x),
+    );
+    put(buf, 1, &select(top_zero, identity.y().0, *y));
+    put(buf, 2, &select(top_zero, identity.z().0, Fp::ONE.0));
 }
 
 /// All ones for a zero digit, which adds the identity: as in
