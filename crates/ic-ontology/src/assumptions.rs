@@ -219,10 +219,18 @@ impl Assumption {
     pub const fn findings(self) -> &'static [Finding] {
         match self {
             Assumption::Rsa | Assumption::EcDiscreteLog | Assumption::FfDiscreteLog => {
-                &[CLASSICAL_PK_2026_12_02]
+                &[CLASSICAL_PK_2026_12_02, NIST_CLASSICAL_2026_12_03]
             }
-            Assumption::ModuleLwe => &[MODULE_LWE_2026_11_30, LATTICE_GOV_STATEMENT_2026_12_02],
-            Assumption::ModuleSis => &[MODULE_SIS_2026_11_30, LATTICE_GOV_STATEMENT_2026_12_02],
+            Assumption::ModuleLwe => &[
+                MODULE_LWE_2026_11_30,
+                LATTICE_GOV_STATEMENT_2026_12_02,
+                NIST_LATTICE_2026_12_03,
+            ],
+            Assumption::ModuleSis => &[
+                MODULE_SIS_2026_11_30,
+                LATTICE_GOV_STATEMENT_2026_12_02,
+                NIST_LATTICE_2026_12_03,
+            ],
             Assumption::Ntru => &[NTRU_2026_11_30],
             _ => &[],
         }
@@ -363,6 +371,56 @@ const LATTICE_GOV_STATEMENT_2026_12_02: Finding = Finding {
               assessed no immediate and widespread threat.",
     reaches_implemented_parameters: false,
     sources: NSA_ONCD_CISA_2026_12_02_SOURCES,
+};
+
+/// NIST, "NIST Statement on Implications of Recent Research on Cryptographic
+/// Security", 2026-12-03, in NIST's post-quantum cryptography pages; it names
+/// no office or author. Read on 2026-12-04; the sentences quoted below were
+/// checked against the page that day.
+const NIST_2026_12_03_SOURCES: &[&str] = &[
+    "https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security",
+];
+
+const NIST_LATTICE_2026_12_03: Finding = Finding {
+    date: "2026-12-03",
+    summary: "NIST's statement on implications of recent research on cryptographic security: \
+              \"NIST has assessed the recent research results reported by Anthropic and remains \
+              confident in the security of our post-quantum cryptography standards.\" It names \
+              neither the research nor the standards, and says nothing about hybrids or \
+              parameter sets. Recorded here because the Anthropic result of 2026-11-30 \
+              recorded on this assumption is on module lattices, though the statement does not \
+              say that is the research it assessed, and NIST's ML-KEM and ML-DSA (FIPS 203 and \
+              204) rest on module lattices. Its first action is that \"organizations should \
+              aggressively accelerate their planned transition to post quantum cryptography \
+              (PQC), emphasizing and prioritizing high-risk and critical applications and \
+              systems.\" With no flags this library answers key establishment and signatures \
+              with post-quantum hybrids at category 5 (MLKEM1024-P384 and the ML-DSA-87 + \
+              ECDSA P-384 composite), never a lattice scheme alone, and \
+              ic_fips::disable_assumption cuts off an assumption at run time; a hybrid stays \
+              usable only while at least two of its components survive, one of them \
+              quantum-safe if it was.",
+    reaches_implemented_parameters: false,
+    sources: NIST_2026_12_03_SOURCES,
+};
+
+const NIST_CLASSICAL_2026_12_03: Finding = Finding {
+    date: "2026-12-03",
+    summary: "NIST's statement on implications of recent research on cryptographic security \
+              says \"it is both prudent and urgent that NIST and the cryptography community \
+              re-evaluate projections about how long quantum-vulnerable encryption algorithms \
+              and standards will continue to be adequate to protect our information-based \
+              society\", and \"NIST is assessing the adequacy of current quantum-vulnerable \
+              encryption standards and will soon release a revised and more aggressive \
+              deprecation timeline that emphasizes PQC deployment.\" It names no algorithm, and \
+              the timeline is not yet published, so nothing here claims to match it. Recorded on \
+              rsa, ec-discrete-log and ff-discrete-log, the assumptions under the public-key \
+              algorithms this library implements that are not quantum-safe. With no flags this library never answers \
+              classical key establishment alone; classical choices are reached by name, or \
+              under the approved-only policy flagged not quantum-safe, and \
+              ic_fips::disable_assumption stops what rests on this assumption at run time, \
+              without a rebuild.",
+    reaches_implemented_parameters: false,
+    sources: NIST_2026_12_03_SOURCES,
 };
 
 const MODULE_SIS_2026_11_30: Finding = Finding {
@@ -828,6 +886,22 @@ mod tests {
             let f = a.findings();
             assert!(f.iter().any(|f| f.date == "2026-11-30"), "{}", a.id());
             assert!(f.iter().all(|f| !f.reaches_implemented_parameters));
+            // NIST's statement of 2026-12-03, on the research Anthropic
+            // reported and NIST's post-quantum standards.
+            let nist = f
+                .iter()
+                .find(|f| f.date == "2026-12-03")
+                .unwrap_or_else(|| panic!("{} missing NIST's 2026-12-03 statement", a.id()));
+            assert!(nist.sources.contains(&NIST_2026_12_03_URL), "{}", a.id());
+            assert!(
+                nist.summary.contains(
+                    "\"NIST has assessed the recent research results reported by Anthropic \
+                     and remains confident in the security of our post-quantum cryptography \
+                     standards.\""
+                ),
+                "{}",
+                a.id()
+            );
         }
         for id in [
             "ml-kem-512",
@@ -932,6 +1006,61 @@ mod tests {
             assert!(
                 f.windows(2).all(|w| w[0].date <= w[1].date),
                 "{} findings must be oldest first",
+                a.id()
+            );
+        }
+    }
+
+    const NIST_2026_12_03_URL: &str =
+        "https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security";
+
+    /// NIST's statement of 2026-12-03 is recorded where its text bears: its
+    /// confidence in its post-quantum standards on the two module-lattice
+    /// assumptions (checked in the lattice test above), and its coming
+    /// deprecation timeline for quantum-vulnerable algorithms on the three
+    /// classical public-key assumptions. Neither says an implemented
+    /// parameter set is affected, and nothing else carries it.
+    #[test]
+    fn the_nist_statement_of_2026_12_03_is_recorded_where_it_bears() {
+        let covered = [
+            Assumption::Rsa,
+            Assumption::EcDiscreteLog,
+            Assumption::FfDiscreteLog,
+            Assumption::ModuleLwe,
+            Assumption::ModuleSis,
+        ];
+        for a in Assumption::ALL {
+            let nist: std::vec::Vec<_> = a
+                .findings()
+                .iter()
+                .filter(|f| f.sources.contains(&NIST_2026_12_03_URL))
+                .collect();
+            if !covered.contains(a) {
+                assert!(nist.is_empty(), "{} carries NIST's statement", a.id());
+                continue;
+            }
+            assert_eq!(nist.len(), 1, "{}", a.id());
+            assert_eq!(nist[0].date, "2026-12-03", "{}", a.id());
+            assert!(!nist[0].reaches_implemented_parameters, "{}", a.id());
+            assert!(
+                a.findings().windows(2).all(|w| w[0].date <= w[1].date),
+                "{} findings must be oldest first",
+                a.id()
+            );
+        }
+        for a in &covered[..3] {
+            let f = a
+                .findings()
+                .iter()
+                .find(|f| f.date == "2026-12-03")
+                .unwrap();
+            assert!(
+                f.summary.contains(
+                    "\"NIST is assessing the adequacy of current quantum-vulnerable \
+                     encryption standards and will soon release a revised and more \
+                     aggressive deprecation timeline that emphasizes PQC deployment.\""
+                ),
+                "{}",
                 a.id()
             );
         }

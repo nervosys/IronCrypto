@@ -596,7 +596,15 @@ assessment: "NIST has assessed the recent research results reported by
 Anthropic and remains confident in the security of our post-quantum
 cryptography standards." It names neither the research nor the standards, and
 it says nothing about hybrids, parameter sets or RSA and elliptic curves; it
-does not define "SI". It is not yet recorded in `Assumption::findings()`.
+does not define "SI". It is recorded, dated 2026-12-03, in
+`Assumption::findings()`: that assessment and the first action on
+`module-lwe` and `module-sis`, the assumptions under Anthropic's 2026-11-30
+lattice result and under ML-KEM and ML-DSA (the statement does not say that is
+the research it assessed); the second action and the coming deprecation
+timeline on `rsa`, `ec-discrete-log` and `ff-discrete-log`, the assumptions
+under the quantum-vulnerable algorithms implemented here (the statement names
+none). Each carries `reaches_implemented_parameters: false`: the statement does
+not say any implemented parameter set is affected.
 It names two actions, the first for organizations and the second for NIST
 and the cryptography community, quoted with this library's bearing on each:
 
