@@ -164,6 +164,7 @@ mod tests {
     use super::*;
     use ic_core::codec::hex;
     use ic_mac::HmacSha256;
+    use std::{vec, vec::Vec};
 
     fn instantiate() -> HmacDrbgSha256 {
         HmacDrbg::<HmacSha256>::instantiate(&[0x01u8; 32], &[0x02u8; 16], b"test").unwrap()

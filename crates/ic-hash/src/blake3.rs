@@ -731,6 +731,7 @@ impl Blake3Reader {
 mod tests {
     use super::*;
     use ic_core::codec::hex;
+    use std::vec::Vec;
 
     /// The empty input, as the BLAKE3 specification's test vectors give it.
     #[test]

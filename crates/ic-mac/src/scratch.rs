@@ -71,7 +71,7 @@ impl<const N: usize> Scrub for [u32; N] {
 pub(super) mod probe {
     use core::cell::Cell;
 
-    thread_local! {
+    std::thread_local! {
         static DROPS: Cell<usize> = const { Cell::new(0) };
         static DIRTY: Cell<usize> = const { Cell::new(0) };
     }

@@ -28,3 +28,7 @@ ic-core = { workspace = true }
 ic-cipher = { workspace = true }
 ic-hash = { workspace = true }
 ic-mac = { workspace = true }
+
+[dev-dependencies]
+# For the hex in the tests' vectors, without `std`.
+ic-core = { workspace = true, features = ["alloc"] }

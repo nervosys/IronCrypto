@@ -33,6 +33,10 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 // Each `not(ic_approved_only)` below is an algorithm FIPS approved mode does
 // not permit, left out of that build; see `ic_core::APPROVED_ONLY`.
 #[cfg(not(ic_approved_only))]

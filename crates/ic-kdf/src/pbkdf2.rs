@@ -142,6 +142,7 @@ mod tests {
     use super::*;
     use ic_core::codec::hex;
     use ic_mac::{HmacSha256, HmacSha512};
+    use std::{vec, vec::Vec};
 
     /// The defining property of PBKDF2: each output block is the XOR chain of
     /// the PRF iterations. Reconstructing it from HMAC directly checks the

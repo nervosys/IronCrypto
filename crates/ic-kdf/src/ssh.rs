@@ -242,7 +242,7 @@ pub fn self_test() -> Result<()> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::string::String;
+    use std::string::{String, ToString};
     use std::vec::Vec;
 
     /// SHA-1 (FIPS 180-4 section 6.1), for the tests alone: this library has

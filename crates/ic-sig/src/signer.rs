@@ -662,6 +662,7 @@ mod tests {
     use super::*;
     use crate::verify_spki;
     use ic_core::ErrorKind;
+    use std::{vec, vec::Vec};
 
     /// A source that counts what is drawn from it.
     struct Counting(u64, usize);
@@ -983,7 +984,7 @@ mod tests {
             let n = PrivateKeyInfo::Ed25519(&[0xabu8; 32])
                 .to_der(&mut buf)
                 .unwrap();
-            let shown = format!("{:?}", SoftwareSigner::from_pkcs8(&buf[..n]).unwrap());
+            let shown = std::format!("{:?}", SoftwareSigner::from_pkcs8(&buf[..n]).unwrap());
             assert!(
                 shown.contains("Ed25519") && !shown.contains("171") && !shown.contains("ab, ab")
             );
