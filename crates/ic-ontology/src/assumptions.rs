@@ -45,6 +45,16 @@
 //!
 //! These are what [`Query::excluding`](crate::Query::excluding),
 //! `select::recommend` and `ic_fips::disable_assumption` apply.
+//!
+//! # One-way functions
+//!
+//! [`Assumption::OneWayFunctions`] is the assumption under all the others:
+//! each of them implies it ([`Assumption::implies`]), so excluding it asks
+//! "what is left if one-way functions do not exist?", as they would not if
+//! P = NP. The answer is what rests on nothing: [`UNCONDITIONAL`], whose
+//! entries are secure against an unbounded adversary as long as their keys
+//! are uniformly random, which no DRBG's output is without a hardness
+//! assumption of its own. Every hybrid falls, since all of its components do.
 
 use crate::{Entry, Relation, Strength, REGISTRY};
 
@@ -111,6 +121,13 @@ pub enum Assumption {
     /// Decoding binary Goppa codes, and telling their generator matrices from
     /// random. For the refused `classic-mceliece` entry.
     GoppaDecoding,
+    /// One-way functions exist: functions easy to compute and hard to invert
+    /// on average. Every other assumption here implies it
+    /// ([`Assumption::implies`]), so excluding it excludes all of them and
+    /// leaves only what is secure against an unbounded adversary, the
+    /// entries in [`UNCONDITIONAL`]. If P = NP, no one-way function exists;
+    /// the converse is not known.
+    OneWayFunctions,
 }
 
 impl Assumption {
@@ -140,6 +157,7 @@ impl Assumption {
         Assumption::Lwe,
         Assumption::QcSyndromeDecoding,
         Assumption::GoppaDecoding,
+        Assumption::OneWayFunctions,
     ];
 
     /// Stable kebab-case identifier.
@@ -169,6 +187,7 @@ impl Assumption {
             Assumption::Lwe => "lwe",
             Assumption::QcSyndromeDecoding => "qc-syndrome-decoding",
             Assumption::GoppaDecoding => "goppa-decoding",
+            Assumption::OneWayFunctions => "one-way-functions",
         }
     }
 
@@ -209,6 +228,9 @@ impl Assumption {
             Assumption::GoppaDecoding => {
                 "Decoding a binary Goppa code without its secret structure is infeasible, and its generator matrix looks random."
             }
+            Assumption::OneWayFunctions => {
+                "One-way functions exist: some function is easy to compute and hard to invert on average."
+            }
         }
     }
 
@@ -234,6 +256,41 @@ impl Assumption {
             Assumption::Ntru => &[NTRU_2026_11_30],
             _ => &[],
         }
+    }
+
+    /// The assumptions that holding `self` implies, not counting itself: if
+    /// any of them is false, so is `self`.
+    ///
+    /// Every hardness assumption in this table implies
+    /// [`OneWayFunctions`](Assumption::OneWayFunctions): a hard factoring,
+    /// discrete-log or lattice problem, a pseudorandom permutation or
+    /// function, and a collision- or preimage-resistant hash each give a
+    /// one-way function, so if none exists, none of them holds. That is an
+    /// asymptotic statement about families of functions; for a fixed
+    /// parameter set it says the inverting algorithm runs in polynomial time,
+    /// not that it is fast. Excluding `one-way-functions` takes the
+    /// conservative reading, that every computational assumption is broken.
+    /// The converse does not hold: a break of AES says nothing about
+    /// one-way functions in general. `OneWayFunctions` itself implies
+    /// nothing here.
+    ///
+    /// [`rests_on`] and [`affected_by`] follow this edge, so every entry
+    /// that rests on a hardness assumption also rests on
+    /// `one-way-functions`, and [`survives`], [`stands`] and
+    /// [`strength_under`] take an assumption as broken when one it implies
+    /// is excluded. A caller that intersects [`rests_on`] with an excluded
+    /// set gets the same answer without knowing about this edge.
+    pub const fn implies(self) -> Assumptions {
+        match self {
+            Assumption::OneWayFunctions => Assumptions::EMPTY,
+            _ => Assumptions::EMPTY.with(Assumption::OneWayFunctions),
+        }
+    }
+
+    /// Whether `self` is broken when every assumption in `excluded` is: it is
+    /// excluded itself, or something it [`implies`](Self::implies) is.
+    pub const fn falls_under(self, excluded: Assumptions) -> bool {
+        excluded.contains(self) || self.implies().intersects(excluded)
     }
 
     /// The variant with this identifier.
@@ -559,9 +616,22 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
 ];
 
 /// Entries whose security assumes no hard problem: Poly1305 with a one-time
-/// key, and Shamir's scheme over GF(2^8). Each is secure against an unbounded
-/// adversary, so no result about hardness can touch it.
-pub static UNCONDITIONAL: &[&str] = &["poly1305", "shamir-gf256"];
+/// key, Shamir's scheme over GF(2^8), and the two planned information-
+/// theoretic entries, the one-time pad and the Wegman-Carter MAC. Each is
+/// secure against an unbounded adversary, so no result about hardness can
+/// touch it, and each still stands with `one-way-functions` excluded.
+///
+/// Each holds only if its keys or coefficients are uniformly random. Drawn
+/// from a DRBG, they are only computationally random, and the security that
+/// is left rests on the DRBG's assumptions after all; each entry carries a
+/// constraint saying so. The randomness source is the caller's, so it is a
+/// constraint, not an edge.
+pub static UNCONDITIONAL: &[&str] = &[
+    "poly1305",
+    "shamir-gf256",
+    "one-time-pad",
+    "wegman-carter-mac",
+];
 
 /// A set of assumptions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -634,7 +704,9 @@ pub fn direct(id: &str) -> &'static [Assumption] {
 const MAX_DEPTH: usize = 8;
 
 fn collect(id: &str, depth: usize) -> u32 {
-    let mut bits = direct(id).iter().fold(0, |m, a| m | a.bit());
+    let mut bits = direct(id)
+        .iter()
+        .fold(0, |m, a| m | a.bit() | a.implies().bits());
     if depth == 0 {
         return bits;
     }
@@ -720,7 +792,7 @@ pub fn components(name: &str) -> impl Iterator<Item = &'static str> {
 /// whose messages are authenticated by a classical signature alone, are
 /// modelled with `built-on`: a curve break is a break of the suite.
 fn broken(t: Table, id: &str, excluded: Assumptions, depth: usize) -> bool {
-    if t.direct(id).iter().any(|a| excluded.contains(*a)) {
+    if t.direct(id).iter().any(|a| a.falls_under(excluded)) {
         return true;
     }
     if depth == 0 {
@@ -755,7 +827,7 @@ fn standing(t: Table, id: &str, excluded: Assumptions, depth: usize) -> bool {
     if excluded.is_empty() {
         return true;
     }
-    if t.direct(id).iter().any(|a| excluded.contains(*a)) {
+    if t.direct(id).iter().any(|a| a.falls_under(excluded)) {
         return false;
     }
     if depth == 0 {
@@ -1257,6 +1329,157 @@ mod tests {
         assert!(affected_by(Assumption::Ntru).all(|e| e.status == crate::ImplStatus::Planned));
     }
 
+    /// Every hardness assumption implies one-way functions, and nothing
+    /// else implies anything: the edge is one level deep, from each of the
+    /// others to `one-way-functions`.
+    #[test]
+    fn every_hardness_assumption_implies_one_way_functions() {
+        let owf = Assumptions::EMPTY.with(Assumption::OneWayFunctions);
+        assert_eq!(
+            Assumption::from_id("one-way-functions"),
+            Some(Assumption::OneWayFunctions)
+        );
+        assert!(Assumption::OneWayFunctions.implies().is_empty());
+        for a in Assumption::ALL {
+            assert!(a.falls_under(Assumptions::EMPTY.with(*a)), "{}", a.id());
+            assert!(a.falls_under(owf), "{}", a.id());
+            assert!(!a.falls_under(Assumptions::EMPTY), "{}", a.id());
+            if *a != Assumption::OneWayFunctions {
+                assert_eq!(a.implies(), owf, "{}", a.id());
+                // The converse does not hold: a break of one hardness
+                // assumption is not a proof that one-way functions do not
+                // exist.
+                let alone = Assumptions::EMPTY.with(*a);
+                assert!(
+                    !Assumption::OneWayFunctions.falls_under(alone),
+                    "{}",
+                    a.id()
+                );
+            }
+        }
+    }
+
+    /// The question the assumption exists to answer: with one-way functions
+    /// excluded, exactly the unconditional entries survive and stand, at
+    /// their own strength, and everything else rests on the excluded
+    /// assumption and falls, every hybrid included, since all of its
+    /// components do. Shamir's scheme is among those that stand.
+    #[test]
+    fn without_one_way_functions_only_the_unconditional_stand() {
+        let owf = Assumptions::EMPTY.with(Assumption::OneWayFunctions);
+        let mut hybrids = 0;
+        for e in REGISTRY {
+            let unconditional = UNCONDITIONAL.contains(&e.id);
+            assert_eq!(stands(e.id, owf), Some(unconditional), "{}", e.id);
+            assert_eq!(survives(e.id, owf), Some(unconditional), "{}", e.id);
+            assert_eq!(
+                rests_on(e.id)
+                    .unwrap()
+                    .contains(Assumption::OneWayFunctions),
+                !unconditional,
+                "{}",
+                e.id
+            );
+            if unconditional {
+                assert_eq!(strength_under(e.id, owf), Some(e.strength), "{}", e.id);
+            }
+            if is_hybrid(e) {
+                hybrids += 1;
+                assert!(!unconditional, "{}", e.id);
+                for c in components(e.id) {
+                    assert_eq!(stands(c, owf), Some(false), "{} part {c}", e.id);
+                }
+            }
+        }
+        assert!(hybrids >= 10, "{hybrids}");
+        let mut left: std::vec::Vec<_> = REGISTRY
+            .iter()
+            .filter(|e| stands(e.id, owf) == Some(true))
+            .map(|e| e.id)
+            .collect();
+        left.sort_unstable();
+        assert_eq!(
+            left,
+            [
+                "one-time-pad",
+                "poly1305",
+                "shamir-gf256",
+                "wegman-carter-mac"
+            ]
+        );
+        assert_eq!(
+            affected_by(Assumption::OneWayFunctions).count(),
+            REGISTRY.len() - UNCONDITIONAL.len()
+        );
+        // Excluding it beside another assumption changes nothing more.
+        let both = owf.with(Assumption::ModuleLwe);
+        assert_eq!(stands("shamir-gf256", both), Some(true));
+        assert_eq!(stands("mlkem1024-p384", both), Some(false));
+    }
+
+    /// The information-theoretic entries are planned, rest on nothing, and
+    /// say what their security needs: each key used once and drawn from a
+    /// physical source, not a DRBG, both critical, and keys distributed out
+    /// of band, serious. Shamir's scheme and Poly1305, which are implemented
+    /// and rest on nothing, carry the randomness rule too, as serious: it
+    /// applies only under that threat model.
+    #[test]
+    fn the_information_theoretic_entries_state_their_conditions() {
+        use crate::{ImplStatus, Severity};
+        let severity = |id: &str, c: &str| {
+            crate::get(id)
+                .unwrap()
+                .constraints
+                .iter()
+                .find(|x| x.id == c)
+                .unwrap_or_else(|| panic!("{id} lacks {c}"))
+                .severity
+        };
+        for (id, reuse, paper) in [
+            ("one-time-pad", "one-time-pad-never-reused", "Shannon 1949"),
+            (
+                "wegman-carter-mac",
+                "wegman-carter-one-time-key",
+                "Wegman-Carter 1981",
+            ),
+        ] {
+            let e = crate::get(id).unwrap();
+            assert_eq!(e.status, ImplStatus::Planned, "{id}");
+            assert!(e.rust_path.is_empty() && e.example.is_empty(), "{id}");
+            assert!(!e.fips.permitted_in_approved_mode(), "{id}");
+            assert_eq!(rests_on(id), Some(Assumptions::EMPTY), "{id}");
+            assert_eq!(severity(id, reuse), Severity::Critical);
+            assert_eq!(
+                severity(id, "it-key-from-physical-entropy"),
+                Severity::Critical
+            );
+            assert_eq!(
+                severity(id, "key-distribution-out-of-band"),
+                Severity::Serious
+            );
+            assert_eq!(e.standards, [paper], "{id}");
+            let s = crate::standards::standard(paper).unwrap();
+            assert_eq!(s.body, crate::standards::Body::Literature, "{paper}");
+            assert!(e.notes.starts_with("Planned, not implemented."), "{id}");
+        }
+        assert_eq!(
+            severity(
+                "shamir-gf256",
+                "shamir-physical-entropy-without-one-way-functions"
+            ),
+            Severity::Serious
+        );
+        assert_eq!(
+            severity(
+                "poly1305",
+                "poly1305-physical-entropy-without-one-way-functions"
+            ),
+            Severity::Serious
+        );
+        assert_eq!(rests_on("shamir-gf256"), Some(Assumptions::EMPTY));
+        assert!(crate::get("shamir-gf256").unwrap().edges.is_empty());
+    }
+
     #[test]
     fn identifiers_round_trip_and_fit_the_set() {
         assert!(Assumption::ALL.len() <= 32);
@@ -1271,25 +1494,30 @@ mod tests {
     fn composites_inherit_through_their_edges() {
         let set = |id| rests_on(id).unwrap().iter().collect::<std::vec::Vec<_>>();
         use Assumption::*;
+        // Every hardness assumption implies one-way functions, so each set
+        // below ends with them; only poly1305 rests on nothing.
         // PBKDF2-HMAC-SHA-256 and AES-CBC
-        assert_eq!(set("pkcs8-pbes2"), [Aes, Sha2]);
+        assert_eq!(set("pkcs8-pbes2"), [Aes, Sha2, OneWayFunctions]);
         // X25519, HKDF-SHA-256, and AES-GCM or ChaCha20-Poly1305
         assert_eq!(
             set("hpke-x25519-sha256"),
-            [EcDiscreteLog, Aes, ChaCha, Sha2]
+            [EcDiscreteLog, Aes, ChaCha, Sha2, OneWayFunctions]
         );
-        assert_eq!(set("ml-dsa-65"), [ModuleLwe, ModuleSis, Keccak]);
-        assert_eq!(set("ml-kem-768"), [ModuleLwe, Keccak]);
+        assert_eq!(
+            set("ml-dsa-65"),
+            [ModuleLwe, ModuleSis, Keccak, OneWayFunctions]
+        );
+        assert_eq!(set("ml-kem-768"), [ModuleLwe, Keccak, OneWayFunctions]);
         // hash-based: nothing but its hashes
-        assert_eq!(set("slh-dsa"), [Sha2, Keccak]);
-        assert_eq!(set("hss-lms"), [Sha2, Keccak]);
-        assert_eq!(set("xmss"), [Sha2, Keccak]);
-        assert_eq!(set("cshake128"), [Keccak]);
-        assert_eq!(set("passphrase-seal"), [ChaCha, Blake2]);
+        assert_eq!(set("slh-dsa"), [Sha2, Keccak, OneWayFunctions]);
+        assert_eq!(set("hss-lms"), [Sha2, Keccak, OneWayFunctions]);
+        assert_eq!(set("xmss"), [Sha2, Keccak, OneWayFunctions]);
+        assert_eq!(set("cshake128"), [Keccak, OneWayFunctions]);
+        assert_eq!(set("passphrase-seal"), [ChaCha, Blake2, OneWayFunctions]);
         // the key stretching function OPAQUE requires, either one
         assert_eq!(
             set("opaque-3dh-p256"),
-            [EcDiscreteLog, Salsa20, Sha2, Blake2]
+            [EcDiscreteLog, Salsa20, Sha2, Blake2, OneWayFunctions]
         );
         assert_eq!(rests_on("poly1305"), Some(Assumptions::default()));
     }

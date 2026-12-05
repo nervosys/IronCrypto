@@ -1631,6 +1631,39 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "Shannon 1949",
+        title: "Communication Theory of Secrecy Systems",
+        body: Body::Literature,
+        scope: Scope::Algorithm,
+        year: 1949,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.1002/j.1538-7305.1949.tb00928.x",
+        summary: "C. E. Shannon, Bell System Technical Journal 28(4), 656-715, October 1949. \
+                  Defines perfect secrecy and proves that the one-time pad, a uniformly random \
+                  key as long as the message and used once, achieves it, and that no cipher \
+                  achieves it with less key than message. A paper, not a standard: no \
+                  standards body defines the one-time pad, so the paper that proves its \
+                  security is cited.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "Wegman-Carter 1981",
+        title: "New Hash Functions and Their Use in Authentication and Set Equality",
+        body: Body::Literature,
+        scope: Scope::Algorithm,
+        year: 1981,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.1016/0022-0000(81)90033-7",
+        summary: "M. N. Wegman and J. L. Carter, Journal of Computer and System Sciences \
+                  22(3), 265-279, June 1981. Strongly universal hash families, and \
+                  authentication by a function drawn at random from one, with a forgery \
+                  probability bounded against an unbounded forger. A paper, not a standard: no \
+                  standards body defines the construction, so the paper that does is cited.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "SP 800-208",
         title: "Recommendation for Stateful Hash-Based Signature Schemes",
         body: Body::Nist,
@@ -2407,7 +2440,8 @@ mod tests {
         for s in STANDARDS {
             assert!(!s.title.is_empty(), "{} has no title", s.id);
             assert!(s.summary.len() > 40, "{} has a thin summary", s.id);
-            assert!(s.year >= 1977 && s.year <= 2026, "{} has an odd year", s.id);
+            // Shannon's 1949 paper, for the one-time pad, is the oldest.
+            assert!(s.year >= 1949 && s.year <= 2026, "{} has an odd year", s.id);
         }
         for (_, r) in requirements() {
             assert!(!r.statement.is_empty(), "{} has no statement", r.id);

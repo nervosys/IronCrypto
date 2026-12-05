@@ -774,6 +774,36 @@ CIRG's recommendations, quoted, with this library's bearing on each:
   frontier AI labs to work with the cryptographic community"*: addressed to
   standards bodies and AI labs, not to a library.
 
+### If one-way functions do not exist
+
+This is a modelling question, not a finding: nothing known suggests that
+one-way functions do not exist, and nothing here is broken. Every hardness
+assumption the ontology records, from AES and SHA-2 to Module-LWE and the
+elliptic curves, implies that they do, so the ontology records
+`one-way-functions` as an assumption that every other one implies.
+`ic recommend --without one-way-functions`, `Policy::without` and
+`ic_fips::disable_assumption` then ask what is left if they do not exist, as
+would follow from P = NP. The answer takes every computational primitive as
+broken, which is the conservative reading: such a world guarantees inverting
+algorithms that run in polynomial time, not fast ones.
+
+What is left is what is secure against an unbounded adversary: Shamir's secret
+sharing, Poly1305 under a one-time key, and two entries this library does not
+implement, the one-time pad (Shannon 1949) and the Wegman-Carter MAC (Wegman
+and Carter 1981), both registered as planned. Each holds only if its key is
+uniformly random, which no DRBG's output is without a hardness assumption of
+its own, and each carries a constraint to draw keys from a physical entropy
+source through an information-theoretic extractor. No key agreement or
+signature remains, so keys travel out of band. Quantum key distribution, whose
+security rests on standard quantum mechanics rather than computational
+hardness, is one way to distribute them; it is not in this library, and it
+still needs an authenticated classical channel.
+
+`recommend` with the exclusion answers no intent under the default ranking.
+Under `--compat`, outside FIPS, it answers authenticating a message with
+Poly1305, the one implemented entry that matches; every other intent has no
+answer, and the planned entries are never named.
+
 ### Where the NIST curves' seeds came from
 
 1. **Neal Koblitz and Alfred J. Menezes, *A Riddle Wrapped in an Enigma***,

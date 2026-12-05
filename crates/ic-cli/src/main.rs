@@ -1225,7 +1225,8 @@ mod tests {
             .iter()
             .filter_map(|v| v.as_str())
             .collect();
-        assert_eq!(rests, ["aes", "sha-2"]);
+        // Every hardness assumption implies one-way functions, listed last.
+        assert_eq!(rests, ["aes", "sha-2", "one-way-functions"]);
 
         assert!(run(&["ontology", "assumptions", "eth"]).is_err());
     }
@@ -1240,27 +1241,44 @@ mod tests {
     fn unbuilt_post_quantum_schemes_are_shown_and_not_recommended() {
         let built = "available";
         for (name, id, status, assumption) in [
-            ("hqc", "hqc", "planned", &["qc-syndrome-decoding"][..]),
-            ("frodokem-976", "frodokem", "planned", &["lwe"]),
+            // Each also rests on one-way-functions, which every hardness
+            // assumption implies.
+            (
+                "hqc",
+                "hqc",
+                "planned",
+                &["qc-syndrome-decoding", "one-way-functions"][..],
+            ),
+            (
+                "frodokem-976",
+                "frodokem",
+                "planned",
+                &["lwe", "one-way-functions"],
+            ),
             // Built on SHAKE (and AES), so Keccak (and AES) through its edges.
             (
                 "frodokem-1344",
                 "frodokem-1344-shake",
                 built,
-                &["keccak", "lwe"],
+                &["keccak", "lwe", "one-way-functions"],
             ),
             (
                 "frodokem-1344-aes",
                 "frodokem-1344-aes",
                 built,
-                &["aes", "keccak", "lwe"],
+                &["aes", "keccak", "lwe", "one-way-functions"],
             ),
-            ("falcon", "fn-dsa", "planned", &["ntru"]),
+            (
+                "falcon",
+                "fn-dsa",
+                "planned",
+                &["ntru", "one-way-functions"],
+            ),
             (
                 "classic-mceliece",
                 "classic-mceliece",
                 "excluded",
-                &["goppa-decoding"],
+                &["goppa-decoding", "one-way-functions"],
             ),
         ] {
             let out = run(&["ontology", "show", name, "--json"]).unwrap();
@@ -1337,6 +1355,74 @@ mod tests {
             );
             assert!(!out.contains("\"frodokem-1344"), "{extra:?}: {out}");
         }
+    }
+
+    /// `--without one-way-functions` asks what is left with no hardness
+    /// assumption at all. Under the default ranking no intent has an answer,
+    /// and no answer names a computational primitive or the planned
+    /// information-theoretic entries; under `--compat` a message is
+    /// authenticated with Poly1305, which rests on nothing. The assumption
+    /// lists what implies it, and everything but the unconditional entries
+    /// rests on it.
+    #[test]
+    fn without_one_way_functions_nothing_computational_is_recommended() {
+        for intent in ic_ontology::select::Intent::ALL {
+            let out = run(&[
+                "recommend",
+                intent.id(),
+                "--without",
+                "one-way-functions",
+                "--json",
+            ])
+            .unwrap();
+            let parsed = ic_json::parse(&out).unwrap();
+            assert_eq!(
+                parsed.get("status").and_then(|v| v.as_str()),
+                Some("impossible"),
+                "{}: {out}",
+                intent.id()
+            );
+            for id in ["one-time-pad", "wegman-carter-mac"] {
+                assert!(!out.contains(&format!("\"{id}\"")), "{id}: {out}");
+            }
+        }
+        let out = run(&[
+            "recommend",
+            "authenticate-message",
+            "--compat",
+            "--without",
+            "one-way-functions",
+            "--json",
+        ])
+        .unwrap();
+        let parsed = ic_json::parse(&out).unwrap();
+        assert_eq!(
+            parsed.get("recommended").and_then(|v| v.as_str()),
+            Some("poly1305"),
+            "{out}"
+        );
+
+        let out = run(&["ontology", "assumptions", "one-way-functions", "--json"]).unwrap();
+        let parsed = ic_json::parse(&out).unwrap();
+        let a = &parsed.get("assumptions").unwrap().as_array().unwrap()[0];
+        let affected = a.get("affected").unwrap().as_array().unwrap();
+        assert_eq!(
+            affected.len(),
+            ic_ontology::all().len() - ic_ontology::assumptions::UNCONDITIONAL.len()
+        );
+        assert!(a.get("implies").unwrap().as_array().unwrap().is_empty());
+        let out = run(&["ontology", "assumptions", "aes", "--json"]).unwrap();
+        let parsed = ic_json::parse(&out).unwrap();
+        let a = &parsed.get("assumptions").unwrap().as_array().unwrap()[0];
+        let implies: Vec<&str> = a
+            .get("implies")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(implies, ["one-way-functions"]);
     }
 
     #[test]
