@@ -3,7 +3,7 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
-## Unreleased
+## 0.7.0
 
 Four post-quantum schemes this library does not implement now have ontology
 entries, so that a request for one by name is answered with its status and
@@ -15,6 +15,32 @@ ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384, which `recommend` offers only
 where a policy rules out the smaller hybrids, such as with Module-LWE
 excluded. With nothing excluded every answer is unchanged. IronCrypto is not
 CMVP validated.
+
+0.7.0, not 0.6.1: `ic_ontology::Recommendation` gains a public field and
+`ic_ontology::Relation` a variant, which break code outside the workspace
+that builds the one or matches the other exhaustively. Compatibility with
+0.6.0 was not machine-checked (cargo-semver-checks was not run, offline), so
+breaks beyond those below are not ruled out.
+
+### Breaking
+
+- **`ic_ontology::Recommendation` gains a public field, `strength`**: the
+  answer's strength under the policy (see "Hybrids are modelled as hybrids"
+  under Added). A struct literal naming every field fails with E0063, and a
+  pattern without `..` with E0027. `ic recommend --json` and MCP
+  `crypto_recommend` add `classicalBits` and `quantumBits`.
+- **`ic_ontology::Relation` gains a variant, `Combines`.** `Relation` is not
+  `#[non_exhaustive]`, so an exhaustive `match` fails with E0004; add an arm.
+- **`rests_on`, `affected_by` and `restsOn` include `one-way-functions`**
+  (see Changed): code comparing those sets for equality has to allow for it.
+- **The ontology's standard id `draft-ietf-lamps-pq-composite-sigs-19` is
+  now `RFC 10073`** (see Changed): code matching on the old identifier has
+  to change.
+- **`recommend agree-key` answers the three-way hybrid under policies that
+  had no answer, or a classical one** (see Added): post-quantum with
+  Module-LWE excluded, and under `--compat` with a 192- or 256-bit classical
+  floor and Module-LWE excluded, where it answered X448 or ECDH P-521. With
+  nothing excluded every answer is unchanged.
 
 ### Added
 
@@ -330,6 +356,17 @@ CMVP validated.
   `ct_p384_mul_scalar_start` (P-384's top digit under `top_zero`, now
   `p384_x86::start`). `check-ct.py` passes on all nine targets with no
   ceiling raised.
+- **ic-core: `codec::{hex, unhex, b64, unb64}` are available with only the
+  `alloc` feature**, not only with `std`. Same functions, same results.
+- **The constant-time audit's "constant memset" rule also accepts a
+  destination set by `mov %rsp`**, a buffer at the stack pointer itself
+  (offset zero), beside `lea imm(%rsp)`; length and value must still be
+  constants. A destination copied from any other register is still refused,
+  and a new test holds it to that (docs/CONSTANT_TIME.md).
+- **`scripts/check.sh` runs 16 crates' tests without `std`**, in a new
+  "tests without std" step; before, only the library was built without it,
+  and ic-mldsa's tests had stopped compiling there unnoticed. Library code is
+  unchanged.
 
 ## 0.6.0
 

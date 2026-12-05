@@ -387,18 +387,18 @@ dependencies = [
 
 [[package]]
 name = "ic-cipher"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
 ]
 
 [[package]]
 name = "ic-core"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "ic-drbg"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "ic-ec"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -417,12 +417,13 @@ dependencies = [
 
 [[package]]
 name = "ic-fips"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
  "ic-drbg",
  "ic-ec",
+ "ic-frodokem",
  "ic-hash",
  "ic-hpke",
  "ic-kdf",
@@ -440,19 +441,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ic-frodokem"
+version = "0.7.0"
+dependencies = [
+ "ic-cipher",
+ "ic-core",
+ "ic-hash",
+]
+
+[[package]]
 name = "ic-hash"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
 ]
 
 [[package]]
 name = "ic-hpke"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
  "ic-ec",
+ "ic-frodokem",
  "ic-hash",
  "ic-kdf",
  "ic-mac",
@@ -461,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "ic-kdf"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -471,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "ic-lms"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -479,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "ic-mac"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -488,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "ic-mldsa"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -496,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "ic-mlkem"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -504,14 +515,14 @@ dependencies = [
 
 [[package]]
 name = "ic-ontology"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
 ]
 
 [[package]]
 name = "ic-pkix"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -521,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "ic-ratchet"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -536,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "ic-rsa"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -544,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "ic-sig"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
  "ic-ec",
@@ -558,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "ic-slhdsa"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -567,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "ic-xmss"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -584,13 +595,14 @@ dependencies = [
 
 [[package]]
 name = "ironcrypto"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
  "ic-drbg",
  "ic-ec",
  "ic-fips",
+ "ic-frodokem",
  "ic-hash",
  "ic-hpke",
  "ic-kdf",

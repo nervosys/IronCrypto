@@ -159,25 +159,44 @@ to one that still does not.
 
 ```toml
 [dependencies]
-ironcrypto = "0.6.0"
+ironcrypto = "0.7.0"
 ```
 
-The current release is **0.6.0**, published for all twenty-five crates on
-crates.io; `ic-ratchet` and `ic-ffi` are new. It is **breaking**: CNSA 2.0 is
-the default, so `recommend`, `ic_drbg::Rng` and `ic_rustls::provider()`
-answer differently (the changelog has the table); `ic_ontology::Policy`
-gains a `prefer` field, so add `..Policy::DEFAULT` to a struct literal
-naming every field; and `ic_sig::composite::sign` returns the length it
-wrote. It adds the ML-DSA-87 + ECDSA P-384 composite signature
+The current release is **0.7.0**, published for all twenty-six crates on
+crates.io; `ic-frodokem` is new. It is **breaking** for code that builds
+`ic_ontology::Recommendation` with a struct literal (it gains a public
+`strength` field, the answer's strength under the policy), matches
+`ic_ontology::Relation` exhaustively (it gains `Combines`), compares
+`rests_on` or `affected_by` sets for equality (every entry that rests on a
+hardness assumption now also rests on `one-way-functions`), or matches the
+ontology's standard id `draft-ietf-lamps-pq-composite-sigs-19` (now
+`RFC 10073`). It adds FrodoKEM-1344, SHAKE and AES (`ic-frodokem`), for use
+only in a hybrid, and the three-way hybrid ML-KEM-1024 + FrodoKEM-1344-SHAKE
++ ECDH P-384 (`ic_hpke::mlkem1024_frodokem1344_p384`), which `recommend`
+offers only where a policy rules out the smaller hybrids; hybrids that hold
+while any component does; the `one-way-functions` assumption; ontology
+entries for HQC, FN-DSA and Classic McEliece; and labelled application
+signatures in `ic-ratchet`. With nothing excluded every `recommend` answer
+is unchanged. It leaves fewer secrets on the stack: a register-only value
+barrier (`ic_core::ct::value_barrier`) replaces `black_box` in `Choice`,
+ML-DSA, ML-KEM, FrodoKEM, RSA and the NIST curves, and X25519, X448, ECDH,
+ECDSA, EdDSA and RSA private operations scrub the stack they used in `std`
+builds.
+**0.6.0** was **breaking**: CNSA 2.0 became the default, so `recommend`,
+`ic_drbg::Rng` and `ic_rustls::provider()` answer differently (the changelog
+has the table); `ic_ontology::Policy` gained a `prefer` field, so add
+`..Policy::DEFAULT` to a struct literal naming every field; and
+`ic_sig::composite::sign` returns the length it wrote. `ic-ratchet` and
+`ic-ffi` were new. It added the ML-DSA-87 + ECDSA P-384 composite signature
 (draft-ietf-lamps-pq-composite-sigs-19, since published as RFC 10073), four
 composite ML-KEM KEMs, HPKE over P-256, the SSH and X9.63 KDFs, OpenSSH's
 ChaCha20-Poly1305, RSA keys up to 8192 bits, builds for iOS and Android, a C
 ABI with JNI entry points (`ic-ffi`), and end-to-end messaging
 (`ic-ratchet`: PQXDH and the Triple Ratchet), which has had no external
-review and should not carry real messages until it has. It fixes RSA-OAEP
+review and should not carry real messages until it has. It fixed RSA-OAEP
 decryption, which accepted a ciphertext of 0, 1 or n - 1, and the x86-64
 AES-NI block and mode kernels, which left copies of round keys on the stack
-(AES-GCM's own path is unchanged).
+(AES-GCM's own path was unchanged).
 **0.5.0** was **breaking** for code that builds `ic_ontology::Policy` with a
 struct literal naming every field: it gained an `excluded` field, so add
 `..Policy::DEFAULT`; `ic-xmss` was new. It added XMSS and XMSS^MT
@@ -223,18 +242,18 @@ directly if you want a smaller graph:
 
 ```toml
 [dependencies]
-ic-cipher = "0.6.0"   # AES, ChaCha20, the AEADs
-ic-hash = "0.6.0"     # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
-ic-ec = "0.6.0"       # the NIST curves, X25519, Ed25519
-ic-hpke = "0.6.0"     # HPKE, RFC 9180
-ic-sig = "0.6.0"      # verify any signature over an X.509 public key
-ic-lms = "0.6.0"      # verify HSS/LMS hash-based signatures
-ic-xmss = "0.6.0"     # verify XMSS and XMSS^MT hash-based signatures
-ic-slhdsa = "0.6.0"   # SLH-DSA, FIPS 205
+ic-cipher = "0.7.0"   # AES, ChaCha20, the AEADs
+ic-hash = "0.7.0"     # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
+ic-ec = "0.7.0"       # the NIST curves, X25519, Ed25519
+ic-hpke = "0.7.0"     # HPKE, RFC 9180
+ic-sig = "0.7.0"      # verify any signature over an X.509 public key
+ic-lms = "0.7.0"      # verify HSS/LMS hash-based signatures
+ic-xmss = "0.7.0"     # verify XMSS and XMSS^MT hash-based signatures
+ic-slhdsa = "0.7.0"   # SLH-DSA, FIPS 205
 ```
 
 ```console
-$ cargo install ic-cli --version 0.6.0   # the `ic` CLI and MCP server
+$ cargo install ic-cli --version 0.7.0   # the `ic` CLI and MCP server
 ```
 
 **The facade was renamed in 0.2.8.** It was `iron-crypto`, imported as
@@ -311,7 +330,7 @@ one.
 
 | job | product | status |
 |---|---|---|
-| primitives | IronCrypto | public; 0.6.0 published, with the CNSA 2.0 defaults above |
+| primitives | IronCrypto | public; 0.7.0 published, with the CNSA 2.0 defaults above |
 | TLS servers and clients | [IronSocketLayer](https://github.com/nervosys/IronSocketLayer), or rustls with `ic_rustls::provider()` | IronSocketLayer: public repository, v0.8.0 tagged; SecP384r1MLKEM1024 in its `cnsa-2` and `post-quantum-hybrid` profiles, not in its default. `ic-rustls`: part of IronCrypto |
 | web stack | [SPINE](https://github.com/nervosys/SPINE) | public, v2.0.2; runs rustls with ring today and is being moved onto `ic-rustls`, CNSA 2.0 first |
 | SSH | IronSecureShell | private repository, in development |
@@ -319,8 +338,9 @@ one.
 | files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
 | PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
 | key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
-| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.6.0, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
-| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.6.0, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
+| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.7.0, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
+| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.7.0, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
+| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.7.0, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
 | browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
 | VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
 
