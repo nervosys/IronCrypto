@@ -1213,6 +1213,71 @@ mod tests {
         assert!(run(&["ontology", "assumptions", "eth"]).is_err());
     }
 
+    /// A request for HQC, FrodoKEM, Falcon or Classic McEliece by name is
+    /// answered with its status and the assumption it rests on, and
+    /// `--without` accepts the new assumption ids. Excluding the lattices
+    /// still leaves post-quantum key agreement with no answer: a planned KEM
+    /// is not one.
+    #[test]
+    fn unbuilt_post_quantum_schemes_are_shown_and_not_recommended() {
+        for (name, id, status, assumption) in [
+            ("hqc", "hqc", "planned", "qc-syndrome-decoding"),
+            ("frodokem-1344", "frodokem", "planned", "lwe"),
+            ("falcon", "fn-dsa", "planned", "ntru"),
+            (
+                "classic-mceliece",
+                "classic-mceliece",
+                "excluded",
+                "goppa-decoding",
+            ),
+        ] {
+            let out = run(&["ontology", "show", name, "--json"]).unwrap();
+            let parsed = ic_json::parse(&out).unwrap();
+            assert_eq!(
+                parsed.get("id").and_then(|v| v.as_str()),
+                Some(id),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.get("implementationStatus").and_then(|v| v.as_str()),
+                Some(status),
+                "{name}: {out}"
+            );
+            let rests: Vec<&str> = parsed
+                .get("restsOn")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            assert_eq!(rests, [assumption], "{name}");
+        }
+
+        let out = run(&[
+            "recommend",
+            "agree-key",
+            "--post-quantum",
+            "--without",
+            "module-lwe",
+            "--without",
+            "ntru",
+            "--without",
+            "lwe",
+            "--json",
+        ])
+        .unwrap();
+        let parsed = ic_json::parse(&out).unwrap();
+        assert_eq!(
+            parsed.get("status").and_then(|v| v.as_str()),
+            Some("impossible"),
+            "{out}"
+        );
+        for id in ["hqc", "frodokem", "classic-mceliece"] {
+            assert!(!out.contains(&format!("\"{id}\"")), "{id}: {out}");
+        }
+    }
+
     #[test]
     fn ontology_show_renders_constraints_and_examples() {
         let out = run(&["ontology", "show", "aes-256-gcm"]).unwrap();

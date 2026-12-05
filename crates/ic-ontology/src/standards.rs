@@ -1285,6 +1285,58 @@ pub static STANDARDS: &[Standard] = &[
                   Montgomery and Edwards curves adopted alongside them.",
         requirements: &NO_REQS,
     },
+    // NIST's post-quantum status reports. Not standards: each records where an
+    // algorithm stands, which is all a planned or refused entry can cite until
+    // a FIPS for it is published.
+    Standard {
+        id: "NIST IR 8413-upd1",
+        title: "Status Report on the Third Round of the NIST Post-Quantum Cryptography \
+                Standardization Process",
+        body: Body::Nist,
+        scope: Scope::Algorithm,
+        year: 2022,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://doi.org/10.6028/NIST.IR.8413-upd1",
+        summary: "The third-round report, updated July 2022. It records that FrodoKEM will not \
+                  be considered further for standardization, and that FrodoKEM's security \
+                  depends on plain LWE rather than on Module-LWE or Ring-LWE. It lists the \
+                  FALCON submission's parameter sets, FALCON-512 and FALCON-1024. Cited by the \
+                  planned frodokem and fn-dsa entries; it specifies neither.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "NIST IR 8545",
+        title: "Status Report on the Fourth Round of the NIST Post-Quantum Cryptography \
+                Standardization Process",
+        body: Body::Nist,
+        scope: Scope::Algorithm,
+        year: 2025,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://doi.org/10.6028/NIST.IR.8545",
+        summary: "The fourth-round report, March 2025. HQC is the only key-establishment \
+                  algorithm of the round that NIST will standardize, and Classic McEliece is no \
+                  longer under consideration in that process. Cited by the planned hqc entry \
+                  and the refused classic-mceliece entry; it specifies neither.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "NIST IR 8547",
+        title: "Transition to Post-Quantum Cryptography Standards",
+        body: Body::Nist,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://doi.org/10.6028/NIST.IR.8547",
+        summary: "The final report, October 2026, on moving to the post-quantum standards. It \
+                  records that a FIPS specifying HQC-KEM, and one specifying a signature \
+                  algorithm derived from FALCON, are under development. When these entries \
+                  were written, in December 2026, neither had been published, even as a draft. \
+                  Cited by the planned hqc and fn-dsa entries.",
+        requirements: &NO_REQS,
+    },
     Standard {
         id: "RFC 1321",
         title: "The MD5 Message-Digest Algorithm",

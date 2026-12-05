@@ -108,6 +108,18 @@ const NONCE_COUNTER: Constraint = Constraint {
     severity: Severity::Serious,
 };
 
+/// HQC and FN-DSA: NIST has said a FIPS for each is under development and has
+/// published no draft.
+const FIPS_NOT_YET_PUBLISHED: Constraint = Constraint {
+    id: "fips-not-yet-published",
+    requirement: "Do not deploy an implementation of the submission in place of the standard; \
+                  wait for the final FIPS and for NIST's test vectors for it.",
+    consequence: "No draft of the FIPS has been published, so its parameter sets, encodings and \
+                  algorithms may still change, and an implementation of the submission may not \
+                  interoperate with the standard.",
+    severity: Severity::Serious,
+};
+
 const AEAD_NOT_RAW: Constraint = Constraint {
     id: "requires-separate-mac",
     requirement: "Authenticate the ciphertext with a MAC, or use an AEAD instead.",
@@ -5025,6 +5037,161 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
                 checks and expands the key once; `PreparedDecapsulationKey` does the same for \
                 decapsulation.",
     },
+    // -- Post-quantum KEMs listed, not implemented -----------------------
+    //
+    // Key establishment that does not rest on module lattices. None is in
+    // this build, and `recommend` never offers one: each entry is here so
+    // that a request for it by name is answered with its status and the
+    // reason, rather than with "unknown".
+    Entry {
+        id: "hqc",
+        name: "HQC",
+        aliases: &["hqc-kem", "hqc-1", "hqc-3", "hqc-5", "hqc-128", "hqc-192", "hqc-256"],
+        summary: "Code-based post-quantum key encapsulation, which NIST selected as a backup \
+                  for ML-KEM. Planned: not implemented, and its FIPS is not yet published.",
+        class: Class::Kem,
+        family: "HQC",
+        purposes: &[Purpose::KeyEstablishment],
+        // HQC-1 to HQC-5 are at categories 1 to 5; the floor is quoted, as for
+        // SLH-DSA.
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Planned,
+        standards: &["NIST IR 8545", "NIST IR 8547"],
+        params: &NO_PARAMS,
+        constraints: &[
+            FIPS_NOT_YET_PUBLISHED,
+            Constraint {
+                id: "hqc-constant-time-implementation",
+                requirement: "If you use an HQC implementation from elsewhere, require that its \
+                              decoding, sampling and rejection sampling run in constant time.",
+                consequence: "Timing and side-channel attacks on HQC implementations have been \
+                              published, among them Wafo-Tapa et al. (ePrint 2019/909), Guo et \
+                              al. on rejection sampling (TCHES 2022, issue 3), Huang et al. on \
+                              cache timing (ePrint 2023/102), Schroder et al. on division timing \
+                              (ePrint 2024/299) and Lai et al. from a single trace (ePrint \
+                              2025/2162).",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[],
+        // Not measured here: there is no code. NIST IR 8545's Table 4 gives
+        // hundreds of thousands of cycles per operation on x86-64.
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Planned, not implemented. NIST selected HQC on 2025-03-11 as a backup for \
+                ML-KEM, and NIST IR 8545 says \"The only key-establishment algorithm that will \
+                be standardized is HQC\". NIST IR 8547 (October 2026) says \"A FIPS that \
+                specifies HQC-KEM is under development\"; NIST's presentations number it FIPS \
+                207, and no draft has been published. It rests on quasi-cyclic syndrome \
+                decoding in the Hamming metric, not on lattices, which is why it is planned: \
+                key establishment that a lattice result would not reach. The submitters' \
+                specification v5.1 (2026-10-12, revised 2026-11-09) defines HQC-1, HQC-3 and \
+                HQC-5 at NIST categories 1, 3 and 5: encapsulation keys of 2241, 4514 and 7237 \
+                bytes, 32-byte decapsulation keys, ciphertexts of 4433, 8978 and 14421 bytes, \
+                and 32-byte shared secrets. There are no ACVP vectors yet, only the submitters' \
+                known-answer tests, and the HQC team plans a new sampling algorithm during the \
+                FIPS 207 public comment period, so it will be implemented against the final \
+                FIPS, not the submission. Until then, establish keys with the MLKEM1024-P384 \
+                hybrid (ic_hpke::mlkem1024_p384), whose P-384 half stands if Module-LWE falls.",
+    },
+    Entry {
+        id: "frodokem",
+        name: "FrodoKEM",
+        aliases: &["frodo", "frodokem-640", "frodokem-976", "frodokem-1344", "efrodokem"],
+        summary: "Post-quantum key encapsulation from plain, unstructured LWE, standardized by \
+                  ISO but not selected by NIST. Planned: not implemented.",
+        class: Class::Kem,
+        family: "FrodoKEM",
+        purposes: &[Purpose::KeyEstablishment],
+        // FrodoKEM-640 to -1344 are at categories 1 to 5; the floor is quoted.
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Planned,
+        standards: &["NIST IR 8413-upd1"],
+        params: &NO_PARAMS,
+        constraints: &[Constraint {
+            id: "frodokem-976-or-1344",
+            requirement: "Use FrodoKEM-976 or FrodoKEM-1344.",
+            consequence: "Those are the two sets BSI TR-02102-1 recommends; FrodoKEM-640 is at \
+                          category 1.",
+            severity: Severity::Advisory,
+        }],
+        edges: &[],
+        // Not measured here: there is no code.
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Planned, not implemented. NIST IR 8413-upd1 (July 2022) records that FrodoKEM \
+                \"will not be considered further for standardization\", and that its security \
+                \"depends on the plain LWE problem rather than on its structured variants \
+                (Module-LWE or Ring-LWE).\" That is why it is planned: key establishment that \
+                does not rest on the module lattices ML-KEM rests on. The FrodoKEM team states \
+                that it \"is standardized by ISO as part of ISO/IEC 18033-2:2006/Amd 2:2026\"; \
+                the amendment is not cited here because its text was not read. BSI TR-02102-1 \
+                recommends FrodoKEM-976 and FrodoKEM-1344. The sets are FrodoKEM-640, -976 and \
+                -1344 at categories 1, 3 and 5, each with AES and SHAKE variants, and \
+                eFrodoKEM. Not FIPS approved. Until it is implemented, establish keys with the \
+                MLKEM1024-P384 hybrid (ic_hpke::mlkem1024_p384).",
+    },
+    Entry {
+        id: "classic-mceliece",
+        name: "Classic McEliece",
+        aliases: &[
+            "mceliece",
+            "mceliece348864",
+            "mceliece348864f",
+            "mceliece460896",
+            "mceliece460896f",
+            "mceliece6688128",
+            "mceliece6688128f",
+            "mceliece6960119",
+            "mceliece6960119f",
+            "mceliece8192128",
+            "mceliece8192128f",
+        ],
+        summary: "Code-based post-quantum key encapsulation on binary Goppa codes. Excluded: \
+                  not implemented, and not planned.",
+        class: Class::Kem,
+        family: "Classic McEliece",
+        purposes: &[Purpose::KeyEstablishment],
+        // NIST IR 8545 Tables 5 and 8 list the sets at categories 1 to 5; the
+        // floor is quoted.
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["NIST IR 8545"],
+        params: &NO_PARAMS,
+        constraints: &[Constraint {
+            id: "classic-mceliece-not-for-new-designs",
+            requirement: "Do not use it in a new design. For key establishment use the \
+                          MLKEM1024-P384 hybrid.",
+            consequence: "BSI advised on 2026-09-29 that it \"should currently no longer be \
+                          used in new developments or when planning new cryptographic \
+                          applications\", after new key-recovery work, and NIST no longer \
+                          considers it for standardization.",
+            severity: Severity::Serious,
+        }],
+        edges: &[],
+        // NIST IR 8545: "Key generation in Classic McEliece is an outlier,
+        // being three orders of magnitude more costly than HQC."
+        performance: Performance::Slow,
+        rust_path: "",
+        example: "",
+        notes: "Excluded: not implemented, and not planned. NIST IR 8545 (March 2025) says \
+                \"Classic McEliece is no longer under consideration for standardization as part \
+                of the current NIST PQC Standardization Process\", and that \"NIST may consider \
+                developing a standard for Classic McEliece based on the ISO standard\"; BSI \
+                names that standard as ISO/IEC 18033-2:2006/Amd 2:2026. BSI's note of \
+                2026-09-29 says it \"should currently no longer be used in new developments or \
+                when planning new cryptographic applications\", citing new key-recovery work, \
+                among it Hemmert, ePrint 2026/1339. It is excluded on that advice: there is no \
+                new design here for it to serve. For key establishment that does not rest on \
+                lattices, HQC is \
+                planned instead; until then, use the MLKEM1024-P384 hybrid \
+                (ic_hpke::mlkem1024_p384).",
+    },
     // -- Signatures ---------------------------------------------------------
     Entry {
         id: "ed25519",
@@ -6482,6 +6649,39 @@ assert!(ic_mldsa::sign87::verify(&pk, msg, ctx, &sig));",
         notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-87 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The largest, at category 5, for a policy that asks for it. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately. External mu as for ML-DSA-65.",
     },
     Entry {
+        id: "fn-dsa",
+        name: "FN-DSA (Falcon)",
+        aliases: &["falcon", "falcon-512", "falcon-1024"],
+        summary: "Post-quantum signatures over NTRU lattices, derived from Falcon. Planned: \
+                  not implemented, and its FIPS is not yet published.",
+        class: Class::Signature,
+        family: "FN-DSA",
+        purposes: &[Purpose::Authentication, Purpose::NonRepudiation],
+        // FALCON-512 is at category 1 and FALCON-1024 at 5; the floor is quoted.
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Planned,
+        standards: &["NIST IR 8547", "NIST IR 8413-upd1"],
+        params: &NO_PARAMS,
+        constraints: &[FIPS_NOT_YET_PUBLISHED],
+        edges: &[],
+        // Not measured here: there is no code.
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Planned, not implemented. NIST IR 8547 (October 2026) says \"NIST is \
+                developing a FIPS that specifies a digital signature algorithm derived from \
+                FALCON\"; NIST's presentations number it FIPS 206, and no draft has been \
+                published, so the standard's parameter-set names are not given here. The \
+                submission's sets are FALCON-512 at category 1 and FALCON-1024 at category 5 \
+                (NIST IR 8413-upd1). NIST describes it as using an \"NTRU Lattice over the \
+                NTT-friendly ring\" (Perlner, 2025): it rests on NTRU lattices, not on the \
+                Module-LWE and Module-SIS that ML-DSA rests on. Anthropic's paper of 2026-11-30 \
+                states a result on NTRU lattices; see the ntru assumption's findings. Until it \
+                is implemented, sign with the ML-DSA-87 composites, or with SLH-DSA, which \
+                rests on hashes alone.",
+    },
+    Entry {
         id: "hss-lms",
         name: "HSS/LMS",
         aliases: &["lms", "hss", "leighton-micali", "stateful-hash-based-signature"],
@@ -7200,6 +7400,59 @@ mod tests {
             assert_eq!(e.status, ImplStatus::Excluded, "{id}");
             assert!(e.rust_path.is_empty() && !e.notes.is_empty(), "{id}");
             assert!(!e.fips.permitted_in_approved_mode(), "{id}");
+        }
+    }
+
+    /// The post-quantum schemes this build does not contain each resolve, by
+    /// id and by a parameter-set alias, to an entry with the right status,
+    /// no code behind it, nothing approved-mode would pass, and exactly the
+    /// one assumption it rests on: a request for HQC or Falcon is answered
+    /// with what it is and why it is absent, not with "unknown".
+    #[test]
+    fn unbuilt_post_quantum_schemes_resolve_with_status_and_assumption() {
+        use crate::assumptions::{rests_on, Assumption};
+        for (id, alias, status, assumption) in [
+            (
+                "hqc",
+                "hqc-128",
+                ImplStatus::Planned,
+                Assumption::QcSyndromeDecoding,
+            ),
+            (
+                "frodokem",
+                "frodokem-976",
+                ImplStatus::Planned,
+                Assumption::Lwe,
+            ),
+            (
+                "fn-dsa",
+                "falcon-512",
+                ImplStatus::Planned,
+                Assumption::Ntru,
+            ),
+            (
+                "classic-mceliece",
+                "mceliece6960119",
+                ImplStatus::Excluded,
+                Assumption::GoppaDecoding,
+            ),
+        ] {
+            let e = crate::query::get(alias).unwrap_or_else(|| panic!("{alias} is unknown"));
+            assert_eq!(e.id, id, "{alias}");
+            assert_eq!(crate::query::get(id).map(|e| e.id), Some(id));
+            assert_eq!(e.status, status, "{id}");
+            assert!(e.rust_path.is_empty() && e.example.is_empty(), "{id}");
+            assert!(!e.fips.permitted_in_approved_mode(), "{id}");
+            assert!(e.strength.quantum > 0, "{id} is post-quantum");
+            let rests: std::vec::Vec<_> = rests_on(id).unwrap().iter().collect();
+            assert_eq!(rests, [assumption], "{id}");
+            // the notes open with the status, in words
+            let opening = if status == ImplStatus::Planned {
+                "Planned, not implemented."
+            } else {
+                "Excluded: not implemented, and not planned."
+            };
+            assert!(e.notes.starts_with(opening), "{id}: {}", e.notes);
         }
     }
 

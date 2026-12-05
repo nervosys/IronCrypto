@@ -71,6 +71,19 @@ pub enum Assumption {
     Cast5,
     /// SEED as a pseudorandom permutation. For the refused `seed` entry.
     Seed,
+    /// NTRU lattices: recovering a short key from an NTRU public key, and
+    /// short integer solutions over NTRU lattices. For the planned `fn-dsa`
+    /// entry; nothing implemented rests on it.
+    Ntru,
+    /// Plain learning with errors, over an unstructured matrix. For the
+    /// planned `frodokem` entry; nothing implemented rests on it.
+    Lwe,
+    /// Syndrome decoding of quasi-cyclic codes in the Hamming metric. For the
+    /// planned `hqc` entry; nothing implemented rests on it.
+    QcSyndromeDecoding,
+    /// Decoding binary Goppa codes, and telling their generator matrices from
+    /// random. For the refused `classic-mceliece` entry.
+    GoppaDecoding,
 }
 
 impl Assumption {
@@ -96,6 +109,10 @@ impl Assumption {
         Assumption::Idea,
         Assumption::Cast5,
         Assumption::Seed,
+        Assumption::Ntru,
+        Assumption::Lwe,
+        Assumption::QcSyndromeDecoding,
+        Assumption::GoppaDecoding,
     ];
 
     /// Stable kebab-case identifier.
@@ -121,6 +138,10 @@ impl Assumption {
             Assumption::Cast5 => "cast5",
             Assumption::Seed => "seed",
             Assumption::FfDiscreteLog => "ff-discrete-log",
+            Assumption::Ntru => "ntru",
+            Assumption::Lwe => "lwe",
+            Assumption::QcSyndromeDecoding => "qc-syndrome-decoding",
+            Assumption::GoppaDecoding => "goppa-decoding",
         }
     }
 
@@ -151,6 +172,16 @@ impl Assumption {
             Assumption::FfDiscreteLog => {
                 "Discrete logarithms and the Diffie-Hellman problems in prime-field groups, the RFC 7919 safe-prime groups and DSA's subgroups, are infeasible."
             }
+            Assumption::Ntru => {
+                "Recovering a short NTRU key from its public key, and finding short integer solutions over NTRU lattices, are infeasible."
+            }
+            Assumption::Lwe => "Learning with errors over an unstructured matrix is hard.",
+            Assumption::QcSyndromeDecoding => {
+                "Syndrome decoding of random quasi-cyclic codes in the Hamming metric is infeasible."
+            }
+            Assumption::GoppaDecoding => {
+                "Decoding a binary Goppa code without its secret structure is infeasible, and its generator matrix looks random."
+            }
         }
     }
 
@@ -165,6 +196,7 @@ impl Assumption {
             }
             Assumption::ModuleLwe => &[MODULE_LWE_2026_11_30, LATTICE_GOV_STATEMENT_2026_12_02],
             Assumption::ModuleSis => &[MODULE_SIS_2026_11_30, LATTICE_GOV_STATEMENT_2026_12_02],
+            Assumption::Ntru => &[NTRU_2026_11_30],
             _ => &[],
         }
     }
@@ -327,6 +359,19 @@ const MODULE_SIS_2026_11_30: Finding = Finding {
     sources: LATTICE_2026_11_30_SOURCES,
 };
 
+const NTRU_2026_11_30: Finding = Finding {
+    date: "2026-11-30",
+    summary: "The same paper reports a result on NTRU in its abstract: \"and for NTRU lattices \
+              modulo q with a key of norm below √q we find the densest rank-one submodule, which \
+              contains the key.\" The abstract also says: \"The algorithms are galactic: the \
+              bounds on their running times are asymptotic,\" (quoted to its first comma). \
+              Recorded here for what it bears on, not for what it breaks: no algorithm \
+              implemented in this library rests on NTRU lattices. FN-DSA, the one entry that \
+              does, is planned and not implemented.",
+    reaches_implemented_parameters: false,
+    sources: LATTICE_2026_11_30_SOURCES,
+};
+
 /// The assumptions primitives declare themselves. Entries not listed here
 /// inherit theirs through their edges.
 pub static DIRECT: &[(&str, &[Assumption])] = &[
@@ -395,6 +440,11 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("ml-dsa-44", &[Assumption::ModuleLwe, Assumption::ModuleSis]),
     ("ml-dsa-65", &[Assumption::ModuleLwe, Assumption::ModuleSis]),
     ("ml-dsa-87", &[Assumption::ModuleLwe, Assumption::ModuleSis]),
+    // the post-quantum schemes the registry lists without implementing
+    ("fn-dsa", &[Assumption::Ntru]),
+    ("frodokem", &[Assumption::Lwe]),
+    ("hqc", &[Assumption::QcSyndromeDecoding]),
+    ("classic-mceliece", &[Assumption::GoppaDecoding]),
     // RSA
     ("rsa-pkcs1-sha256", &[Assumption::Rsa]),
     ("rsa-pkcs1-sha384", &[Assumption::Rsa]),
@@ -743,6 +793,82 @@ mod tests {
                 e.id
             );
         }
+    }
+
+    /// The assumptions added for the post-quantum schemes this build does not
+    /// contain: each is reachable by its id, and reaches exactly its one
+    /// scheme, none of which has code here.
+    #[test]
+    fn the_unbuilt_schemes_assumptions_reach_only_them() {
+        for (id, a, entry) in [
+            ("ntru", Assumption::Ntru, "fn-dsa"),
+            ("lwe", Assumption::Lwe, "frodokem"),
+            (
+                "qc-syndrome-decoding",
+                Assumption::QcSyndromeDecoding,
+                "hqc",
+            ),
+            (
+                "goppa-decoding",
+                Assumption::GoppaDecoding,
+                "classic-mceliece",
+            ),
+        ] {
+            assert_eq!(Assumption::from_id(id), Some(a), "{id}");
+            assert_eq!(a.id(), id);
+            assert_eq!(ids(a), [entry], "{id}");
+            let mut set = Assumptions::EMPTY.with(a);
+            assert_eq!(set.iter().collect::<std::vec::Vec<_>>(), [a], "{id}");
+            set = Assumptions::from_bits(set.bits());
+            assert!(set.contains(a), "{id}");
+        }
+    }
+
+    /// A result cannot reach a parameter set this library implements through
+    /// an assumption nothing implemented here rests on. Checked for every
+    /// assumption, so a finding added later is held to it too.
+    #[test]
+    fn findings_on_unimplemented_assumptions_reach_nothing_implemented() {
+        use crate::ImplStatus;
+        for a in Assumption::ALL {
+            let implemented = affected_by(*a)
+                .any(|e| matches!(e.status, ImplStatus::Available | ImplStatus::Experimental));
+            if implemented {
+                continue;
+            }
+            for f in a.findings() {
+                assert!(
+                    !f.reaches_implemented_parameters,
+                    "{} {}: nothing implemented rests on it",
+                    a.id(),
+                    f.date
+                );
+            }
+        }
+    }
+
+    /// Paper 1's NTRU result is recorded on `ntru` from the same pinned
+    /// sources as the module-lattice findings, quoting the abstract's two
+    /// sentences exactly, and saying that nothing implemented rests on NTRU.
+    #[test]
+    fn the_ntru_finding_quotes_the_abstract_and_reaches_nothing() {
+        let f = Assumption::Ntru.findings();
+        assert_eq!(f.len(), 1);
+        let f = f[0];
+        assert_eq!(f.date, "2026-11-30");
+        assert!(!f.reaches_implemented_parameters);
+        assert_eq!(f.sources, LATTICE_2026_11_30_SOURCES);
+        for quote in [
+            "\"and for NTRU lattices modulo q with a key of norm below √q we find the densest \
+             rank-one submodule, which contains the key.\"",
+            "\"The algorithms are galactic: the bounds on their running times are asymptotic,\"",
+        ] {
+            assert!(f.summary.contains(quote), "{quote}");
+        }
+        assert!(f
+            .summary
+            .contains("no algorithm implemented in this library rests on NTRU lattices"));
+        assert!(affected_by(Assumption::Ntru).all(|e| e.status == crate::ImplStatus::Planned));
     }
 
     #[test]

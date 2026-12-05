@@ -707,6 +707,13 @@ subexponential exist (the paper, pp. 52 and 78-79; CIRG's footnote 1). Both are
 recorded, with the exact bounds and sources, in `Assumption::findings()` on
 `module-lwe` and `module-sis`, with `reaches_implemented_parameters: false`.
 
+The paper's abstract also states a result on NTRU lattices: "and for NTRU
+lattices modulo q with a key of norm below √q we find the densest rank-one
+submodule, which contains the key." It is recorded on the `ntru` assumption,
+from the same pinned sources, with `reaches_implemented_parameters: false`:
+nothing implemented here rests on NTRU lattices. The one entry that does,
+FN-DSA (Falcon), is planned and not implemented.
+
 CIRG's recommendations, quoted, with this library's bearing on each:
 
 - *"We recommend continuing the transition to post-quantum cryptography."*

@@ -498,6 +498,10 @@ disabled_messages! {
     Idea => "idea",
     Cast5 => "cast5",
     Seed => "seed",
+    Ntru => "ntru",
+    Lwe => "lwe",
+    QcSyndromeDecoding => "qc-syndrome-decoding",
+    GoppaDecoding => "goppa-decoding",
 }
 
 /// Run `op` only if `algorithm_id` is permitted, returning the result along

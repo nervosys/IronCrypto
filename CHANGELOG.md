@@ -3,6 +3,50 @@
 All twenty-five crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+Four post-quantum schemes this library does not implement now have ontology
+entries, so that a request for one by name is answered with its status and
+the reason rather than "unknown algorithm". None is in the build, none is FIPS
+approved, and `recommend` never offers one. IronCrypto is not CMVP validated.
+
+### Added
+
+- **`hqc`** (HQC; aliases include `hqc-128` and `hqc-1`), **`frodokem`**
+  (`frodokem-640`, `-976`, `-1344`, `efrodokem`) and **`fn-dsa`** (FN-DSA,
+  `falcon`, `falcon-512`, `falcon-1024`), each `planned`. NIST selected HQC as
+  a backup for ML-KEM; NIST IR 8547 (October 2026) says FIPSs specifying
+  HQC-KEM and a signature algorithm derived from FALCON are under development,
+  and no draft of either has been published. FrodoKEM is in ISO/IEC
+  18033-2:2006/Amd 2:2026 according to its team and BSI; NIST did not select
+  it. Each entry carries the constraint `fips-not-yet-published` (HQC, FN-DSA)
+  or `frodokem-976-or-1344` (BSI TR-02102-1's sets), and HQC's lists the
+  published timing attacks on its implementations.
+- **`classic-mceliece`**, `excluded`, with every NIST round-4 parameter set as
+  an alias. NIST IR 8545 records that it is no longer under consideration in
+  NIST's process, and BSI's note of 2026-09-29 says it "should currently no
+  longer be used in new developments or when planning new cryptographic
+  applications".
+- **Four hardness assumptions**: `ntru`, `lwe` (plain, unstructured LWE),
+  `qc-syndrome-decoding` and `goppa-decoding`, accepted by `ic recommend
+  --without`, `ic ontology assumptions`, `crypto_assumptions` and
+  `ic_fips::disable_assumption`. Each reaches only its one unimplemented entry.
+- **Paper 1's NTRU result on `ntru`**, quoting its abstract, from the same
+  pinned sources as the module-lattice findings, with
+  `reaches_implemented_parameters: false`: nothing implemented here rests on
+  NTRU lattices.
+- **NIST IR 8413-upd1, NIST IR 8545 and NIST IR 8547** in the standards
+  knowledgebase, as informational status reports, cited by these entries.
+
+### Changed
+
+- **`KnownButUnavailable` names only an algorithm a caller could rely on
+  elsewhere**: an `experimental` entry, or a `planned` one that a published
+  FIPS approves. An `excluded` entry, or a `planned` one with no published
+  standard approving it, is now never named; such a policy gets
+  `NothingSatisfiesPolicy`. No answer changes for the entries that existed in
+  0.6.0, which never reached that path.
+
 ## 0.6.0
 
 CNSA 2.0 is the default: CNSA 2.0 first, post-quantum fallback, never

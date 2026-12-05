@@ -51,7 +51,7 @@
 
 use crate::assumptions::{rests_on, Assumption, Assumptions};
 use crate::query::Query;
-use crate::types::{Class, Constraint, Entry, ImplStatus, Purpose};
+use crate::types::{Class, Constraint, Entry, FipsStatus, ImplStatus, Purpose};
 
 /// What the caller is trying to accomplish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,12 +349,33 @@ impl Recommendation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoRecommendation {
     /// The registry knows a suitable algorithm, but it is not implemented here.
+    ///
+    /// Only an algorithm the caller could rely on elsewhere is named: one
+    /// that is implemented here but not vouched for (`Experimental`), or one
+    /// that is `Planned` and approved by a published FIPS. An `Excluded`
+    /// entry is refused, and a `Planned` one with no published standard
+    /// behind it, such as HQC or FN-DSA, is not an answer to obtain
+    /// elsewhere: both give [`NoRecommendation::NothingSatisfiesPolicy`].
     KnownButUnavailable {
         /// The algorithm the caller should obtain elsewhere.
         id: &'static str,
     },
     /// Nothing in the registry satisfies the policy at all.
     NothingSatisfiesPolicy,
+}
+
+/// Whether `e`, matching a policy, may be named as the answer this build
+/// lacks: implemented but not vouched for, or planned and approved by a
+/// published FIPS. A refused (`Excluded`) entry never is, and nor is a
+/// planned one whose standard is unpublished or that no FIPS approves:
+/// telling a caller to obtain HQC or FrodoKEM elsewhere would be a
+/// recommendation of something this library has not accepted.
+fn suitable_elsewhere(e: &Entry) -> bool {
+    match e.status {
+        ImplStatus::Available | ImplStatus::Experimental => true,
+        ImplStatus::Planned => e.fips == FipsStatus::Approved,
+        ImplStatus::Excluded => false,
+    }
 }
 
 /// Choose an algorithm for `intent` under `policy`.
@@ -393,7 +414,7 @@ pub fn recommend(intent: Intent, policy: Policy) -> Result<Recommendation, NoRec
     // applies here too: an excluded algorithm is not "suitable but missing",
     // it is ruled out, and nothing should suggest obtaining it elsewhere.
     let excluding = base.excluding(policy.excluded);
-    let any_suitable = excluding.run().next();
+    let any_suitable = excluding.run().find(|e| suitable_elsewhere(e));
     let available = excluding.available_only().run().next();
 
     if available.is_none() {
@@ -963,6 +984,10 @@ excluded_reasons! {
     Idea => "idea",
     Cast5 => "cast5",
     Seed => "seed",
+    Ntru => "ntru",
+    Lwe => "lwe",
+    QcSyndromeDecoding => "qc-syndrome-decoding",
+    GoppaDecoding => "goppa-decoding",
 }
 
 /// Rank the available candidates for an intent.
@@ -2324,8 +2349,9 @@ mod exclusion_tests {
         rests_on(id).is_some_and(|r| r.intersects(excluded))
     }
 
-    /// Every post-quantum KEM here is lattice-based, so excluding Module-LWE
-    /// leaves nothing: the answer says so, and names nothing to fall back on.
+    /// Every post-quantum KEM implemented here is lattice-based, so excluding
+    /// Module-LWE leaves nothing: the answer says so, and names nothing to
+    /// fall back on.
     #[test]
     fn post_quantum_key_agreement_without_module_lwe_has_no_answer() {
         let base = post_quantum_with_an_answer();
@@ -2336,6 +2362,81 @@ mod exclusion_tests {
         );
         // The same policy without the exclusion has an answer.
         assert!(recommend(Intent::AgreeKey, base).is_ok());
+    }
+
+    /// HQC, FrodoKEM and FN-DSA are planned and Classic McEliece is refused.
+    /// None is ever an answer: not as the primary, not as the alternative,
+    /// and not as the algorithm `KnownButUnavailable` tells a caller to get
+    /// elsewhere, whatever the policy and whatever it excludes. The policies
+    /// that exclude every implemented family are the ones where one of them
+    /// would otherwise be the only thing left.
+    #[test]
+    fn unbuilt_post_quantum_schemes_are_never_an_answer() {
+        const UNBUILT: [&str; 4] = ["hqc", "frodokem", "fn-dsa", "classic-mceliece"];
+        use Assumption::*;
+        let lattices = Assumptions::EMPTY.with(ModuleLwe).with(ModuleSis);
+        let classical = Assumptions::EMPTY
+            .with(Rsa)
+            .with(EcDiscreteLog)
+            .with(FfDiscreteLog);
+        let hashes = Assumptions::EMPTY.with(Sha2).with(Keccak);
+        let mut exclusions = std::vec![
+            Assumptions::EMPTY,
+            lattices,
+            lattices.union(classical),
+            lattices.union(classical).union(hashes),
+        ];
+        exclusions.extend(Assumption::ALL.iter().map(|a| Assumptions::EMPTY.with(*a)));
+        let bases = [
+            Policy::DEFAULT,
+            Policy::DEFAULT.compat(),
+            Policy::FIPS_APPROVED,
+            Policy::POST_QUANTUM,
+            Policy::POST_QUANTUM.compat(),
+        ];
+        for base in bases {
+            for excluded in &exclusions {
+                let p = Policy {
+                    excluded: *excluded,
+                    ..base
+                };
+                for intent in Intent::ALL {
+                    match recommend(*intent, p) {
+                        Ok(r) => {
+                            let picked = [Some(r.primary), r.alternative];
+                            for e in picked.into_iter().flatten() {
+                                assert!(!UNBUILT.contains(&e.id), "{}: {}", intent.id(), e.id);
+                            }
+                        }
+                        Err(NoRecommendation::KnownButUnavailable { id }) => {
+                            assert!(
+                                !UNBUILT.contains(&id),
+                                "{}: told to obtain {id}",
+                                intent.id()
+                            );
+                        }
+                        Err(NoRecommendation::NothingSatisfiesPolicy) => {}
+                    }
+                }
+            }
+        }
+        // The case that matters: post-quantum key agreement with every
+        // implemented family excluded matches HQC, FrodoKEM and Classic
+        // McEliece by class, purpose and strength, and is still declined.
+        let p = Policy {
+            excluded: lattices.union(classical),
+            ..Policy::POST_QUANTUM
+        };
+        assert!(Query::new()
+            .purpose(Purpose::KeyEstablishment)
+            .min_quantum_bits(p.min_quantum_bits)
+            .excluding(p.excluded)
+            .run()
+            .any(|e| e.id == "hqc"));
+        assert_eq!(
+            recommend(Intent::AgreeKey, p).unwrap_err(),
+            NoRecommendation::NothingSatisfiesPolicy
+        );
     }
 
     /// `POST_QUANTUM`, except in an approved-only build. There the CNSA 2.0

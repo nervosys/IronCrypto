@@ -123,9 +123,14 @@ When nothing available fits, `recommend` returns an error rather than a
 degraded answer:
 
 - `KnownButUnavailable { id }` — the registry knows the right algorithm, this
-  build does not have it. Go and get it elsewhere; do not substitute.
+  build does not have it. Go and get it elsewhere; do not substitute. Only an
+  `experimental` entry, or a `planned` one that a published FIPS approves, is
+  named this way.
 - `NothingSatisfiesPolicy` — no algorithm, anywhere in the registry, meets
-  these constraints.
+  these constraints. An `excluded` entry never counts, and nor does a
+  `planned` one with no published standard approving it: HQC, FrodoKEM and
+  FN-DSA are listed so that a request for one by name is answered, not so
+  that `recommend` sends a caller to find one elsewhere.
 
 ### 3. Traverse — "what is this related to?"
 
