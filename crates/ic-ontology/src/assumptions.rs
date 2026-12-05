@@ -1,6 +1,6 @@
 //! The hardness assumptions each algorithm rests on.
 //!
-//! [`Strength`](crate::Strength) says how much work the best *known* attack
+//! [`Strength`] says how much work the best *known* attack
 //! needs. This module says what that figure is a claim about, so that when a
 //! result weakens one assumption -- a better lattice reduction, a structural
 //! attack on a curve, a break of a hash's compression function -- an agent can

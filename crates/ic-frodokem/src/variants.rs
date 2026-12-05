@@ -301,8 +301,8 @@ macro_rules! frodo_kem {
 
         impl SelfTest for $name {
             /// Key generation, encapsulation and decapsulation of the
-            /// designers' known-answer case 0 (see [`Kat`]'s constants for
-            /// the provenance), comparing SHA-256 of the public key, secret
+            /// designers' known-answer case 0 (the provenance is on the
+            /// `Kat` constants in this module's source), comparing SHA-256 of the public key, secret
             /// key and ciphertext, and the shared secret in full, both as
             /// encapsulated and as decapsulated.
             ///

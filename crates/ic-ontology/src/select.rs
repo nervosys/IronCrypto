@@ -156,7 +156,7 @@ pub struct Policy {
     /// reads: each is taken to be broken. A candidate that rests on one is
     /// never the primary or the alternative, and is listed in `rejected` with
     /// the assumption named. A hybrid is the exception where it still
-    /// [`stands`](crate::assumptions::stands): at least two of its components
+    /// [`stands`]: at least two of its components
     /// survive, one of them quantum-safe if it was, and it is then judged at
     /// the strength they leave it. When nothing is left, the answer is
     /// [`NoRecommendation::NothingSatisfiesPolicy`].

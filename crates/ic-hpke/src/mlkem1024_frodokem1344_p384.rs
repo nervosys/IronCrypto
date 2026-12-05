@@ -28,7 +28,7 @@
 //!
 //! and says: "This publication approves the use of the key combiner (14) for
 //! any t > 1 if at least one shared secret (i.e., S j for some j) is generated
-//! from the key-establishment methods in SP 800-56A [1] or SP 800-56B [2] or an
+//! from the key-establishment methods in SP 800-56A \[1\] or SP 800-56B \[2\] or an
 //! approved KEM." It adds that "By choosing FixedInfo appropriately, one can
 //! also construct approved key combiners of the form (14) that receive inputs
 //! in addition to shared secrets, such as encapsulation keys, ciphertexts,
