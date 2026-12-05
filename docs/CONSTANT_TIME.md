@@ -811,7 +811,10 @@ the header is in it), and excuses three shapes:
   condition; the branches that decide whether it is reached are checked.
 - **constant memset**: a call to `memset` whose length was loaded into rdx
   as an immediate, whose value is rsi zeroed by `xor`, and whose destination
-  is rdi set by `lea imm(%rsp)`, all in the call's basic block: the zeroing
+  is rdi set by `lea imm(%rsp)`, or by `mov %rsp` for a buffer at the stack
+  pointer itself (since 2026-12-05: `ct_rsa_cios_2048`'s accumulator moved
+  there when `finish`'s barrier stopped using a stack slot below it), all in
+  the call's basic block: the zeroing
   of a fixed-size buffer on the stack. Its timing depends on the length and
   the address, both fixed.
 

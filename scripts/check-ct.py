@@ -879,7 +879,8 @@ def excuse(target, ins, i):
 #
 # "constant memset": a call to `memset` whose length was loaded as a constant
 # into rdx, value zeroed in rsi, and destination computed as rsp plus a
-# constant in rdi, all in the call's own basic block.
+# constant in rdi (`leaq imm(%rsp)`, or `movq %rsp` for an offset of zero),
+# all in the call's own basic block.
 #
 # "round-count dispatch": a `je` or `jne` immediately after `cmp $10, reg` or
 # `cmp $12, reg`, in the same basic block. The 512-bit AES-GCM kernels take
@@ -1282,8 +1283,9 @@ class X86Body:
             and _family(length[1][1]) == "d"
             and value and re.fullmatch(r"xor[lq]", value[0])
             and _family(value[1][0]) == "si" and _family(value[1][1]) == "si"
-            and dest and re.fullmatch(r"leaq", dest[0])
-            and re.fullmatch(r"-?\d*\(%rsp\)", dest[1][0]) and _family(dest[1][1]) == "di")
+            and dest and _family(dest[1][1]) == "di"
+            and ((re.fullmatch(r"leaq", dest[0]) and re.fullmatch(r"-?\d*\(%rsp\)", dest[1][0]))
+                 or (dest[0] == "movq" and dest[1][0] == "%rsp")))
 
 
 # --- AArch64: loops over a public count -------------------------------------
