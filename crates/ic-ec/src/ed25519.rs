@@ -2144,6 +2144,190 @@ mod tests {
         assert!(P::decompress(&bad).is_none());
     }
 
+    /// The public `Point` round-trips the RFC 8032 section 5.1 basepoint
+    /// encoding and refuses what `Ext` refuses. The tests above work on `Ext`
+    /// directly, so without this the wrapper's two lines are run by nothing.
+    #[test]
+    fn the_public_point_type_decodes_and_encodes() {
+        let b = Point::decompress(&BASEPOINT_COMPRESSED).expect("the RFC 8032 basepoint");
+        assert_eq!(b.compress(), BASEPOINT_COMPRESSED);
+        let mut not_a_point = [0u8; 32];
+        not_a_point[0] = 2;
+        assert!(Point::decompress(&not_a_point).is_none());
+    }
+
+    /// RFC 8032 section 5.1.3, step 4: "If x = 0, and x_0 = 1, decoding
+    /// fails." x = 0 exactly where u = y^2 - 1 vanishes, at y = 1 (the
+    /// identity) and y = p - 1 (the point of order two). With the sign bit
+    /// clear each decodes, to a point of small order; with it set neither
+    /// decodes at all, so neither as a point, as half of a pair, as a key, nor
+    /// as R -- and a key is refused as malformed, not as small-order, which
+    /// is what a decoder that ignored the step would report.
+    #[test]
+    fn x_zero_with_the_sign_bit_set_fails_to_decode() {
+        use ic_core::ErrorKind::{InvalidParameter, MalformedEncoding};
+        let mut one = [0u8; 32];
+        one[0] = 1;
+        // p - 1 = 2^255 - 20: ec ff .. ff 7f little-endian.
+        let mut minus_one = [0xffu8; 32];
+        minus_one[0] = 0xec;
+        minus_one[31] = 0x7f;
+
+        let seed = [0x24u8; 32];
+        let key = Ed25519Key::from_seed(&seed).unwrap();
+        let message = b"x = 0";
+        let mut good = [0u8; 64];
+        Ed25519::sign(&seed, message, &mut good).unwrap();
+        assert!(Ed25519::verify(&key.public, message, &good).is_ok());
+        let kind = |r: Result<()>| r.unwrap_err().kind();
+
+        for clear in [one, minus_one] {
+            let point = P::decompress(&clear).expect("sign clear");
+            assert!(bool::from(point.x.is_zero()), "{}", hex(&clear));
+            assert!(point.has_small_order());
+            let err = Ed25519VerifyKey::from_bytes(&clear).err().unwrap();
+            assert_eq!(err.kind(), InvalidParameter, "{}", hex(&clear));
+
+            let mut set = clear;
+            set[31] |= 0x80;
+            let what = hex(&set);
+            assert!(P::decompress(&set).is_none(), "{what}");
+            let (a, b) = P::decompress_pair(&set, &BASEPOINT_COMPRESSED);
+            assert!(a.is_none() && b.is_some(), "{what}, first of a pair");
+            let (a, b) = P::decompress_pair(&BASEPOINT_COMPRESSED, &set);
+            assert!(a.is_some() && b.is_none(), "{what}, second of a pair");
+            let err = Ed25519VerifyKey::from_bytes(&set).err().unwrap();
+            assert_eq!(err.kind(), MalformedEncoding, "{what}");
+            assert_eq!(
+                kind(Ed25519::verify(&set, message, &good)),
+                MalformedEncoding,
+                "{what}"
+            );
+            let mut sig = good;
+            sig[..32].copy_from_slice(&set);
+            assert_eq!(
+                kind(Ed25519::verify(&key.public, message, &sig)),
+                MalformedEncoding,
+                "{what}, as R"
+            );
+        }
+    }
+
+    /// One-shot verification reaches each of its verdicts on both fields,
+    /// not only on the one this CPU selects.
+    ///
+    /// The field decides the path: the portable one decompresses the key and
+    /// R together and checks the decoded R (`decompress_pair`,
+    /// `verdict_decoded`), the four-limb one compares encodings
+    /// (`verdict`). `Ed25519::verify` reaches only the second on a CPU with
+    /// BMI2 and ADX, and only the first elsewhere, so each is called here
+    /// directly. The signature that holds is RFC 8032 section 7.1, TEST 2;
+    /// the rest alter it in ways whose verdict the decoding rules settle: a
+    /// different message (a valid R, the equation fails), -R under R's own
+    /// challenge (the same y, the other x), y = 2 as R or key
+    /// (not on the curve), the identity as R or key (small order), and the
+    /// identity's encoding with the sign bit set (x = 0 with x_0 = 1, which
+    /// section 5.1.3 says fails to decode).
+    #[test]
+    fn one_shot_verification_reaches_each_verdict_on_both_fields() {
+        fn on<F: Curve>() {
+            let pk: [u8; 32] =
+                unhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+            let sig = unhex(
+                "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
+                 085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+            )
+            .unwrap();
+            let r: [u8; 32] = sig[..32].try_into().unwrap();
+            let s: [u8; 32] = sig[32..].try_into().unwrap();
+            let field = core::any::type_name::<F>();
+            let verdict = |pk: &[u8; 32], r: &[u8; 32], message: &[u8]| {
+                let k = hash_to_scalar(&[r, pk, message]);
+                check_one_shot::<F>(pk, r, &k, &s)
+            };
+            let signature = |o: OneShot| match o {
+                OneShot::Signature(c) => c,
+                OneShot::Key(_) => panic!("{field}: the key was refused"),
+            };
+            let mut not_a_point = [0u8; 32];
+            not_a_point[0] = 2;
+            // The identity (0, 1): y = 1, sign clear.
+            let mut identity = [0u8; 32];
+            identity[0] = 1;
+            let mut identity_signed = identity;
+            identity_signed[31] |= 0x80;
+
+            assert_eq!(
+                signature(verdict(&pk, &r, b"\x72")),
+                Check::Holds,
+                "{field}"
+            );
+            assert_eq!(
+                signature(verdict(&pk, &r, b"\x73")),
+                Check::Mismatch,
+                "{field}"
+            );
+            // -R, under the challenge R was signed with: the left side is
+            // still R, which shares -R's y and differs in the sign of x, so
+            // a comparison of y alone would pass it. -R decodes, so R's x is
+            // not zero (section 5.1.3) and -R is another point.
+            let mut neg_r = r;
+            neg_r[31] ^= 0x80;
+            assert!(P::decompress(&neg_r).is_some(), "-R decodes");
+            let k = hash_to_scalar(&[&r, &pk, b"\x72"]);
+            assert_eq!(
+                signature(check_one_shot::<F>(&pk, &neg_r, &k, &s)),
+                Check::Mismatch,
+                "{field}, -R"
+            );
+            for (bad_r, expected) in [
+                (not_a_point, Check::RMalformed),
+                (identity_signed, Check::RMalformed),
+                (identity, Check::RSmallOrder),
+            ] {
+                assert_eq!(
+                    signature(verdict(&pk, &bad_r, b"\x72")),
+                    expected,
+                    "{field}, R {}",
+                    hex(&bad_r)
+                );
+            }
+            for (bad_key, malformed) in [
+                (not_a_point, true),
+                (identity_signed, true),
+                (identity, false),
+            ] {
+                match verdict(&bad_key, &r, b"\x72") {
+                    OneShot::Key(KeyDecode::Malformed) => assert!(malformed, "{field}"),
+                    OneShot::Key(KeyDecode::SmallOrder) => assert!(!malformed, "{field}"),
+                    _ => panic!("{field}: key {} was accepted", hex(&bad_key)),
+                }
+            }
+        }
+        on::<Fe>();
+        #[cfg(all(
+            target_arch = "x86_64",
+            not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+        ))]
+        if crate::fe64::available() {
+            on::<crate::fe64::Fe64>();
+        }
+    }
+
+    /// A public key of the wrong length is refused, whatever the signature's
+    /// length: one-shot verification copies both into fixed arrays, and only
+    /// its length checks stand between a caller's slice and a panic.
+    #[test]
+    fn a_wrong_length_key_with_a_full_length_signature_is_refused() {
+        for len in [0usize, 31, 33, 64] {
+            let err = Ed25519::verify(&vec![0u8; len], b"", &[0u8; 64]).unwrap_err();
+            assert_eq!(err.kind(), ic_core::ErrorKind::InvalidLength, "{len}");
+        }
+    }
+
     /// RFC 8032 §7.1 test vectors.
     #[test]
     fn rfc8032_vectors() {
@@ -2181,6 +2365,10 @@ mod tests {
             assert_eq!(hex(&sig), sig_hex, "signature for {seed_hex}");
 
             Ed25519::verify(&pk, &msg, &sig).unwrap();
+            // And with the key held, which hands back the key as given.
+            let vk = Ed25519VerifyKey::from_bytes(&pk).unwrap();
+            assert_eq!(hex(vk.as_bytes()), pk_hex, "held key for {seed_hex}");
+            vk.verify(&msg, &sig).unwrap();
         }
     }
 
