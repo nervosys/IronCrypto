@@ -263,7 +263,7 @@ pub use agreement::{AgreementAlgorithm, KeyAgreement};
 pub use fingerprint::{
     safety_number, safety_number_set, SafetyNumber, RENDERED_LEN, SCANNABLE_LEN,
 };
-pub use identity::{Identity, IdentityPublic, SoftwareIdentity};
+pub use identity::{Identity, IdentityPublic, SoftwareIdentity, MAX_SIGNATURE_LABEL};
 pub use prekey::{
     DeviceId, EcPrekeyPublic, KemPrekeyKind, KemPrekeyPublic, MailboxPublic, PrekeyBundle,
     PrekeyPublication, PrekeyStore, MAX_DEVICES_PER_IDENTITY, SEEN_INITIAL_CAPACITY,
