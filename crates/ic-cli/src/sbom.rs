@@ -94,6 +94,12 @@ const COMPONENTS: &[Component] = &[
             "ML-KEM-512, -768 and -1024 (FIPS 203), each checked against 50 NIST ACVP cases.",
     },
     Component {
+        name: "ic-frodokem",
+        description: "FrodoKEM-1344-SHAKE and -AES (draft-longa-cfrg-frodokem-03), each checked \
+                      against the designers' 100 known-answer cases; not FIPS approved, for use \
+                      only in a hybrid.",
+    },
+    Component {
         name: "ic-mldsa",
         description: "ML-DSA-44, -65 and -87 (FIPS 204), each checked against 55 NIST ACVP cases.",
     },

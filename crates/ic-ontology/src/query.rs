@@ -21,7 +21,7 @@
 //! assert!(hits.iter().any(|e| e.id == "aes-256-gcm"));
 //! ```
 
-use crate::assumptions::{rests_on, Assumptions};
+use crate::assumptions::{stands, strength_under, Assumptions};
 use crate::registry::REGISTRY;
 use crate::types::{Class, Entry, ImplStatus, Purpose};
 
@@ -40,6 +40,7 @@ pub struct Query {
     available_only: bool,
     family: Option<&'static str>,
     excluded: Assumptions,
+    standalone_only: bool,
 }
 
 impl Query {
@@ -55,6 +56,7 @@ impl Query {
             available_only: false,
             family: None,
             excluded: Assumptions::EMPTY,
+            standalone_only: false,
         }
     }
 
@@ -102,9 +104,21 @@ impl Query {
         self
     }
 
-    /// Drop every entry that rests on any of `excluded`; see [`rests_on`].
+    /// Take every assumption in `excluded` as broken: drop each entry that
+    /// does not [`stand`](crate::assumptions::stands) without them, and judge
+    /// a hybrid that has lost a component by
+    /// [`strength_under`](crate::assumptions::strength_under) in the strength
+    /// filters. For anything that is not a hybrid this drops exactly the
+    /// entries that rest on one of them.
     pub const fn excluding(mut self, excluded: Assumptions) -> Self {
         self.excluded = excluded;
+        self
+    }
+
+    /// Drop the entries that are never an answer on their own,
+    /// [`crate::select::NEVER_STANDALONE`]: what `recommend` ranks.
+    pub const fn standalone_only(mut self) -> Self {
+        self.standalone_only = true;
         self
     }
 
@@ -126,7 +140,12 @@ impl Query {
                 return false;
             }
         }
-        if e.strength.classical < self.min_classical || e.strength.quantum < self.min_quantum {
+        let strength = if self.excluded.is_empty() {
+            e.strength
+        } else {
+            strength_under(e.id, self.excluded).unwrap_or(e.strength)
+        };
+        if strength.classical < self.min_classical || strength.quantum < self.min_quantum {
             return false;
         }
         if self.fips_only && !e.fips.permitted_in_approved_mode() {
@@ -140,9 +159,12 @@ impl Query {
                 return false;
             }
         }
+        if self.standalone_only && crate::select::NEVER_STANDALONE.contains(&e.id) {
+            return false;
+        }
         if !self.excluded.is_empty() {
             // An entry the ontology cannot resolve rests on nothing it knows.
-            if rests_on(e.id).is_some_and(|r| r.intersects(self.excluded)) {
+            if stands(e.id, self.excluded) == Some(false) {
                 return false;
             }
         }
@@ -238,7 +260,9 @@ mod tests {
         // failure of it. ML-KEM-512 and ML-KEM-1024 joined it once their own
         // ACVP vectors passed. HPKE is in the class too: its core is a KEM, and
         // the class has no closer member for public-key encryption. RSA-OAEP, key
-        // transport, is there for the same reason.
+        // transport, is there for the same reason. FrodoKEM-1344 is available
+        // here too; that `recommend` never offers it is held by its own filter
+        // (`standalone_only`), not by this one.
         let kems: Vec<&str> = Query::new()
             .class(Class::Kem)
             .available_only()
@@ -260,6 +284,9 @@ mod tests {
                 "mlkem1024-ecdh-p521-sha3-256",
                 "ml-kem-512",
                 "ml-kem-1024",
+                "frodokem-1344-shake",
+                "frodokem-1344-aes",
+                "mlkem1024-frodokem1344-ecdh-p384",
                 "rsa-oaep-sha256",
                 "rsa-oaep-sha384",
                 "rsa-oaep-sha512"

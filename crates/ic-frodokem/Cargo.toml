@@ -1,0 +1,40 @@
+[package]
+name = "ic-frodokem"
+description = "FrodoKEM-1344 (SHAKE and AES), post-quantum key encapsulation from plain LWE, for IronCrypto; checked against the designers' known-answer tests, not FIPS approved, for use in a hybrid only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[features]
+default = ["std"]
+std = ["ic-core/std", "ic-hash/std", "ic-cipher/std"]
+# Exposes `ct_probes`, the secret-handling helpers, for scripts/ct-audit to
+# read after LTO. Not API.
+ct-probes = []
+
+# `ic_approved_only` leaves out every algorithm FIPS approved mode does not
+# permit; see docs/FIPS.md. FrodoKEM is not approved, so that build leaves out
+# all of this crate.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ic_approved_only)"] }
+
+[dependencies]
+ic-core = { workspace = true }
+ic-hash = { workspace = true }
+ic-cipher = { workspace = true }
+
+# Test-only. Path-only, with no version: cargo strips such dev-dependencies
+# from the published manifest, so they cannot order or block a workspace
+# publish (see the 0.6.0 note in crates/ic-cipher/Cargo.toml). ic-drbg's
+# CTR_DRBG reproduces NIST's rng.c for the known-answer tests; ic-vectors reads
+# the compact vectors and, when asked, the designers' full .rsp files.
+[dev-dependencies]
+ic-drbg = { path = "../ic-drbg" }
+ic-vectors = { path = "../ic-vectors" }

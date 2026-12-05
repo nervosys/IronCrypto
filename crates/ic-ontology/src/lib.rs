@@ -70,7 +70,10 @@ pub mod frameworks;
 
 pub mod runtime;
 
-pub use assumptions::{affected_by, rests_on, Assumption, Assumptions, Finding};
+pub use assumptions::{
+    affected_by, components, rests_on, stands, strength_under, survives, Assumption, Assumptions,
+    Finding,
+};
 pub use query::{all, get, related, Query};
 pub use registry::REGISTRY;
 pub use rules::{Rule, RULES};
@@ -178,7 +181,10 @@ pub mod errors {
         (
             ErrorKind::AssumptionDisabled,
             "The algorithm rests on a hardness assumption the operator disabled at run time with \
-             ic_fips::disable_assumption. Hybrids that rest on it are refused too.",
+             ic_fips::disable_assumption. A hybrid that rests on it is refused too, unless at \
+             least two of its components stand without it, one of them quantum-safe if the \
+             hybrid was, and what all of them rely on, such as the combiner's hash, stands \
+             (ic_ontology::stands).",
             "Choose an algorithm that does not rest on it: ask `ic recommend` with --without. The \
              switch is one-way for the life of the process.",
         ),
@@ -300,6 +306,7 @@ mod tests {
             "ic_ec::",
             "ic_rsa::",
             "ic_mlkem::",
+            "ic_frodokem::",
             "ic_mldsa::",
             "ic_hpke::",
             "ic_ratchet::",

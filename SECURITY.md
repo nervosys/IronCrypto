@@ -410,7 +410,9 @@ below. Each is quoted, with this library's bearing on it.
   processing power, memory, and capacity for future algorithm updates."*
   `ic_fips::disable_assumption` cuts off a weakened assumption family at run
   time, and `Policy::without` and `ic recommend --without` carry the exclusion
-  into algorithm selection. The category-5 hybrids (`MLKEM1024-P384` for key
+  into algorithm selection. A hybrid that rests on it is cut off too unless at
+  least two of its components stand without it and, if the hybrid was
+  quantum-safe, one of those is (`ic_ontology::stands`). The category-5 hybrids (`MLKEM1024-P384` for key
   establishment, `id-MLDSA87-ECDSA-P384-SHA512` for signatures, with
   `id-MLDSA87-Ed448-SHAKE256` as the post-quantum fallback) and SLH-DSA keep a
   second assumption family in reserve.
@@ -573,7 +575,9 @@ without disrupting operations." Quoted, with this library's bearing on each:
   cryptographic libraries) that can be updated to add and remove algorithms."*
   `ic-rustls` negotiates TLS 1.3 groups and suites, RFC 10024's hybrids among
   them. `ic_fips::disable_assumption` stops everything that rests on one
-  hardness assumption at run time, hybrids included, without a rebuild, and
+  hardness assumption at run time, without a rebuild, hybrids included unless
+  two of their parts stand without it and, if the hybrid was quantum-safe, one
+  of those is, and
   `Policy::without` and `ic recommend --without` carry the exclusion into
   selection. `--cfg ic_approved_only` removes what is not approved at build
   time.
@@ -615,7 +619,9 @@ and the cryptography community, quoted with this library's bearing on each:
   name, or under the approved-only policy, where ECDH P-384 and ECDSA P-384
   are answered flagged not quantum-safe; and
   `ic_fips::disable_assumption` stops everything resting on `rsa`,
-  `ec-discrete-log` or `ff-discrete-log` at run time, without a rebuild.
+  `ec-discrete-log` or `ff-discrete-log` at run time, without a rebuild (a
+  hybrid stays only if two of its components stand without it, one of them
+  quantum-safe if the hybrid was).
 
 It also says "NIST, along with others, has produced PQC migration guidance
 that should be used to drive and speed up the process", without naming or
@@ -707,6 +713,13 @@ subexponential exist (the paper, pp. 52 and 78-79; CIRG's footnote 1). Both are
 recorded, with the exact bounds and sources, in `Assumption::findings()` on
 `module-lwe` and `module-sis`, with `reaches_implemented_parameters: false`.
 
+The paper's abstract also states a result on NTRU lattices: "and for NTRU
+lattices modulo q with a key of norm below √q we find the densest rank-one
+submodule, which contains the key." It is recorded on the `ntru` assumption,
+from the same pinned sources, with `reaches_implemented_parameters: false`:
+nothing implemented here rests on NTRU lattices. The one entry that does,
+FN-DSA (Falcon), is planned and not implemented.
+
 CIRG's recommendations, quoted, with this library's bearing on each:
 
 - *"We recommend continuing the transition to post-quantum cryptography."*
@@ -723,17 +736,30 @@ CIRG's recommendations, quoted, with this library's bearing on each:
 - *"We also encourage hybrids that combine schemes based on different
   mathematical foundations"*. `MLKEM1024-P384` and X-Wing pair ML-KEM with an
   elliptic curve, and the composites pair ML-DSA with ECDSA P-384 or EdDSA;
-  SLH-DSA rests on hash functions alone. No lattice-plus-lattice pairing is
-  offered.
+  SLH-DSA rests on hash functions alone. ML-KEM-1024 + FrodoKEM-1344-SHAKE +
+  ECDH P-384 (`ic_hpke::mlkem1024_frodokem1344_p384`) adds a third foundation,
+  plain LWE, beside module lattices and a curve, for the case where Module-LWE
+  must be treated as broken; `recommend` offers it only where a policy rules
+  out the two-part hybrids, never by default. No pairing of lattices without a
+  curve is offered: FrodoKEM's designers and BSI TR-02102-1 both name a
+  classical partner.
 - *"and we recommend designing agile systems so that individual schemes can be
   replaced quickly if the need arises."* `ic_fips::disable_assumption` refuses
   everything resting on an assumption at run time, hybrids included, and
   `Policy::without` and `ic recommend --without` carry that into selection
   (`crates/ironcrypto/tests/assumption_agility.rs`;
   `recommend_without_excludes_an_assumption_family` in `ic-cli`;
-  `exclusion_tests` in `crates/ic-ontology/src/select.rs`). With both lattice
-  assumptions disabled, signing falls back to SLH-DSA, but no post-quantum key
-  agreement remains: every post-quantum KEM here is ML-KEM.
+  `exclusion_tests` in `crates/ic-ontology/src/select.rs`). A hybrid is
+  refused when fewer than two of its parts stand, or none of those is
+  quantum-safe, so that it never quietly runs on its classical half alone
+  (`ic_ontology::stands`). With Module-LWE disabled, signing falls back to
+  SLH-DSA, and key agreement to the three-way hybrid above, which then runs on
+  FrodoKEM and P-384; `ic_fips::check` allows it, and `recommend agree-key`
+  answers it with no alternative. With plain LWE disabled as well, no
+  post-quantum key agreement remains, and the answer says so. The three-way
+  hybrid is not FIPS approved and an approved-only build leaves it out, so
+  under `--fips` or `ic_approved_only` the answer with Module-LWE excluded is
+  still none.
 - *"we strongly recommend that NIST and other bodies prioritize standardizing
   additional public-key cryptosystems based on diverse designs"*, and *"we urge
   frontier AI labs to work with the cryptographic community"*: addressed to

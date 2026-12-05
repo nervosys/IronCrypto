@@ -275,7 +275,7 @@ mod tests {
                 let parts: std::vec::Vec<_> = e
                     .edges
                     .iter()
-                    .filter(|edge| edge.relation == Relation::BuiltOn)
+                    .filter(|edge| matches!(edge.relation, Relation::BuiltOn | Relation::Combines))
                     .map(|edge| get(edge.target).expect("an edge to a registry entry"))
                     .collect();
                 assert!(

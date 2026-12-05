@@ -1099,6 +1099,9 @@ fn hammered_here() -> Vec<&'static str> {
         "hpke-p384-sha384",
         "x-wing",
         "mlkem1024-p384",
+        "frodokem-1344-shake",
+        "frodokem-1344-aes",
+        "mlkem1024-frodokem1344-ecdh-p384",
         "mlkem768-ecdh-p256-sha3-256",
         "mlkem768-ecdh-p384-sha3-256",
         "mlkem1024-ecdh-p384-sha3-256",
@@ -1894,6 +1897,111 @@ fn xwing_is_total_on_hostile_input() {
     let mut sent = [0u8; 32];
     xwing::encapsulate(&mut drbg, &pk, &mut ct, &mut sent).unwrap();
     xwing::decapsulate(&sk, &ct, &mut secret).unwrap();
+    assert_eq!(sent, secret);
+}
+
+/// FrodoKEM-1344, both variants, is total on the bytes an attacker sends:
+/// any ciphertext decapsulates to a secret (implicit rejection, never an
+/// error), any 21,520 bytes are a public key to encapsulate to, and a
+/// genuine pair still agrees afterwards. Few rounds, because each operation
+/// multiplies by a 1344 x 1344 matrix.
+#[test]
+fn frodokem_1344_is_total_on_hostile_input() {
+    use ironcrypto::frodokem::{
+        FrodoKem1344Aes, FrodoKem1344Shake, CIPHERTEXT_LEN, PUBLIC_KEY_LEN, SECRET_KEY_LEN,
+    };
+    type Keygen = fn(&mut drbg::Rng, &mut [u8], &mut [u8]) -> ironcrypto::core_types::Result<()>;
+    type Encaps =
+        fn(&mut drbg::Rng, &[u8], &mut [u8], &mut [u8]) -> ironcrypto::core_types::Result<()>;
+    type Decaps = fn(&[u8], &[u8], &mut [u8]) -> ironcrypto::core_types::Result<()>;
+    let variants: [(&str, Keygen, Encaps, Decaps); 2] = [
+        (
+            "shake",
+            FrodoKem1344Shake::keygen_slices,
+            FrodoKem1344Shake::encapsulate_slices,
+            FrodoKem1344Shake::decapsulate_slices,
+        ),
+        (
+            "aes",
+            FrodoKem1344Aes::keygen_slices,
+            FrodoKem1344Aes::encapsulate_slices,
+            FrodoKem1344Aes::decapsulate_slices,
+        ),
+    ];
+    let mut rng = Rng::new(0xf20d);
+    for (name, keygen, encaps, decaps) in variants {
+        let mut drbg = drbg::Rng::from_entropy(&[0x5bu8; 32], name.as_bytes()).unwrap();
+        let mut pk = vec![0u8; PUBLIC_KEY_LEN];
+        let mut sk = vec![0u8; SECRET_KEY_LEN];
+        keygen(&mut drbg, &mut pk, &mut sk).unwrap();
+        let mut secret = [0u8; 32];
+        for _ in 0..3 {
+            let mut ct = vec![0u8; CIPHERTEXT_LEN];
+            rng.fill(&mut ct);
+            decaps(&sk, &ct, &mut secret)
+                .unwrap_or_else(|e| panic!("{name}: a random ciphertext gave {e:?}"));
+        }
+        for _ in 0..2 {
+            let mut hostile = vec![0u8; PUBLIC_KEY_LEN];
+            rng.fill(&mut hostile);
+            let mut ct = vec![0u8; CIPHERTEXT_LEN];
+            encaps(&mut drbg, &hostile, &mut ct, &mut secret)
+                .unwrap_or_else(|e| panic!("{name}: a random public key gave {e:?}"));
+        }
+        let mut ct = vec![0u8; CIPHERTEXT_LEN];
+        let mut sent = [0u8; 32];
+        encaps(&mut drbg, &pk, &mut ct, &mut sent).unwrap();
+        decaps(&sk, &ct, &mut secret).unwrap();
+        assert_eq!(sent, secret, "{name}");
+    }
+}
+
+/// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384 is total on the bytes an
+/// attacker sends. A ciphertext whose lattice parts are hostile decapsulates
+/// to a secret, by implicit rejection in both lattice KEMs, whenever its
+/// P-384 part is a genuine point; a random P-384 part is refused, with an
+/// error that depends only on public bytes. A random encapsulation key is
+/// refused by ML-KEM's modulus check or P-384's point validation. Nothing
+/// panics. Few rounds, because FrodoKEM multiplies by a 1344 x 1344 matrix.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn mlkem1024_frodokem1344_p384_is_total_on_hostile_input() {
+    use hpke::mlkem1024_frodokem1344_p384 as kem;
+    let mut rng = Rng::new(0x1344);
+    let mut drbg = drbg::Rng::from_entropy(&[0x5cu8; 32], b"hostile-input three-way").unwrap();
+    let mut dk = vec![0u8; kem::DECAPS_KEY_LEN];
+    let mut ek = vec![0u8; kem::ENCAPS_KEY_LEN];
+    kem::generate_key_pair_slices(&mut drbg, &mut dk, &mut ek).unwrap();
+    let mut secret = [0u8; kem::SHARED_SECRET_LEN];
+
+    let mut good = vec![0u8; kem::CIPHERTEXT_LEN];
+    let mut sent = [0u8; 32];
+    kem::encapsulate_slices(&mut drbg, &ek, &mut good, &mut sent).unwrap();
+    let p384 = kem::CIPHERTEXT_LEN - 97;
+    for _ in 0..3 {
+        let mut ct = good.clone();
+        rng.fill(&mut ct[..p384]);
+        kem::decapsulate_slices(&dk, &ct, &mut secret)
+            .expect("hostile lattice parts must decapsulate to a secret");
+        assert_ne!(secret, sent);
+    }
+    for _ in 0..3 {
+        let mut ct = vec![0u8; kem::CIPHERTEXT_LEN];
+        rng.fill(&mut ct);
+        let _ = kem::decapsulate_slices(&dk, &ct, &mut secret);
+    }
+    let mut ct = good.clone();
+    ct[p384..].fill(0);
+    assert!(kem::decapsulate_slices(&dk, &ct, &mut secret).is_err());
+
+    for _ in 0..3 {
+        let mut hostile = vec![0u8; kem::ENCAPS_KEY_LEN];
+        rng.fill(&mut hostile);
+        let mut ct = vec![0u8; kem::CIPHERTEXT_LEN];
+        assert!(kem::encapsulate_slices(&mut drbg, &hostile, &mut ct, &mut secret).is_err());
+    }
+
+    kem::decapsulate_slices(&dk, &good, &mut secret).unwrap();
     assert_eq!(sent, secret);
 }
 

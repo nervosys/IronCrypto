@@ -108,6 +108,18 @@ const NONCE_COUNTER: Constraint = Constraint {
     severity: Severity::Serious,
 };
 
+/// HQC and FN-DSA: NIST has said a FIPS for each is under development and has
+/// published no draft.
+const FIPS_NOT_YET_PUBLISHED: Constraint = Constraint {
+    id: "fips-not-yet-published",
+    requirement: "Do not deploy an implementation of the submission in place of the standard; \
+                  wait for the final FIPS and for NIST's test vectors for it.",
+    consequence: "No draft of the FIPS has been published, so its parameter sets, encodings and \
+                  algorithms may still change, and an implementation of the submission may not \
+                  interoperate with the standard.",
+    severity: Severity::Serious,
+};
+
 const AEAD_NOT_RAW: Constraint = Constraint {
     id: "requires-separate-mac",
     requirement: "Authenticate the ciphertext with a MAC, or use an AEAD instead.",
@@ -2180,6 +2192,143 @@ const MLKEM1024_P: [Param; 4] = [
         max: 32,
         recommended: 32,
         note: "Run it through a KDF with the transcript, as with any key agreement.",
+    },
+];
+
+/// FrodoKEM-1344's sizes, draft-longa-cfrg-frodokem-03 Table 6; the AES and
+/// SHAKE variants share them.
+const FRODOKEM1344_P: [Param; 4] = [
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 21520,
+        max: 21520,
+        recommended: 21520,
+        note: "seedA (16 bytes), then the 1344 x 8 matrix B at 16 bits an entry.",
+    },
+    Param {
+        name: "secret-key",
+        unit: Unit::Bytes,
+        min: 43088,
+        max: 43088,
+        recommended: 43088,
+        note: "The rejection value s, the public key, S^T at 16 bits an entry, and the public key's hash.",
+    },
+    Param {
+        name: "ciphertext",
+        unit: Unit::Bytes,
+        min: 21696,
+        max: 21696,
+        recommended: 21696,
+        note: "c1 (21,504 bytes), c2 (128) and the 64-byte salt. Fourteen times ML-KEM-1024's; budget for it in protocol design.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "Use it only in a hybrid that includes a classical (ECDH) share, as mlkem1024-frodokem1344-ecdh-p384 does; never alone.",
+    },
+];
+
+/// FrodoKEM-1344's rules, for both variants.
+const FRODOKEM1344_CONSTRAINTS: [Constraint; 2] = [
+    Constraint {
+        id: "frodokem-only-in-a-hybrid",
+        requirement: "Use FrodoKEM-1344 only in a hybrid that includes a classical (ECDH) \
+                      share: derive the session key from its shared secret together with an \
+                      ECDH one, never from FrodoKEM's alone, as this library's ML-KEM-1024 + \
+                      FrodoKEM-1344 + ECDH P-384 hybrid (mlkem1024-frodokem1344-ecdh-p384) \
+                      does.",
+        consequence: "BSI TR-02102-1 (version 2026-01) recommends FrodoKEM-976 and FrodoKEM-1344 \
+                      (section 2.4.1), and says \"It is recommended to use quantum-safe KEMs in \
+                      a hybrid manner\" (section 2.4) and that it \"currently only recommends \
+                      the hybrid use (see Section 2.2) of quantum-safe methods in combination \
+                      with classical methods.\" Its designers say \"it is RECOMMENDED to use \
+                      FrodoKEM in combination with a classical scheme\" \
+                      (draft-longa-cfrg-frodokem-03, section 10). Both name a classical \
+                      partner, so a combination with ML-KEM alone diversifies the lattice \
+                      assumption but does not meet their wording; ECDH does. The ontology \
+                      never recommends FrodoKEM on its own for this reason.",
+        severity: Severity::Serious,
+    },
+    Constraint {
+        id: "do-not-reveal-decapsulation-failures",
+        requirement: "Return the shared secret decapsulation gives you, whatever it is, and \
+                      never signal that a ciphertext was malformed.",
+        consequence: "A ciphertext that does not re-encrypt to itself yields a secret derived \
+                      from s (implicit rejection, section 7.3). Reporting the difference \
+                      rebuilds the decryption oracle the transform removes. Decapsulation \
+                      returns an error only for a buffer of the wrong length, or \
+                      ModuleErrorState when the module is in its error state (checked on \
+                      entry, and in the AES variant again when AES-128 is keyed); neither \
+                      depends on the ciphertext's contents.",
+        severity: Severity::Critical,
+    },
+];
+
+/// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384's lengths
+/// (`ic_hpke::mlkem1024_frodokem1344_p384`).
+const MLKEM1024_FRODOKEM1344_P384_P: [Param; 4] = [
+    Param {
+        name: "encapsulation-key",
+        unit: Unit::Bytes,
+        min: 23185,
+        max: 23185,
+        recommended: 23185,
+        note: "ML-KEM-1024's 1568 bytes, FrodoKEM-1344's 21,520, then the P-384 public key's 97 (SEC1 uncompressed).",
+    },
+    Param {
+        name: "decapsulation-key",
+        unit: Unit::Bytes,
+        min: 43200,
+        max: 43200,
+        recommended: 43200,
+        note: "ML-KEM-1024's 64-byte seed d || z, FrodoKEM-1344's 43,088-byte secret key, then the 48-byte P-384 scalar.",
+    },
+    Param {
+        name: "ciphertext",
+        unit: Unit::Bytes,
+        min: 23361,
+        max: 23361,
+        recommended: 23361,
+        note: "ML-KEM-1024's 1568 bytes, FrodoKEM-1344's 21,696, then the P-384 ephemeral public key's 97. Fifteen times MLKEM1024-P384's; budget for it in protocol design.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "Already the output of the SP 800-56C one-step KDF over all three secrets, ciphertexts and encapsulation keys.",
+    },
+];
+
+/// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384's rules: implicit rejection
+/// from both lattice KEMs, the ECDH validation rule, and its standing as this
+/// library's own construction.
+const MLKEM1024_FRODOKEM1344_P384_CONSTRAINTS: [Constraint; 3] = [
+    Constraint {
+        id: "do-not-reveal-decapsulation-failures",
+        requirement: "Return the shared secret decapsulation gives you, whatever it is, and \
+                      never signal that a ciphertext was malformed.",
+        consequence: "A tampered ML-KEM or FrodoKEM part is implicitly rejected, as in each \
+                      KEM itself; reporting the difference rebuilds the decryption oracle the \
+                      transform removes. The one error decapsulation returns for a ciphertext \
+                      of the right length, for a P-384 part that is not a valid point, \
+                      depends only on public bytes and reveals nothing.",
+        severity: Severity::Critical,
+    },
+    VALIDATE_WEIERSTRASS_PEER_KEY,
+    Constraint {
+        id: "ironcrypto-construction-only",
+        requirement: "Use it between parties that both run this construction, and name it, \
+                      with its label's version, in the protocol.",
+        consequence: "No standard or draft defines this combination: its encodings, field order \
+                      and label are IronCrypto's, so nothing else interoperates with it, and a \
+                      later version would derive different secrets with no error.",
+        severity: Severity::Serious,
     },
 ];
 
@@ -4812,8 +4961,8 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         params: &XWING_P,
         constraints: &XWING_LOWER_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
-            Edge { relation: Relation::BuiltOn, target: "x25519" },
+            Edge { relation: Relation::Combines, target: "ml-kem-768" },
+            Edge { relation: Relation::Combines, target: "x25519" },
             Edge { relation: Relation::BuiltOn, target: "sha3-256" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
         ],
@@ -4837,8 +4986,8 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         params: &MLKEM1024_P384_P,
         constraints: &MLKEM1024_P384_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-kem-1024" },
-            Edge { relation: Relation::BuiltOn, target: "ecdh-p384" },
+            Edge { relation: Relation::Combines, target: "ml-kem-1024" },
+            Edge { relation: Relation::Combines, target: "ecdh-p384" },
             Edge { relation: Relation::BuiltOn, target: "sha3-256" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
         ],
@@ -4862,8 +5011,8 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         params: &COMPOSITE_KEM_768_P256_P,
         constraints: &COMPOSITE_KEM_LOWER_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
-            Edge { relation: Relation::BuiltOn, target: "ecdh-p256" },
+            Edge { relation: Relation::Combines, target: "ml-kem-768" },
+            Edge { relation: Relation::Combines, target: "ecdh-p256" },
             Edge { relation: Relation::BuiltOn, target: "sha3-256" },
         ],
         performance: Performance::Fast,
@@ -4891,8 +5040,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem768EcdhP256, &sk, &ct, &m
         params: &COMPOSITE_KEM_768_P384_P,
         constraints: &COMPOSITE_KEM_LOWER_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
-            Edge { relation: Relation::BuiltOn, target: "ecdh-p384" },
+            Edge { relation: Relation::Combines, target: "ml-kem-768" },
+            Edge { relation: Relation::Combines, target: "ecdh-p384" },
             Edge { relation: Relation::BuiltOn, target: "sha3-256" },
         ],
         performance: Performance::Fast,
@@ -4920,8 +5069,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem768EcdhP384, &sk, &ct, &m
         params: &COMPOSITE_KEM_1024_P384_P,
         constraints: &COMPOSITE_KEM_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-kem-1024" },
-            Edge { relation: Relation::BuiltOn, target: "ecdh-p384" },
+            Edge { relation: Relation::Combines, target: "ml-kem-1024" },
+            Edge { relation: Relation::Combines, target: "ecdh-p384" },
             Edge { relation: Relation::BuiltOn, target: "sha3-256" },
         ],
         performance: Performance::Fast,
@@ -4949,8 +5098,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP384, &sk, &ct, &
         params: &COMPOSITE_KEM_1024_P521_P,
         constraints: &COMPOSITE_KEM_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-kem-1024" },
-            Edge { relation: Relation::BuiltOn, target: "ecdh-p521" },
+            Edge { relation: Relation::Combines, target: "ml-kem-1024" },
+            Edge { relation: Relation::Combines, target: "ecdh-p521" },
             Edge { relation: Relation::BuiltOn, target: "sha3-256" },
         ],
         performance: Performance::Fast,
@@ -5024,6 +5173,311 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
                 For repeated encapsulation to one key, `ic_mlkem::kem1024::PreparedEncapsulationKey` \
                 checks and expands the key once; `PreparedDecapsulationKey` does the same for \
                 decapsulation.",
+    },
+    // -- Post-quantum KEMs that do not rest on module lattices -----------
+    //
+    // HQC, FrodoKEM-640 and -976, and Classic McEliece are not in this build;
+    // each entry is here so that a request for it by name is answered with
+    // its status and the reason, rather than with "unknown". FrodoKEM-1344 is
+    // in it, in two variants, but only as a component of a hybrid,
+    // mlkem1024-frodokem1344-ecdh-p384, which follows them. `recommend` offers
+    // none of them on its own (`select::NEVER_STANDALONE`).
+    Entry {
+        id: "hqc",
+        name: "HQC",
+        aliases: &["hqc-kem", "hqc-1", "hqc-3", "hqc-5", "hqc-128", "hqc-192", "hqc-256"],
+        summary: "Code-based post-quantum key encapsulation, which NIST selected as a backup \
+                  for ML-KEM. Planned: not implemented, and its FIPS is not yet published.",
+        class: Class::Kem,
+        family: "HQC",
+        purposes: &[Purpose::KeyEstablishment],
+        // HQC-1 to HQC-5 are at categories 1 to 5; the floor is quoted, as for
+        // SLH-DSA.
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Planned,
+        standards: &["NIST IR 8545", "NIST IR 8547"],
+        params: &NO_PARAMS,
+        constraints: &[
+            FIPS_NOT_YET_PUBLISHED,
+            Constraint {
+                id: "hqc-constant-time-implementation",
+                requirement: "If you use an HQC implementation from elsewhere, require that its \
+                              decoding, sampling and rejection sampling run in constant time.",
+                consequence: "Timing and side-channel attacks on HQC implementations have been \
+                              published, among them Wafo-Tapa et al. (ePrint 2019/909), Guo et \
+                              al. on rejection sampling (TCHES 2022, issue 3), Huang et al. on \
+                              cache timing (ePrint 2023/102), Schroder et al. on division timing \
+                              (ePrint 2024/299) and Lai et al. from a single trace (ePrint \
+                              2025/2162).",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[],
+        // Not measured here: there is no code. NIST IR 8545's Table 4 gives
+        // hundreds of thousands of cycles per operation on x86-64.
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Planned, not implemented. NIST selected HQC on 2025-03-11 as a backup for \
+                ML-KEM, and NIST IR 8545 says \"The only key-establishment algorithm that will \
+                be standardized is HQC\". NIST IR 8547 (October 2026) says \"A FIPS that \
+                specifies HQC-KEM is under development\"; NIST's presentations number it FIPS \
+                207, and no draft has been published. It rests on quasi-cyclic syndrome \
+                decoding in the Hamming metric, not on lattices, which is why it is planned: \
+                key establishment that a lattice result would not reach. The submitters' \
+                specification v5.1 (2026-10-12, revised 2026-11-09) defines HQC-1, HQC-3 and \
+                HQC-5 at NIST categories 1, 3 and 5: encapsulation keys of 2241, 4514 and 7237 \
+                bytes, 32-byte decapsulation keys, ciphertexts of 4433, 8978 and 14421 bytes, \
+                and 32-byte shared secrets. There are no ACVP vectors yet, only the submitters' \
+                known-answer tests, and the HQC team plans a new sampling algorithm during the \
+                FIPS 207 public comment period, so it will be implemented against the final \
+                FIPS, not the submission. Until then, establish keys with the MLKEM1024-P384 \
+                hybrid (ic_hpke::mlkem1024_p384), whose P-384 half stands if Module-LWE falls.",
+    },
+    Entry {
+        id: "frodokem",
+        name: "FrodoKEM-640 and FrodoKEM-976",
+        aliases: &["frodo", "frodokem-640", "frodokem-976", "efrodokem"],
+        summary: "Post-quantum key encapsulation from plain, unstructured LWE, at categories 1 \
+                  and 3, and the ephemeral eFrodoKEM. Planned: not implemented. FrodoKEM-1344 \
+                  is implemented, as frodokem-1344-shake and frodokem-1344-aes.",
+        class: Class::Kem,
+        family: "FrodoKEM",
+        purposes: &[Purpose::KeyEstablishment],
+        // FrodoKEM-640 and -976 are at categories 1 and 3; the floor is quoted.
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Planned,
+        standards: &["draft-longa-cfrg-frodokem-03", "NIST IR 8413-upd1"],
+        params: &NO_PARAMS,
+        constraints: &[Constraint {
+            id: "frodokem-976-or-1344",
+            requirement: "Use FrodoKEM-976 or FrodoKEM-1344.",
+            consequence: "Those are the two sets BSI TR-02102-1 recommends; FrodoKEM-640 is at \
+                          category 1.",
+            severity: Severity::Advisory,
+        }],
+        edges: &[],
+        // Not measured here: there is no code.
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Planned, not implemented. These are FrodoKEM-640, FrodoKEM-976 and eFrodoKEM. \
+                FrodoKEM-1344 is implemented (frodokem-1344-shake, frodokem-1344-aes). NIST IR \
+                8413-upd1 (July 2022) records that FrodoKEM \"will not be considered further \
+                for standardization\", and that its security \"depends on the plain LWE \
+                problem rather than on its structured variants (Module-LWE or Ring-LWE).\" \
+                The FrodoKEM team states that it \"is standardized by ISO as part of ISO/IEC \
+                18033-2:2006/Amd 2:2026\"; the amendment is not cited here because its text \
+                was not read. BSI TR-02102-1 recommends FrodoKEM-976 and FrodoKEM-1344. \
+                eFrodoKEM drops the salt and must not be used where one public key may \
+                produce 2^8 ciphertexts or more (draft-longa-cfrg-frodokem-03, section 8), a \
+                condition an API cannot enforce. Not FIPS approved.",
+    },
+    Entry {
+        id: "frodokem-1344-shake",
+        name: "FrodoKEM-1344-SHAKE",
+        aliases: &["frodokem-1344", "frodo-1344-shake", "frodokem1344shake"],
+        summary: "Post-quantum key encapsulation from plain, unstructured LWE, at category 5, \
+                  with the matrix generated by SHAKE128. Not FIPS approved; use only in a \
+                  hybrid.",
+        class: Class::Kem,
+        family: "FrodoKEM",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 256, quantum: 256 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-longa-cfrg-frodokem-03", "FIPS 202", "NIST IR 8413-upd1"],
+        params: &FRODOKEM1344_P,
+        constraints: &FRODOKEM1344_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "shake128" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+            Edge { relation: Relation::PairsWith, target: "ml-kem-1024" },
+            Edge { relation: Relation::PairsWith, target: "ecdh-p384" },
+        ],
+        // Each operation multiplies by a 1344 x 1344 matrix it generates as
+        // it goes. Not benchmarked: the release KAT run (1,200 operations
+        // over four test threads in 4.5 s on x86-64) puts one at roughly ten
+        // milliseconds, a hundred times ML-KEM's.
+        performance: Performance::Slow,
+        rust_path: if_built("ic_frodokem::FrodoKem1344Shake"),
+        example: if_built("let mut pk = vec![0u8; ic_frodokem::PUBLIC_KEY_LEN];\nlet mut sk = vec![0u8; ic_frodokem::SECRET_KEY_LEN];\nic_frodokem::FrodoKem1344Shake::keygen_slices(&mut rng, &mut pk, &mut sk)?;\nlet mut ct = vec![0u8; ic_frodokem::CIPHERTEXT_LEN];\nic_frodokem::FrodoKem1344Shake::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;\nic_frodokem::FrodoKem1344Shake::decapsulate_slices(&sk, &ct, &mut secret)?;"),
+        notes: "Salted FrodoKEM-1344 from draft-longa-cfrg-frodokem-03, an Internet-Draft; its \
+                authors say that revision is aligned with ISO/IEC 18033-2:2006/Amd 2:2026 for \
+                FrodoKEM-976 and -1344 (draft-irtf-cfrg-frodokem-security-considerations-00, \
+                section 5.1), but the ISO text was not read. Its security rests on plain LWE, \
+                not on the module lattices ML-KEM rests on, which is why it is here: key \
+                establishment that a result against Module-LWE would not reach. Checked \
+                against all 100 known-answer cases of the designers' KAT file \
+                (microsoft/PQCrypto-LWEKE at 6f92cb7), every byte of key pair, ciphertext and \
+                shared secret. The matrix A is generated a few rows at a time and never held. \
+                Never recommended on its own: it belongs only in a hybrid that includes a \
+                classical (ECDH) share (frodokem-only-in-a-hybrid), and is offered only inside \
+                mlkem1024-frodokem1344-ecdh-p384, which uses this variant. Not FIPS approved, \
+                and NIST did not select it.",
+    },
+    Entry {
+        id: "frodokem-1344-aes",
+        name: "FrodoKEM-1344-AES",
+        aliases: &["frodo-1344-aes", "frodokem1344aes"],
+        summary: "Post-quantum key encapsulation from plain, unstructured LWE, at category 5, \
+                  with the matrix generated by AES-128. Not FIPS approved; use only in a \
+                  hybrid.",
+        class: Class::Kem,
+        family: "FrodoKEM",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 256, quantum: 256 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-longa-cfrg-frodokem-03", "FIPS 197", "FIPS 202", "NIST IR 8413-upd1"],
+        params: &FRODOKEM1344_P,
+        constraints: &FRODOKEM1344_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-128" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+            Edge { relation: Relation::PairsWith, target: "ml-kem-1024" },
+            Edge { relation: Relation::PairsWith, target: "ecdh-p384" },
+        ],
+        // As for the SHAKE variant; faster than it only with AES hardware.
+        performance: Performance::Slow,
+        rust_path: if_built("ic_frodokem::FrodoKem1344Aes"),
+        example: if_built("let mut pk = vec![0u8; ic_frodokem::PUBLIC_KEY_LEN];\nlet mut sk = vec![0u8; ic_frodokem::SECRET_KEY_LEN];\nic_frodokem::FrodoKem1344Aes::keygen_slices(&mut rng, &mut pk, &mut sk)?;\nlet mut ct = vec![0u8; ic_frodokem::CIPHERTEXT_LEN];\nic_frodokem::FrodoKem1344Aes::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;\nic_frodokem::FrodoKem1344Aes::decapsulate_slices(&sk, &ct, &mut secret)?;"),
+        notes: "FrodoKEM-1344-SHAKE with the matrix A generated by AES-128 instead of \
+                SHAKE128; everything else, and every size, is the same, but the two are \
+                different algorithms and do not interoperate. Checked against all 100 \
+                known-answer cases of the designers' AES KAT file, as the SHAKE variant is \
+                against its own. The designers' reason for the variant is speed on hardware \
+                with AES instructions. ic_cipher's AES-128 uses them where they are present \
+                (AES-NI, detected at run time in a std build; ARMv8's with the aarch64-crypto \
+                feature) and a portable constant-time implementation otherwise, which is much \
+                slower. Prefer the SHAKE variant unless a peer requires this one: it needs no \
+                AES at all, and it is the faster and simpler of the two on a target without \
+                AES hardware; the three-way hybrid uses it. Never recommended, for the same \
+                reason as the SHAKE variant (frodokem-only-in-a-hybrid). Not FIPS approved.",
+    },
+    Entry {
+        id: "mlkem1024-frodokem1344-ecdh-p384",
+        name: "ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384",
+        aliases: &[
+            "mlkem1024-frodokem1344-p384",
+            "ml-kem-1024-frodokem-1344-p384",
+            "mlkem-frodo-p384",
+        ],
+        summary: "Three-way hybrid key encapsulation: ML-KEM-1024, FrodoKEM-1344-SHAKE and \
+                  ECDH on P-384 under an SP 800-227 combiner over SHA-512, secure while any \
+                  one holds. Offered only where a policy rules out the smaller hybrids, such \
+                  as with Module-LWE excluded. Not FIPS approved.",
+        class: Class::Kem,
+        family: "Hybrid KEM",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 256, quantum: 256 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &[
+            "SP 800-227",
+            "SP 800-56C",
+            "FIPS 203",
+            "draft-longa-cfrg-frodokem-03",
+            "SP 800-56A",
+            "SP 800-186",
+            "FIPS 180-4",
+        ],
+        params: &MLKEM1024_FRODOKEM1344_P384_P,
+        constraints: &MLKEM1024_FRODOKEM1344_P384_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::Combines, target: "ml-kem-1024" },
+            Edge { relation: Relation::Combines, target: "frodokem-1344-shake" },
+            Edge { relation: Relation::Combines, target: "ecdh-p384" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-512" },
+        ],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_hpke::mlkem1024_frodokem1344_p384::MlKem1024FrodoKem1344P384"),
+        example: if_built("use ic_hpke::mlkem1024_frodokem1344_p384 as kem;\nlet mut dk = vec![0u8; kem::DECAPS_KEY_LEN];\nlet mut ek = vec![0u8; kem::ENCAPS_KEY_LEN];\nkem::generate_key_pair_slices(&mut rng, &mut dk, &mut ek)?;\nlet mut ct = vec![0u8; kem::CIPHERTEXT_LEN];\nlet mut secret = [0u8; kem::SHARED_SECRET_LEN];\nkem::encapsulate_slices(&mut rng, &ek, &mut ct, &mut secret)?;\nkem::decapsulate_slices(&dk, &ct, &mut secret)?;"),
+        notes: "IronCrypto's own construction: no standard or draft defines this combination. \
+                The shared secret is SP 800-227's key combiner (14) with three secrets, its KDM \
+                SP 800-56C Rev. 2's one-step KDF with SHA-512 cut to 32 bytes: \
+                SHA-512(00000001 || Z_ecdh || ss_mlkem || ss_frodo || FixedInfo), FixedInfo \
+                being all three ciphertexts, all three encapsulation keys (ECDH, ML-KEM, \
+                FrodoKEM order) and a fixed label, every field at a fixed length. SP 800-227 \
+                section 4.6.2 approves that form of combiner when at least one secret comes \
+                from SP 800-56A or an approved KEM, here ECDH and ML-KEM-1024; that is a \
+                statement about the combiner's form, and this module is not FIPS approved, \
+                approved-mode or validated: FrodoKEM is not a FIPS algorithm. It stays secret \
+                while any one of ML-KEM-1024 (Module-LWE), FrodoKEM-1344 (plain LWE) or ECDH \
+                on P-384 does, which is why it exists: with Module-LWE excluded, FrodoKEM \
+                keeps it quantum-safe where MLKEM1024-P384 is left with P-384 alone. Its \
+                combiner is checked against an independent transcription of SP 800-227 and \
+                SP 800-56C (scripts/gen_hybrid_kem_vectors.py), fed published component \
+                vectors: ACVP for ML-KEM-1024, the designers' KAT file for FrodoKEM-1344-SHAKE \
+                and Wycheproof for P-384; each component is checked against its own published \
+                vectors. The SHAKE variant of FrodoKEM is used, so it needs no AES. Every \
+                received P-384 point gets SP 800-56A full validation; a ciphertext's invalid point is an \
+                error, and a tampered ML-KEM or FrodoKEM part decapsulates to a different key. \
+                Large and slow: a 23,185-byte encapsulation key and 23,361-byte ciphertext, \
+                and FrodoKEM's work, a hundred times ML-KEM's. recommend offers it only when a \
+                policy rules out MLKEM1024-P384 and X-Wing while leaving at least two of its \
+                parts standing, one of them quantum-safe: with Module-LWE excluded, it runs on \
+                FrodoKEM and P-384. With plain LWE excluded as well, nothing quantum-safe is \
+                left and it is not offered.",
+    },
+    Entry {
+        id: "classic-mceliece",
+        name: "Classic McEliece",
+        aliases: &[
+            "mceliece",
+            "mceliece348864",
+            "mceliece348864f",
+            "mceliece460896",
+            "mceliece460896f",
+            "mceliece6688128",
+            "mceliece6688128f",
+            "mceliece6960119",
+            "mceliece6960119f",
+            "mceliece8192128",
+            "mceliece8192128f",
+        ],
+        summary: "Code-based post-quantum key encapsulation on binary Goppa codes. Excluded: \
+                  not implemented, and not planned.",
+        class: Class::Kem,
+        family: "Classic McEliece",
+        purposes: &[Purpose::KeyEstablishment],
+        // NIST IR 8545 Tables 5 and 8 list the sets at categories 1 to 5; the
+        // floor is quoted.
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Excluded,
+        standards: &["NIST IR 8545"],
+        params: &NO_PARAMS,
+        constraints: &[Constraint {
+            id: "classic-mceliece-not-for-new-designs",
+            requirement: "Do not use it in a new design. For key establishment use the \
+                          MLKEM1024-P384 hybrid.",
+            consequence: "BSI advised on 2026-09-29 that it \"should currently no longer be \
+                          used in new developments or when planning new cryptographic \
+                          applications\", after new key-recovery work, and NIST no longer \
+                          considers it for standardization.",
+            severity: Severity::Serious,
+        }],
+        edges: &[],
+        // NIST IR 8545: "Key generation in Classic McEliece is an outlier,
+        // being three orders of magnitude more costly than HQC."
+        performance: Performance::Slow,
+        rust_path: "",
+        example: "",
+        notes: "Excluded: not implemented, and not planned. NIST IR 8545 (March 2025) says \
+                \"Classic McEliece is no longer under consideration for standardization as part \
+                of the current NIST PQC Standardization Process\", and that \"NIST may consider \
+                developing a standard for Classic McEliece based on the ISO standard\"; BSI \
+                names that standard as ISO/IEC 18033-2:2006/Amd 2:2026. BSI's note of \
+                2026-09-29 says it \"should currently no longer be used in new developments or \
+                when planning new cryptographic applications\", citing new key-recovery work, \
+                among it Hemmert, ePrint 2026/1339. It is excluded on that advice: there is no \
+                new design here for it to serve. For key establishment that does not rest on \
+                lattices, HQC is \
+                planned instead; until then, use the MLKEM1024-P384 hybrid \
+                (ic_hpke::mlkem1024_p384).",
     },
     // -- Signatures ---------------------------------------------------------
     Entry {
@@ -5117,8 +5571,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         params: &COMPOSITE_44_ED25519_P,
         constraints: &COMPOSITE_LOWER_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-dsa-44" },
-            Edge { relation: Relation::BuiltOn, target: "ed25519" },
+            Edge { relation: Relation::Combines, target: "ml-dsa-44" },
+            Edge { relation: Relation::Combines, target: "ed25519" },
             Edge { relation: Relation::BuiltOn, target: "sha2-512" },
         ],
         performance: Performance::Moderate,
@@ -5148,8 +5602,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         params: &COMPOSITE_65_ED25519_P,
         constraints: &COMPOSITE_LOWER_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-dsa-65" },
-            Edge { relation: Relation::BuiltOn, target: "ed25519" },
+            Edge { relation: Relation::Combines, target: "ml-dsa-65" },
+            Edge { relation: Relation::Combines, target: "ed25519" },
             Edge { relation: Relation::BuiltOn, target: "sha2-512" },
         ],
         performance: Performance::Moderate,
@@ -5179,8 +5633,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         params: &COMPOSITE_87_ED448_P,
         constraints: &COMPOSITE_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-dsa-87" },
-            Edge { relation: Relation::BuiltOn, target: "ed448" },
+            Edge { relation: Relation::Combines, target: "ml-dsa-87" },
+            Edge { relation: Relation::Combines, target: "ed448" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
         ],
         performance: Performance::Slow,
@@ -5210,8 +5664,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         params: &COMPOSITE_87_P384_P,
         constraints: &COMPOSITE_CONSTRAINTS,
         edges: &[
-            Edge { relation: Relation::BuiltOn, target: "ml-dsa-87" },
-            Edge { relation: Relation::BuiltOn, target: "ecdsa-p384-sha384" },
+            Edge { relation: Relation::Combines, target: "ml-dsa-87" },
+            Edge { relation: Relation::Combines, target: "ecdsa-p384-sha384" },
             Edge { relation: Relation::BuiltOn, target: "sha2-512" },
         ],
         performance: Performance::Moderate,
@@ -6482,6 +6936,39 @@ assert!(ic_mldsa::sign87::verify(&pk, msg, ctx, &sig));",
         notes: "The ML-DSA-65 scheme at FIPS 204's ML-DSA-87 parameters, sharing its code: the scheme is written once and instantiated per parameter set. Checked against NIST's ACVP vectors for this set on its own account -- all 25 key-generation cases and all 30 external, pure signature cases, 15 deterministic and 15 hedged -- since the parameters are exactly what differs. The largest, at category 5, for a policy that asks for it. `recommend` offers ML-DSA-65, the middle set; choose this one deliberately. External mu as for ML-DSA-65.",
     },
     Entry {
+        id: "fn-dsa",
+        name: "FN-DSA (Falcon)",
+        aliases: &["falcon", "falcon-512", "falcon-1024"],
+        summary: "Post-quantum signatures over NTRU lattices, derived from Falcon. Planned: \
+                  not implemented, and its FIPS is not yet published.",
+        class: Class::Signature,
+        family: "FN-DSA",
+        purposes: &[Purpose::Authentication, Purpose::NonRepudiation],
+        // FALCON-512 is at category 1 and FALCON-1024 at 5; the floor is quoted.
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: ImplStatus::Planned,
+        standards: &["NIST IR 8547", "NIST IR 8413-upd1"],
+        params: &NO_PARAMS,
+        constraints: &[FIPS_NOT_YET_PUBLISHED],
+        edges: &[],
+        // Not measured here: there is no code.
+        performance: Performance::Moderate,
+        rust_path: "",
+        example: "",
+        notes: "Planned, not implemented. NIST IR 8547 (October 2026) says \"NIST is \
+                developing a FIPS that specifies a digital signature algorithm derived from \
+                FALCON\"; NIST's presentations number it FIPS 206, and no draft has been \
+                published, so the standard's parameter-set names are not given here. The \
+                submission's sets are FALCON-512 at category 1 and FALCON-1024 at category 5 \
+                (NIST IR 8413-upd1). NIST describes it as using an \"NTRU Lattice over the \
+                NTT-friendly ring\" (Perlner, 2025): it rests on NTRU lattices, not on the \
+                Module-LWE and Module-SIS that ML-DSA rests on. Anthropic's paper of 2026-11-30 \
+                states a result on NTRU lattices; see the ntru assumption's findings. Until it \
+                is implemented, sign with the ML-DSA-87 composites, or with SLH-DSA, which \
+                rests on hashes alone.",
+    },
+    Entry {
         id: "hss-lms",
         name: "HSS/LMS",
         aliases: &["lms", "hss", "leighton-micali", "stateful-hash-based-signature"],
@@ -7200,6 +7687,59 @@ mod tests {
             assert_eq!(e.status, ImplStatus::Excluded, "{id}");
             assert!(e.rust_path.is_empty() && !e.notes.is_empty(), "{id}");
             assert!(!e.fips.permitted_in_approved_mode(), "{id}");
+        }
+    }
+
+    /// The post-quantum schemes this build does not contain each resolve, by
+    /// id and by a parameter-set alias, to an entry with the right status,
+    /// no code behind it, nothing approved-mode would pass, and exactly the
+    /// one assumption it rests on: a request for HQC or Falcon is answered
+    /// with what it is and why it is absent, not with "unknown".
+    #[test]
+    fn unbuilt_post_quantum_schemes_resolve_with_status_and_assumption() {
+        use crate::assumptions::{rests_on, Assumption};
+        for (id, alias, status, assumption) in [
+            (
+                "hqc",
+                "hqc-128",
+                ImplStatus::Planned,
+                Assumption::QcSyndromeDecoding,
+            ),
+            (
+                "frodokem",
+                "frodokem-976",
+                ImplStatus::Planned,
+                Assumption::Lwe,
+            ),
+            (
+                "fn-dsa",
+                "falcon-512",
+                ImplStatus::Planned,
+                Assumption::Ntru,
+            ),
+            (
+                "classic-mceliece",
+                "mceliece6960119",
+                ImplStatus::Excluded,
+                Assumption::GoppaDecoding,
+            ),
+        ] {
+            let e = crate::query::get(alias).unwrap_or_else(|| panic!("{alias} is unknown"));
+            assert_eq!(e.id, id, "{alias}");
+            assert_eq!(crate::query::get(id).map(|e| e.id), Some(id));
+            assert_eq!(e.status, status, "{id}");
+            assert!(e.rust_path.is_empty() && e.example.is_empty(), "{id}");
+            assert!(!e.fips.permitted_in_approved_mode(), "{id}");
+            assert!(e.strength.quantum > 0, "{id} is post-quantum");
+            let rests: std::vec::Vec<_> = rests_on(id).unwrap().iter().collect();
+            assert_eq!(rests, [assumption], "{id}");
+            // the notes open with the status, in words
+            let opening = if status == ImplStatus::Planned {
+                "Planned, not implemented."
+            } else {
+                "Excluded: not implemented, and not planned."
+            };
+            assert!(e.notes.starts_with(opening), "{id}: {}", e.notes);
         }
     }
 

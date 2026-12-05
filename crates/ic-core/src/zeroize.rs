@@ -84,6 +84,15 @@ impl Zeroize for [i32] {
     }
 }
 
+/// Entries of Z_(2^16), as FrodoKEM holds them, through the same store as
+/// `[i16]`.
+impl Zeroize for [u16] {
+    fn zeroize(&mut self) {
+        // SAFETY: as for `[i16]`.
+        unsafe { wipe_raw(self.as_mut_ptr().cast::<u8>(), core::mem::size_of_val(self)) };
+    }
+}
+
 #[cfg(feature = "std")]
 impl Zeroize for std::vec::Vec<u8> {
     /// The vector's bytes, through the slice wipe. The length and capacity
@@ -118,6 +127,12 @@ impl<const N: usize> Zeroize for [i16; N] {
 }
 
 impl<const N: usize> Zeroize for [i32; N] {
+    fn zeroize(&mut self) {
+        self.as_mut_slice().zeroize();
+    }
+}
+
+impl<const N: usize> Zeroize for [u16; N] {
     fn zeroize(&mut self) {
         self.as_mut_slice().zeroize();
     }
@@ -353,6 +368,9 @@ mod tests {
         let mut q = [0xDEAD_BEEF_CAFE_F00Du64; 2];
         q.zeroize();
         assert_eq!(q, [0u64; 2]);
+        let mut h = [0xBEEFu16; 5];
+        h.zeroize();
+        assert_eq!(h, [0u16; 5]);
     }
 
     #[test]

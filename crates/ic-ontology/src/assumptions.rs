@@ -20,8 +20,33 @@
 //! that assumption would affect it under *some* parameter set or suite it
 //! offers. HPKE over X25519 lists AES and ChaCha because it offers both AEADs,
 //! not because one message uses both.
+//!
+//! # Hybrids
+//!
+//! A hybrid names its components with [`Combines`](crate::Relation::Combines)
+//! edges, and what every component relies on, such as its combiner's hash,
+//! with `BuiltOn`. [`rests_on`] and [`affected_by`] answer "which results
+//! touch this?", so a hybrid rests on the union of its components'
+//! assumptions: X-Wing is affected by a lattice result and by a curve result.
+//! Whether it still holds is a different question, with its own functions:
+//!
+//! - [`survives`]: a hybrid is broken only if every component is, or if
+//!   something all of them rely on is. A component is broken if any of its
+//!   own assumptions is.
+//! - [`stands`]: whether it may still be used or offered. A hybrid stands only
+//!   if it survives with at least two components left, so that it is still a
+//!   hybrid rather than one component alone under another name, and, if it was
+//!   quantum-safe, with a quantum-safe component among them. For every
+//!   two-component hybrid this is exactly "rests on nothing excluded", the
+//!   rule before hybrids were modelled, so their answers did not change.
+//! - [`strength_under`]: a standing hybrid's strength is the larger of its
+//!   surviving components', field by field, and never more than its own
+//!   entry declares.
+//!
+//! These are what [`Query::excluding`](crate::Query::excluding),
+//! `select::recommend` and `ic_fips::disable_assumption` apply.
 
-use crate::{Entry, Relation, REGISTRY};
+use crate::{Entry, Relation, Strength, REGISTRY};
 
 /// A hardness assumption: a problem believed hard, or a primitive believed to
 /// behave as an ideal object.
@@ -71,6 +96,21 @@ pub enum Assumption {
     Cast5,
     /// SEED as a pseudorandom permutation. For the refused `seed` entry.
     Seed,
+    /// NTRU lattices: recovering a short key from an NTRU public key, and
+    /// short integer solutions over NTRU lattices. For the planned `fn-dsa`
+    /// entry; nothing implemented rests on it.
+    Ntru,
+    /// Plain learning with errors, over an unstructured matrix. For
+    /// FrodoKEM: the implemented `frodokem-1344-shake` and
+    /// `frodokem-1344-aes`, which are never recommended, and the planned
+    /// `frodokem` entry for the smaller sets.
+    Lwe,
+    /// Syndrome decoding of quasi-cyclic codes in the Hamming metric. For the
+    /// planned `hqc` entry; nothing implemented rests on it.
+    QcSyndromeDecoding,
+    /// Decoding binary Goppa codes, and telling their generator matrices from
+    /// random. For the refused `classic-mceliece` entry.
+    GoppaDecoding,
 }
 
 impl Assumption {
@@ -96,6 +136,10 @@ impl Assumption {
         Assumption::Idea,
         Assumption::Cast5,
         Assumption::Seed,
+        Assumption::Ntru,
+        Assumption::Lwe,
+        Assumption::QcSyndromeDecoding,
+        Assumption::GoppaDecoding,
     ];
 
     /// Stable kebab-case identifier.
@@ -121,6 +165,10 @@ impl Assumption {
             Assumption::Cast5 => "cast5",
             Assumption::Seed => "seed",
             Assumption::FfDiscreteLog => "ff-discrete-log",
+            Assumption::Ntru => "ntru",
+            Assumption::Lwe => "lwe",
+            Assumption::QcSyndromeDecoding => "qc-syndrome-decoding",
+            Assumption::GoppaDecoding => "goppa-decoding",
         }
     }
 
@@ -151,6 +199,16 @@ impl Assumption {
             Assumption::FfDiscreteLog => {
                 "Discrete logarithms and the Diffie-Hellman problems in prime-field groups, the RFC 7919 safe-prime groups and DSA's subgroups, are infeasible."
             }
+            Assumption::Ntru => {
+                "Recovering a short NTRU key from its public key, and finding short integer solutions over NTRU lattices, are infeasible."
+            }
+            Assumption::Lwe => "Learning with errors over an unstructured matrix is hard.",
+            Assumption::QcSyndromeDecoding => {
+                "Syndrome decoding of random quasi-cyclic codes in the Hamming metric is infeasible."
+            }
+            Assumption::GoppaDecoding => {
+                "Decoding a binary Goppa code without its secret structure is infeasible, and its generator matrix looks random."
+            }
         }
     }
 
@@ -165,6 +223,7 @@ impl Assumption {
             }
             Assumption::ModuleLwe => &[MODULE_LWE_2026_11_30, LATTICE_GOV_STATEMENT_2026_12_02],
             Assumption::ModuleSis => &[MODULE_SIS_2026_11_30, LATTICE_GOV_STATEMENT_2026_12_02],
+            Assumption::Ntru => &[NTRU_2026_11_30],
             _ => &[],
         }
     }
@@ -327,6 +386,19 @@ const MODULE_SIS_2026_11_30: Finding = Finding {
     sources: LATTICE_2026_11_30_SOURCES,
 };
 
+const NTRU_2026_11_30: Finding = Finding {
+    date: "2026-11-30",
+    summary: "The same paper reports a result on NTRU in its abstract: \"and for NTRU lattices \
+              modulo q with a key of norm below √q we find the densest rank-one submodule, which \
+              contains the key.\" The abstract also says: \"The algorithms are galactic: the \
+              bounds on their running times are asymptotic,\" (quoted to its first comma). \
+              Recorded here for what it bears on, not for what it breaks: no algorithm \
+              implemented in this library rests on NTRU lattices. FN-DSA, the one entry that \
+              does, is planned and not implemented.",
+    reaches_implemented_parameters: false,
+    sources: LATTICE_2026_11_30_SOURCES,
+};
+
 /// The assumptions primitives declare themselves. Entries not listed here
 /// inherit theirs through their edges.
 pub static DIRECT: &[(&str, &[Assumption])] = &[
@@ -395,6 +467,13 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("ml-dsa-44", &[Assumption::ModuleLwe, Assumption::ModuleSis]),
     ("ml-dsa-65", &[Assumption::ModuleLwe, Assumption::ModuleSis]),
     ("ml-dsa-87", &[Assumption::ModuleLwe, Assumption::ModuleSis]),
+    // the post-quantum schemes the registry lists without implementing
+    ("fn-dsa", &[Assumption::Ntru]),
+    ("frodokem", &[Assumption::Lwe]),
+    ("frodokem-1344-shake", &[Assumption::Lwe]),
+    ("frodokem-1344-aes", &[Assumption::Lwe]),
+    ("hqc", &[Assumption::QcSyndromeDecoding]),
+    ("classic-mceliece", &[Assumption::GoppaDecoding]),
     // RSA
     ("rsa-pkcs1-sha256", &[Assumption::Rsa]),
     ("rsa-pkcs1-sha384", &[Assumption::Rsa]),
@@ -503,7 +582,10 @@ fn collect(id: &str, depth: usize) -> u32 {
     }
     if let Some(e) = REGISTRY.iter().find(|e| e.id == id) {
         for edge in e.edges {
-            if matches!(edge.relation, Relation::BuiltOn | Relation::Specializes) {
+            if matches!(
+                edge.relation,
+                Relation::BuiltOn | Relation::Specializes | Relation::Combines
+            ) {
                 bits |= collect(edge.target, depth - 1);
             }
         }
@@ -512,8 +594,10 @@ fn collect(id: &str, depth: usize) -> u32 {
 }
 
 /// Every assumption the algorithm `name` rests on: its own and, through its
-/// [`BuiltOn`](Relation::BuiltOn) and [`Specializes`](Relation::Specializes)
-/// edges, those of everything it is built from. `name` may be an id, a name or
+/// [`BuiltOn`](Relation::BuiltOn), [`Specializes`](Relation::Specializes) and
+/// [`Combines`](Relation::Combines) edges, those of everything it is built
+/// from. A hybrid rests on every component's assumptions: this answers which
+/// results touch it, not whether it still holds, which is [`survives`]. `name` may be an id, a name or
 /// an alias, as for [`get`](crate::get). `None` if it names nothing, so an
 /// unknown name is never mistaken for an entry in [`UNCONDITIONAL`], whose set
 /// is empty.
@@ -526,6 +610,205 @@ pub fn affected_by(a: Assumption) -> impl Iterator<Item = &'static Entry> {
     REGISTRY
         .iter()
         .filter(move |e| Assumptions(collect(e.id, MAX_DEPTH)).contains(a))
+}
+
+/// Where [`survives`], [`stands`] and [`strength_under`] look entries and
+/// their declared assumptions up: the registry ([`LIVE`]), or in the tests a
+/// synthetic table that reaches branches no registry hybrid does.
+#[derive(Clone, Copy)]
+struct Table {
+    entries: &'static [Entry],
+    direct: &'static [(&'static str, &'static [Assumption])],
+}
+
+/// The registry and [`DIRECT`].
+const LIVE: Table = Table {
+    entries: REGISTRY,
+    direct: DIRECT,
+};
+
+impl Table {
+    fn entry(self, id: &str) -> Option<&'static Entry> {
+        self.entries.iter().find(|e| e.id == id)
+    }
+
+    fn direct(self, id: &str) -> &'static [Assumption] {
+        self.direct
+            .iter()
+            .find(|(e, _)| *e == id)
+            .map(|(_, a)| *a)
+            .unwrap_or(&[])
+    }
+}
+
+/// The components of the hybrid `name`, the targets of its
+/// [`Combines`](Relation::Combines) edges, in the registry's order. Empty for
+/// anything that is not a hybrid, or that names nothing.
+pub fn components(name: &str) -> impl Iterator<Item = &'static str> {
+    crate::get(name)
+        .into_iter()
+        .flat_map(|e| e.edges.iter())
+        .filter(|edge| edge.relation == Relation::Combines)
+        .map(|edge| edge.target)
+}
+
+/// Whether the entry `id` is broken when every assumption in `excluded` is
+/// taken to be broken.
+///
+/// An entry built on a hybrid, such as the ic-ratchet suites, which are
+/// `built-on` both ML-KEM-1024 and a curve rather than combining them, is
+/// broken when anything it is built on is: `built-on` means every part is
+/// needed. Only `combines` edges are alternatives, which is why the ratchets,
+/// whose messages are authenticated by a classical signature alone, are
+/// modelled with `built-on`: a curve break is a break of the suite.
+fn broken(t: Table, id: &str, excluded: Assumptions, depth: usize) -> bool {
+    if t.direct(id).iter().any(|a| excluded.contains(*a)) {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let Some(e) = t.entry(id) else {
+        return false;
+    };
+    let (mut parts, mut broken_parts) = (0, 0);
+    for edge in e.edges {
+        match edge.relation {
+            Relation::BuiltOn | Relation::Specializes => {
+                if broken(t, edge.target, excluded, depth - 1) {
+                    return true;
+                }
+            }
+            Relation::Combines => {
+                parts += 1;
+                if broken(t, edge.target, excluded, depth - 1) {
+                    broken_parts += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    parts > 0 && broken_parts == parts
+}
+
+/// Whether the entry `id` may still be used with `excluded` broken; see
+/// [`stands`].
+fn standing(t: Table, id: &str, excluded: Assumptions, depth: usize) -> bool {
+    if excluded.is_empty() {
+        return true;
+    }
+    if t.direct(id).iter().any(|a| excluded.contains(*a)) {
+        return false;
+    }
+    if depth == 0 {
+        return true;
+    }
+    let Some(e) = t.entry(id) else {
+        return true;
+    };
+    let (mut parts, mut left, mut quantum_safe_left) = (0, 0, false);
+    for edge in e.edges {
+        match edge.relation {
+            Relation::BuiltOn | Relation::Specializes => {
+                if !standing(t, edge.target, excluded, depth - 1) {
+                    return false;
+                }
+            }
+            Relation::Combines => {
+                parts += 1;
+                if standing(t, edge.target, excluded, depth - 1) {
+                    left += 1;
+                    if let Some(c) = t.entry(edge.target) {
+                        quantum_safe_left |= effective(t, c, excluded, depth - 1).quantum > 0;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    parts == 0 || (left >= 2 && (e.strength.quantum == 0 || quantum_safe_left))
+}
+
+/// `e`'s strength with `excluded` broken; see [`strength_under`].
+///
+/// Meaningful only for an entry that stands: for one that does not, it is
+/// what its standing components would give, which no caller should rely on.
+fn effective(t: Table, e: &Entry, excluded: Assumptions, depth: usize) -> Strength {
+    if excluded.is_empty() || depth == 0 {
+        return e.strength;
+    }
+    let mut best = Strength {
+        classical: 0,
+        quantum: 0,
+    };
+    let mut all_left = true;
+    for edge in e.edges.iter().filter(|x| x.relation == Relation::Combines) {
+        match t.entry(edge.target) {
+            Some(c) if standing(t, c.id, excluded, depth - 1) => {
+                let s = effective(t, c, excluded, depth - 1);
+                best.classical = best.classical.max(s.classical);
+                best.quantum = best.quantum.max(s.quantum);
+            }
+            _ => all_left = false,
+        }
+    }
+    if all_left {
+        return e.strength;
+    }
+    Strength {
+        classical: e.strength.classical.min(best.classical),
+        quantum: e.strength.quantum.min(best.quantum),
+    }
+}
+
+/// Whether the algorithm `name` still holds when every assumption in
+/// `excluded` is taken to be broken: `false` if it rests directly, or through
+/// something it is built on, on an excluded assumption, except that a hybrid
+/// is broken only when every one of its components is (or when something all
+/// of them rely on, such as the combiner's hash, is). `None` if `name` names
+/// nothing.
+///
+/// This is the survival question; [`rests_on`] is the exposure question. The
+/// two agree for everything that is not a hybrid. A hybrid that survives may
+/// still not be usable: see [`stands`].
+pub fn survives(name: &str, excluded: Assumptions) -> Option<bool> {
+    crate::get(name).map(|e| !broken(LIVE, e.id, excluded, MAX_DEPTH))
+}
+
+/// Whether the algorithm `name` may still be used, or offered, when every
+/// assumption in `excluded` is taken to be broken. `None` if `name` names
+/// nothing.
+///
+/// For anything that is not a hybrid this is [`survives`]. A hybrid must also
+/// keep at least two standing components, so that what is left is still a
+/// hybrid: MLKEM1024-P384 with Module-LWE excluded is ECDH on P-384 alone, and
+/// with elliptic curves excluded it is ML-KEM-1024 alone, and neither is
+/// offered or allowed under the hybrid's name. A hybrid that was quantum-safe
+/// must also keep a quantum-safe component, so it never quietly falls back to
+/// classical security. ML-KEM-1024 + FrodoKEM-1344 + ECDH P-384 stands with
+/// Module-LWE excluded, on FrodoKEM and P-384, and does not with plain LWE
+/// excluded too.
+pub fn stands(name: &str, excluded: Assumptions) -> Option<bool> {
+    crate::get(name).map(|e| standing(LIVE, e.id, excluded, MAX_DEPTH))
+}
+
+/// The strength of the algorithm `name` when every assumption in `excluded`
+/// is taken to be broken: its entry's own for anything that is not a hybrid,
+/// or for a hybrid with every component standing. A hybrid that has lost a
+/// component has the larger of its standing components' strengths, field by
+/// field, since an attacker must still break each of them; and never more
+/// than its entry declares, so a combiner the entry rates lower still caps it.
+/// A component that is excluded counts for nothing, not for a weakened
+/// figure: the policy said to take it as broken. `None` if `name` names
+/// nothing.
+///
+/// Meaningful only for an entry that [`stands`] under the same `excluded`:
+/// for one that does not, the figure is what its remaining components would
+/// give, and the entry must not be used at all. [`crate::select::recommend`]
+/// reports it ([`crate::select::Recommendation::strength`]) only for an
+/// answer, which always stands.
+pub fn strength_under(name: &str, excluded: Assumptions) -> Option<Strength> {
+    crate::get(name).map(|e| effective(LIVE, e, excluded, MAX_DEPTH))
 }
 
 #[cfg(test)]
@@ -729,7 +1012,12 @@ mod tests {
             let d = e
                 .edges
                 .iter()
-                .filter(|x| matches!(x.relation, Relation::BuiltOn | Relation::Specializes))
+                .filter(|x| {
+                    matches!(
+                        x.relation,
+                        Relation::BuiltOn | Relation::Specializes | Relation::Combines
+                    )
+                })
                 .map(|x| 1 + depth(x.target, seen))
                 .max()
                 .unwrap_or(0);
@@ -743,6 +1031,101 @@ mod tests {
                 e.id
             );
         }
+    }
+
+    /// The assumptions added for the post-quantum schemes this build does not
+    /// contain: each is reachable by its id, and reaches exactly its one
+    /// scheme, none of which has code here. Plain LWE is the exception, since
+    /// FrodoKEM-1344 is implemented: it reaches the planned entry for the
+    /// smaller sets, the two FrodoKEM-1344 variants, and the three-way hybrid
+    /// built on the SHAKE one, and nothing else.
+    #[test]
+    fn the_unbuilt_schemes_assumptions_reach_only_them() {
+        assert_eq!(Assumption::from_id("lwe"), Some(Assumption::Lwe));
+        assert_eq!(
+            ids(Assumption::Lwe),
+            [
+                "frodokem",
+                "frodokem-1344-shake",
+                "frodokem-1344-aes",
+                "mlkem1024-frodokem1344-ecdh-p384"
+            ]
+        );
+        for e in affected_by(Assumption::Lwe) {
+            assert!(
+                e.family == "FrodoKEM" || e.id == "mlkem1024-frodokem1344-ecdh-p384",
+                "{}",
+                e.id
+            );
+        }
+        for (id, a, entry) in [
+            ("ntru", Assumption::Ntru, "fn-dsa"),
+            (
+                "qc-syndrome-decoding",
+                Assumption::QcSyndromeDecoding,
+                "hqc",
+            ),
+            (
+                "goppa-decoding",
+                Assumption::GoppaDecoding,
+                "classic-mceliece",
+            ),
+        ] {
+            assert_eq!(Assumption::from_id(id), Some(a), "{id}");
+            assert_eq!(a.id(), id);
+            assert_eq!(ids(a), [entry], "{id}");
+            let mut set = Assumptions::EMPTY.with(a);
+            assert_eq!(set.iter().collect::<std::vec::Vec<_>>(), [a], "{id}");
+            set = Assumptions::from_bits(set.bits());
+            assert!(set.contains(a), "{id}");
+        }
+    }
+
+    /// A result cannot reach a parameter set this library implements through
+    /// an assumption nothing implemented here rests on. Checked for every
+    /// assumption, so a finding added later is held to it too.
+    #[test]
+    fn findings_on_unimplemented_assumptions_reach_nothing_implemented() {
+        use crate::ImplStatus;
+        for a in Assumption::ALL {
+            let implemented = affected_by(*a)
+                .any(|e| matches!(e.status, ImplStatus::Available | ImplStatus::Experimental));
+            if implemented {
+                continue;
+            }
+            for f in a.findings() {
+                assert!(
+                    !f.reaches_implemented_parameters,
+                    "{} {}: nothing implemented rests on it",
+                    a.id(),
+                    f.date
+                );
+            }
+        }
+    }
+
+    /// Paper 1's NTRU result is recorded on `ntru` from the same pinned
+    /// sources as the module-lattice findings, quoting the abstract's two
+    /// sentences exactly, and saying that nothing implemented rests on NTRU.
+    #[test]
+    fn the_ntru_finding_quotes_the_abstract_and_reaches_nothing() {
+        let f = Assumption::Ntru.findings();
+        assert_eq!(f.len(), 1);
+        let f = f[0];
+        assert_eq!(f.date, "2026-11-30");
+        assert!(!f.reaches_implemented_parameters);
+        assert_eq!(f.sources, LATTICE_2026_11_30_SOURCES);
+        for quote in [
+            "\"and for NTRU lattices modulo q with a key of norm below √q we find the densest \
+             rank-one submodule, which contains the key.\"",
+            "\"The algorithms are galactic: the bounds on their running times are asymptotic,\"",
+        ] {
+            assert!(f.summary.contains(quote), "{quote}");
+        }
+        assert!(f
+            .summary
+            .contains("no algorithm implemented in this library rests on NTRU lattices"));
+        assert!(affected_by(Assumption::Ntru).all(|e| e.status == crate::ImplStatus::Planned));
     }
 
     #[test]
@@ -821,6 +1204,8 @@ mod tests {
                 // leaves the curve half standing. So do the composite KEMs.
                 "mlkem1024-ecdh-p384-sha3-256",
                 "mlkem1024-ecdh-p521-sha3-256",
+                // The three-way hybrid leaves FrodoKEM and P-384 standing.
+                "mlkem1024-frodokem1344-ecdh-p384",
                 "mlkem1024-p384",
                 "mlkem768-ecdh-p256-sha3-256",
                 "mlkem768-ecdh-p384-sha3-256",
@@ -830,6 +1215,258 @@ mod tests {
         // nothing hash-based or symmetric is on that list, which is the
         // point of deploying SLH-DSA or LMS beside ML-DSA
         assert!(!ids(Assumption::ModuleSis).contains(&"slh-dsa"));
+    }
+
+    /// The exclusion sets the hybrid tests walk: none, each assumption alone,
+    /// and the pairs that take out one or both halves of each hybrid.
+    fn exclusion_sets() -> std::vec::Vec<Assumptions> {
+        use Assumption::*;
+        let mut sets = std::vec![Assumptions::EMPTY];
+        sets.extend(Assumption::ALL.iter().map(|a| Assumptions::EMPTY.with(*a)));
+        for (a, b) in [
+            (ModuleLwe, EcDiscreteLog),
+            (ModuleLwe, ModuleSis),
+            (ModuleLwe, Lwe),
+            (EcDiscreteLog, Lwe),
+            (ModuleLwe, Keccak),
+            (ModuleLwe, Sha2),
+        ] {
+            sets.push(Assumptions::EMPTY.with(a).with(b));
+        }
+        sets
+    }
+
+    fn is_hybrid(e: &Entry) -> bool {
+        components(e.id).next().is_some()
+    }
+
+    /// The hybrids are modelled as hybrids: their components are `Combines`
+    /// edges, and their combiners' hashes stay `BuiltOn`.
+    /// A synthetic table for the branches no registry hybrid reaches. Every
+    /// entry is a copy of `sha2-256`'s with its id, strength and edges
+    /// replaced; only those, and the declared assumptions, are read.
+    fn synthetic() -> Table {
+        use Assumption::*;
+        let base = *crate::get("sha2-256").unwrap();
+        let s = |classical, quantum| Strength { classical, quantum };
+        let parts = |ids: &'static [&'static str]| -> &'static [crate::Edge] {
+            std::boxed::Box::leak(
+                ids.iter()
+                    .map(|id| crate::Edge {
+                        relation: Relation::Combines,
+                        target: id,
+                    })
+                    .collect::<std::vec::Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
+        let entry = |id, strength, edges| Entry {
+            id,
+            strength,
+            edges,
+            ..base
+        };
+        let entries = std::vec![
+            // Two classical parts and one lattice part, rated quantum-safe.
+            entry("cc-l", s(128, 128), parts(&["curve", "rsa", "lattice"])),
+            // Three parts of different strengths, rated as the strongest.
+            entry(
+                "strong-mid-weak",
+                s(256, 256),
+                parts(&["strong", "mid", "weak"])
+            ),
+            // The same parts, rated lower than the two that survive.
+            entry("capped", s(160, 100), parts(&["strong", "mid", "weak"])),
+            entry("curve", s(128, 0), &[]),
+            entry("rsa", s(128, 0), &[]),
+            entry("lattice", s(192, 192), &[]),
+            entry("strong", s(256, 256), &[]),
+            entry("mid", s(192, 128), &[]),
+            entry("weak", s(128, 0), &[]),
+        ];
+        let direct: &'static [(&'static str, &'static [Assumption])] = &[
+            ("curve", &[EcDiscreteLog]),
+            ("rsa", &[Rsa]),
+            ("lattice", &[ModuleLwe]),
+            ("strong", &[Lwe]),
+            ("mid", &[ModuleLwe]),
+            ("weak", &[EcDiscreteLog]),
+        ];
+        Table {
+            entries: std::boxed::Box::leak(entries.into_boxed_slice()),
+            direct,
+        }
+    }
+
+    fn stands_in(t: Table, id: &str, excluded: Assumptions) -> bool {
+        standing(t, id, excluded, MAX_DEPTH)
+    }
+
+    fn strength_in(t: Table, id: &str, excluded: Assumptions) -> Strength {
+        effective(t, t.entry(id).unwrap(), excluded, MAX_DEPTH)
+    }
+
+    /// Rule (b): a hybrid rated quantum-safe that keeps two components, but
+    /// no quantum-safe one, does not stand. With its lattice part excluded,
+    /// two classical parts remain and it is refused; with a classical part
+    /// excluded instead, a classical and the lattice part remain and it
+    /// stands. No registry hybrid has two classical parts, so only this
+    /// table reaches the check.
+    #[test]
+    fn two_classical_parts_left_do_not_make_a_quantum_safe_hybrid() {
+        use Assumption::*;
+        let t = synthetic();
+        let none = Assumptions::EMPTY;
+        assert!(stands_in(t, "cc-l", none));
+        assert!(!broken(t, "cc-l", none.with(ModuleLwe), MAX_DEPTH));
+        assert!(!stands_in(t, "cc-l", none.with(ModuleLwe)));
+        assert_eq!(strength_in(t, "cc-l", none.with(ModuleLwe)).quantum, 0);
+        assert!(stands_in(t, "cc-l", none.with(EcDiscreteLog)));
+        assert!(stands_in(t, "cc-l", none.with(Rsa)));
+        // Two parts gone: one left, which is never a hybrid.
+        assert!(!stands_in(t, "cc-l", none.with(EcDiscreteLog).with(Rsa)));
+    }
+
+    /// Rule (c): a three-part hybrid that loses a part takes the larger of
+    /// what is left, field by field, and never more than it is rated. Losing
+    /// the strongest part leaves 192/128; losing the weakest leaves the
+    /// rating; a hybrid rated below its parts stays at its rating.
+    #[test]
+    fn a_hybrid_that_loses_a_part_takes_the_strength_left() {
+        use Assumption::*;
+        let t = synthetic();
+        let s = |classical, quantum| Strength { classical, quantum };
+        let none = Assumptions::EMPTY;
+        assert_eq!(strength_in(t, "strong-mid-weak", none), s(256, 256));
+        assert_eq!(
+            strength_in(t, "strong-mid-weak", none.with(Lwe)),
+            s(192, 128)
+        );
+        assert!(stands_in(t, "strong-mid-weak", none.with(Lwe)));
+        assert_eq!(
+            strength_in(t, "strong-mid-weak", none.with(EcDiscreteLog)),
+            s(256, 256)
+        );
+        assert_eq!(
+            strength_in(t, "strong-mid-weak", none.with(ModuleLwe)),
+            s(256, 256)
+        );
+        assert_eq!(strength_in(t, "capped", none.with(Lwe)), s(160, 100));
+        assert_eq!(strength_in(t, "capped", none), s(160, 100));
+    }
+
+    #[test]
+    fn the_hybrids_name_their_components() {
+        for (id, parts) in [
+            ("x-wing", ["ml-kem-768", "x25519"]),
+            ("mlkem1024-p384", ["ml-kem-1024", "ecdh-p384"]),
+            ("mlkem768-ecdh-p256-sha3-256", ["ml-kem-768", "ecdh-p256"]),
+            ("mlkem768-ecdh-p384-sha3-256", ["ml-kem-768", "ecdh-p384"]),
+            ("mlkem1024-ecdh-p384-sha3-256", ["ml-kem-1024", "ecdh-p384"]),
+            ("mlkem1024-ecdh-p521-sha3-256", ["ml-kem-1024", "ecdh-p521"]),
+            ("mldsa44-ed25519-sha512", ["ml-dsa-44", "ed25519"]),
+            ("mldsa65-ed25519-sha512", ["ml-dsa-65", "ed25519"]),
+            ("mldsa87-ed448-shake256", ["ml-dsa-87", "ed448"]),
+            (
+                "mldsa87-ecdsa-p384-sha512",
+                ["ml-dsa-87", "ecdsa-p384-sha384"],
+            ),
+        ] {
+            assert_eq!(components(id).collect::<std::vec::Vec<_>>(), parts, "{id}");
+        }
+        assert!(crate::get("x-wing")
+            .unwrap()
+            .edges
+            .iter()
+            .any(|e| e.relation == Relation::BuiltOn && e.target == "sha3-256"));
+        assert_eq!(components("ml-kem-1024").count(), 0);
+        assert_eq!(components("no-such-algorithm").count(), 0);
+    }
+
+    /// Every hybrid has at least two components, each a registry entry, and
+    /// declares no more strength than its strongest component has: otherwise
+    /// `strength_under` could rate a hybrid that lost a part above the part
+    /// that is left.
+    #[test]
+    fn every_hybrid_is_bounded_by_its_components() {
+        for e in REGISTRY.iter().filter(|e| is_hybrid(e)) {
+            let parts: std::vec::Vec<_> = components(e.id)
+                .map(|c| crate::get(c).unwrap_or_else(|| panic!("{}: {c}", e.id)))
+                .collect();
+            assert!(parts.len() >= 2, "{}", e.id);
+            let c = parts.iter().map(|p| p.strength.classical).max().unwrap();
+            let q = parts.iter().map(|p| p.strength.quantum).max().unwrap();
+            assert!(
+                e.strength.classical <= c && e.strength.quantum <= q,
+                "{}",
+                e.id
+            );
+            for p in &parts {
+                assert!(!is_hybrid(p), "{} combines the hybrid {}", e.id, p.id);
+            }
+        }
+    }
+
+    /// For everything that is not a hybrid, surviving and standing are what
+    /// they were before hybrids were modelled: resting on nothing excluded.
+    /// Its strength never changes.
+    #[test]
+    fn outside_hybrids_survival_is_the_old_rule() {
+        for e in REGISTRY.iter().filter(|e| !is_hybrid(e)) {
+            for ex in exclusion_sets() {
+                let old = !rests_on(e.id).unwrap().intersects(ex);
+                // The ratchets are built on hybrids; they are not hybrids
+                // themselves, and they rest directly on both halves.
+                assert_eq!(survives(e.id, ex), Some(old), "{} {ex:?}", e.id);
+                assert_eq!(stands(e.id, ex), Some(old), "{} {ex:?}", e.id);
+                assert_eq!(strength_under(e.id, ex), Some(e.strength), "{}", e.id);
+            }
+        }
+        assert_eq!(survives("no-such-algorithm", Assumptions::EMPTY), None);
+        assert_eq!(stands("no-such-algorithm", Assumptions::EMPTY), None);
+        assert_eq!(
+            strength_under("no-such-algorithm", Assumptions::EMPTY),
+            None
+        );
+    }
+
+    /// A two-component hybrid stands exactly when it rests on nothing
+    /// excluded, so turning its components into `Combines` edges changed no
+    /// answer. It survives (rule a) while either half does, which is what
+    /// `survives` reports, but one half alone is not offered.
+    #[test]
+    fn a_two_part_hybrid_stands_only_whole() {
+        use Assumption::*;
+        for e in REGISTRY.iter().filter(|e| components(e.id).count() == 2) {
+            for ex in exclusion_sets() {
+                let old = !rests_on(e.id).unwrap().intersects(ex);
+                assert_eq!(stands(e.id, ex), Some(old), "{} {ex:?}", e.id);
+                if old {
+                    assert_eq!(strength_under(e.id, ex), Some(e.strength), "{}", e.id);
+                }
+            }
+        }
+        let lattice = Assumptions::EMPTY.with(ModuleLwe);
+        let curve = Assumptions::EMPTY.with(EcDiscreteLog);
+        for id in ["x-wing", "mlkem1024-p384"] {
+            // Either half alone survives, and is not enough to stand on.
+            assert_eq!(survives(id, lattice), Some(true), "{id}");
+            assert_eq!(survives(id, curve), Some(true), "{id}");
+            assert_eq!(stands(id, lattice), Some(false), "{id}");
+            assert_eq!(stands(id, curve), Some(false), "{id}");
+            // Both halves gone, or the combiner's hash: broken.
+            assert_eq!(survives(id, lattice.union(curve)), Some(false), "{id}");
+            assert_eq!(survives(id, Assumptions::EMPTY.with(Keccak)), Some(false));
+            // And it is still affected by both: the exposure question.
+            let r = rests_on(id).unwrap();
+            assert!(r.contains(ModuleLwe) && r.contains(EcDiscreteLog), "{id}");
+            assert!(affected_by(ModuleLwe).any(|e| e.id == id), "{id}");
+        }
+        // The P-384 composite signature, likewise: its classical half alone
+        // survives a lattice exclusion and does not stand.
+        let sis = Assumptions::EMPTY.with(ModuleSis);
+        assert_eq!(survives("mldsa87-ecdsa-p384-sha512", sis), Some(true));
+        assert_eq!(stands("mldsa87-ecdsa-p384-sha512", sis), Some(false));
     }
 
     #[test]

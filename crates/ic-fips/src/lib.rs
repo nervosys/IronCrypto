@@ -271,11 +271,19 @@ static DISABLED: [AtomicBool; Assumption::ALL.len()] =
 ///
 /// From here, [`check`] -- and so [`guarded`] -- refuses every algorithm for
 /// which [`ic_ontology::rests_on`] contains `a`, with
-/// [`ErrorKind::AssumptionDisabled`]. That includes a hybrid: X-Wing rests on
-/// Module-LWE as well as on elliptic curves, and is refused when Module-LWE is
-/// disabled. Disabling means "stop using this". Letting a hybrid through would
-/// fall back to its classical half, and nobody would have noticed that the
-/// post-quantum half had gone.
+/// [`ErrorKind::AssumptionDisabled`]. That includes a hybrid left with one
+/// component: X-Wing rests on Module-LWE as well as on elliptic curves, and is
+/// refused when Module-LWE is disabled. Disabling means "stop using this".
+/// Letting such a hybrid through would fall back to its classical half, and
+/// nobody would have noticed that the post-quantum half had gone.
+///
+/// The one exception is the rule [`ic_ontology::stands`] states, which
+/// [`ic_ontology::select::recommend`] applies too: a hybrid that keeps at
+/// least two components that do not rest on a disabled assumption, one of
+/// them quantum-safe if it was, is still a hybrid and is allowed. A hybrid of
+/// ML-KEM-1024, FrodoKEM-1344 and ECDH P-384 would be allowed with Module-LWE
+/// disabled, running on FrodoKEM and P-384, and refused once plain LWE is
+/// disabled too.
 ///
 /// The switch is one-way. Nothing re-enables an assumption, as nothing leaves
 /// the error state, so that code which runs later cannot quietly undo an
@@ -342,8 +350,9 @@ fn read_disabled_flags() -> Assumptions {
 ///
 /// An identifier the ontology does not know is `false`: an algorithm that
 /// cannot be placed under its assumptions cannot be shown to be unaffected.
-/// A hybrid is `false` when either half's assumption is disabled, as in
-/// [`check`]. The answer only changes from `true` to `false`, since nothing
+/// A two-component hybrid is `false` when either half's assumption is
+/// disabled, as in [`check`]; a larger one is `true` while
+/// [`ic_ontology::stands`] says it does. The answer only changes from `true` to `false`, since nothing
 /// re-enables an assumption.
 pub fn assumption_allowed(algorithm_id: &str) -> bool {
     check_assumptions(algorithm_id).is_ok()
@@ -351,16 +360,30 @@ pub fn assumption_allowed(algorithm_id: &str) -> bool {
 
 /// [`assumption_allowed`], with the reason: `Unsupported` for an identifier
 /// the ontology does not know, and [`ErrorKind::AssumptionDisabled`], naming
-/// the assumption, for one that rests on a disabled assumption.
+/// the assumption, for one that does not [`stand`](ic_ontology::stands)
+/// without the disabled assumptions.
 pub fn check_assumptions(algorithm_id: &str) -> Result<()> {
+    check_assumptions_under(algorithm_id, disabled_assumptions())
+}
+
+/// [`check_assumptions`] against a given set, so that it can be tested
+/// without throwing the process-wide switch.
+fn check_assumptions_under(algorithm_id: &str, disabled: Assumptions) -> Result<()> {
     let entry = ic_ontology::get(algorithm_id)
         .ok_or(Error::new(ErrorKind::Unsupported, "unknown algorithm"))?;
-    match ic_ontology::rests_on(entry.id).and_then(|r| r.first_in(disabled_assumptions())) {
+    if ic_ontology::stands(entry.id, disabled) != Some(false) {
+        return Ok(());
+    }
+    match ic_ontology::rests_on(entry.id).and_then(|r| r.first_in(disabled)) {
         Some(a) => Err(Error::new(
             ErrorKind::AssumptionDisabled,
             disabled_message(a),
         )),
-        None => Ok(()),
+        // Not reached: an entry falls only to an assumption it rests on.
+        None => Err(Error::new(
+            ErrorKind::AssumptionDisabled,
+            "algorithm rests on an assumption that was disabled with disable_assumption",
+        )),
     }
 }
 
@@ -453,7 +476,8 @@ pub fn check(algorithm_id: &str) -> Result<ServiceIndicator> {
 
     // Last, so that the answer a caller most needs wins: an algorithm that is
     // unimplemented or unapproved says so before it says it was also switched
-    // off. Hybrids are refused as well: see `disable_assumption`.
+    // off. Hybrids left with one component are refused as well: see
+    // `disable_assumption`.
     check_assumptions(entry.id)?;
 
     Ok(match entry.fips {
@@ -498,6 +522,10 @@ disabled_messages! {
     Idea => "idea",
     Cast5 => "cast5",
     Seed => "seed",
+    Ntru => "ntru",
+    Lwe => "lwe",
+    QcSyndromeDecoding => "qc-syndrome-decoding",
+    GoppaDecoding => "goppa-decoding",
 }
 
 /// Run `op` only if `algorithm_id` is permitted, returning the result along
@@ -532,6 +560,123 @@ holds no certificate number. Do not represent it as FIPS validated.";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The run-time switch and `recommend` apply one rule. For every entry
+    /// and every set of disabled assumptions tried, `check` allows exactly
+    /// what `ic_ontology::stands` says stands -- the rule a policy's excluded
+    /// set applies in `select::recommend` -- and names an assumption the
+    /// entry rests on when it refuses.
+    /// The switch against answers written down from the rule, not computed
+    /// by `ic_ontology::stands`, which `check_assumptions_under` calls: a
+    /// hybrid is allowed only while at least two of its components, one
+    /// quantum-safe if the hybrid was, and everything all of them rely on
+    /// (the combiner's hash) stand.
+    #[test]
+    fn the_switch_follows_the_rule_written_out() {
+        use Assumption::*;
+        let e = Assumptions::EMPTY;
+        let triple = "mlkem1024-frodokem1344-ecdh-p384";
+        let table: &[(Assumptions, &str, bool)] = &[
+            // X-Wing: ML-KEM-768 + X25519, over SHA3-256 and SHAKE256.
+            (e, "x-wing", true),
+            (e.with(ModuleLwe), "x-wing", false),
+            (e.with(EcDiscreteLog), "x-wing", false),
+            (e.with(Keccak), "x-wing", false),
+            (e.with(ModuleSis), "x-wing", true),
+            (e.with(Lwe), "x-wing", true),
+            (e.with(Sha2), "x-wing", true),
+            // MLKEM1024-P384: ML-KEM-1024 + P-384, over SHA3-256.
+            (e, "mlkem1024-p384", true),
+            (e.with(ModuleLwe), "mlkem1024-p384", false),
+            (e.with(EcDiscreteLog), "mlkem1024-p384", false),
+            (e.with(Keccak), "mlkem1024-p384", false),
+            (e.with(Lwe), "mlkem1024-p384", true),
+            (e.with(Rsa), "mlkem1024-p384", true),
+            // The ML-DSA-87 + ECDSA P-384 composite, over SHA-512.
+            (e, "mldsa87-ecdsa-p384-sha512", true),
+            (e.with(ModuleLwe), "mldsa87-ecdsa-p384-sha512", false),
+            (e.with(ModuleSis), "mldsa87-ecdsa-p384-sha512", false),
+            (e.with(EcDiscreteLog), "mldsa87-ecdsa-p384-sha512", false),
+            (e.with(Sha2), "mldsa87-ecdsa-p384-sha512", false),
+            (e.with(Lwe), "mldsa87-ecdsa-p384-sha512", true),
+            // ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384, over SHA-512.
+            (e, triple, true),
+            (e.with(ModuleLwe), triple, true),
+            (e.with(EcDiscreteLog), triple, true),
+            (e.with(Lwe), triple, true),
+            (e.with(ModuleSis), triple, true),
+            (e.with(ModuleLwe).with(ModuleSis), triple, true),
+            (e.with(ModuleLwe).with(Lwe), triple, false),
+            (e.with(ModuleLwe).with(EcDiscreteLog), triple, false),
+            (e.with(Lwe).with(EcDiscreteLog), triple, false),
+            (e.with(Keccak), triple, false),
+            (e.with(Sha2), triple, false),
+        ];
+        for (disabled, id, allowed) in table {
+            let got = check_assumptions_under(id, *disabled);
+            assert_eq!(got.is_ok(), *allowed, "{id} with {disabled:?}: {got:?}");
+            if let Err(err) = got {
+                assert_eq!(err.kind(), ErrorKind::AssumptionDisabled, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_switch_agrees_with_the_ontology() {
+        use Assumption::*;
+        let mut sets: std::vec::Vec<Assumptions> = Assumption::ALL
+            .iter()
+            .map(|a| Assumptions::EMPTY.with(*a))
+            .collect();
+        sets.push(Assumptions::EMPTY);
+        for (a, b) in [
+            (ModuleLwe, Lwe),
+            (ModuleLwe, EcDiscreteLog),
+            (EcDiscreteLog, Lwe),
+        ] {
+            sets.push(Assumptions::EMPTY.with(a).with(b));
+        }
+        for e in ic_ontology::all() {
+            for disabled in &sets {
+                let stands = ic_ontology::stands(e.id, *disabled).unwrap();
+                let got = check_assumptions_under(e.id, *disabled);
+                assert_eq!(got.is_ok(), stands, "{} with {disabled:?}", e.id);
+                if let Err(err) = got {
+                    assert_eq!(err.kind(), ErrorKind::AssumptionDisabled);
+                    let named = ic_ontology::rests_on(e.id)
+                        .unwrap()
+                        .iter()
+                        .filter(|a| disabled.contains(*a))
+                        .any(|a| format!("{err:?}").contains(a.id()));
+                    assert!(named, "{}: {err:?}", e.id);
+                }
+            }
+        }
+        // A policy excluding the same set never recommends what the switch
+        // refuses.
+        for disabled in &sets {
+            for base in [Policy::DEFAULT, Policy::POST_QUANTUM] {
+                let policy = Policy {
+                    excluded: *disabled,
+                    ..base
+                };
+                for intent in ic_ontology::select::Intent::ALL {
+                    if let Ok(r) = ic_ontology::select::recommend(*intent, policy) {
+                        assert!(check_assumptions_under(r.primary.id, *disabled).is_ok());
+                        if let Some(a) = r.alternative {
+                            assert!(check_assumptions_under(a.id, *disabled).is_ok());
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            check_assumptions_under("no-such-algorithm", Assumptions::EMPTY)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Unsupported
+        );
+    }
 
     /// The messages are written out by hand, because `Error::new` takes a
     /// static string. Each must name its own assumption, by the id the

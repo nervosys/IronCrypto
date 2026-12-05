@@ -18,7 +18,7 @@ might branch on is an enum with a stable identifier:
 | `implementationStatus` | `available`, `planned`, `excluded` |
 | `performance` | `fast`, `moderate`, `slow`, `deliberately-slow` |
 | `severity` | `critical`, `serious`, `advisory` |
-| `relation` | `built-on`, `supersedes`, `superseded-by`, `pairs-with`, `specializes` |
+| `relation` | `built-on`, `supersedes`, `superseded-by`, `pairs-with`, `specializes`, `combines` |
 
 Prose still exists — `summary`, `notes`, each constraint's `requirement` and
 `consequence` — but it is never load-bearing. An agent can act correctly using
@@ -123,9 +123,17 @@ When nothing available fits, `recommend` returns an error rather than a
 degraded answer:
 
 - `KnownButUnavailable { id }` — the registry knows the right algorithm, this
-  build does not have it. Go and get it elsewhere; do not substitute.
+  build does not have it. Go and get it elsewhere; do not substitute. Only an
+  `experimental` entry, or a `planned` one that a published FIPS approves, is
+  named this way.
 - `NothingSatisfiesPolicy` — no algorithm, anywhere in the registry, meets
-  these constraints.
+  these constraints. An `excluded` entry never counts, and nor does a
+  `planned` one with no published standard approving it: HQC, FrodoKEM and
+  FN-DSA are listed so that a request for one by name is answered, not so
+  that `recommend` sends a caller to find one elsewhere. FrodoKEM-1344 is
+  implemented (`frodokem-1344-shake`, `frodokem-1344-aes`) but belongs only
+  in a hybrid, so `recommend` drops it before ranking
+  (`select::NEVER_STANDALONE`) and never answers with it.
 
 ### 3. Traverse — "what is this related to?"
 
@@ -160,6 +168,66 @@ Poly1305 and Shamir's scheme assume no hard problem and are listed as
 unconditional; `rests_on` returns `None` for a name it does not know, so an
 unknown name is never read as one of them. `ic ontology assumptions [<id>]`, the `crypto_assumptions` MCP
 tool, and the `restsOn` field of `ic ontology show --json` give the same answer.
+
+#### Hybrids: affected by each part, broken only by all of them
+
+A hybrid names its components with `combines` edges, and what every component
+relies on -- its combiner's hash -- with `built-on`. X-Wing combines ML-KEM-768
+and X25519 and is built on SHA3-256 and SHAKE256. Two questions get two
+answers:
+
+- **Which results touch it?** `rests_on` and `affected_by` take the union of
+  every component's assumptions, as before: X-Wing is affected by a lattice
+  result and by a curve result, and the lists `ic ontology assumptions` prints
+  did not change.
+- **Does it still hold?** `assumptions::survives(name, excluded)` takes every
+  excluded assumption as broken. A component is broken if any assumption it
+  rests on is; a hybrid is broken only if every component is, or if something
+  all of them rely on is.
+- **May it still be used?** `assumptions::stands(name, excluded)` is what
+  `Query::excluding`, `select::recommend` and `ic_fips::disable_assumption`
+  apply. A hybrid stands only if at least two components survive, so that it is
+  still a hybrid rather than one component alone under another name, and, if it
+  was quantum-safe, one of the survivors is. For a two-component hybrid that is
+  exactly "rests on nothing excluded", the rule before hybrids were modelled, so
+  X-Wing, MLKEM1024-P384, the composite KEMs and the composite signatures
+  answer as they did: with Module-LWE excluded each is its classical half
+  alone, and is neither offered nor allowed.
+- **How strong is it then?** `assumptions::strength_under` gives a hybrid that
+  lost a component the larger of its standing components' strengths, field by
+  field (an attacker still has to break each of them), and never more than the
+  entry declares. An excluded component counts for nothing rather than for a
+  weakened figure, because the policy said to take it as broken. Quantum
+  safety under a policy is that strength's quantum figure being above zero,
+  which holds only when a standing component is quantum-safe. The figure means
+  something only for an entry that stands. `select::Recommendation::strength`
+  is the answer's strength under the policy (`primary.strength` stays the
+  rating), `quantum_safe()` reads it, and the CLI and MCP JSON carry it as
+  `classicalBits` and `quantumBits`.
+
+The ic-ratchet suites are not modelled as hybrids: they key messages from both
+a curve and ML-KEM, but authenticate with a classical signature alone, so a
+curve break is a break of the suite. They rest on both, and fall to either.
+
+With nothing excluded every answer `recommend` gives is unchanged;
+`crates/ic-ontology/tests/recommend_unchanged.rs` holds every intent under a
+grid of 160 policies, which contains every `Policy` constant and its compat
+form, to answers recorded before these semantics existed.
+
+The one hybrid with three components is `mlkem1024-frodokem1344-ecdh-p384`:
+ML-KEM-1024 (Module-LWE), FrodoKEM-1344-SHAKE (plain LWE) and ECDH P-384,
+built on SHA-512 for its combiner. It is where the rule above differs from the
+union rule. With Module-LWE excluded it keeps FrodoKEM and P-384, two
+components and one of them quantum-safe, so it stands at
+`strength_under` 256/256, and `recommend agree-key` answers it under the CNSA
+2.0 ranking and under `--compat` with a quantum floor, where the two-part
+hybrids are their curve alone. With `ec-discrete-log` excluded it keeps
+ML-KEM-1024 and FrodoKEM, and stands. With plain LWE or Keccak excluded as
+well as Module-LWE, one component is left and it does not stand; with SHA-2
+excluded its combiner is broken and nothing of it stands. It is never the
+alternative and never answers when nothing is excluded, which the snapshot
+test above holds; FrodoKEM itself stays out of every answer
+(`select::NEVER_STANDALONE`).
 
 ## Exports
 

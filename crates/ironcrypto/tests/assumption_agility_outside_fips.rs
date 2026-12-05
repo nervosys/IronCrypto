@@ -46,7 +46,20 @@ fn the_facade_follows_a_disabled_assumption_without_the_module() {
     for id in ["ecdh-p384", "ecdsa-p384-sha384", "sha2-384", "slh-dsa"] {
         assert!(assumption_allowed(id), "{id}");
     }
-    assert!(recommend(Intent::AgreeKey, Policy::POST_QUANTUM).is_err());
+    // A changed requirement, not a relaxed test: these were errors while
+    // every post-quantum KEM here rested on Module-LWE. The three-way hybrid
+    // keeps FrodoKEM and P-384, and answers both the post-quantum policy and
+    // the CNSA 2.0 default.
+    let id = "mlkem1024-frodokem1344-ecdh-p384";
+    assert!(assumption_allowed(id));
+    check_assumptions(id).unwrap();
+    assert_eq!(
+        recommend(Intent::AgreeKey, Policy::POST_QUANTUM)
+            .unwrap()
+            .primary
+            .id,
+        id
+    );
     let sign = recommend(Intent::SignData, Policy::POST_QUANTUM).unwrap();
     assert!(assumption_allowed(sign.primary.id), "{}", sign.primary.id);
     assert!(
@@ -54,9 +67,15 @@ fn the_facade_follows_a_disabled_assumption_without_the_module() {
         "{}",
         sign.primary.id
     );
-    // The CNSA 2.0 default has no hybrid key agreement left, and does not
-    // fall back to a classical curve alone.
-    assert!(recommend(Intent::AgreeKey, Policy::DEFAULT).is_err());
+    // The CNSA 2.0 default answers the same hybrid, and does not fall back
+    // to a classical curve alone.
+    assert_eq!(
+        recommend(Intent::AgreeKey, Policy::DEFAULT)
+            .unwrap()
+            .primary
+            .id,
+        id
+    );
     // Classical answers under compat are untouched.
     let classical = recommend(Intent::AgreeKey, Policy::DEFAULT.compat()).unwrap();
     assert!(assumption_allowed(classical.primary.id));

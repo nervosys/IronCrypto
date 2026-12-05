@@ -37,6 +37,10 @@
 //! [`mlkem1024_p384`], ML-KEM-1024 with ECDH on P-384, which is what
 //! `ic recommend agree-key` answers, and AES-256-GCM over the derived key.
 //! [`xwing`] is the post-quantum fallback.
+//! [`mlkem1024_frodokem1344_p384`] adds FrodoKEM-1344, on plain LWE, for a
+//! policy that must treat Module-LWE as broken; `ic recommend agree-key`
+//! answers it only then. It is IronCrypto's own construction and not FIPS
+//! approved.
 //!
 //! # What is here, and what is not
 //!
@@ -91,6 +95,7 @@ use ic_ec::{EcdhP256, EcdhP384, X25519};
 use ic_mac::{HmacSha256, HmacSha384};
 
 pub mod composite_kem;
+pub mod mlkem1024_frodokem1344_p384;
 pub mod mlkem1024_p384;
 pub mod opaque;
 pub mod p256;

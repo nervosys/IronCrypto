@@ -1,6 +1,6 @@
 [package]
 name = "ic-hpke"
-description = "HPKE (RFC 9180) base mode with DHKEM(X25519, HKDF-SHA256), DHKEM(P-256, HKDF-SHA256) and DHKEM(P-384, HKDF-SHA384), recipient keys held in hardware, the X-Wing and MLKEM1024-P384 hybrid KEMs, and composite ML-KEM with ECDH (an IETF draft), for IronCrypto"
+description = "HPKE (RFC 9180) base mode with DHKEM(X25519, HKDF-SHA256), DHKEM(P-256, HKDF-SHA256) and DHKEM(P-384, HKDF-SHA384), recipient keys held in hardware, the X-Wing and MLKEM1024-P384 hybrid KEMs, a three-way ML-KEM-1024 + FrodoKEM-1344 + ECDH P-384 hybrid, and composite ML-KEM with ECDH (an IETF draft), for IronCrypto"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ publish.workspace = true
 
 [features]
 default = ["std"]
-std = ["ic-core/std", "ic-hash/std", "ic-mac/std", "ic-cipher/std", "ic-ec/std", "ic-kdf/std", "ic-mlkem/std"]
+std = ["ic-core/std", "ic-hash/std", "ic-mac/std", "ic-cipher/std", "ic-ec/std", "ic-kdf/std", "ic-mlkem/std", "ic-frodokem/std"]
 
 # `ic_approved_only` leaves out every algorithm FIPS approved mode does not
 # permit; see docs/FIPS.md.
@@ -29,9 +29,15 @@ ic-cipher = { workspace = true }
 ic-ec = { workspace = true }
 ic-kdf = { workspace = true }
 ic-mlkem = { workspace = true }
+ic-frodokem = { workspace = true }
 
 # For the documentation example's random source only.
 [dev-dependencies]
 ic-drbg = { workspace = true, features = ["std"] }
 # For reading X-Wing's published test vectors.
 ic-json = { workspace = true }
+# Test-only. Path-only, with no version: cargo strips such dev-dependencies
+# from the published manifest, so they cannot order or block a workspace
+# publish (see the 0.6.0 note in crates/ic-cipher/Cargo.toml). Reads the
+# bundled testvectors/ files for the three-way hybrid.
+ic-vectors = { path = "../ic-vectors" }

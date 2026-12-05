@@ -24,6 +24,7 @@ fn disabling_module_lwe_refuses_everything_that_rests_on_it() {
         "ml-kem-768",
         "x-wing",
         "mlkem1024-p384",
+        "mlkem1024-frodokem1344-ecdh-p384",
         "ml-dsa-65",
         "sha2-256",
         "slh-dsa",
@@ -50,6 +51,15 @@ fn disabling_module_lwe_refuses_everything_that_rests_on_it() {
         );
     }
 
+    // The three-way hybrid rests on it too, but keeps FrodoKEM and P-384,
+    // two parts and one of them quantum-safe, so it is allowed: a hybrid is
+    // refused only when it would run on fewer than two parts, or on none
+    // that is quantum-safe (ic_ontology::stands).
+    check("mlkem1024-frodokem1344-ecdh-p384").unwrap();
+    assert!(rests_on("mlkem1024-frodokem1344-ecdh-p384")
+        .unwrap()
+        .contains(Assumption::ModuleLwe));
+
     // What does not rest on it is untouched.
     assert_eq!(check("sha2-256").unwrap(), ServiceIndicator::Approved);
     check("slh-dsa").unwrap();
@@ -66,11 +76,13 @@ fn disabling_module_lwe_refuses_everything_that_rests_on_it() {
         ErrorKind::AssumptionDisabled
     );
 
-    // Recommendations that go through the helper follow the switch.
-    assert_eq!(
-        recommend(Intent::AgreeKey, policy_with_disabled(Policy::POST_QUANTUM)).unwrap_err(),
-        NoRecommendation::NothingSatisfiesPolicy
-    );
+    // Recommendations that go through the helper follow the switch. A
+    // changed requirement, not a relaxed test: this asserted
+    // NothingSatisfiesPolicy while every post-quantum KEM here rested on
+    // Module-LWE; the three-way hybrid now answers, and is allowed.
+    let agree = recommend(Intent::AgreeKey, policy_with_disabled(Policy::POST_QUANTUM)).unwrap();
+    assert_eq!(agree.primary.id, "mlkem1024-frodokem1344-ecdh-p384");
+    check(agree.primary.id).unwrap();
     let sign = recommend(Intent::SignData, policy_with_disabled(Policy::POST_QUANTUM)).unwrap();
     assert!(
         sign.primary.id.starts_with("slh-dsa"),
@@ -78,4 +90,14 @@ fn disabling_module_lwe_refuses_everything_that_rests_on_it() {
         sign.primary.id
     );
     check(sign.primary.id).unwrap();
+
+    // With plain LWE disabled as well, FrodoKEM falls too: the hybrid would
+    // run on P-384 alone, so it is refused, and nothing is left to answer.
+    disable_assumption(Assumption::Lwe);
+    let e = check("mlkem1024-frodokem1344-ecdh-p384").unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::AssumptionDisabled);
+    assert_eq!(
+        recommend(Intent::AgreeKey, policy_with_disabled(Policy::POST_QUANTUM)).unwrap_err(),
+        NoRecommendation::NothingSatisfiesPolicy
+    );
 }

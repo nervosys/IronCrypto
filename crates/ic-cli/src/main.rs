@@ -1110,13 +1110,30 @@ mod tests {
 
     #[test]
     fn recommend_without_excludes_an_assumption_family() {
-        // Nothing post-quantum for key agreement is not lattice-based.
+        // A changed requirement, not a relaxed test: with Module-LWE excluded
+        // this used to have no answer. The three-way hybrid keeps FrodoKEM, on
+        // plain LWE, and P-384; with plain LWE excluded as well nothing
+        // post-quantum is left.
         let out = run(&[
             "recommend",
             "agree-key",
             "--post-quantum",
             "--without",
             "module-lwe",
+        ])
+        .unwrap();
+        assert!(
+            out.contains("use: mlkem1024-frodokem1344-ecdh-p384"),
+            "{out}"
+        );
+        let out = run(&[
+            "recommend",
+            "agree-key",
+            "--post-quantum",
+            "--without",
+            "module-lwe",
+            "--without",
+            "lwe",
         ])
         .unwrap();
         assert!(out.contains("no recommendation"), "{out}");
@@ -1211,6 +1228,115 @@ mod tests {
         assert_eq!(rests, ["aes", "sha-2"]);
 
         assert!(run(&["ontology", "assumptions", "eth"]).is_err());
+    }
+
+    /// A request for HQC, FrodoKEM, Falcon or Classic McEliece by name is
+    /// answered with its status and the assumption it rests on, and
+    /// `--without` accepts the new assumption ids. Excluding the lattices
+    /// still leaves post-quantum key agreement with no answer: a planned KEM
+    /// is not one, and nor is FrodoKEM-1344, which is implemented but only
+    /// for a hybrid.
+    #[test]
+    fn unbuilt_post_quantum_schemes_are_shown_and_not_recommended() {
+        let built = "available";
+        for (name, id, status, assumption) in [
+            ("hqc", "hqc", "planned", &["qc-syndrome-decoding"][..]),
+            ("frodokem-976", "frodokem", "planned", &["lwe"]),
+            // Built on SHAKE (and AES), so Keccak (and AES) through its edges.
+            (
+                "frodokem-1344",
+                "frodokem-1344-shake",
+                built,
+                &["keccak", "lwe"],
+            ),
+            (
+                "frodokem-1344-aes",
+                "frodokem-1344-aes",
+                built,
+                &["aes", "keccak", "lwe"],
+            ),
+            ("falcon", "fn-dsa", "planned", &["ntru"]),
+            (
+                "classic-mceliece",
+                "classic-mceliece",
+                "excluded",
+                &["goppa-decoding"],
+            ),
+        ] {
+            let out = run(&["ontology", "show", name, "--json"]).unwrap();
+            let parsed = ic_json::parse(&out).unwrap();
+            assert_eq!(
+                parsed.get("id").and_then(|v| v.as_str()),
+                Some(id),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.get("implementationStatus").and_then(|v| v.as_str()),
+                Some(status),
+                "{name}: {out}"
+            );
+            let rests: Vec<&str> = parsed
+                .get("restsOn")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            assert_eq!(rests, assumption, "{name}");
+        }
+
+        let out = run(&[
+            "recommend",
+            "agree-key",
+            "--post-quantum",
+            "--without",
+            "module-lwe",
+            "--without",
+            "ntru",
+            "--without",
+            "lwe",
+            "--json",
+        ])
+        .unwrap();
+        let parsed = ic_json::parse(&out).unwrap();
+        assert_eq!(
+            parsed.get("status").and_then(|v| v.as_str()),
+            Some("impossible"),
+            "{out}"
+        );
+        for id in [
+            "hqc",
+            "frodokem",
+            "frodokem-1344-shake",
+            "frodokem-1344-aes",
+            "classic-mceliece",
+        ] {
+            assert!(!out.contains(&format!("\"{id}\"")), "{id}: {out}");
+        }
+
+        // With only Module-LWE excluded, FrodoKEM-1344 is never the answer on
+        // its own: the hybrid that carries it is (a changed requirement; this
+        // was "impossible" before the hybrid existed).
+        for extra in [None, Some("--compat")] {
+            let mut args = std::vec![
+                "recommend",
+                "agree-key",
+                "--post-quantum",
+                "--without",
+                "module-lwe",
+                "--json",
+            ];
+            args.extend(extra);
+            let out = run(&args).unwrap();
+            let parsed = ic_json::parse(&out).unwrap();
+            assert_eq!(
+                parsed.get("recommended").and_then(|v| v.as_str()),
+                Some("mlkem1024-frodokem1344-ecdh-p384"),
+                "{extra:?}: {out}"
+            );
+            assert!(!out.contains("\"frodokem-1344"), "{extra:?}: {out}");
+        }
     }
 
     #[test]
