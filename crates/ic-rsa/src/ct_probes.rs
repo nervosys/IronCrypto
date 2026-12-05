@@ -142,9 +142,11 @@ pub mod x86 {
         digit: u64,
         out: &mut [u64; MAX_LIMBS],
     ) {
-        let masks = select_masks::<32>(digit);
+        let mut masks = [0u64; 32];
+        select_masks::<32>(digit, &mut masks);
         // SAFETY: as the caller guarantees; 32 entries at 16 words.
         unsafe { x86::select_avx2_unchecked(table, 16, &masks, out) };
+        ic_core::Zeroize::zeroize(&mut masks);
     }
 
     /// The same at 1536 bits, an RSA-3072 prime: six accumulators.
@@ -157,9 +159,11 @@ pub mod x86 {
         digit: u64,
         out: &mut [u64; MAX_LIMBS],
     ) {
-        let masks = select_masks::<32>(digit);
+        let mut masks = [0u64; 32];
+        select_masks::<32>(digit, &mut masks);
         // SAFETY: as the caller guarantees; 32 entries at 24 words.
         unsafe { x86::select_avx2_unchecked(table, 24, &masks, out) };
+        ic_core::Zeroize::zeroize(&mut masks);
     }
 
     /// The same at 2048 bits, an RSA-4096 prime: eight accumulators.
@@ -172,9 +176,11 @@ pub mod x86 {
         digit: u64,
         out: &mut [u64; MAX_LIMBS],
     ) {
-        let masks = select_masks::<32>(digit);
+        let mut masks = [0u64; 32];
+        select_masks::<32>(digit, &mut masks);
         // SAFETY: as the caller guarantees; 32 entries at 32 words.
         unsafe { x86::select_avx2_unchecked(table, 32, &masks, out) };
+        ic_core::Zeroize::zeroize(&mut masks);
     }
 
     /// The MULX/ADCX/ADOX product at 1024 bits, the width of an RSA-2048

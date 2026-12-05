@@ -416,16 +416,33 @@ class X86LoopTests(unittest.TestCase):
             "constant memset": (
                 ["leaq 8(%rsp), %rdi", "movl $528, %edx", "xorl %esi, %esi",
                  "callq *memset@GOTPCREL(%rip)", "retq"], {"constant memset": 1}),
+            # The buffer at the stack pointer itself, as ct_rsa_cios_2048's
+            # accumulator is once nothing else in the frame sits below it.
+            "constant memset at rsp": (
+                ["movq %rsp, %rdi", "movl $272, %edx", "xorl %esi, %esi",
+                 "callq *memset@GOTPCREL(%rip)", "retq"], {"constant memset": 1}),
         }
         for name, (lines, rules) in cases.items():
             # The MULX/ADX probe no longer clears a buffer, and has no memset
             # ceiling; CIOS still zeroes its accumulator, and has one.
-            probe = self.CIOS if name == "constant memset" else self.ADX
+            probe = self.CIOS if name.startswith("constant memset") else self.ADX
             with self.subTest(name):
                 failures, excused = self.run_on(lines, probe)
                 self.assertEqual(failures, [])
                 self.assertEqual(excused, collections.Counter(
                     {(probe, rule): count for rule, count in rules.items()}))
+
+    def test_a_memset_not_at_the_stack_pointer_is_not_excused(self):
+        # On the CIOS probe, which has a memset ceiling, so that only the rule
+        # can refuse these: a destination copied from a register other than
+        # rsp, an argument or the frame pointer, is not a fixed stack buffer.
+        for reg in ("%r8", "%rbp"):
+            with self.subTest(reg):
+                failures, excused = self.run_on(
+                    [f"movq {reg}, %rdi", "movl $272, %edx", "xorl %esi, %esi",
+                     "callq *memset@GOTPCREL(%rip)", "retq"], self.CIOS)
+                self.assertTrue(failures, reg)
+                self.assertNotIn((self.CIOS, "constant memset"), excused)
 
     def test_a_branch_on_anything_but_a_counter_is_not(self):
         cases = {

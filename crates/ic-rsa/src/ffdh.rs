@@ -182,6 +182,7 @@ fn wide_pow<const L: usize>(p: &[u64; L], base: &[u64; L], exp: &[u8]) -> [u64; 
     let mut acc = one;
     let mut tmp = [0u64; L];
     let mut sel = [0u64; L];
+    let mut masks = [0u64; 16];
     for &byte in exp {
         for digit in [byte >> 4, byte & 15] {
             for _ in 0..4 {
@@ -190,7 +191,7 @@ fn wide_pow<const L: usize>(p: &[u64; L], base: &[u64; L], exp: &[u8]) -> [u64; 
             }
             // Every entry is read and masked; which survives is arithmetic on
             // the digit, which is secret.
-            let masks = select_masks::<16>(u64::from(digit));
+            select_masks::<16>(u64::from(digit), &mut masks);
             sel.fill(0);
             for (entry, &mask) in table.iter().zip(&masks) {
                 for (o, &e) in sel.iter_mut().zip(entry) {
@@ -212,6 +213,7 @@ fn wide_pow<const L: usize>(p: &[u64; L], base: &[u64; L], exp: &[u8]) -> [u64; 
     }
     acc.zeroize();
     sel.zeroize();
+    masks.zeroize();
     base_m.zeroize();
     scratch.zeroize();
     tmp

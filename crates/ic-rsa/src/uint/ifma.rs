@@ -234,6 +234,9 @@ struct Work<const N: usize> {
     spare: [u64; N],
     /// The exponent's low `exp_bits` bits, and zero above.
     exp: [u64; MAX_LIMBS],
+    /// [`select`]'s one-hot masks of the window in progress, here so that
+    /// [`Work::wipe`] clears the last window's.
+    masks: [u64; 16],
 }
 
 impl<const N: usize> Work<N> {
@@ -295,6 +298,7 @@ pub(crate) unsafe fn pow_fixed<const N: usize>(
         wide: [0u64; N],
         spare: [0u64; N],
         exp: [0u64; MAX_LIMBS],
+        masks: [0u64; 16],
     };
     // All of it zeroed here, in one `memset` of a constant length on the
     // stack. The barrier keeps the compiler from trimming the stores that
@@ -353,7 +357,7 @@ pub(crate) unsafe fn pow_fixed<const N: usize>(
         for _ in 0..4 {
             ctx.square_inline(&mut w.acc);
         }
-        select(&w.table, window(&w.exp, i), &mut w.sel);
+        select(&w.table, window(&w.exp, i), &mut w.masks, &mut w.sel);
         ctx.mul_assign_inline(&mut w.acc, &w.sel);
         if i == 0 {
             break;
@@ -444,25 +448,34 @@ fn window(exp: &[u64; MAX_LIMBS], i: usize) -> u64 {
 }
 
 /// Constant-time read of entry `digit` of the table into the first `W` words
-/// of `out`; the rest of `out` is left as it is.
+/// of `out`, by way of `masks`; the rest of `out` is left as it is.
 ///
 /// Every entry is read and masked, as in [`super::select`]; which one
 /// survives is arithmetic on `digit`, below 16, and the addresses are not.
+/// The masks are left in `masks`, which the caller wipes.
 ///
 /// The masks are made two at a time in SSE2 registers, by comparing the
 /// digit with each entry's index. Made one at a time in general registers,
 /// the compiler computed all sixteen at once, and the window loop's counter
 /// lost its register to them.
 #[inline(always)]
-fn select<const N: usize>(table: &[[u64; N]; 16], digit: u64, out: &mut [u64; N]) {
+fn select<const N: usize>(
+    table: &[[u64; N]; 16],
+    digit: u64,
+    masks: &mut [u64; 16],
+    out: &mut [u64; N],
+) {
     use core::arch::x86_64::{
         __m128i, _mm_and_si128, _mm_cmpeq_epi32, _mm_set1_epi64x, _mm_set_epi64x, _mm_shuffle_epi32,
     };
-    let digit = core::hint::black_box(digit);
+    // Hidden from the optimiser as `black_box` did, and not stored to the
+    // stack as `black_box` does (docs/CONSTANT_TIME.md, "Register-only
+    // barriers in RSA, ML-KEM and FrodoKEM").
+    let digit = ic_core::ct::value_barrier(digit);
     // SAFETY: SSE2 is part of the x86-64 baseline. `[__m128i; 8]` and
     // `[u64; 16]` are the same 128 bytes, and every bit pattern is a valid
     // `u64`.
-    let masks = unsafe {
+    *masks = unsafe {
         let d = _mm_set1_epi64x(digit as i64);
         let mut pairs = [d; 8];
         for (p, pair) in pairs.iter_mut().enumerate() {
@@ -475,8 +488,15 @@ fn select<const N: usize>(table: &[[u64; N]; 16], digit: u64, out: &mut [u64; N]
         core::mem::transmute::<[__m128i; 8], [u64; 16]>(pairs)
     };
     // One barrier for all sixteen, so the compiler cannot see that exactly
-    // one mask is set and turn the scan into an indexed load.
-    let masks = core::hint::black_box(masks);
+    // one mask is set and turn the scan into an indexed load: through their
+    // address, so that the compiler must assume every word was rewritten,
+    // and with no copy of its own as `black_box(masks)` by value made.
+    core::hint::black_box(&mut *masks);
+    // Read once, after the barrier, so that each mask is broadcast once
+    // before the scan; read from `masks` inside it, the compiler loaded and
+    // broadcast all sixteen again for every pair of words, 51 instructions a
+    // pass becoming 83.
+    let masks = *masks;
     for (j, o) in out.iter_mut().enumerate().take(words_for(N)) {
         let mut v = 0u64;
         for (entry, &mask) in table.iter().zip(&masks) {

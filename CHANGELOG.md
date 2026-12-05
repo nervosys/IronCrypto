@@ -235,6 +235,28 @@ CMVP validated.
   parity. `Ed448::public_key` and `Ed448Key::from_seed` are not scrubbed
   yet (docs/CONSTANT_TIME.md, "Stack scrubbing after the other
   elliptic-curve operations").
+- **RSA private operations scrub the stack they used**, in `std` builds:
+  `RsaPrivateKey::raw_private`, behind every signature and decryption,
+  overwrites 32 KiB below itself on return (64 KiB for a modulus above 4096
+  bits), and OAEP decryption 8 KiB more after decoding. Without it they left
+  the reductions of the input modulo the primes, the half-results and the
+  last window's select masks in dead stack: 380 to 12 400 key-dependent
+  bytes, as deep as 28 KiB (44 KiB at 8192 bits); with it, none below the
+  caller's frame. The CRT intermediates are also wiped as they go out of
+  scope, in every build, and so is a result the CRT check withholds.
+  Outputs are unchanged and the cost measured at parity
+  (docs/CONSTANT_TIME.md, "Stack scrubbing after the RSA private
+  operation").
+- **RSA, ML-KEM and FrodoKEM barriers no longer store secrets to the
+  stack.** RSA's exponent window digit (the private exponent's bits, also
+  FFDH's), its Montgomery final-subtraction bit, ML-KEM's `compress` and
+  `reduce_12` and FrodoKEM's error sampler and ciphertext comparison now use
+  `ct::value_barrier` in place of `black_box`. RSA's one-hot select masks
+  keep a memory barrier but no longer get a stack copy of their own, and are
+  wiped after each table read. The compiled-code probes pass on all nine
+  targets; outputs are unchanged and speed is at parity
+  (docs/CONSTANT_TIME.md, "Register-only barriers in RSA, ML-KEM and
+  FrodoKEM").
 
 ## 0.6.0
 

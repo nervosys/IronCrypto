@@ -20,7 +20,7 @@
 //! rather than assuming it.
 
 use crate::poly::{Poly, N, Q};
-use core::hint::black_box;
+use ic_core::ct::value_barrier;
 
 /// `Compress_d(x)`, FIPS 203 equation 4.7.
 ///
@@ -53,7 +53,10 @@ pub fn compress(x: i16, d: u32) -> u16 {
     // LTO can turn this 0/1 correction into a branch on Cortex-M0. The
     // barriers hide both the subtraction's range and the correction's range.
     // An output-only barrier still lets LLVM branch to construct the bit.
-    e += black_box(black_box((Q as u32 - 1).wrapping_sub(r)) >> 31);
+    // They are register-only: `black_box` here stored both values to the
+    // stack (docs/CONSTANT_TIME.md, "Register-only barriers in RSA, ML-KEM
+    // and FrodoKEM").
+    e += value_barrier(value_barrier((Q as u32 - 1).wrapping_sub(r)) >> 31);
     (e & ((1u32 << d) - 1)) as u16
 }
 
@@ -282,9 +285,12 @@ pub fn reduce_12(x: u16) -> i16 {
     // Without the barriers, LTO turns the sign mask back into a comparison
     // and a branch on Cortex-M0 -- found by `scripts/check-ct.py` the day this
     // function was written, as `compress` was before it. The first hides the
-    // difference's range, the second the mask's, as there.
-    let r = black_box((x & 0x0fff) as i16 - Q);
-    r + (black_box(r >> 15) & Q)
+    // difference's range, the second the mask's, as there. In 32 bits, which
+    // the register-only barrier takes and `i16` it does not: the difference
+    // is in [-q, 4095 - q], so its sign is bit 31 as it was bit 15, and the
+    // sum is in [0, q), which narrows back exactly.
+    let r = value_barrier(i32::from(x & 0x0fff) - i32::from(Q));
+    (r + (value_barrier(r >> 31) & i32::from(Q))) as i16
 }
 
 /// Compress every coefficient and pack the result.
@@ -565,6 +571,20 @@ mod tests {
                 crate::avx2::decode12(&packed, &mut got.c)
             };
             assert_eq!(got, want, "from {base}");
+        }
+    }
+
+    /// `reduce_12` against `%` on every `u16`: the bits above the low twelve
+    /// are dropped, and the sign of the 32-bit difference selects the
+    /// correction exactly as the 16-bit one did.
+    #[test]
+    fn reduce_12_is_the_low_twelve_bits_mod_q_everywhere() {
+        for x in 0..=u16::MAX {
+            assert_eq!(
+                reduce_12(x),
+                ((x & 0x0fff) % Q as u16) as i16,
+                "reduce_12({x})"
+            );
         }
     }
 

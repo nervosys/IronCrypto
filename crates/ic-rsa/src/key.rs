@@ -495,6 +495,11 @@ impl RsaPrivateKey {
     }
 
     /// The raw private operation, `c^d mod n`, constant-time in `d`.
+    ///
+    /// With `std`, the stack below this function is overwritten on return
+    /// (`ic_core::stack_scrub`): the exponentiations' dead frames hold the
+    /// window tables, the reductions of `c` modulo the primes and the
+    /// half-results, which nothing else overwrites.
     pub fn raw_private(&self, c: &[u8], out: &mut [u8]) -> Result<()> {
         ic_core::module::operational()?;
         let size = self.size();
@@ -503,6 +508,17 @@ impl RsaPrivateKey {
             InvalidLength,
             "rsa block"
         );
+        let outcome = self.raw_private_unscrubbed(c, out);
+        // Which capacity the modulus is held at is public.
+        scrub_stack(matches!(self.public.n, PublicModulus::Wide(_)));
+        outcome
+    }
+
+    /// [`Self::raw_private`] after its checks, in its own frame, so that the
+    /// exponentiation lives in this frame and below it, where `scrub_stack`
+    /// reaches once it returns.
+    #[inline(never)]
+    fn raw_private_unscrubbed(&self, c: &[u8], out: &mut [u8]) -> Result<()> {
         let e = self.public.e;
         match &self.public.n {
             PublicModulus::Std(n) => private_op(n, e, &self.secret, c, out),
@@ -651,6 +667,37 @@ where
     Ok(Zeroizing::new(d))
 }
 
+/// Bytes of stack below [`RsaPrivateKey::raw_private`] scrubbed on return, in
+/// hosted builds (`ic_core::stack_scrub`), for a modulus of the 64-word
+/// capacity, to 4096 bits. The deepest key-dependent byte the private
+/// operation left below its caller on x86-64, at 2048, 3072 and 4096 bits,
+/// was 16271 bytes on the IFMA backend and 28279 on MULX/ADX; 32 KiB is the
+/// next power of two (docs/CONSTANT_TIME.md, "Stack scrubbing after the RSA
+/// private operation").
+#[cfg(feature = "std")]
+const STACK_SCRUB: usize = 32768;
+
+/// The same for a modulus of the 128-word capacity, above 4096 bits: the
+/// deepest key-dependent byte measured at 8192 bits was 44479, and 32 KiB
+/// left 551 to 1093 of them.
+#[cfg(feature = "std")]
+const STACK_SCRUB_WIDE: usize = 65536;
+
+/// Overwrite the dead frames the private operation left, in hosted builds;
+/// nothing without `std`, where a 32 or 64 KiB frame does not belong on a
+/// constrained stack.
+#[inline(always)]
+fn scrub_stack(wide: bool) {
+    #[cfg(feature = "std")]
+    if wide {
+        ic_core::stack_scrub::<STACK_SCRUB_WIDE>();
+    } else {
+        ic_core::stack_scrub::<STACK_SCRUB>();
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = wide;
+}
+
 /// [`private_op`] for a modulus of the 128-word capacity, prepared here; out
 /// of line for the reason [`public_op_wide`] is, with the 16 KiB window table
 /// of a plain exponentiation besides.
@@ -718,17 +765,20 @@ where
 {
     let half_limbs = crt.p.limbs();
 
-    let cp = crt.p.reduce_wide(c);
-    let cq = crt.q.reduce_wide(c);
-    let m1 = crt.p.pow(&cp, &crt.dp, crt.half_bits);
-    let m2 = crt.q.pow(&cq, &crt.dq, crt.half_bits);
+    // Every value from here to `m` is secret -- `c mod p` alone factors `n`
+    // -- and is wiped when it goes out of scope, so that no build leaves it
+    // in this frame, `std` or not.
+    let cp = Zeroizing::new(crt.p.reduce_wide(c));
+    let cq = Zeroizing::new(crt.q.reduce_wide(c));
+    let m1 = Zeroizing::new(crt.p.pow(&cp, &crt.dp, crt.half_bits));
+    let m2 = Zeroizing::new(crt.q.pow(&cq, &crt.dq, crt.half_bits));
 
     // h = qInv * (m1 - m2) mod p. The subtraction is modulo p, so m2 is
     // first brought into p's range; it is already below q, and p and q are
     // the same width.
-    let m2_mod_p = crt.p.reduce_once(&m2);
-    let diff = crt.p.sub_mod(&m1, &m2_mod_p);
-    let h = crt.p.mul_mod(&crt.qinv, &diff);
+    let m2_mod_p = Zeroizing::new(crt.p.reduce_once(&m2));
+    let diff = Zeroizing::new(crt.p.sub_mod(&m1, &m2_mod_p));
+    let h = Zeroizing::new(crt.p.mul_mod(&crt.qinv, &diff));
 
     // m = m2 + q * h, computed at full width. Both q and h are below 2^half,
     // so the product fits the modulus width and the sum cannot overflow it.
@@ -741,11 +791,14 @@ where
     // Raise it back to the public exponent and compare. A fault in either
     // half changes `m`, and then this comparison fails.
     let check = n.pow_public(&m, e);
-    ensure!(
-        bool::from(check.ct_eq(c, n.limbs())),
-        Internal,
-        "rsa crt result failed its verification; the output is withheld"
-    );
+    if !bool::from(check.ct_eq(c, n.limbs())) {
+        // Withheld, and not left in this frame either.
+        m.zeroize();
+        return Err(ic_core::err!(
+            Internal,
+            "rsa crt result failed its verification; the output is withheld"
+        ));
+    }
     Ok(m)
 }
 
@@ -1876,6 +1929,30 @@ mod tests {
                 .unwrap();
             assert_eq!(back, message, "seed {seed}");
         }
+    }
+
+    /// A fault in one half of the CRT pair -- here a flipped bit of `dp` --
+    /// is caught by the check against the public exponent: the operation
+    /// fails, and nothing is written to the output.
+    #[test]
+    fn the_crt_check_withholds_a_faulted_result() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0x67u8; 32], b"crt-fault").unwrap();
+        let mut key = generate(2048, &mut rng).unwrap();
+        let mut message = [0x5au8; 256];
+        message[0] = 0;
+        let mut good = [0u8; 256];
+        key.raw_private(&message, &mut good).unwrap();
+        match &mut key.secret {
+            Secret::Crt(crt) => crt.dp.0[0] ^= 2,
+            Secret::Plain(_) => panic!("a generated key carries its primes"),
+        }
+        let mut faulted = [0xa5u8; 256];
+        let err = key.raw_private(&message, &mut faulted).unwrap_err();
+        assert_eq!(err.kind(), ic_core::ErrorKind::Internal);
+        assert!(
+            faulted.iter().all(|&b| b == 0xa5),
+            "a withheld result was written"
+        );
     }
 
     /// `from_primes` must reproduce a key bit for bit from its factors alone.
