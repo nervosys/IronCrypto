@@ -189,6 +189,18 @@ CMVP validated.
   unchanged and the cost measured at parity. X448, ECDH and Ed25519 signing
   leave residue too and are not scrubbed yet (docs/CONSTANT_TIME.md,
   "Stack scrubbing after X25519").
+- **`Choice` no longer leaves its bit on the stack.** `Choice::unwrap_u8`
+  and `Choice::mask`, through which every `ct::select_*`, `cmov`, `cswap`,
+  `verify` and `bool::from(Choice)` passes, hid their values with
+  `black_box`, which stores each to the stack, where the last one stayed:
+  one secret bit, and from `mask` its byte mask, after every table select,
+  implicit rejection, OAEP padding check and tag comparison. They now use
+  `ct::value_barrier`, `mask` with both of its barriers, and so does AES-KWP
+  unwrap's padding mask. The core probes have no stack access on x86-64 or
+  AArch64, no probe gained a branch on any target, and removing `mask`'s
+  input barrier still brings back the Cortex-M0 branches it exists to stop.
+  Outputs are unchanged; speed measured at parity (docs/CONSTANT_TIME.md,
+  "`Choice` in registers").
 
 ## 0.6.0
 
