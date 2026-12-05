@@ -12,7 +12,8 @@ all of them.
   low-`s` rule on ECDSA P-384. What is signed is the message behind a prefix
   that no signature ic-ratchet makes for itself carries, the suite id and a
   length-prefixed label of 1 to 255 bytes (`MAX_SIGNATURE_LABEL`), so an
-  application signature can stand for no prekey, binding or identity set,
+  application signature can stand for no prekey, binding, mailbox key or
+  identity set,
   and one made under one label verifies under no other. ic-ratchet is still
   not externally reviewed.
 
