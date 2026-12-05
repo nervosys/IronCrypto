@@ -1535,6 +1535,27 @@ mod tests {
                 ("without", Json::Array(vec![Json::str("module-lwe")])),
             ]),
         );
+        // A changed requirement, not a relaxed test: this was "impossible"
+        // while every post-quantum KEM here rested on Module-LWE. The
+        // three-way hybrid keeps FrodoKEM and P-384, and answers.
+        let b = body(&r);
+        assert_eq!(
+            b.get("recommended").unwrap().as_str(),
+            Some("mlkem1024-frodokem1344-ecdh-p384")
+        );
+
+        // With plain LWE excluded too, nothing post-quantum is left.
+        let r = call(
+            "crypto_recommend",
+            Json::object([
+                ("intent", Json::str("agree-key")),
+                ("post_quantum", Json::Bool(true)),
+                (
+                    "without",
+                    Json::Array(vec![Json::str("module-lwe"), Json::str("lwe")]),
+                ),
+            ]),
+        );
         let b = body(&r);
         assert_eq!(b.get("status").unwrap().as_str(), Some("impossible"));
         assert!(b

@@ -286,6 +286,7 @@ mod tests {
                 "ml-kem-1024",
                 "frodokem-1344-shake",
                 "frodokem-1344-aes",
+                "mlkem1024-frodokem1344-ecdh-p384",
                 "rsa-oaep-sha256",
                 "rsa-oaep-sha384",
                 "rsa-oaep-sha512"

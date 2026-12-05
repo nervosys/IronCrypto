@@ -4,13 +4,21 @@
 //!
 //! # Use it only in a hybrid
 //!
-//! Combine FrodoKEM's shared secret with an ECDH or ML-KEM one; never rely
-//! on it alone. Its own designers recommend that ("it is RECOMMENDED to use
-//! FrodoKEM in combination with a classical scheme", draft-longa-cfrg-
-//! frodokem-03 section 10), and so does BSI TR-02102-1 for every
-//! quantum-safe mechanism. This crate does not yet provide the combination;
-//! a hybrid with ML-KEM-1024 is planned. Until then the ontology never
-//! recommends FrodoKEM.
+//! Use FrodoKEM only in a hybrid that includes a classical (ECDH) share:
+//! derive the session key from its shared secret together with an ECDH one,
+//! never from FrodoKEM's alone. Its designers write that "it is RECOMMENDED
+//! to use FrodoKEM in combination with a classical scheme"
+//! (draft-longa-cfrg-frodokem-03, section 10), and BSI TR-02102-1 "currently
+//! only recommends the hybrid use (see Section 2.2) of quantum-safe methods
+//! in combination with classical methods" (section 2.4). Both name a
+//! classical partner, so pairing it with ML-KEM alone would diversify the
+//! lattice assumption without meeting their wording.
+//!
+//! This library's hybrid is `ic_hpke::mlkem1024_frodokem1344_p384`:
+//! ML-KEM-1024, FrodoKEM-1344-SHAKE and ECDH on P-384 under an SP 800-227
+//! combiner. The ontology never recommends FrodoKEM on its own; it offers
+//! that hybrid where a policy rules out the smaller ones, such as with
+//! Module-LWE excluded.
 //!
 //! Why it is here: its security rests on LWE over an unstructured matrix, not
 //! on the module lattices ML-KEM rests on, so it is key establishment that a
@@ -66,7 +74,8 @@
 //! let mut received = [0u8; 32];
 //! FrodoKem1344Shake::decapsulate_slices(&sk, &ct, &mut received)?;
 //! assert_eq!(sent, received);
-//! // Now combine `sent` with an ECDH or ML-KEM shared secret: never use it alone.
+//! // Never use `sent` alone: combine it with an ECDH secret, as
+//! // ic_hpke::mlkem1024_frodokem1344_p384 does.
 //! # Ok(())
 //! # }
 //! ```

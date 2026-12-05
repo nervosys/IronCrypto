@@ -1110,13 +1110,30 @@ mod tests {
 
     #[test]
     fn recommend_without_excludes_an_assumption_family() {
-        // Nothing post-quantum for key agreement is not lattice-based.
+        // A changed requirement, not a relaxed test: with Module-LWE excluded
+        // this used to have no answer. The three-way hybrid keeps FrodoKEM, on
+        // plain LWE, and P-384; with plain LWE excluded as well nothing
+        // post-quantum is left.
         let out = run(&[
             "recommend",
             "agree-key",
             "--post-quantum",
             "--without",
             "module-lwe",
+        ])
+        .unwrap();
+        assert!(
+            out.contains("use: mlkem1024-frodokem1344-ecdh-p384"),
+            "{out}"
+        );
+        let out = run(&[
+            "recommend",
+            "agree-key",
+            "--post-quantum",
+            "--without",
+            "module-lwe",
+            "--without",
+            "lwe",
         ])
         .unwrap();
         assert!(out.contains("no recommendation"), "{out}");
@@ -1298,8 +1315,9 @@ mod tests {
             assert!(!out.contains(&format!("\"{id}\"")), "{id}: {out}");
         }
 
-        // With only Module-LWE excluded, FrodoKEM-1344 is the one implemented
-        // post-quantum KEM left, and it is still not the answer.
+        // With only Module-LWE excluded, FrodoKEM-1344 is never the answer on
+        // its own: the hybrid that carries it is (a changed requirement; this
+        // was "impossible" before the hybrid existed).
         for extra in [None, Some("--compat")] {
             let mut args = std::vec![
                 "recommend",
@@ -1313,8 +1331,8 @@ mod tests {
             let out = run(&args).unwrap();
             let parsed = ic_json::parse(&out).unwrap();
             assert_eq!(
-                parsed.get("status").and_then(|v| v.as_str()),
-                Some("impossible"),
+                parsed.get("recommended").and_then(|v| v.as_str()),
+                Some("mlkem1024-frodokem1344-ecdh-p384"),
                 "{extra:?}: {out}"
             );
             assert!(!out.contains("\"frodokem-1344"), "{extra:?}: {out}");

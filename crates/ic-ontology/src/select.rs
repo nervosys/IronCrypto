@@ -369,14 +369,29 @@ pub enum NoRecommendation {
 }
 
 /// Entries implemented here that are never an answer on their own:
-/// FrodoKEM-1344, whose shared secret belongs only in a hybrid with ML-KEM or
-/// ECDH (its `frodokem-only-in-a-hybrid` constraint), a hybrid this library
-/// does not yet provide. [`recommend`] drops them before it ranks anything,
-/// so no policy and no exclusion makes one the primary, the alternative, or
-/// the algorithm `KnownButUnavailable` names; with Module-LWE excluded,
-/// post-quantum key agreement still has no answer. They stay in the
+/// FrodoKEM-1344, whose shared secret belongs only in a hybrid that includes
+/// a classical (ECDH) share (its `frodokem-only-in-a-hybrid` constraint).
+/// [`recommend`] drops them before it ranks anything, so no policy and no
+/// exclusion makes one the primary, the alternative, or the algorithm
+/// `KnownButUnavailable` names. With Module-LWE excluded, post-quantum key
+/// agreement answers the hybrid that carries FrodoKEM-1344-SHAKE,
+/// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384, instead. They stay in the
 /// registry, where a request for one by name finds it.
 pub const NEVER_STANDALONE: &[&str] = &["frodokem-1344-shake", "frodokem-1344-aes"];
+
+/// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384, the hybrid key agreement
+/// offered only where a policy rules out the smaller ones.
+const TRIPLE: &str = "mlkem1024-frodokem1344-ecdh-p384";
+
+/// Why either ranking chose [`TRIPLE`].
+const TRIPLE_RATIONALE: &str = "This policy rules out MLKEM1024-P384 and X-Wing, so the \
+     answer is the three-way hybrid: ML-KEM-1024, FrodoKEM-1344-SHAKE and ECDH on P-384 under \
+     an SP 800-227 combiner over SHA-512, whose shared secret holds while any one of them \
+     does, and is offered while at least two of them stand and one of those is quantum-safe. \
+     With Module-LWE excluded it runs on FrodoKEM, which rests on plain LWE rather than module \
+     lattices, and P-384, so it stays quantum-safe. It is IronCrypto's own \
+     construction, which nothing else interoperates with, not FIPS approved, and large: a \
+     23,185-byte encapsulation key and a 23,361-byte ciphertext.";
 
 /// Whether `e`, matching a policy, may be named as the answer this build
 /// lacks: implemented but not vouched for, or planned and approved by a
@@ -689,8 +704,11 @@ fn cnsa(intent: Intent, policy: Policy, base: Query) -> Result<Recommendation, N
                 ),
             ],
         ),
+        // The three-way hybrid is last, and never the alternative (see
+        // below): it is offered only where a policy rules out both smaller
+        // hybrids, such as with Module-LWE excluded.
         Intent::AgreeKey => (
-            &["mlkem1024-p384", "x-wing"],
+            &["mlkem1024-p384", "x-wing", TRIPLE],
             [
                 r(
                     "ml-kem-1024",
@@ -808,7 +826,9 @@ fn cnsa(intent: Intent, policy: Policy, base: Query) -> Result<Recommendation, N
         // The fallback for signatures is SLH-DSA, approved and on no lattice,
         // rather than a composite on EdDSA, which the default never generates.
         Intent::SignData if primary.id == "mldsa87-ecdsa-p384-sha512" => available("slh-dsa"),
-        _ => found.next(),
+        // The three-way hybrid answers only when nothing smaller does: it is
+        // never offered beside one of them.
+        _ => found.find(|e| e.id != TRIPLE),
     };
     // A candidate is never also listed as passed over.
     for slot in rejected.iter_mut() {
@@ -886,6 +906,7 @@ fn cnsa_rationale(id: &str) -> &'static str {
              construction's combiner is SHA3-256, which CNSA 2.0 allows only inside \
              hardware. It is an IRTF draft, not yet an RFC: pin revision 04 with your peers."
         }
+        TRIPLE => TRIPLE_RATIONALE,
         "x-wing" => {
             "The post-quantum fallback: X-Wing combines ML-KEM-768 with X25519, so the shared \
              secret holds while either does. MLKEM1024-P384, the CNSA 2.0 choice, is ruled out \
@@ -1334,7 +1355,30 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                             None,
                         ],
                     ),
-                    (None, None, None) => fallback(base),
+                    // With Module-LWE ruled out, the three-way hybrid,
+                    // which keeps FrodoKEM on plain LWE beside P-384.
+                    (None, None, None) => match available(TRIPLE) {
+                        Some(t) => (
+                            t,
+                            TRIPLE_RATIONALE,
+                            None,
+                            [
+                                Some(Rejected {
+                                    id: "mlkem1024-p384",
+                                    reason: "Ruled out by this policy, which excludes what one \
+                                             of its two parts rests on: it would run on the \
+                                             other alone.",
+                                }),
+                                Some(Rejected {
+                                    id: "x-wing",
+                                    reason: "Ruled out by this policy for the same reason: \
+                                             ML-KEM-768 and X25519 are its only two parts.",
+                                }),
+                                None,
+                            ],
+                        ),
+                        None => fallback(base),
+                    },
                 },
             }
         }
@@ -2372,19 +2416,113 @@ mod exclusion_tests {
         rests_on(id).is_some_and(|r| r.intersects(excluded))
     }
 
-    /// Every post-quantum KEM implemented here is lattice-based, so excluding
-    /// Module-LWE leaves nothing: the answer says so, and names nothing to
-    /// fall back on.
+    /// A changed requirement, not a relaxed test. This test was
+    /// `post_quantum_key_agreement_without_module_lwe_has_no_answer`, and
+    /// asserted `NothingSatisfiesPolicy`: every post-quantum KEM here then
+    /// rested on Module-LWE, so excluding it left nothing. The owner chose
+    /// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384 (2026-12-04) for exactly
+    /// this case, so post-quantum key agreement with Module-LWE excluded now
+    /// answers it, from both rankings, with no alternative: it runs on
+    /// FrodoKEM, on plain LWE, and P-384. With plain LWE excluded as well
+    /// nothing quantum-safe is left, and the answer is again
+    /// `NothingSatisfiesPolicy`, which the old assertion still holds for. An
+    /// approved-only build has no hybrid, and keeps the old answer.
     #[test]
-    fn post_quantum_key_agreement_without_module_lwe_has_no_answer() {
+    fn post_quantum_key_agreement_without_module_lwe_answers_the_three_way_hybrid() {
         let base = post_quantum_with_an_answer();
         let p = base.without(Assumption::ModuleLwe);
-        assert_eq!(
-            recommend(Intent::AgreeKey, p).unwrap_err(),
-            NoRecommendation::NothingSatisfiesPolicy
+        // The same policy without the exclusion answers something smaller.
+        assert_ne!(
+            recommend(Intent::AgreeKey, base).unwrap().primary.id,
+            TRIPLE
         );
-        // The same policy without the exclusion has an answer.
-        assert!(recommend(Intent::AgreeKey, base).is_ok());
+        let both = p.without(Assumption::Lwe);
+        if cfg!(ic_approved_only) {
+            assert_eq!(
+                recommend(Intent::AgreeKey, p).unwrap_err(),
+                NoRecommendation::NothingSatisfiesPolicy
+            );
+        } else {
+            for policy in [
+                p,
+                p.compat(),
+                Policy::DEFAULT.without(Assumption::ModuleLwe),
+            ] {
+                let r = recommend(Intent::AgreeKey, policy).unwrap();
+                assert_eq!(r.primary.id, TRIPLE, "{policy:?}");
+                assert!(r.alternative.is_none(), "{policy:?}");
+                assert_eq!(r.rationale, TRIPLE_RATIONALE);
+                assert_eq!(stands(TRIPLE, policy.excluded), Some(true));
+                // The two-way hybrids it replaces are named as passed over.
+                assert!(
+                    r.rejected
+                        .iter()
+                        .flatten()
+                        .any(|x| x.id == "mlkem1024-p384"),
+                    "{policy:?}"
+                );
+            }
+        }
+        // The CNSA 2.0 default too, outside an approved-only build, where it
+        // would answer ECDH P-384 flagged not quantum-safe.
+        let default_both = Policy::DEFAULT
+            .without(Assumption::ModuleLwe)
+            .without(Assumption::Lwe);
+        let policies = if cfg!(ic_approved_only) {
+            std::vec![both, both.compat()]
+        } else {
+            std::vec![both, both.compat(), default_both]
+        };
+        for policy in policies {
+            assert_eq!(
+                recommend(Intent::AgreeKey, policy).unwrap_err(),
+                NoRecommendation::NothingSatisfiesPolicy,
+                "{policy:?}"
+            );
+        }
+    }
+
+    /// The three-way hybrid is never the answer, nor the alternative, unless
+    /// the policy excludes something: with nothing excluded, the smaller
+    /// hybrids answer (`tests/recommend_unchanged.rs` holds every answer
+    /// over a grid of policies to what it was before the hybrid existed). In
+    /// an approved-only build it is not available and never answers at all.
+    #[test]
+    fn the_three_way_hybrid_answers_only_under_an_exclusion() {
+        let entry = crate::get(TRIPLE).unwrap();
+        assert_eq!(
+            entry.status == ImplStatus::Available,
+            !cfg!(ic_approved_only)
+        );
+        let mut answered = 0;
+        for base in [
+            Policy::DEFAULT,
+            Policy::FIPS_APPROVED,
+            Policy::CNSA,
+            Policy::POST_QUANTUM,
+        ] {
+            for p in [base, base.compat()] {
+                for excluded in core::iter::once(Assumptions::EMPTY)
+                    .chain(Assumption::ALL.iter().map(|a| Assumptions::EMPTY.with(*a)))
+                {
+                    let p = Policy { excluded, ..p };
+                    for intent in Intent::ALL {
+                        let Ok(r) = recommend(*intent, p) else {
+                            continue;
+                        };
+                        if r.alternative.is_some_and(|e| e.id == TRIPLE) {
+                            panic!("{} under {p:?}: the alternative", intent.id());
+                        }
+                        if r.primary.id == TRIPLE {
+                            assert!(!excluded.is_empty(), "{p:?}");
+                            assert_eq!(*intent, Intent::AgreeKey);
+                            answered += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(answered > 0, !cfg!(ic_approved_only));
     }
 
     /// HQC, FrodoKEM and FN-DSA are planned and Classic McEliece is refused.
@@ -2553,12 +2691,22 @@ mod exclusion_tests {
                 assert!(unfiltered.run().any(|e| e.id == *id), "{id} should match");
             }
         }
-        assert!(unfiltered.standalone_only().run().next().is_none());
+        // With the filter, only the hybrid that carries FrodoKEM matches, and
+        // it is what both rankings answer (in a build that has it).
+        let filtered: std::vec::Vec<&str> =
+            unfiltered.standalone_only().run().map(|e| e.id).collect();
+        if cfg!(ic_approved_only) {
+            assert!(filtered.is_empty(), "{filtered:?}");
+        } else {
+            assert_eq!(filtered, [TRIPLE]);
+        }
         for policy in [p, p.compat()] {
-            assert_eq!(
-                recommend(Intent::AgreeKey, policy).unwrap_err(),
-                NoRecommendation::NothingSatisfiesPolicy
-            );
+            let got = recommend(Intent::AgreeKey, policy).map(|r| r.primary.id);
+            if cfg!(ic_approved_only) {
+                assert_eq!(got, Err(NoRecommendation::NothingSatisfiesPolicy));
+            } else {
+                assert_eq!(got, Ok(TRIPLE));
+            }
         }
     }
 
@@ -2618,8 +2766,13 @@ mod exclusion_tests {
         }
     }
 
-    /// No recommendation, primary or alternative, rests on an excluded
-    /// assumption, whichever one is excluded and whatever the intent.
+    /// No recommendation, primary or alternative, falls to an excluded
+    /// assumption, whichever one is excluded and whatever the intent: it
+    /// rests on none of them, or it is a hybrid that stands without them
+    /// ([`stands`]: at least two components standing, one quantum-safe where
+    /// the hybrid claims quantum strength). The second clause is new with
+    /// the hybrid semantics; before them, no hybrid could rest on an excluded
+    /// assumption and stand.
     #[test]
     fn nothing_recommended_rests_on_an_excluded_assumption() {
         let bases = [Policy::DEFAULT, Policy::FIPS_APPROVED, Policy::POST_QUANTUM];
@@ -2628,21 +2781,18 @@ mod exclusion_tests {
                 let p = base.without(*a);
                 for intent in Intent::ALL {
                     if let Ok(r) = recommend(*intent, p) {
-                        assert!(
-                            !rests_on_any(r.primary.id, p.excluded),
-                            "{} / {}: primary {} rests on {}",
-                            intent.id(),
-                            a.id(),
-                            r.primary.id,
-                            a.id()
-                        );
-                        if let Some(alt) = r.alternative {
+                        for (what, e) in
+                            [("primary", Some(r.primary)), ("alternative", r.alternative)]
+                        {
+                            let Some(e) = e else { continue };
                             assert!(
-                                !rests_on_any(alt.id, p.excluded),
-                                "{} / {}: alternative {}",
+                                !rests_on_any(e.id, p.excluded)
+                                    || (crate::components(e.id).next().is_some()
+                                        && stands(e.id, p.excluded) == Some(true)),
+                                "{} / {}: {what} {} rests on it",
                                 intent.id(),
                                 a.id(),
-                                alt.id
+                                e.id
                             );
                         }
                     }

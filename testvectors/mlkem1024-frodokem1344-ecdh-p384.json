@@ -1,0 +1,63 @@
+{
+ "algorithm": "mlkem1024-frodokem1344-ecdh-p384",
+ "source": "Independent transcription by scripts/gen_hybrid_kem_vectors.py of the SP 800-227 section 4.6.2 combiner (equation (14), t = 3) with the SP 800-56C Rev. 2 one-step KDF, Option 1, SHA-512, 32 bytes, over component values from published vectors: ML-KEM-1024 from testvectors/ml-kem-1024-encap.json (ACVP; SHA-256 a6ad1cdf97073088d66ac9b3681757e876b63beb3bb041bf012d22a35c4544c1), FrodoKEM-1344-SHAKE from https://github.com/microsoft/PQCrypto-LWEKE commit 6f92cb7bb5e1a060c8b40913a003ed0aa63bd080, FrodoKEM/KAT/PQCkemKAT_43088_shake.rsp (SHA-256 05cdb3dad681f448da3b86eaa8404e6555593199b4311b6738fcfabf79f288dd), ECDH P-384 from testvectors/wycheproof-ecdh.json (Wycheproof; SHA-256 2e6782dc2a96c083fa5d0ac4b8a5e32ec07276cb44e8ddd55af9580b6d75ba6c), Wycheproof's public key the recipient's, its private key the sender's ephemeral scalar, and the P-384 ciphertext computed from that scalar.",
+ "combiner": "K = SHA-512(00000001 || Z || ss_mlkem || ss_frodo || FixedInfo)[0..32], FixedInfo = ct_p384 || ct_mlkem || ct_frodo || ek_p384 || ek_mlkem || ek_frodo || label",
+ "label": "49726f6e43727970746f204d4c2d4b454d2d313032342b46726f646f4b454d2d313334342d5348414b452b454344482d502d333834207631",
+ "cases": [
+  {
+   "mlkem_case": "0",
+   "mlkem_ek_sha256": "bafb56479ce9a563cd4a8be63f97af766a884801ea30f94b08a476575f452e43",
+   "mlkem_ct_sha256": "50354ab14ee479abefa58be0dce589fcd8710dbbc38cfddd9cca2ac8cb3992dd",
+   "ss_mlkem": "5087e3b0c90bf601dd6501e071270eff8683621e9f5d67a7a668e50c4f460a75",
+   "frodo_count": "0",
+   "frodo_pk_sha256": "974d5514fb13114bb667527e84090b6de0dfeea01435c60a3edc570d331a5bd6",
+   "frodo_ct_sha256": "aa07799759e87ad1d080b2d1eb31d11e3ef93e665df9a8bae5027f4e40fc7a46",
+   "ss_frodo": "8d20f971464df19e0561bdd385afd0e2ef0ce212efd45a632f5d2c64f3d66aac",
+   "p384_case": "355",
+   "p384_comment": "normal case",
+   "p384_ephemeral": "766e61425b2da9f846c09fc3564b93a6f8603b7392c785165bf20da948c49fd1fb1dee4edd64356b9f21c588b75dfd81",
+   "ek_p384": "04790a6e059ef9a5940163183d4a7809135d29791643fc43a2f17ee8bf677ab84f791b64a6be15969ffa012dd9185d8796d9b954baa8a75e82df711b3b56eadff6b0f668c3b26b4b1aeb308a1fcc1c680d329a6705025f1c98a0b5e5bfcb163caa",
+   "ct_p384": "047a6ec8d311d5ca588baed41be3e98f30c9294844ecbb629995653635dbc22da2f083f29711e0f9c5963bc021bd8cb2109daf56a55f883a7200cea9c4de44488e6dc49fb9c394f51cb5a49fc69d7e8a034792963ae4eabc63483a2cf1a899e8c8",
+   "z": "6461defb95d996b24296f5a1832b34db05ed031114fbe7d98d098f93859866e4de1e229da71fef0c77fe49b249190135",
+   "key": "670c81f261d8335d25ec0d3547a739e5587d84f7b54f46adbfac4ddb3a14ea77"
+  },
+  {
+   "mlkem_case": "1",
+   "mlkem_ek_sha256": "04096eff42dbf2190f629426f1f7c71c27cb556617579d022b580d84a2d64587",
+   "mlkem_ct_sha256": "68329f83934a1c821535d0d0016ce4e63082b74b83d1b48b3a6ac1f536db8973",
+   "ss_mlkem": "c904a4b2ac6d2d8690799af342cfc78ca0d61e2b6bdd1d5738f32e87e07905c3",
+   "frodo_count": "1",
+   "frodo_pk_sha256": "4ba76e7b901df4a9302aadd5b0c265235d5f08385ff14d7b3990a34cb8134c04",
+   "frodo_ct_sha256": "4769cab26dc461b83ed0c99cc620b0df95b401e2fc1f169761f26fe81231e3aa",
+   "ss_frodo": "bcfffcdb9cf17fec81d3f6012784e6f47f52e08040dbbbb5cf0eeae9ed9e1cc8",
+   "p384_case": "357",
+   "p384_comment": "shared secret has x-coordinate that satisfies x**2 = 0",
+   "p384_ephemeral": "a2b6442a37f8a3759d2cb91df5eca75b14f5a6766da8035cc1943b15a8e4ebb6025f373be334080f22ab821a3535a6a7",
+   "ek_p384": "04490e96d17f4c6ceccd45def408cea33e9704a5f1b01a3de2eaaa3409fd160d78d395d6b3b003d71fd1f590fad95bf1c9d8665efc2070d059aa847125c2f707435955535c7c5df6d6c079ec806dce6b6849d337140db7ca50616f9456de1323c4",
+   "ct_p384": "045fb6fc5f17d587dee5e9502c4c488ef3d6b06c098102f6230a264d0b4d1927c461601e47cab6d93faf0ee98229d5c5ddb416c8a521fdefccab5cbd14a39b05c6b88cb65ffb487908625235c69164c39e5e27ec347c7f58f8311ade42034a8ce1",
+   "z": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "key": "cab9555b88dbcce5aacd7f7bceb1560feb661c6bc989de89957c667711a8c364"
+  },
+  {
+   "mlkem_case": "2",
+   "mlkem_ek_sha256": "36b06a28f3242381de70b941161fcc0866bab5d41a4cd5f0e293d4f409c51f42",
+   "mlkem_ct_sha256": "7071fc186a75a3f67aa2c2533bedc44369016bcc80f6cd2b537faec5da75d6f2",
+   "ss_mlkem": "d37de8faa872cfacf7aba45349b2ec3a4bbf0ee82bc223c8debef6621f6b3a83",
+   "frodo_count": "2",
+   "frodo_pk_sha256": "1b69ec45849d7ac6399f638ef395d3a3f667ab7b9e813a9605bc67074cffcae6",
+   "frodo_ct_sha256": "838f13d37b64f3efb4dffc437f48065d52fd4b7100e15627c696947dd0dd1461",
+   "ss_frodo": "245490a558f3a9f83b6dd0ba3b5b4a5772ee92fe5f21fef17c1bc3439d89c37d",
+   "p384_case": "360",
+   "p384_comment": "shared secret has x-coordinate p-1",
+   "p384_ephemeral": "a2b6442a37f8a3759d2cb91df5eca75b14f5a6766da8035cc1943b15a8e4ebb6025f373be334080f22ab821a3535a6a7",
+   "ek_p384": "04d69850ccbacc4736ea200ff2f8488f26247945a2ab48dd3708f494b293d8cba83417f48974881c7fb03854089bbf66cc1c773ec03cb8cd5f007ec3b03bdd05a409b352103f0decf25b41673ab8ca3d04334babee01219f15701f2bca22d40b37",
+   "ct_p384": "045fb6fc5f17d587dee5e9502c4c488ef3d6b06c098102f6230a264d0b4d1927c461601e47cab6d93faf0ee98229d5c5ddb416c8a521fdefccab5cbd14a39b05c6b88cb65ffb487908625235c69164c39e5e27ec347c7f58f8311ade42034a8ce1",
+   "z": "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000fffffffe",
+   "key": "9cc8b15d0162445b228e43df76f8b1eafe73e1bc46ed2a2ab6f9a6dc02aabee7"
+  }
+ ],
+ "selftest": {
+  "patterns": "byte i of each field is (i * m + a) mod 256: z 3,1; ss_mlkem 5,2; ss_frodo 7,3; ct_p384 11,4; ct_mlkem 13,5; ct_frodo 17,6; ek_p384 19,7; ek_mlkem 23,8; ek_frodo 29,9",
+  "key": "032831fbf6aac7aaa777f5694157c9551e8805765d352e41e4398f601fc07533"
+ }
+}

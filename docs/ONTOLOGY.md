@@ -210,6 +210,21 @@ With nothing excluded every answer `recommend` gives is unchanged;
 grid of 160 policies, which contains every `Policy` constant and its compat
 form, to answers recorded before these semantics existed.
 
+The one hybrid with three components is `mlkem1024-frodokem1344-ecdh-p384`:
+ML-KEM-1024 (Module-LWE), FrodoKEM-1344-SHAKE (plain LWE) and ECDH P-384,
+built on SHA-512 for its combiner. It is where the rule above differs from the
+union rule. With Module-LWE excluded it keeps FrodoKEM and P-384, two
+components and one of them quantum-safe, so it stands at
+`strength_under` 256/256, and `recommend agree-key` answers it under the CNSA
+2.0 ranking and under `--compat` with a quantum floor, where the two-part
+hybrids are their curve alone. With `ec-discrete-log` excluded it keeps
+ML-KEM-1024 and FrodoKEM, and stands. With plain LWE or Keccak excluded as
+well as Module-LWE, one component is left and it does not stand; with SHA-2
+excluded its combiner is broken and nothing of it stands. It is never the
+alternative and never answers when nothing is excluded, which the snapshot
+test above holds; FrodoKEM itself stays out of every answer
+(`select::NEVER_STANDALONE`).
+
 ## Exports
 
 ```console

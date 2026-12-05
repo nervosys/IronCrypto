@@ -2228,7 +2228,7 @@ const FRODOKEM1344_P: [Param; 4] = [
         min: 32,
         max: 32,
         recommended: 32,
-        note: "Combine it with an ML-KEM or ECDH secret in a KDF; never use it alone.",
+        note: "Use it only in a hybrid that includes a classical (ECDH) share, as mlkem1024-frodokem1344-ecdh-p384 does; never alone.",
     },
 ];
 
@@ -2236,9 +2236,11 @@ const FRODOKEM1344_P: [Param; 4] = [
 const FRODOKEM1344_CONSTRAINTS: [Constraint; 2] = [
     Constraint {
         id: "frodokem-only-in-a-hybrid",
-        requirement: "Use FrodoKEM-1344 only in a hybrid: derive the session key from its shared \
-                      secret together with one from ML-KEM or ECDH, never from FrodoKEM's \
-                      alone. This library does not yet provide the combination.",
+        requirement: "Use FrodoKEM-1344 only in a hybrid that includes a classical (ECDH) \
+                      share: derive the session key from its shared secret together with an \
+                      ECDH one, never from FrodoKEM's alone, as this library's ML-KEM-1024 + \
+                      FrodoKEM-1344 + ECDH P-384 hybrid (mlkem1024-frodokem1344-ecdh-p384) \
+                      does.",
         consequence: "BSI TR-02102-1 (version 2026-01) recommends FrodoKEM-976 and FrodoKEM-1344 \
                       (section 2.4.1), and says \"It is recommended to use quantum-safe KEMs in \
                       a hybrid manner\" (section 2.4) and that it \"currently only recommends \
@@ -2248,7 +2250,7 @@ const FRODOKEM1344_CONSTRAINTS: [Constraint; 2] = [
                       (draft-longa-cfrg-frodokem-03, section 10). Both name a classical \
                       partner, so a combination with ML-KEM alone diversifies the lattice \
                       assumption but does not meet their wording; ECDH does. The ontology \
-                      never recommends FrodoKEM for this reason.",
+                      never recommends FrodoKEM on its own for this reason.",
         severity: Severity::Serious,
     },
     Constraint {
@@ -2258,9 +2260,75 @@ const FRODOKEM1344_CONSTRAINTS: [Constraint; 2] = [
         consequence: "A ciphertext that does not re-encrypt to itself yields a secret derived \
                       from s (implicit rejection, section 7.3). Reporting the difference \
                       rebuilds the decryption oracle the transform removes. Decapsulation \
-                      returns an error only for a buffer of the wrong length, which reveals \
-                      nothing about the ciphertext's contents.",
+                      returns an error only for a buffer of the wrong length, or \
+                      ModuleErrorState when the module is in its error state (checked on \
+                      entry, and in the AES variant again when AES-128 is keyed); neither \
+                      depends on the ciphertext's contents.",
         severity: Severity::Critical,
+    },
+];
+
+/// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384's lengths
+/// (`ic_hpke::mlkem1024_frodokem1344_p384`).
+const MLKEM1024_FRODOKEM1344_P384_P: [Param; 4] = [
+    Param {
+        name: "encapsulation-key",
+        unit: Unit::Bytes,
+        min: 23185,
+        max: 23185,
+        recommended: 23185,
+        note: "ML-KEM-1024's 1568 bytes, FrodoKEM-1344's 21,520, then the P-384 public key's 97 (SEC1 uncompressed).",
+    },
+    Param {
+        name: "decapsulation-key",
+        unit: Unit::Bytes,
+        min: 43200,
+        max: 43200,
+        recommended: 43200,
+        note: "ML-KEM-1024's 64-byte seed d || z, FrodoKEM-1344's 43,088-byte secret key, then the 48-byte P-384 scalar.",
+    },
+    Param {
+        name: "ciphertext",
+        unit: Unit::Bytes,
+        min: 23361,
+        max: 23361,
+        recommended: 23361,
+        note: "ML-KEM-1024's 1568 bytes, FrodoKEM-1344's 21,696, then the P-384 ephemeral public key's 97. Fifteen times MLKEM1024-P384's; budget for it in protocol design.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "Already the output of the SP 800-56C one-step KDF over all three secrets, ciphertexts and encapsulation keys.",
+    },
+];
+
+/// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384's rules: implicit rejection
+/// from both lattice KEMs, the ECDH validation rule, and its standing as this
+/// library's own construction.
+const MLKEM1024_FRODOKEM1344_P384_CONSTRAINTS: [Constraint; 3] = [
+    Constraint {
+        id: "do-not-reveal-decapsulation-failures",
+        requirement: "Return the shared secret decapsulation gives you, whatever it is, and \
+                      never signal that a ciphertext was malformed.",
+        consequence: "A tampered ML-KEM or FrodoKEM part is implicitly rejected, as in each \
+                      KEM itself; reporting the difference rebuilds the decryption oracle the \
+                      transform removes. The one error decapsulation returns for a ciphertext \
+                      of the right length, for a P-384 part that is not a valid point, \
+                      depends only on public bytes and reveals nothing.",
+        severity: Severity::Critical,
+    },
+    VALIDATE_WEIERSTRASS_PEER_KEY,
+    Constraint {
+        id: "ironcrypto-construction-only",
+        requirement: "Use it between parties that both run this construction, and name it, \
+                      with its label's version, in the protocol.",
+        consequence: "No standard or draft defines this combination: its encodings, field order \
+                      and label are IronCrypto's, so nothing else interoperates with it, and a \
+                      later version would derive different secrets with no error.",
+        severity: Severity::Serious,
     },
 ];
 
@@ -5111,8 +5179,9 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
     // HQC, FrodoKEM-640 and -976, and Classic McEliece are not in this build;
     // each entry is here so that a request for it by name is answered with
     // its status and the reason, rather than with "unknown". FrodoKEM-1344 is
-    // in it, in two variants, but only as a component of a hybrid that is not
-    // yet provided. `recommend` offers none of them (`select::NEVER_STANDALONE`).
+    // in it, in two variants, but only as a component of a hybrid,
+    // mlkem1024-frodokem1344-ecdh-p384, which follows them. `recommend` offers
+    // none of them on its own (`select::NEVER_STANDALONE`).
     Entry {
         id: "hqc",
         name: "HQC",
@@ -5226,6 +5295,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
             Edge { relation: Relation::BuiltOn, target: "shake128" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::PairsWith, target: "ml-kem-1024" },
+            Edge { relation: Relation::PairsWith, target: "ecdh-p384" },
         ],
         // Each operation multiplies by a 1344 x 1344 matrix it generates as
         // it goes. Not benchmarked: the release KAT run (1,200 operations
@@ -5243,9 +5313,10 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
                 against all 100 known-answer cases of the designers' KAT file \
                 (microsoft/PQCrypto-LWEKE at 6f92cb7), every byte of key pair, ciphertext and \
                 shared secret. The matrix A is generated a few rows at a time and never held. \
-                Never recommended: it belongs in a hybrid with ML-KEM or ECDH \
-                (frodokem-only-in-a-hybrid), which this library does not yet provide. Not FIPS \
-                approved, and NIST did not select it.",
+                Never recommended on its own: it belongs only in a hybrid that includes a \
+                classical (ECDH) share (frodokem-only-in-a-hybrid), and is offered only inside \
+                mlkem1024-frodokem1344-ecdh-p384, which uses this variant. Not FIPS approved, \
+                and NIST did not select it.",
     },
     Entry {
         id: "frodokem-1344-aes",
@@ -5267,6 +5338,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
             Edge { relation: Relation::BuiltOn, target: "aes-128" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::PairsWith, target: "ml-kem-1024" },
+            Edge { relation: Relation::PairsWith, target: "ecdh-p384" },
         ],
         // As for the SHAKE variant; faster than it only with AES hardware.
         performance: Performance::Slow,
@@ -5277,9 +5349,78 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
                 different algorithms and do not interoperate. Checked against all 100 \
                 known-answer cases of the designers' AES KAT file, as the SHAKE variant is \
                 against its own. The designers' reason for the variant is speed on hardware \
-                with AES instructions; the portable AES here has none, so prefer the SHAKE \
-                variant unless a peer requires this one. Never recommended, for the same \
-                reason (frodokem-only-in-a-hybrid). Not FIPS approved.",
+                with AES instructions. ic_cipher's AES-128 uses them where they are present \
+                (AES-NI, detected at run time in a std build; ARMv8's with the aarch64-crypto \
+                feature) and a portable constant-time implementation otherwise, which is much \
+                slower. Prefer the SHAKE variant unless a peer requires this one: it needs no \
+                AES at all, and it is the faster and simpler of the two on a target without \
+                AES hardware; the three-way hybrid uses it. Never recommended, for the same \
+                reason as the SHAKE variant (frodokem-only-in-a-hybrid). Not FIPS approved.",
+    },
+    Entry {
+        id: "mlkem1024-frodokem1344-ecdh-p384",
+        name: "ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384",
+        aliases: &[
+            "mlkem1024-frodokem1344-p384",
+            "ml-kem-1024-frodokem-1344-p384",
+            "mlkem-frodo-p384",
+        ],
+        summary: "Three-way hybrid key encapsulation: ML-KEM-1024, FrodoKEM-1344-SHAKE and \
+                  ECDH on P-384 under an SP 800-227 combiner over SHA-512, secure while any \
+                  one holds. Offered only where a policy rules out the smaller hybrids, such \
+                  as with Module-LWE excluded. Not FIPS approved.",
+        class: Class::Kem,
+        family: "Hybrid KEM",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 256, quantum: 256 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &[
+            "SP 800-227",
+            "SP 800-56C",
+            "FIPS 203",
+            "draft-longa-cfrg-frodokem-03",
+            "SP 800-56A",
+            "SP 800-186",
+            "FIPS 180-4",
+        ],
+        params: &MLKEM1024_FRODOKEM1344_P384_P,
+        constraints: &MLKEM1024_FRODOKEM1344_P384_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::Combines, target: "ml-kem-1024" },
+            Edge { relation: Relation::Combines, target: "frodokem-1344-shake" },
+            Edge { relation: Relation::Combines, target: "ecdh-p384" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-512" },
+        ],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_hpke::mlkem1024_frodokem1344_p384::MlKem1024FrodoKem1344P384"),
+        example: if_built("use ic_hpke::mlkem1024_frodokem1344_p384 as kem;\nlet mut dk = vec![0u8; kem::DECAPS_KEY_LEN];\nlet mut ek = vec![0u8; kem::ENCAPS_KEY_LEN];\nkem::generate_key_pair_slices(&mut rng, &mut dk, &mut ek)?;\nlet mut ct = vec![0u8; kem::CIPHERTEXT_LEN];\nlet mut secret = [0u8; kem::SHARED_SECRET_LEN];\nkem::encapsulate_slices(&mut rng, &ek, &mut ct, &mut secret)?;\nkem::decapsulate_slices(&dk, &ct, &mut secret)?;"),
+        notes: "IronCrypto's own construction: no standard or draft defines this combination. \
+                The shared secret is SP 800-227's key combiner (14) with three secrets, its KDM \
+                SP 800-56C Rev. 2's one-step KDF with SHA-512 cut to 32 bytes: \
+                SHA-512(00000001 || Z_ecdh || ss_mlkem || ss_frodo || FixedInfo), FixedInfo \
+                being all three ciphertexts, all three encapsulation keys (ECDH, ML-KEM, \
+                FrodoKEM order) and a fixed label, every field at a fixed length. SP 800-227 \
+                section 4.6.2 approves that form of combiner when at least one secret comes \
+                from SP 800-56A or an approved KEM, here ECDH and ML-KEM-1024; that is a \
+                statement about the combiner's form, and this module is not FIPS approved, \
+                approved-mode or validated: FrodoKEM is not a FIPS algorithm. It stays secret \
+                while any one of ML-KEM-1024 (Module-LWE), FrodoKEM-1344 (plain LWE) or ECDH \
+                on P-384 does, which is why it exists: with Module-LWE excluded, FrodoKEM \
+                keeps it quantum-safe where MLKEM1024-P384 is left with P-384 alone. Its \
+                combiner is checked against an independent transcription of SP 800-227 and \
+                SP 800-56C (scripts/gen_hybrid_kem_vectors.py), fed published component \
+                vectors: ACVP for ML-KEM-1024, the designers' KAT file for FrodoKEM-1344-SHAKE \
+                and Wycheproof for P-384; each component is checked against its own published \
+                vectors. The SHAKE variant of FrodoKEM is used, so it needs no AES. Every \
+                received P-384 point gets SP 800-56A full validation; a ciphertext's invalid point is an \
+                error, and a tampered ML-KEM or FrodoKEM part decapsulates to a different key. \
+                Large and slow: a 23,185-byte encapsulation key and 23,361-byte ciphertext, \
+                and FrodoKEM's work, a hundred times ML-KEM's. recommend offers it only when a \
+                policy rules out MLKEM1024-P384 and X-Wing while leaving at least two of its \
+                parts standing, one of them quantum-safe: with Module-LWE excluded, it runs on \
+                FrodoKEM and P-384. With plain LWE excluded as well, nothing quantum-safe is \
+                left and it is not offered.",
     },
     Entry {
         id: "classic-mceliece",

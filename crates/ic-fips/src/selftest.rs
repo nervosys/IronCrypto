@@ -283,6 +283,13 @@ static CASTS: &[Cast] = &[
         "mlkem1024-p384",
         ic_hpke::mlkem1024_p384::MlKem1024P384::self_test,
     ),
+    // The three-way hybrid's combiner, against the independent
+    // transcription's answer; its components have their own tests above.
+    #[cfg(not(ic_approved_only))]
+    (
+        "mlkem1024-frodokem1344-ecdh-p384",
+        ic_hpke::mlkem1024_frodokem1344_p384::MlKem1024FrodoKem1344P384::self_test,
+    ),
     #[cfg(not(ic_approved_only))]
     (
         "mlkem768-ecdh-p256-sha3-256",
@@ -1049,7 +1056,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 144;
+pub const TEST_COUNT: usize = 145;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1154,7 +1161,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "abf68a741405d7f238377736f1e9fbecd873a2d3930db3cc7885c57e42d40d41";
+const INTEGRITY_TAG: &str = "80dbcc6cc58dbf897b82b7a3194510ab2f7e5845fd443c4f07a49e12f9a0e3b5";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

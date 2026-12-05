@@ -48,7 +48,20 @@ release profile; this is not the workspace binary's overflow-checked profile.
   bits; and decapsulation's comparison of the ciphertext with its
   re-encryption, folded into the choice between k' and the rejection value
   s, on eight entries (sixteen packed bytes). The matrix products themselves are not
-  probed: their loops run over public dimensions and index only by them.
+  probed: their loops run over public dimensions and index only by them. The probes call the real `kem::verify`, `select_key`, `sample` and
+  `decode_coeff`, but on small instances (`verify` on eight entries). The
+  copy compiled inside decapsulation, on 10,752 entries and possibly
+  vectorized, and the sampler inlined into `NoiseStream` are different
+  compiled copies of the same source, which the audit does not read directly.
+- ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384
+  (`ic_hpke::mlkem1024_frodokem1344_p384`) adds no probe. Its own code handles
+  secrets only by copying them between fixed offsets and feeding them, whole
+  and in a fixed order, to SHA-512, whose compression is probed above; every
+  operation that computes on a secret is a component's, audited as that
+  component: ML-KEM-1024's, FrodoKEM-1344's helpers, and P-384's scalar
+  multiplication and point validation. Nothing in the module branches on or
+  indexes by a secret; the one branch on its inputs, refusing a P-384 point
+  that is not uncompressed or not on the curve, depends on public bytes.
 - Core 8-, 32- and 64-bit selection; four-byte equality, zero checking,
   big-endian ordering, conditional copy and swap; one-byte hex encoding and
   three-byte Base64 encoding.

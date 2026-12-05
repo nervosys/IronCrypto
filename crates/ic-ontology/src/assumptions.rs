@@ -996,16 +996,26 @@ mod tests {
     /// contain: each is reachable by its id, and reaches exactly its one
     /// scheme, none of which has code here. Plain LWE is the exception, since
     /// FrodoKEM-1344 is implemented: it reaches the planned entry for the
-    /// smaller sets and the two FrodoKEM-1344 variants, and nothing else.
+    /// smaller sets, the two FrodoKEM-1344 variants, and the three-way hybrid
+    /// built on the SHAKE one, and nothing else.
     #[test]
     fn the_unbuilt_schemes_assumptions_reach_only_them() {
         assert_eq!(Assumption::from_id("lwe"), Some(Assumption::Lwe));
         assert_eq!(
             ids(Assumption::Lwe),
-            ["frodokem", "frodokem-1344-shake", "frodokem-1344-aes"]
+            [
+                "frodokem",
+                "frodokem-1344-shake",
+                "frodokem-1344-aes",
+                "mlkem1024-frodokem1344-ecdh-p384"
+            ]
         );
         for e in affected_by(Assumption::Lwe) {
-            assert_eq!(e.family, "FrodoKEM", "{}", e.id);
+            assert!(
+                e.family == "FrodoKEM" || e.id == "mlkem1024-frodokem1344-ecdh-p384",
+                "{}",
+                e.id
+            );
         }
         for (id, a, entry) in [
             ("ntru", Assumption::Ntru, "fn-dsa"),
@@ -1153,6 +1163,8 @@ mod tests {
                 // leaves the curve half standing. So do the composite KEMs.
                 "mlkem1024-ecdh-p384-sha3-256",
                 "mlkem1024-ecdh-p521-sha3-256",
+                // The three-way hybrid leaves FrodoKEM and P-384 standing.
+                "mlkem1024-frodokem1344-ecdh-p384",
                 "mlkem1024-p384",
                 "mlkem768-ecdh-p256-sha3-256",
                 "mlkem768-ecdh-p384-sha3-256",

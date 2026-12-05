@@ -2088,6 +2088,62 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     );
     assert_eq!(hk_ss, [0u8; 32], "mlkem1024-p384: no shared secret written");
 
+    // ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384: no key generated or
+    // derived, no encapsulation, no decapsulation, and nothing written. The
+    // combiner on its own takes no secret key and is not a service.
+    {
+        use hpke::mlkem1024_frodokem1344_p384 as kem;
+        let id = "mlkem1024-frodokem1344-ecdh-p384";
+        let mut dk = vec![0u8; kem::DECAPS_KEY_LEN];
+        let mut ek = vec![0u8; kem::ENCAPS_KEY_LEN];
+        let mut ct = vec![0u8; kem::CIPHERTEXT_LEN];
+        let mut ss = [0u8; kem::SHARED_SECRET_LEN];
+        seen.refused(
+            id,
+            "generate_key_pair_slices",
+            kem::generate_key_pair_slices(&mut rng, &mut dk, &mut ek),
+        );
+        seen.refused(
+            id,
+            "generate_key_pair_derand",
+            kem::generate_key_pair_derand(
+                &[7u8; kem::KEYGEN_RANDOMNESS_LEN],
+                (&mut dk[..]).try_into().unwrap(),
+                (&mut ek[..]).try_into().unwrap(),
+            ),
+        );
+        seen.refused(
+            id,
+            "encapsulate_slices",
+            kem::encapsulate_slices(&mut rng, &ek, &mut ct, &mut ss),
+        );
+        seen.refused(
+            id,
+            "encapsulate_derand",
+            kem::encapsulate_derand(
+                (&ek[..]).try_into().unwrap(),
+                &[9u8; kem::ENCAPS_RANDOMNESS_LEN],
+                (&mut ct[..]).try_into().unwrap(),
+                &mut ss,
+            ),
+        );
+        seen.refused(
+            id,
+            "decapsulate_slices",
+            kem::decapsulate_slices(&dk, &ct, &mut ss),
+        );
+        assert!(
+            dk.iter().all(|&b| b == 0),
+            "{id}: no decapsulation key written"
+        );
+        assert!(
+            ek.iter().all(|&b| b == 0),
+            "{id}: no encapsulation key written"
+        );
+        assert!(ct.iter().all(|&b| b == 0), "{id}: no ciphertext written");
+        assert_eq!(ss, [0u8; 32], "{id}: no shared secret written");
+    }
+
     // Composite ML-KEM: no key generated or derived, no validation, no
     // encapsulation either way, no decapsulation, and nothing written.
     for (alg, sk, pk, ct) in &composite_kems {

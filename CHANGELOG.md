@@ -10,7 +10,11 @@ entries, so that a request for one by name is answered with its status and
 the reason rather than "unknown algorithm". None is in the build, none is FIPS
 approved, and `recommend` never offers one. FrodoKEM-1344 is implemented, in a
 new crate, as a component for a hybrid; it is not FIPS approved, and
-`recommend` never offers it either. IronCrypto is not CMVP validated.
+`recommend` never offers it on its own. The hybrid is here too:
+ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384, which `recommend` offers only
+where a policy rules out the smaller hybrids, such as with Module-LWE
+excluded. With nothing excluded every answer is unchanged. IronCrypto is not
+CMVP validated.
 
 ### Added
 
@@ -23,19 +27,21 @@ new crate, as a component for a hybrid; it is not FIPS approved, and
   byte of key pair, ciphertext and shared secret; the bundled vectors keep
   the seed, the shared secret and SHA-256 of the rest
   (`scripts/gen_frodokem_vectors.py`). Not FIPS approved. Use it only in a
-  hybrid with ML-KEM or ECDH; this release does not provide that hybrid.
+  hybrid that includes a classical (ECDH) share, such as the one below.
   eFrodoKEM, FrodoKEM-640 and FrodoKEM-976 are not implemented. Re-exported
   as `ironcrypto::frodokem`.
 - **Ontology entries `frodokem-1344-shake` and `frodokem-1344-aes`**,
   `available`, `not-approved`, resting on `lwe`, with the serious constraint
   `frodokem-only-in-a-hybrid` quoting BSI TR-02102-1 and the draft.
   `recommend` drops them before ranking (`ic_ontology::select::NEVER_STANDALONE`,
-  `Query::standalone_only`), so post-quantum key agreement with Module-LWE
-  excluded still has no answer. The `frodokem` entry now covers only the
+  `Query::standalone_only`); post-quantum key agreement with Module-LWE
+  excluded answers the hybrid below instead. Both carry a `pairs-with` edge
+  to `ml-kem-1024` and to `ecdh-p384`. The `frodokem` entry now covers only the
   planned FrodoKEM-640, FrodoKEM-976 and eFrodoKEM, and the alias
   `frodokem-1344` resolves to the SHAKE variant.
 - **Two self-tests**, `frodokem-1344-shake` and `frodokem-1344-aes`, each the
-  designers' case 0 through all three operations. `TEST_COUNT` is 144, still
+  designers' case 0 through all three operations. `TEST_COUNT` is 145 with the
+  hybrid's, below, still
   89 in an approved-only build, which leaves FrodoKEM out.
 - **Three constant-time probes**, `ct_frodo_sample`, `ct_frodo_decode` and
   `ct_frodo_verify_select`, in `scripts/check-ct.py`.
@@ -49,7 +55,7 @@ new crate, as a component for a hybrid; it is not FIPS approved, and
   a backup for ML-KEM; NIST IR 8547 (October 2026) says FIPSs specifying
   HQC-KEM and a signature algorithm derived from FALCON are under development,
   and no draft of either has been published. FrodoKEM is in ISO/IEC
-  18033-2:2006/Amd 2:2026 according to its team and BSI; NIST did not select
+  18033-2:2006/Amd 2:2026 according to its team; NIST did not select
   it. Each entry carries the constraint `fips-not-yet-published` (HQC, FN-DSA)
   or `frodokem-976-or-1344` (BSI TR-02102-1's sets), and HQC's lists the
   published timing attacks on its implementations.
@@ -61,7 +67,8 @@ new crate, as a component for a hybrid; it is not FIPS approved, and
 - **Four hardness assumptions**: `ntru`, `lwe` (plain, unstructured LWE),
   `qc-syndrome-decoding` and `goppa-decoding`, accepted by `ic recommend
   --without`, `ic ontology assumptions`, `crypto_assumptions` and
-  `ic_fips::disable_assumption`. Each reaches only its one unimplemented entry.
+  `ic_fips::disable_assumption`. Each but `lwe` reaches only its one
+  unimplemented entry; `lwe` reaches FrodoKEM and the hybrid built on it.
 - **Paper 1's NTRU result on `ntru`**, quoting its abstract, from the same
   pinned sources as the module-lattice findings, with
   `reaches_implemented_parameters: false`: nothing implemented here rests on
@@ -83,6 +90,40 @@ new crate, as a component for a hybrid; it is not FIPS approved, and
   not change. For every two-component hybrid `stands` is the old rule, and
   with nothing excluded every `recommend` answer is unchanged, held by a new
   test against answers recorded before the change.
+- **`ic_hpke::mlkem1024_frodokem1344_p384`**, a three-way hybrid KEM:
+  ML-KEM-1024, FrodoKEM-1344-SHAKE and ECDH on P-384, secure while any one of
+  them is. The key is SP 800-227's combiner (14) with the SP 800-56C one-step
+  KDF over SHA-512, cut to 32 bytes: `SHA-512(00000001 || Z_ecdh || ss_mlkem
+  || ss_frodo || FixedInfo)`, FixedInfo being all three ciphertexts, all three
+  encapsulation keys and the label `IronCrypto ML-KEM-1024+FrodoKEM-1344-SHAKE+ECDH-P-384 v1`,
+  every field at a fixed length. IronCrypto's own construction: no standard
+  defines it and nothing else interoperates with it. Encapsulation key 23,185
+  bytes, ciphertext 23,361, decapsulation key 43,200. Checked against an
+  independent transcription of the two SP texts
+  (`scripts/gen_hybrid_kem_vectors.py`, Python standard library only) fed
+  ACVP's ML-KEM-1024 vectors, the FrodoKEM designers' KAT file and
+  Wycheproof's P-384 cases (`testvectors/mlkem1024-frodokem1344-ecdh-p384.json`);
+  the whole encapsulation reproduces all three cases. Every received P-384
+  point is validated; a tampered ML-KEM or FrodoKEM part decapsulates to a
+  different key. Not FIPS approved. Ontology entry
+  `mlkem1024-frodokem1344-ecdh-p384`, `available`, `not-approved`, with a
+  self-test (the combiner against the transcription's answer); `TEST_COUNT` is
+  145. Re-exported as `ironcrypto::hpke::mlkem1024_frodokem1344_p384`.
+- **`recommend agree-key` answers the three-way hybrid where a policy rules out
+  MLKEM1024-P384 and X-Wing but leaves two of its parts standing, one
+  quantum-safe.** This is a changed requirement: post-quantum key agreement
+  with Module-LWE excluded used to have no answer, and now answers the hybrid,
+  from both rankings, with no alternative. Excluding `ec-discrete-log` under
+  the CNSA 2.0 ranking, which also had no answer, now gives it too (it runs on
+  ML-KEM-1024 and FrodoKEM). Under `--compat` with a classical floor of 192 or
+  256 bits and Module-LWE excluded, the answer was X448 or ECDH P-521, and is
+  now the hybrid. With plain LWE or Keccak excluded as well it is refused, and
+  post-quantum key agreement again has no answer; excluding SHA-2, which its
+  combiner uses, also takes it out. It is never the default
+  and never the alternative, and an approved-only build leaves it out.
+  `ic_fips::disable_assumption` agrees: with Module-LWE disabled the hybrid is
+  allowed, and with plain LWE disabled as well it is refused.
+- **SP 800-227** in the standards knowledgebase.
 
 ### Changed
 

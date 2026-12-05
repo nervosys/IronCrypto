@@ -1178,6 +1178,21 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "SP 800-227",
+        title: "Recommendations for Key-Encapsulation Mechanisms",
+        body: Body::Nist,
+        scope: Scope::Algorithm,
+        year: 2025,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.6028/NIST.SP.800-227",
+        summary: "How to use a KEM, and how to combine several: section 4.6.2 approves a key \
+                  combiner over SP 800-56C's key derivation for any number of shared secrets \
+                  when at least one comes from SP 800-56A, SP 800-56B or an approved KEM, with \
+                  ciphertexts, encapsulation keys and a domain separator allowed in FixedInfo.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "SP 800-67",
         title: "Recommendation for the Triple Data Encryption Algorithm (TDEA) Block Cipher",
         body: Body::Nist,

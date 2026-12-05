@@ -1868,6 +1868,36 @@ ic_frodokem::FrodoKem1344Aes::decapsulate_slices(&sk, &ct, &mut secret)?;",
     Ok(())
 }
 
+/// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384: the example's calls,
+/// compiled, and the two secrets shown to agree.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn mlkem1024_frodokem1344_p384_example_compiles_and_matches() -> Result<()> {
+    let mut rng = drbg::Rng::from_entropy(&[0x5b; 48], b"three-way hybrid example")?;
+
+    use ic_hpke::mlkem1024_frodokem1344_p384 as kem;
+    let mut dk = vec![0u8; kem::DECAPS_KEY_LEN];
+    let mut ek = vec![0u8; kem::ENCAPS_KEY_LEN];
+    kem::generate_key_pair_slices(&mut rng, &mut dk, &mut ek)?;
+    let mut ct = vec![0u8; kem::CIPHERTEXT_LEN];
+    let mut secret = [0u8; kem::SHARED_SECRET_LEN];
+    kem::encapsulate_slices(&mut rng, &ek, &mut ct, &mut secret)?;
+    let sent = secret;
+    kem::decapsulate_slices(&dk, &ct, &mut secret)?;
+    assert_eq!(sent, secret);
+    check_example(
+        "mlkem1024-frodokem1344-ecdh-p384",
+        "let mut dk = vec![0u8; kem::DECAPS_KEY_LEN];
+let mut ek = vec![0u8; kem::ENCAPS_KEY_LEN];
+kem::generate_key_pair_slices(&mut rng, &mut dk, &mut ek)?;
+let mut ct = vec![0u8; kem::CIPHERTEXT_LEN];
+let mut secret = [0u8; kem::SHARED_SECRET_LEN];
+kem::encapsulate_slices(&mut rng, &ek, &mut ct, &mut secret)?;
+kem::decapsulate_slices(&dk, &ct, &mut secret)?;",
+    );
+    Ok(())
+}
+
 /// HPKE: the sender's two calls, compiled, then opened by the recipient so
 /// the example is shown to do what it says.
 #[test]
