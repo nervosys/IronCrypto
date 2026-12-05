@@ -793,6 +793,42 @@ This records that reply. It does not record the sent message, its completed
 fields, its sending time or its recipients, none of which have been supplied
 here.
 
+## 0.6.0 release authorization
+
+0.6.0 adds two packages, `ic-ratchet` and `ic-ffi`, so the locations are
+twenty-five. It adds cryptographic functionality 0.5.0 did not have; the
+printed notice lists it. `ic-ratchet` is published marked as not externally
+reviewed, at the maintainer's choice ("Ship, say unreviewed").
+
+The maintainer wrote "sent" after the notice was printed, asked for the
+version to be bumped to 0.6.0 "after everything passes", then to "release,
+publish to crates", and then "When it is done, proceed with the push, tag,
+and publish." Publication proceeds on them.
+
+This agent pushed `integrate-0.6` to `master` (`1338883..5db66ba`), tagged
+`v0.6.0` at `5db66ba` and pushed the tag; the pre-push hook ran the full
+check and passed both times. `cargo publish --workspace` then stopped while
+packaging `ic-mac`, before any upload: `ic-cipher`'s dev-dependencies on
+`ic-kdf` and `ic-mac` carried a version, which made the packages depend on
+each other in a cycle, so `ic-cipher` 0.6.0 had to be on crates.io before
+`ic-mac` could be packaged. Nothing reached crates.io from that attempt.
+
+`e6cf333` made those two dev-dependencies path-only, and `cargo publish
+--workspace --dry-run` then packaged and verified all twenty-five. `ad38a4c`
+added NIST's statement of 2026-12-03 to the advisories, at the
+maintainer's request. Asked whether to move the tag, the maintainer chose
+"Move the tag (Recommended)", so that it names the published source. This
+agent pushed `master` (`5db66ba..ad38a4c`), deleted `v0.6.0` on GitHub,
+re-created it at `ad38a4c`, pushed it, and ran `cargo publish --workspace`;
+the pre-push hook ran the full check and passed for each push. From the
+first tag push until the second, `v0.6.0` named `5db66ba`; between the deletion and the second tag push,
+while the hook's full check ran, GitHub had no `v0.6.0`.
+
+GitHub shows `master` and `v0.6.0` at `ad38a4c`. The crates.io API
+confirmed all twenty-five 0.6.0 packages live. The first upload was
+`ic-core` at 2026-12-05 02:09:34 UTC (2026-12-04 in the maintainer's time
+zone) and the last `ic-cli` at 02:10:31 UTC.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
