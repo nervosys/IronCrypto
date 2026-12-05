@@ -90,6 +90,10 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 // FrodoKEM is not approved, so a build with `--cfg ic_approved_only` leaves
 // it out, as it leaves out every algorithm approved mode does not permit.
 #[cfg(not(ic_approved_only))]

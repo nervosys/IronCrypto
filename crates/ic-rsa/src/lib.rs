@@ -63,6 +63,10 @@
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 #[cfg(feature = "ct-probes")]
 #[doc(hidden)]
 #[allow(unsafe_code)]

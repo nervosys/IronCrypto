@@ -740,6 +740,7 @@ macro_rules! ml_kem {
         #[cfg(test)]
         mod held {
             use super::*;
+            use std::format;
 
             #[cfg(feature = "std")]
             std::thread_local! {

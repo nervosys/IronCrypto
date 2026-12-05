@@ -174,6 +174,10 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 pub use ic_cipher as cipher;
 pub use ic_core as core_types;
 pub use ic_drbg as drbg;
@@ -575,8 +579,10 @@ mod tests {
 // drift from the API. Only under `cargo test`: a published package has no
 // README at this path, and does not need one to build. The rustls example is
 // marked `ignore` there, since this crate does not depend on rustls; the same
-// code is a doctest in `ic-rustls`.
-#[cfg(doctest)]
+// code is a doctest in `ic-rustls`. The README is written for the default
+// build: its examples take `Rng` from the prelude, which has it only with
+// `std`, so a test run without `std` leaves them out.
+#[cfg(all(doctest, feature = "std"))]
 #[doc = include_str!("../../../README.md")]
 struct ReadmeDoctests;
 

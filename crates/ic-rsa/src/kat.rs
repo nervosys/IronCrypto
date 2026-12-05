@@ -441,6 +441,7 @@ oaep_kat!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{format, println, string::String};
 
     #[test]
     fn every_self_test_passes() {

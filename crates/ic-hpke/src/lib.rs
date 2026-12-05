@@ -87,6 +87,10 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 use ic_cipher::{Aes128Gcm, Aes256Gcm, ChaCha20Poly1305};
 use ic_core::traits::internal::Mac;
 use ic_core::traits::{Aead as AeadTrait, Algorithm, KeyAgreement, RandomSource, SelfTest};

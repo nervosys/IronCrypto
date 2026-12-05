@@ -21,6 +21,7 @@ pub fn test_public_key() -> RsaPublicKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{format, println, string::String};
 
     /// The defining RSA identity: `(m^e)^d = m (mod n)` for every m. If the
     /// pinned constants were transcribed wrongly, or if `d` does not match `n`

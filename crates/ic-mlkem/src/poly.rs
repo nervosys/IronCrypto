@@ -436,6 +436,7 @@ mod proofs;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::println;
 
     fn m(x: i64) -> i16 {
         x.rem_euclid(Q as i64) as i16
