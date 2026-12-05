@@ -3,8 +3,20 @@
 //! IronProof proves in Lean that its own transcriptions of FIPS 203's `NTT`,
 //! `NTT^-1` and `MultiplyNTTs` (Algorithms 9, 10, 11 and 12) compose to
 //! negacyclic multiplication modulo `X^256 + 1` and `q`. This module writes,
-//! and holds the code to, a reference file for those transcriptions. It is not
+//! and holds the code to, a reference file for those transcriptions, and pins
+//! the AVX2 driver whose call order IronProof's composition reads. Neither is
 //! a proof.
+//!
+//! # A pin on the AVX2 driver
+//!
+//! IronProof proves the compiled AVX2 blocks `ntt_top`, `ntt_bottom`,
+//! `inv_ntt_bottom` and `inv_ntt_top` of `crate::avx2_kernels` as separate
+//! targets, at IronCrypto 234cd73. To compose them into a statement about the
+//! whole transform it needs the order in which `crate::avx2::ntt` and
+//! `crate::avx2::inv_ntt` call them, and with what pointers. A change to
+//! either body leaves the block proofs standing and the composition
+//! describing code that no longer exists, so a test here fails on any change
+//! to them.
 //!
 //! # The reference file
 //!
@@ -388,4 +400,193 @@ mod reference {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE);
         std::fs::write(&path, out).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     }
+}
+
+/// The text the AVX2 driver pin compares against, whitespace and `//`
+/// comments ignored. This is `crate::avx2::ntt` as it stood at IronCrypto
+/// 234cd73, the commit at which IronProof proved the blocks it calls:
+/// `ntt_top` at coefficient 0, then at coefficient 16, then `ntt_bottom` on
+/// the whole polynomial.
+///
+/// `unsafe` ends its line here only because `scripts/check-safety-comments.py`
+/// reads this string as code; the comparison does not see line breaks.
+const PINNED_NTT: &str = "
+pub(crate) unsafe
+fn ntt(c: &mut [i16; N]) {
+    let p = c.as_mut_ptr();
+    unsafe
+    {
+        for i in 0..2 {
+            k::ntt_top(p.add(16 * i));
+        }
+        k::ntt_bottom(p);
+    }
+}";
+
+/// `crate::avx2::inv_ntt`, likewise, at 234cd73: `inv_ntt_bottom` on the
+/// whole polynomial, then `inv_ntt_top` at coefficient 0, then at 16.
+const PINNED_INV_NTT: &str = "
+pub(crate) unsafe
+fn inv_ntt(c: &mut [i16; N]) {
+    let p = c.as_mut_ptr();
+    unsafe
+    {
+        k::inv_ntt_bottom(p);
+        for i in 0..2 {
+            k::inv_ntt_top(p.add(16 * i));
+        }
+    }
+}";
+
+const PIN_MESSAGE: &str = "the AVX2 NTT driver changed; IronProof's ML-KEM composition (driver \
+     order and block proofs at 234cd73) must be re-read before this pin is updated -- see \
+     docs/FIPS.md";
+
+/// The function `pub(crate) unsafe fn <name>(` in `source`, from that text to
+/// its closing brace. `None` unless the signature occurs exactly once and its
+/// braces balance.
+fn function_text<'a>(source: &'a str, name: &str) -> Option<&'a str> {
+    const PREFIX: &str = "pub(crate) unsafe fn ";
+    let mut found = source
+        .match_indices(PREFIX)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            let rest = &source[at + PREFIX.len()..];
+            rest.starts_with(name) && rest[name.len()..].starts_with('(')
+        });
+    let start = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let open = start + source[start..].find('{')?;
+    let mut depth = 0usize;
+    for (i, ch) in source[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&source[start..open + i + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whitespace-separated tokens of `text`, each line cut at `//`.
+fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .flat_map(str::split_whitespace)
+}
+
+/// Whether `source` holds both driver functions exactly as pinned.
+fn driver_matches_pin(source: &str) -> bool {
+    [("ntt", PINNED_NTT), ("inv_ntt", PINNED_INV_NTT)]
+        .iter()
+        .all(|(name, pinned)| {
+            function_text(source, name).is_some_and(|got| tokens(got).eq(tokens(pinned)))
+        })
+}
+
+/// The pin: the bodies of `crate::avx2::ntt` and `crate::avx2::inv_ntt`, read
+/// from `avx2.rs` with `include_str!`, compared token for token (whitespace
+/// and `//` comments ignored) with their text at IronCrypto 234cd73, the
+/// commit at which IronProof proved the four transform blocks.
+///
+/// What it establishes: the source still calls the blocks in the order, with
+/// the pointer offsets and loop counts, that IronProof's composition reads.
+///
+/// What it does not: it reads source text, not the compiled code, so it says
+/// nothing about how the driver is compiled, and nothing about the blocks
+/// themselves or the constant table (`avx2_kernels::CONSTS`) they load their
+/// zetas from. Those live in `avx2_kernels.rs` and are IronProof's targets,
+/// proved at 234cd73; this test does not notice a change there. It does not
+/// check that the AVX2 path is the one taken (that is `crate::poly`'s
+/// dispatch), nor that the driver computes FIPS 203's `NTT`: that is
+/// IronProof's composition, and `poly`'s tests hold the AVX2 driver to the
+/// portable code's integers. Runs on every host, with or without `std` or
+/// AVX2.
+#[test]
+fn the_avx2_ntt_driver_is_the_one_ironproof_read() {
+    assert!(driver_matches_pin(include_str!("avx2.rs")), "{PIN_MESSAGE}");
+}
+
+/// The pin is not vacuous: a changed offset, a moved call, a changed loop
+/// count or a swapped table fails it, and a comment does not.
+///
+/// The ML-KEM blocks take no table argument: each loads its zetas from
+/// `avx2_kernels::CONSTS` at offsets fixed in its own text, so the table a
+/// call uses is chosen by which block it calls, and a swapped table is a call
+/// to the other direction's block.
+#[test]
+fn the_driver_pin_refuses_a_changed_driver() {
+    let source = include_str!("avx2.rs");
+    let check = |from: &str, to: &str, want: bool| {
+        assert_eq!(
+            source.matches(from).count(),
+            1,
+            "{from:?} occurs once in avx2.rs"
+        );
+        let edited = source.replacen(from, to, 1);
+        assert_eq!(driver_matches_pin(&edited), want, "{from:?} -> {to:?}");
+    };
+    // Offsets.
+    check(
+        "k::ntt_top(p.add(16 * i))",
+        "k::ntt_top(p.add(8 * i))",
+        false,
+    );
+    check(
+        "k::inv_ntt_top(p.add(16 * i))",
+        "k::inv_ntt_top(p.add(8 * i))",
+        false,
+    );
+    check("k::ntt_bottom(p);", "k::ntt_bottom(p.add(16));", false);
+    // Moved calls: each body's two steps in the other order.
+    check(
+        "for i in 0..2 {
+            k::ntt_top(p.add(16 * i));
+        }
+        k::ntt_bottom(p);",
+        "k::ntt_bottom(p);
+        for i in 0..2 {
+            k::ntt_top(p.add(16 * i));
+        }",
+        false,
+    );
+    check(
+        "k::inv_ntt_bottom(p);
+        for i in 0..2 {
+            k::inv_ntt_top(p.add(16 * i));
+        }",
+        "for i in 0..2 {
+            k::inv_ntt_top(p.add(16 * i));
+        }
+        k::inv_ntt_bottom(p);",
+        false,
+    );
+    // A loop count.
+    check(
+        "for i in 0..2 {
+            k::ntt_top",
+        "for i in 0..1 {
+            k::ntt_top",
+        false,
+    );
+    // Swapped tables: the other direction's block, and so its zetas.
+    check("k::ntt_bottom(p);", "k::inv_ntt_bottom(p);", false);
+    check("k::inv_ntt_top(p.add", "k::ntt_top(p.add", false);
+    // A comment and a blank line change nothing.
+    check(
+        "let p = c.as_mut_ptr();
+    // SAFETY: as in `ntt`",
+        "let p = c.as_mut_ptr();
+
+    // a remark
+    // SAFETY: as in `ntt`",
+        true,
+    );
 }
