@@ -190,6 +190,10 @@ struct Trans {
 
 /// Bits of `f` and `g` a packed round starts from, and the steps it may run.
 const LOW: u32 = 20;
+// Read only by `const _` assertions, which rustc before 1.89 does not count
+// as a use: the declared rust-version, 1.87, warns that it is never used,
+// and later compilers do not.
+#[allow(dead_code)]
 const MAX_ROUND: u32 = 19;
 
 /// The matrix of a round, from its packed rows: `(a, b)` from `F`, `(c, d)`
@@ -594,6 +598,10 @@ pub(crate) fn invert<M: Modulus<5>>(x: &[u64; 4]) -> [u64; 4] {
 
 /// Batches of 62 in a 384-bit inversion: enough for Theorem 11.2's
 /// `floor((49d + 80) / 17)` divsteps at `d = 384`.
+// Read only by `const _` assertions, which rustc before 1.89 does not count
+// as a use: the declared rust-version, 1.87, warns that it is never used,
+// and later compilers do not.
+#[allow(dead_code)]
 const BATCHES_384: usize = 18;
 const _: () = assert!(62 * BATCHES_384 >= (49 * 384 + 80) / 17);
 
@@ -639,6 +647,10 @@ pub(crate) fn invert_384<M: Modulus<7>>(x: &[u64; 6]) -> [u64; 6] {
 
 /// Batches of 62 in a 521-bit inversion: enough for Theorem 11.2's
 /// `floor((49d + 80) / 17)` divsteps at `d = 521`, which is 1506.
+// Read only by `const _` assertions, which rustc before 1.89 does not count
+// as a use: the declared rust-version, 1.87, warns that it is never used,
+// and later compilers do not.
+#[allow(dead_code)]
 const BATCHES_521: usize = 25;
 const _: () = assert!(62 * BATCHES_521 >= (49 * 521 + 80) / 17);
 

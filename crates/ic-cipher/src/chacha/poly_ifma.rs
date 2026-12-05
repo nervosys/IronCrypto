@@ -122,10 +122,19 @@ pub struct Table {
 }
 
 // Byte offsets into `Table`, which the assembly writes as literals.
+//
+// Read only by the `const _` assertions after `lanes`, which rustc before
+// 1.89 does not count as a use: the declared rust-version, 1.87, warns that
+// each is never used, and later compilers do not.
+#[allow(dead_code)]
 const LANES_AT: usize = 0;
+#[allow(dead_code)]
 const R4_AT: usize = 192;
+#[allow(dead_code)]
 const ACC_AT: usize = 216;
+#[allow(dead_code)]
 const MASK_AT: usize = 240;
+#[allow(dead_code)]
 const PAD_AT: usize = 248;
 
 impl Drop for Table {
