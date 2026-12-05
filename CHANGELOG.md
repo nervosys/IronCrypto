@@ -69,6 +69,21 @@ new crate, as a component for a hybrid; it is not FIPS approved, and
 - **NIST IR 8413-upd1, NIST IR 8545 and NIST IR 8547** in the standards
   knowledgebase, as informational status reports, cited by these entries.
 
+- **Hybrids are modelled as hybrids.** A new relation, `combines`, names a
+  hybrid's components, which are alternatives for security; X-Wing,
+  MLKEM1024-P384, the four composite KEMs and the four composite signatures
+  use it for their components and keep `built-on` for their combiners' hashes.
+  `ic_ontology::survives` says whether an entry still holds with a set of
+  assumptions taken as broken (a hybrid only falls when every component does),
+  `ic_ontology::stands` whether it may still be used (a hybrid needs at least
+  two surviving components, one quantum-safe if it was), and
+  `ic_ontology::strength_under` its strength then. `Query::excluding`,
+  `recommend` and `ic_fips::disable_assumption` apply `stands`. `rests_on` and
+  `affected_by` still report the union, so the lists of affected algorithms do
+  not change. For every two-component hybrid `stands` is the old rule, and
+  with nothing excluded every `recommend` answer is unchanged, held by a new
+  test against answers recorded before the change.
+
 ### Changed
 
 - **`KnownButUnavailable` names only an algorithm a caller could rely on

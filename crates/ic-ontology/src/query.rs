@@ -21,7 +21,7 @@
 //! assert!(hits.iter().any(|e| e.id == "aes-256-gcm"));
 //! ```
 
-use crate::assumptions::{rests_on, Assumptions};
+use crate::assumptions::{stands, strength_under, Assumptions};
 use crate::registry::REGISTRY;
 use crate::types::{Class, Entry, ImplStatus, Purpose};
 
@@ -104,7 +104,12 @@ impl Query {
         self
     }
 
-    /// Drop every entry that rests on any of `excluded`; see [`rests_on`].
+    /// Take every assumption in `excluded` as broken: drop each entry that
+    /// does not [`stand`](crate::assumptions::stands) without them, and judge
+    /// a hybrid that has lost a component by
+    /// [`strength_under`](crate::assumptions::strength_under) in the strength
+    /// filters. For anything that is not a hybrid this drops exactly the
+    /// entries that rest on one of them.
     pub const fn excluding(mut self, excluded: Assumptions) -> Self {
         self.excluded = excluded;
         self
@@ -135,7 +140,12 @@ impl Query {
                 return false;
             }
         }
-        if e.strength.classical < self.min_classical || e.strength.quantum < self.min_quantum {
+        let strength = if self.excluded.is_empty() {
+            e.strength
+        } else {
+            strength_under(e.id, self.excluded).unwrap_or(e.strength)
+        };
+        if strength.classical < self.min_classical || strength.quantum < self.min_quantum {
             return false;
         }
         if self.fips_only && !e.fips.permitted_in_approved_mode() {
@@ -154,7 +164,7 @@ impl Query {
         }
         if !self.excluded.is_empty() {
             // An entry the ontology cannot resolve rests on nothing it knows.
-            if rests_on(e.id).is_some_and(|r| r.intersects(self.excluded)) {
+            if stands(e.id, self.excluded) == Some(false) {
                 return false;
             }
         }

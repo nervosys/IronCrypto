@@ -18,7 +18,7 @@ might branch on is an enum with a stable identifier:
 | `implementationStatus` | `available`, `planned`, `excluded` |
 | `performance` | `fast`, `moderate`, `slow`, `deliberately-slow` |
 | `severity` | `critical`, `serious`, `advisory` |
-| `relation` | `built-on`, `supersedes`, `superseded-by`, `pairs-with`, `specializes` |
+| `relation` | `built-on`, `supersedes`, `superseded-by`, `pairs-with`, `specializes`, `combines` |
 
 Prose still exists — `summary`, `notes`, each constraint's `requirement` and
 `consequence` — but it is never load-bearing. An agent can act correctly using
@@ -168,6 +168,47 @@ Poly1305 and Shamir's scheme assume no hard problem and are listed as
 unconditional; `rests_on` returns `None` for a name it does not know, so an
 unknown name is never read as one of them. `ic ontology assumptions [<id>]`, the `crypto_assumptions` MCP
 tool, and the `restsOn` field of `ic ontology show --json` give the same answer.
+
+#### Hybrids: affected by each part, broken only by all of them
+
+A hybrid names its components with `combines` edges, and what every component
+relies on -- its combiner's hash -- with `built-on`. X-Wing combines ML-KEM-768
+and X25519 and is built on SHA3-256 and SHAKE256. Two questions get two
+answers:
+
+- **Which results touch it?** `rests_on` and `affected_by` take the union of
+  every component's assumptions, as before: X-Wing is affected by a lattice
+  result and by a curve result, and the lists `ic ontology assumptions` prints
+  did not change.
+- **Does it still hold?** `assumptions::survives(name, excluded)` takes every
+  excluded assumption as broken. A component is broken if any assumption it
+  rests on is; a hybrid is broken only if every component is, or if something
+  all of them rely on is.
+- **May it still be used?** `assumptions::stands(name, excluded)` is what
+  `Query::excluding`, `select::recommend` and `ic_fips::disable_assumption`
+  apply. A hybrid stands only if at least two components survive, so that it is
+  still a hybrid rather than one component alone under another name, and, if it
+  was quantum-safe, one of the survivors is. For a two-component hybrid that is
+  exactly "rests on nothing excluded", the rule before hybrids were modelled, so
+  X-Wing, MLKEM1024-P384, the composite KEMs and the composite signatures
+  answer as they did: with Module-LWE excluded each is its classical half
+  alone, and is neither offered nor allowed.
+- **How strong is it then?** `assumptions::strength_under` gives a hybrid that
+  lost a component the larger of its standing components' strengths, field by
+  field (an attacker still has to break each of them), and never more than the
+  entry declares. An excluded component counts for nothing rather than for a
+  weakened figure, because the policy said to take it as broken. Quantum
+  safety under a policy is that strength's quantum figure being above zero,
+  which holds only when a standing component is quantum-safe.
+
+The ic-ratchet suites are not modelled as hybrids: they key messages from both
+a curve and ML-KEM, but authenticate with a classical signature alone, so a
+curve break is a break of the suite. They rest on both, and fall to either.
+
+With nothing excluded every answer `recommend` gives is unchanged;
+`crates/ic-ontology/tests/recommend_unchanged.rs` holds every intent under a
+grid of 160 policies, which contains every `Policy` constant and its compat
+form, to answers recorded before these semantics existed.
 
 ## Exports
 

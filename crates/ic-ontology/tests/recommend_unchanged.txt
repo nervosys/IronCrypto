@@ -1,0 +1,134 @@
+# recommend() with nothing excluded, default build, recorded from 975fc80
+# before hybrid semantics were added. Read by tests/recommend_unchanged.rs.
+# outcomes: index, then "ok primary alternative" ("-" for none), "nothing" or "unavailable id"
+o 0 ok aes-256-gcm chacha20-poly1305
+o 1 ok chacha20-poly1305 aes-256-gcm
+o 2 nothing
+o 3 ok aes-256-gcm -
+o 4 ok sha2-384 sha2-512
+o 5 ok sha2-256 sha2-512
+o 6 ok sha2-512 -
+o 7 ok hmac-sha2-384 hmac-sha2-512
+o 8 ok hmac-sha2-256 hmac-sha2-512
+o 9 ok hmac-sha2-512 -
+o 10 ok hmac-sha2-512 hmac-sha3-512
+o 11 ok hkdf-sha2-384 hkdf-sha2-512
+o 12 ok hkdf-sha2-256 sp800-108-counter-hmac-sha2-256
+o 13 ok hkdf-sha2-512 -
+o 14 ok pbkdf2-hmac-sha2-512 pbkdf2-hmac-sha2-384
+o 15 ok argon2id pbkdf2-hmac-sha2-256
+o 16 ok pbkdf2-hmac-sha2-512 -
+o 17 ok pbkdf2-hmac-sha2-256 -
+o 18 ok mlkem1024-p384 x-wing
+o 19 ok x25519 ecdh-p256
+o 20 ok mlkem1024-p384 -
+o 21 ok ecdh-p384 -
+o 22 ok ecdh-p256 -
+o 23 ok ml-kem-1024 ml-kem-768
+o 24 ok ml-kem-1024 -
+o 25 ok mldsa87-ecdsa-p384-sha512 slh-dsa
+o 26 ok ed25519 ecdsa-p256-sha256
+o 27 ok mldsa87-ed448-shake256 slh-dsa
+o 28 ok mldsa87-ecdsa-p384-sha512 -
+o 29 ok mldsa87-ed448-shake256 -
+o 30 ok ecdsa-p384-sha384 -
+o 31 ok ecdsa-p256-sha256 -
+o 32 ok ml-dsa-87 slh-dsa
+o 33 ok ml-dsa-87 -
+o 34 ok hmac-drbg-sha2-512 ctr-drbg-aes-256
+o 35 ok hmac-drbg-sha2-256 ctr-drbg-aes-256
+o 36 ok ic-ratchet-cnsa2 ic-ratchet-pqxdh-triple
+o 37 ok ic-ratchet-cnsa2 -
+# answers: intent, require_fips, min_classical_bits, then 16 outcome indices for
+# min_quantum_bits 0, 128, 192, 256, each as (cnsa-2.0, aes_hardware false), (cnsa-2.0, true),
+# (compat, false), (compat, true)
+a encrypt-message 0 0 0 0 1 0 0 0 1 0 2 2 2 2 2 2 2 2
+a encrypt-message 0 112 0 0 1 0 0 0 1 0 2 2 2 2 2 2 2 2
+a encrypt-message 0 128 0 0 1 0 0 0 1 0 2 2 2 2 2 2 2 2
+a encrypt-message 0 192 0 0 1 0 0 0 1 0 2 2 2 2 2 2 2 2
+a encrypt-message 0 256 0 0 1 0 0 0 1 0 2 2 2 2 2 2 2 2
+a encrypt-message 1 0 3 3 3 3 3 3 3 3 2 2 2 2 2 2 2 2
+a encrypt-message 1 112 3 3 3 3 3 3 3 3 2 2 2 2 2 2 2 2
+a encrypt-message 1 128 3 3 3 3 3 3 3 3 2 2 2 2 2 2 2 2
+a encrypt-message 1 192 3 3 3 3 3 3 3 3 2 2 2 2 2 2 2 2
+a encrypt-message 1 256 3 3 3 3 3 3 3 3 2 2 2 2 2 2 2 2
+a hash-data 0 0 4 4 5 5 6 6 6 6 2 2 2 2 2 2 2 2
+a hash-data 0 112 4 4 5 5 6 6 6 6 2 2 2 2 2 2 2 2
+a hash-data 0 128 4 4 5 5 6 6 6 6 2 2 2 2 2 2 2 2
+a hash-data 0 192 4 4 6 6 6 6 6 6 2 2 2 2 2 2 2 2
+a hash-data 0 256 6 6 6 6 6 6 6 6 2 2 2 2 2 2 2 2
+a hash-data 1 0 4 4 5 5 6 6 6 6 2 2 2 2 2 2 2 2
+a hash-data 1 112 4 4 5 5 6 6 6 6 2 2 2 2 2 2 2 2
+a hash-data 1 128 4 4 5 5 6 6 6 6 2 2 2 2 2 2 2 2
+a hash-data 1 192 4 4 6 6 6 6 6 6 2 2 2 2 2 2 2 2
+a hash-data 1 256 6 6 6 6 6 6 6 6 2 2 2 2 2 2 2 2
+a authenticate-message 0 0 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a authenticate-message 0 112 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a authenticate-message 0 128 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a authenticate-message 0 192 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a authenticate-message 0 256 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a authenticate-message 1 0 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a authenticate-message 1 112 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a authenticate-message 1 128 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a authenticate-message 1 192 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a authenticate-message 1 256 7 7 8 8 7 7 8 8 7 7 7 7 9 9 10 10
+a derive-key 0 0 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a derive-key 0 112 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a derive-key 0 128 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a derive-key 0 192 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a derive-key 0 256 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a derive-key 1 0 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a derive-key 1 112 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a derive-key 1 128 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a derive-key 1 192 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a derive-key 1 256 11 11 12 12 11 11 12 12 11 11 11 11 13 13 13 13
+a hash-password 0 0 14 14 15 15 14 14 15 15 14 14 14 14 16 16 16 16
+a hash-password 0 112 14 14 15 15 14 14 15 15 14 14 14 14 16 16 16 16
+a hash-password 0 128 14 14 15 15 14 14 15 15 14 14 14 14 16 16 16 16
+a hash-password 0 192 14 14 15 15 14 14 15 15 14 14 14 14 16 16 16 16
+a hash-password 0 256 14 14 15 15 14 14 15 15 14 14 14 14 16 16 16 16
+a hash-password 1 0 14 14 17 17 14 14 17 17 14 14 14 14 16 16 16 16
+a hash-password 1 112 14 14 17 17 14 14 17 17 14 14 14 14 16 16 16 16
+a hash-password 1 128 14 14 17 17 14 14 17 17 14 14 14 14 16 16 16 16
+a hash-password 1 192 14 14 17 17 14 14 17 17 14 14 14 14 16 16 16 16
+a hash-password 1 256 14 14 17 17 14 14 17 17 14 14 14 14 16 16 16 16
+a agree-key 0 0 18 18 19 19 18 18 18 18 18 18 18 18 20 20 20 20
+a agree-key 0 112 18 18 19 19 18 18 18 18 18 18 18 18 20 20 20 20
+a agree-key 0 128 18 18 19 19 18 18 18 18 18 18 18 18 20 20 20 20
+a agree-key 0 192 18 18 18 18 18 18 18 18 18 18 18 18 20 20 20 20
+a agree-key 0 256 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20
+a agree-key 1 0 21 21 22 22 2 2 23 23 2 2 23 23 2 2 24 24
+a agree-key 1 112 21 21 22 22 2 2 23 23 2 2 23 23 2 2 24 24
+a agree-key 1 128 21 21 22 22 2 2 23 23 2 2 23 23 2 2 24 24
+a agree-key 1 192 21 21 23 23 2 2 23 23 2 2 23 23 2 2 24 24
+a agree-key 1 256 2 2 24 24 2 2 24 24 2 2 24 24 2 2 24 24
+a sign-data 0 0 25 25 26 26 25 25 27 27 28 28 29 29 28 28 29 29
+a sign-data 0 112 25 25 26 26 25 25 27 27 28 28 29 29 28 28 29 29
+a sign-data 0 128 25 25 26 26 25 25 27 27 28 28 29 29 28 28 29 29
+a sign-data 0 192 28 28 29 29 28 28 29 29 28 28 29 29 28 28 29 29
+a sign-data 0 256 28 28 29 29 28 28 29 29 28 28 29 29 28 28 29 29
+a sign-data 1 0 30 30 31 31 2 2 32 32 2 2 33 33 2 2 33 33
+a sign-data 1 112 30 30 31 31 2 2 32 32 2 2 33 33 2 2 33 33
+a sign-data 1 128 30 30 31 31 2 2 32 32 2 2 33 33 2 2 33 33
+a sign-data 1 192 30 30 33 33 2 2 33 33 2 2 33 33 2 2 33 33
+a sign-data 1 256 2 2 33 33 2 2 33 33 2 2 33 33 2 2 33 33
+a generate-random 0 0 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a generate-random 0 112 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a generate-random 0 128 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a generate-random 0 192 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a generate-random 0 256 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a generate-random 1 0 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a generate-random 1 112 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a generate-random 1 128 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a generate-random 1 192 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a generate-random 1 256 34 34 35 35 34 34 35 35 2 2 2 2 2 2 2 2
+a e2ee-messaging 0 0 36 36 36 36 36 36 36 36 2 2 2 2 2 2 2 2
+a e2ee-messaging 0 112 36 36 36 36 36 36 36 36 2 2 2 2 2 2 2 2
+a e2ee-messaging 0 128 36 36 36 36 36 36 36 36 2 2 2 2 2 2 2 2
+a e2ee-messaging 0 192 37 37 37 37 37 37 37 37 2 2 2 2 2 2 2 2
+a e2ee-messaging 0 256 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+a e2ee-messaging 1 0 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+a e2ee-messaging 1 112 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+a e2ee-messaging 1 128 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+a e2ee-messaging 1 192 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+a e2ee-messaging 1 256 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2

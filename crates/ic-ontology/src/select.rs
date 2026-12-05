@@ -49,7 +49,7 @@
 //! [`Policy::compat`] opts back to the rankings this library used before,
 //! which answer those with ECDH and ECDSA on P-256.
 
-use crate::assumptions::{rests_on, Assumption, Assumptions};
+use crate::assumptions::{rests_on, stands, Assumption, Assumptions};
 use crate::query::Query;
 use crate::types::{Class, Constraint, Entry, FipsStatus, ImplStatus, Purpose};
 
@@ -153,9 +153,13 @@ pub struct Policy {
     /// ChaCha20-Poly1305 the faster choice by a wide margin.
     pub aes_hardware: bool,
     /// Assumptions the answer must not rest on, however the rest of the policy
-    /// reads. A candidate that rests on one is never the primary or the
-    /// alternative, and is listed in `rejected` with the assumption named. When
-    /// nothing is left, the answer is [`NoRecommendation::NothingSatisfiesPolicy`].
+    /// reads: each is taken to be broken. A candidate that rests on one is
+    /// never the primary or the alternative, and is listed in `rejected` with
+    /// the assumption named. A hybrid is the exception where it still
+    /// [`stands`](crate::assumptions::stands): at least two of its components
+    /// survive, one of them quantum-safe if it was, and it is then judged at
+    /// the strength they leave it. When nothing is left, the answer is
+    /// [`NoRecommendation::NothingSatisfiesPolicy`].
     ///
     /// This is how a deployment stops using a whole family at run time: see
     /// `ic_fips::disable_assumption`.
@@ -450,12 +454,10 @@ pub fn recommend(intent: Intent, policy: Policy) -> Result<Recommendation, NoRec
             }
         }
         // Whatever the curated text rejected for other reasons, but which also
-        // rests on an excluded assumption, is rejected for that, too.
+        // falls to an excluded assumption, is rejected for that, too.
         for slot in rec.rejected.iter_mut().flatten() {
-            if let Some(e) = crate::query::get(slot.id) {
-                if let Some(a) = rests_on(e.id).and_then(|r| r.first_in(policy.excluded)) {
-                    slot.reason = excluded_reason(a);
-                }
+            if let Some(a) = falls_to(slot.id, policy.excluded) {
+                slot.reason = excluded_reason(a);
             }
         }
     }
@@ -941,10 +943,21 @@ fn cnsa_rationale(id: &str) -> &'static str {
     }
 }
 
+/// The excluded assumption `id` falls to, if it does not
+/// [`stand`](crate::assumptions::stands) without them: the first of them it
+/// rests on. `None` for an entry that stands, which includes a hybrid that
+/// rests on an excluded assumption but keeps enough components without it.
+fn falls_to(id: &str, excluded: Assumptions) -> Option<Assumption> {
+    if stands(id, excluded) != Some(false) {
+        return None;
+    }
+    rests_on(id).and_then(|r| r.first_in(excluded))
+}
+
 /// Record that `e` was passed over because of an excluded assumption, if it
-/// rests on one and is not already listed. A full list gives up its last slot.
+/// falls to one and is not already listed. A full list gives up its last slot.
 fn note_excluded(rec: &mut Recommendation, e: &'static Entry, excluded: Assumptions) {
-    let Some(a) = rests_on(e.id).and_then(|r| r.first_in(excluded)) else {
+    let Some(a) = falls_to(e.id, excluded) else {
         return;
     };
     let reason = excluded_reason(a);

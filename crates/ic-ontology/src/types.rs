@@ -456,6 +456,12 @@ pub enum Relation {
     PairsWith,
     /// This algorithm is a parameterization of the target family.
     Specializes,
+    /// This algorithm is a hybrid, and the target is one of its components:
+    /// an alternative for security, so the hybrid holds while any of them
+    /// does. What every component relies on, such as the combiner's hash, is
+    /// a [`BuiltOn`](Relation::BuiltOn) edge instead. See
+    /// [`crate::assumptions::survives`].
+    Combines,
 }
 
 impl Relation {
@@ -471,6 +477,7 @@ impl Relation {
         Relation::SupersededBy,
         Relation::PairsWith,
         Relation::Specializes,
+        Relation::Combines,
     ];
 
     /// Stable identifier used in every serialized form.
@@ -481,6 +488,7 @@ impl Relation {
             Self::SupersededBy => "superseded-by",
             Self::PairsWith => "pairs-with",
             Self::Specializes => "specializes",
+            Self::Combines => "combines",
         }
     }
 }
@@ -637,6 +645,7 @@ mod tests {
                 Relation::SupersededBy => Relation::SupersededBy,
                 Relation::PairsWith => Relation::PairsWith,
                 Relation::Specializes => Relation::Specializes,
+                Relation::Combines => Relation::Combines,
             }
         }
 
@@ -651,7 +660,7 @@ mod tests {
         assert_eq!(Performance::ALL.len(), 4);
         assert_eq!(Severity::ALL.len(), 3);
         assert_eq!(Unit::ALL.len(), 2);
-        assert_eq!(Relation::ALL.len(), 5);
+        assert_eq!(Relation::ALL.len(), 6);
 
         for v in ImplStatus::ALL {
             assert_eq!(identify_status(*v), *v);
