@@ -2349,9 +2349,15 @@ cases.
   drawn three times an attempt, as before 2026-12-02.
 - KMAC, `ic-mac/src/kmac.rs` (`STACK_SCRUB = 2048`), every build: `finalize`
   and `finalize_xof`. Its deepest dead frame measured 1.7 KiB.
+- X25519, `ic-ec/src/x25519.rs` (`STACK_SCRUB = 8192`), `std` builds:
+  `public_key` and `agree`, each with its work in an `#[inline(never)]`
+  inner function. Since 2026-12-05; see "Stack scrubbing after X25519",
+  below.
 - Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,
   `PreparedDecapsulationKey`), which are a follow-up; the public SHA-3,
-  SHAKE and cSHAKE functions; and every verification path.
+  SHAKE and cSHAKE functions; X448, ECDH on the Weierstrass curves and
+  Ed25519 and Ed448 signing, which leave secret-dependent residue too (the
+  section below measures three of them); and every verification path.
 
 ### Residue after the per-operation sizes, 2026-10-16
 
@@ -2468,9 +2474,71 @@ the call site. The other targets keep the volatile stores.
   than `N`. The residue the harness measures below the caller's frame, after
   the per-operation sizes, is the 9 to 11 code-address bytes at the public
   function's own frame, which no scrub inside it can reach.
-- The ML-KEM and ML-DSA scrubs are `std`-only, because a 16 to 64 KiB frame
-  does not belong on a constrained stack. KMAC's 2 KiB scrub runs in every
-  build.
+- The ML-KEM, ML-DSA and X25519 scrubs are `std`-only, because a 8 to 64 KiB
+  frame does not belong on a constrained stack. KMAC's 2 KiB scrub runs in
+  every build.
+
+### Stack scrubbing after X25519, 2026-12-05
+
+IronProof's `wipe_stack` check found that the AVX-512 IFMA ladder's kernels
+(`f51x4`) use no stack themselves; what it saw below them was its own probe
+harness. That does not make the operation clean. The policy above scrubs a
+one-shot operation on secrets whose dead frames hold secret-derived bytes
+that nothing else overwrites, sized by measurement, in `std` builds when
+the frame is large; so the question for X25519 was what its public entry
+points leave, measured.
+
+A scratch harness, not in the repository, painting as `bench/src/stack.rs` does:
+96 KiB below the probe's frame painted with `0xA5`, one call, the region
+read back; then the same with a second private key. A byte that differs
+between the two keys is secret-dependent. Release, LTO, x86-64 on the Zen 5
+part, rustc 1.100.0, one build per field (`--cfg ic_no_avx512` for MULX/ADX,
+with `--cfg ic_ec_portable` too for the portable field). Bytes below the
+probe's frame: deepest secret-dependent byte, and the count of such bytes,
+with no scrub:
+
+| Operation | Default build (IFMA) | `ic_no_avx512` (MULX/ADX) | Portable |
+| --- | --- | --- | --- |
+| X25519 `agree` | 2727 / 1405 | 2727 / 401 | 1623 / 1098 |
+| X25519 `public_key` (basepoint table) | 3295 / 1663 | 4615 / 747 | 2063 / 1290 |
+| X448 `agree` | 4039 / 1995 | 4039 / 1995 | 3991 / 3014 |
+| ECDH P-256 `agree` | 11439 / 1752 | 11439 / 1703 | 11439 / 1703 |
+| Ed25519 `sign` | 4895 / 1133 | 6215 / 920 | 4863 / 731 |
+
+`stack_scrub::<N>` called by the harness straight after X25519 returned,
+deepest secret-dependent byte left:
+
+| `N` | `agree`, IFMA / MULX/ADX / portable | `public_key`, the same |
+| --- | --- | --- |
+| 1024 | 2727 / 2727 / 1623 | 3295 / 4615 / 2063 |
+| 2048 | 2727 / 2727 / none | 3295 / 4615 / 2063 |
+| 4096 | none / none / none | none / 4615 / none |
+| 8192 | none | none |
+
+So 4 KiB leaves 143 secret-dependent bytes of `public_key` on the MULX/ADX
+field, and 8 KiB, the next power of two, is the size: 3.5 KiB of margin
+over the deepest byte measured. With the scrub in the library, the same
+harness calling the public functions finds, on every field, 56
+secret-dependent bytes no deeper than 135 bytes: the harness's own private
+key and output arrays in its caller's frame, which a scrub inside the
+operation cannot reach by design.
+
+Cost: X25519 alone, best of nine batches of 2000, the two builds run
+alternately four times. `agree` 11.59 to 11.70 microseconds before and
+11.63 to 11.71 after on IFMA, 13.08 to 13.22 and 13.12 to 13.25 on
+MULX/ADX, 21.20 to 21.31 and 21.29 to 21.46 portable; `public_key` 2.96 to
+3.18 and 2.99 to 3.14 on IFMA. Parity: the spreads overlap. An 8 KiB
+`rep stosb` is some 35 ns by the per-call figures above, 0.3 percent of an
+`agree` and about 1 percent of a `public_key`.
+
+Not done here, by the same reasoning, and measured above: X448 (a 4 KiB
+scrub would just cover the 4039 bytes; 8 KiB for margin), ECDH on P-256
+(11.4 KiB, so 16 KiB; P-384 and P-521 not measured) and Ed25519 signing
+(6.2 KiB, so 8 KiB; Ed448 not measured). Each is the same change at its own
+entry point. Without `std` none of the X25519 entry points scrubs; its
+portable ladder reached 1.6 to 2.1 KiB on x86-64, which a 2 KiB scrub, as
+KMAC's, would not quite cover, and the depth on a Cortex-M was not
+measured.
 
 ## Ed448 on the 64-bit targets, 2026-11-03
 

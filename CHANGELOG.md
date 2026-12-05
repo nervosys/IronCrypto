@@ -181,6 +181,14 @@ CMVP validated.
   compiled code has no stack access on x86-64, AArch64, Cortex-M or RISC-V.
   Outputs are unchanged; ML-DSA-65 verification measured about 8 percent
   faster on one machine, signing and key generation at parity.
+- **X25519 scrubs the stack it used**, in `std` builds: `public_key` and
+  `agree` overwrite 8 KiB below themselves on return (`ic_core::stack_scrub`),
+  as ML-KEM, ML-DSA, KMAC and FrodoKEM do. Without it they left 400 to 1700
+  secret-dependent bytes in dead stack, as deep as 4.6 KiB, on each of the
+  three fields; with it, none below the caller's frame. Outputs are
+  unchanged and the cost measured at parity. X448, ECDH and Ed25519 signing
+  leave residue too and are not scrubbed yet (docs/CONSTANT_TIME.md,
+  "Stack scrubbing after X25519").
 
 ## 0.6.0
 

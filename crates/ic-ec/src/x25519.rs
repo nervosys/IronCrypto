@@ -199,9 +199,8 @@ impl KeyAgreement for X25519 {
         ic_core::module::operational()?;
         ensure!(private_key.len() == 32, InvalidLength, "x25519 private key");
         ensure!(out.len() == 32, InvalidLength, "x25519 public key buffer");
-        let mut k = [0u8; 32];
-        clamp(private_key, &mut k);
-        out.copy_from_slice(&mul_basepoint(&k));
+        public_key_unscrubbed(private_key, out);
+        scrub_stack();
         Ok(())
     }
 
@@ -219,25 +218,62 @@ impl KeyAgreement for X25519 {
             "x25519 shared secret buffer"
         );
 
-        let mut k = [0u8; 32];
-        clamp(private_key, &mut k);
-        let mut u = [0u8; 32];
-        u.copy_from_slice(peer_public_key);
-
-        let shared = ladder(&k, &u);
-
-        // RFC 7748 §6.1: an all-zero shared secret means the peer supplied a
-        // small-order point. Rejecting it stops a peer from forcing a known
-        // secret, which matters for any protocol that does not hash a
-        // transcript over the public keys.
-        ensure!(
-            !bool::from(ic_core::ct::is_zero(&shared)),
-            InvalidParameter,
-            "x25519 peer public key has small order"
-        );
-        out.copy_from_slice(&shared);
-        Ok(())
+        let outcome = agree_unscrubbed(private_key, peer_public_key, out);
+        scrub_stack();
+        outcome
     }
+}
+
+/// Bytes of stack below `public_key` and `agree` scrubbed on return, in
+/// hosted builds (`ic_core::stack_scrub`). The deepest secret-dependent byte
+/// either operation left, measured below its caller on x86-64 with each of
+/// the three fields (IFMA, MULX/ADX, portable), was 4615 bytes, in
+/// `public_key` on the MULX/ADX field; 4 KiB does not clear that and 8 KiB
+/// does (docs/CONSTANT_TIME.md, "Stack scrubbing after X25519").
+#[cfg(feature = "std")]
+const STACK_SCRUB: usize = 8192;
+
+/// Overwrite the dead frames `public_key` and `agree` left, in hosted
+/// builds; nothing without `std`, where an 8 KiB frame does not belong on a
+/// constrained stack.
+#[inline(always)]
+fn scrub_stack() {
+    #[cfg(feature = "std")]
+    ic_core::stack_scrub::<STACK_SCRUB>();
+}
+
+/// `public_key` after its checks: the clamped scalar and the multiplication
+/// live in this frame and below it, where `scrub_stack` reaches once it
+/// returns.
+#[inline(never)]
+fn public_key_unscrubbed(private_key: &[u8], out: &mut [u8]) {
+    let mut k = [0u8; 32];
+    clamp(private_key, &mut k);
+    out.copy_from_slice(&mul_basepoint(&k));
+}
+
+/// `agree` after its checks, in its own frame for the same reason as
+/// [`public_key_unscrubbed`].
+#[inline(never)]
+fn agree_unscrubbed(private_key: &[u8], peer_public_key: &[u8], out: &mut [u8]) -> Result<()> {
+    let mut k = [0u8; 32];
+    clamp(private_key, &mut k);
+    let mut u = [0u8; 32];
+    u.copy_from_slice(peer_public_key);
+
+    let shared = ladder(&k, &u);
+
+    // RFC 7748 §6.1: an all-zero shared secret means the peer supplied a
+    // small-order point. Rejecting it stops a peer from forcing a known
+    // secret, which matters for any protocol that does not hash a
+    // transcript over the public keys.
+    ensure!(
+        !bool::from(ic_core::ct::is_zero(&shared)),
+        InvalidParameter,
+        "x25519 peer public key has small order"
+    );
+    out.copy_from_slice(&shared);
+    Ok(())
 }
 
 impl SelfTest for X25519 {
