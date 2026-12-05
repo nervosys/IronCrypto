@@ -2705,7 +2705,14 @@ Not established:
   Not checked: every instruction the kernels use one by one (moves, `INS`,
   `DUP`, the vector `ADD` forms), and the text against Arm's own site.
   PSTATE.DIT is saved to and restored from SPSR bit 24 on exceptions
-  (`SPSR_EL1` page, same transcription).
+  (`SPSR_EL1` page, same transcription). Since then IronProof's aarch64
+  timing table has been rewritten from Arm's own DIT register page (DDI
+  0601), read on Arm's site by IronProof's owner on 2026-12-04, in place of
+  this transcription. By that page integer and vector `ADD`/`SUB`, `DUP`,
+  `UMOV` and `MOVK` are listed and `MOVZ`/`MOVN`, `MOVI`, `ADRP` and the
+  branches are not, and DDI 0487 is unread there too (IronProof e9ed9c6,
+  `ontology/platforms/aarch64/timing/SOURCES.md`). That is IronProof's
+  reading, not one made here.
 - **That the mode makes anything constant time.** It speaks to the timing of
   the instructions it lists; branches and addresses are what the gate and
   IronProof check, and they are unchanged.
