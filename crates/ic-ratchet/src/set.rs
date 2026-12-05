@@ -54,7 +54,7 @@ use ic_core::traits::RandomSource;
 use ic_core::{Error, ErrorKind, Result};
 
 /// The label every member's signature starts with, before its suite id.
-const LABEL: &[u8] = b"IronCrypto-ic-ratchet-v1 identity-set v1";
+pub(crate) const LABEL: &[u8] = b"IronCrypto-ic-ratchet-v1 identity-set v1";
 /// The encoding's version.
 const VERSION: u8 = 1;
 /// At most one member per suite.

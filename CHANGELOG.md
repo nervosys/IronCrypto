@@ -137,6 +137,16 @@ CMVP validated.
   `ff-discrete-log`. Each has `reaches_implemented_parameters: false`. The
   statement names neither the research, the standards nor any algorithm, and
   the findings say so. SECURITY.md no longer says it is unrecorded.
+- ic-ratchet: `Identity::sign_labelled` and `IdentityPublic::verify_labelled`,
+  for an application's own signed messages (asked for by IronChat, for its
+  contact cards). They sign through the identity's `Signer`, so keys IronKeys
+  holds sign without being exported, and give the suite's wire form, with the
+  low-`s` rule on ECDSA P-384. What is signed is the message behind a prefix
+  that no signature ic-ratchet makes for itself carries, the suite id and a
+  length-prefixed label of 1 to 255 bytes (`MAX_SIGNATURE_LABEL`), so an
+  application signature can stand for no prekey, binding, mailbox key or
+  identity set, and one made under one label verifies under no other. ic-ratchet is still
+  not externally reviewed.
 
 ### Changed
 

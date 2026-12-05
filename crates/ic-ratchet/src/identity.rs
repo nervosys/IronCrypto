@@ -110,7 +110,18 @@ pub(crate) fn verify_signature(
             pk.copy_from_slice(public);
             let mut sig = [0u8; 64];
             sig.copy_from_slice(signature);
-            Ed25519VerifyKey::from_bytes(&pk)?.verify(message, &sig)
+            // Ed25519 tells a malformed `R`, an unreduced `S` or a bad key
+            // (`MalformedEncoding`) from a wrong signature; this function
+            // promises one refusal for all of them, as the ECDSA arm gives.
+            Ed25519VerifyKey::from_bytes(&pk)
+                .and_then(|k| k.verify(message, &sig))
+                .map_err(|e| {
+                    if e.kind() == ErrorKind::ModuleErrorState {
+                        e
+                    } else {
+                        ic_core::err!(AuthenticationFailed, "ic-ratchet: Ed25519 signature")
+                    }
+                })
         }
         Suite::Cnsa2 => {
             // Signatures here are always made in low-s form (`Identity::sign`
@@ -228,6 +239,19 @@ impl IdentityPublic {
         self.suite == other.suite && self.sign == other.sign && self.agree == other.agree
     }
 
+    /// Verify a signature made by [`Identity::sign_labelled`] with the same
+    /// `label` over the same `message`.
+    ///
+    /// The signature is in the suite's wire form: Ed25519's 64 bytes, or
+    /// ECDSA P-384's fixed-width `r || s` in low-`s` form, a high-`s` one
+    /// being refused. Any failure, a wrong label or length included, is
+    /// `AuthenticationFailed`, except a label outside 1 to 255 bytes, which
+    /// is `InvalidParameter`.
+    pub fn verify_labelled(&self, label: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
+        let m = labelled_message(self.suite, label, message)?;
+        verify_signature(self.suite, &self.sign, &m, signature)
+    }
+
     /// `EncodeEC(IK_sign) || EncodeEC(IK_agree)`, the identity's part of AD and
     /// the transcript.
     pub(crate) fn encode_keys(&self, w: &mut Writer) {
@@ -247,6 +271,39 @@ pub(crate) fn binding_message(suite: Suite, sign: &[u8], agree: &[u8]) -> Vec<u8
     m.push(suite.type_agree());
     m.extend_from_slice(agree);
     m
+}
+
+/// The prefix of every application signature
+/// ([`Identity::sign_labelled`]). No string ic-ratchet signs for itself
+/// starts with it, and it starts with none of them, so an application's
+/// signature can never be taken for a binding, a prekey, a mailbox key or an
+/// identity set, nor one of those for an application's.
+pub(crate) const APPLICATION_PREFIX: &[u8] = b"IronCrypto-ic-ratchet-v1 application signature";
+
+/// The longest label [`Identity::sign_labelled`] accepts.
+pub const MAX_SIGNATURE_LABEL: usize = 255;
+
+/// `APPLICATION_PREFIX || u8 len || suite id || u8 len || label || message`.
+///
+/// Both lengths are written, so the label ends where its length says and
+/// moving bytes between label and message changes what is signed. The suite
+/// id is written too, though a key belongs to one suite already.
+fn labelled_message(suite: Suite, label: &[u8], message: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        !label.is_empty() && label.len() <= MAX_SIGNATURE_LABEL,
+        InvalidParameter,
+        "ic-ratchet: a signature label is 1 to 255 bytes"
+    );
+    let id = suite.id().as_bytes();
+    let mut m =
+        Vec::with_capacity(APPLICATION_PREFIX.len() + 2 + id.len() + label.len() + message.len());
+    m.extend_from_slice(APPLICATION_PREFIX);
+    m.push(id.len() as u8);
+    m.extend_from_slice(id);
+    m.push(label.len() as u8);
+    m.extend_from_slice(label);
+    m.extend_from_slice(message);
+    Ok(m)
 }
 
 /// A local identity whose private keys are reached through a [`Signer`] and
@@ -323,6 +380,37 @@ impl<'k> Identity<'k> {
     /// The identity's suite.
     pub fn suite(&self) -> Suite {
         self.public.suite
+    }
+
+    /// Sign an application's `message` under `label` with the identity key,
+    /// through the identity's [`Signer`], so keys held by IronKeys sign
+    /// without leaving it.
+    ///
+    /// What is signed is `message` behind a prefix no signature ic-ratchet
+    /// makes for itself carries, the suite id and the length-prefixed label:
+    /// a signature here cannot stand for a prekey, a binding or an identity
+    /// set, and one made under one label does not verify under another.
+    /// Choose a label per purpose and version, such as `b"IronChat contact
+    /// card v6"`. The output is the suite's wire form, as
+    /// [`IdentityPublic::verify_labelled`] takes it; the signature is checked
+    /// before it is returned. A label outside 1 to
+    /// [`MAX_SIGNATURE_LABEL`] bytes is `InvalidParameter`.
+    ///
+    /// The separation holds for signatures made through ic-ratchet. The
+    /// [`Signer`] behind an identity (a [`SoftwareIdentity`], or a key in
+    /// IronKeys) signs whatever bytes it is given, so code that calls it
+    /// directly can make signatures this separation does not cover.
+    pub fn sign_labelled(
+        &self,
+        label: &[u8],
+        message: &[u8],
+        rng: &mut dyn RandomSource,
+    ) -> Result<Vec<u8>> {
+        let suite = self.public.suite;
+        let m = labelled_message(suite, label, message)?;
+        let signature = self.sign(&m, rng)?;
+        verify_signature(suite, &self.public.sign, &m, &signature)?;
+        Ok(signature)
     }
 
     /// A signature by the identity key in the suite's wire form: Ed25519's 64
@@ -749,5 +837,185 @@ mod tests {
         assert!(SoftwareIdentity::from_secret(&s).is_err());
         assert!(SoftwareIdentity::from_secret(&s[..96]).is_err());
         assert!(SoftwareIdentity::from_secret(&[]).is_err());
+    }
+
+    /// An application signature verifies under its own label and message
+    /// only: not under another label, not with bytes moved across the
+    /// boundary between label and message, not by another identity, and not
+    /// once altered. In both suites.
+    #[test]
+    fn labelled_signatures_bind_their_label_and_message() {
+        let mut rng = ic_drbg::Rng::from_os().unwrap();
+        for suite in [Suite::Cnsa2, Suite::X25519] {
+            let k = SoftwareIdentity::generate_suite(suite, &mut rng).unwrap();
+            let other = SoftwareIdentity::generate_suite(suite, &mut rng).unwrap();
+            let id = k.identity(&mut rng).unwrap();
+            let p = id.public();
+            let sig = id.sign_labelled(b"card v6", b"handle", &mut rng).unwrap();
+            assert_eq!(sig.len(), suite.signature_len());
+            p.verify_labelled(b"card v6", b"handle", &sig).unwrap();
+
+            let refused = |label: &[u8], msg: &[u8], sig: &[u8]| {
+                let e = p.verify_labelled(label, msg, sig).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::AuthenticationFailed, "{suite:?}");
+            };
+            refused(b"card v7", b"handle", &sig);
+            refused(b"card v6", b"handlf", &sig);
+            // The same concatenation, split differently.
+            let split = id.sign_labelled(b"ab", b"c", &mut rng).unwrap();
+            p.verify_labelled(b"ab", b"c", &split).unwrap();
+            refused(b"a", b"bc", &split);
+            refused(b"abc", b"", &split);
+            // Altered, in its first and last bytes.
+            for i in [0, sig.len() - 1] {
+                let mut t = sig.clone();
+                t[i] ^= 1;
+                refused(b"card v6", b"handle", &t);
+            }
+            // Another identity's key.
+            let o = other.identity(&mut rng).unwrap();
+            let e = o
+                .public()
+                .verify_labelled(b"card v6", b"handle", &sig)
+                .unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::AuthenticationFailed);
+            // Malformed as well as wrong: an `R` that is no point (y = 2^255 - 1,
+            // above p) and an unreduced `S` are the same refusal.
+            let mut t = sig.clone();
+            if suite == Suite::X25519 {
+                t[..32].fill(0xff);
+                t[31] = 0x7f;
+                refused(b"card v6", b"handle", &t);
+                let mut t = sig.clone();
+                t[32..].fill(0xff);
+                refused(b"card v6", b"handle", &t);
+            } else {
+                t[..48].fill(0);
+                refused(b"card v6", b"handle", &t);
+            }
+            // Not an identity binding over the same bytes either.
+            assert!(verify_signature(suite, p.signing_key(), b"handle", &sig).is_err());
+
+            // Labels of 1 and 255 bytes are accepted; 0 and 256 are not.
+            let long = [b'x'; MAX_SIGNATURE_LABEL];
+            let s255 = id.sign_labelled(&long, b"m", &mut rng).unwrap();
+            p.verify_labelled(&long, b"m", &s255).unwrap();
+            id.sign_labelled(b"x", b"m", &mut rng).unwrap();
+            for bad in [&[][..], &[b'x'; MAX_SIGNATURE_LABEL + 1][..]] {
+                let e = id.sign_labelled(bad, b"m", &mut rng).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::InvalidParameter);
+                let e = p.verify_labelled(bad, b"m", &s255).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::InvalidParameter);
+            }
+        }
+    }
+
+    /// A valid ECDSA P-384 signature turned to high `s` (`n - s`) is refused,
+    /// though plain ECDSA accepts it: one encoding per signature.
+    #[test]
+    fn high_s_labelled_signatures_are_refused() {
+        // The order of P-384, SP 800-186 section 3.2.1.4. Were it wrong,
+        // `n - s` would fail plain verification below, not only the rule.
+        const N: [u8; 48] = [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81,
+            0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec,
+            0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
+        ];
+        let mut rng = ic_drbg::Rng::from_os().unwrap();
+        let k = SoftwareIdentity::generate_suite(Suite::Cnsa2, &mut rng).unwrap();
+        let id = k.identity(&mut rng).unwrap();
+        let p = id.public();
+        let sig = id.sign_labelled(b"card v6", b"handle", &mut rng).unwrap();
+        assert!(EcdsaP384Sha384::has_low_s(&sig).unwrap());
+        let mut high = sig.clone();
+        let mut borrow = 0i16;
+        for i in (0..48).rev() {
+            let d = i16::from(N[i]) - i16::from(sig[48 + i]) - borrow;
+            borrow = i16::from(d < 0);
+            high[48 + i] = (d + 256 * borrow) as u8;
+        }
+        assert_eq!(borrow, 0);
+        assert!(!EcdsaP384Sha384::has_low_s(&high).unwrap());
+        let m = labelled_message(Suite::Cnsa2, b"card v6", b"handle").unwrap();
+        <EcdsaP384Sha384 as SignatureScheme>::verify(p.signing_key(), &m, &high).unwrap();
+        let e = p.verify_labelled(b"card v6", b"handle", &high).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::AuthenticationFailed);
+    }
+
+    /// What is signed, byte for byte, so a stored signature keeps verifying.
+    #[test]
+    fn the_labelled_message_layout_is_fixed() {
+        for suite in [Suite::Cnsa2, Suite::X25519] {
+            let id = suite.id().as_bytes();
+            let mut want = b"IronCrypto-ic-ratchet-v1 application signature".to_vec();
+            want.push(id.len() as u8);
+            want.extend_from_slice(id);
+            want.extend_from_slice(&[2, b'L', b'1']);
+            want.extend_from_slice(b"msg");
+            assert_eq!(labelled_message(suite, b"L1", b"msg").unwrap(), want);
+        }
+    }
+
+    /// The application prefix and every string ic-ratchet signs for itself
+    /// are prefix-free in both directions, so no application message can be
+    /// read as one of ic-ratchet's own, whatever the label and message.
+    #[test]
+    fn the_application_prefix_collides_with_no_internal_signature() {
+        for suite in [Suite::Cnsa2, Suite::X25519] {
+            let l = suite.labels();
+            // Every label the suite has, signed or not, so one added later
+            // for a signature is covered if it is added to `Labels`.
+            let crate::kdf::Labels {
+                pqxdh_info,
+                split,
+                dr_root,
+                spqr,
+                braid,
+                tr,
+                message,
+                header,
+                ad,
+                transcript,
+                base,
+                binding,
+                prekey_signed,
+                prekey_one_time,
+                prekey_kem,
+                mailbox,
+                sealed,
+                state_session,
+                state_prekeys,
+            } = *l;
+            for internal in [
+                pqxdh_info,
+                split,
+                dr_root,
+                spqr,
+                braid,
+                tr,
+                message,
+                header,
+                ad,
+                transcript,
+                base,
+                binding,
+                prekey_signed,
+                prekey_one_time,
+                prekey_kem,
+                mailbox,
+                sealed,
+                state_session,
+                state_prekeys,
+                crate::set::LABEL,
+            ] {
+                assert!(
+                    !internal.starts_with(APPLICATION_PREFIX)
+                        && !APPLICATION_PREFIX.starts_with(internal),
+                    "{suite:?}: {:?}",
+                    core::str::from_utf8(internal)
+                );
+            }
+        }
     }
 }
