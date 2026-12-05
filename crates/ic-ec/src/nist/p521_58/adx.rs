@@ -148,7 +148,7 @@ unsafe fn add_affine_or_keep(ws: &mut [u64; P521_WS], x2: &[u64; 9], y2: &[u64; 
     ws[QY..QY + 9].copy_from_slice(y2);
     // SAFETY: the caller guarantees the instructions exist.
     unsafe { kernels::p521_add_affine(ws) };
-    let [self_inf, keep] = core::hint::black_box([zero_mask(&slot(ws, Z)), keep]);
+    let [self_inf, keep] = crate::nist::arith::barrier2([zero_mask(&slot(ws, Z)), keep]);
     for i in 0..9 {
         let one = u64::from(i == 0);
         let x = (x2[i] & self_inf) | (ws[SX + i] & !self_inf);
@@ -230,7 +230,7 @@ pub(super) unsafe fn mul_scalar_unchecked(p: &Point<P521>, scalar: &[u8; 66]) ->
     let acc = to_jac(&ws);
     ws.zeroize();
     let (x, y, zero) = select(&xs, &ys, digits[0]);
-    let z = Fe::select_mask(core::hint::black_box(zero), &Fe::ZERO, &Fe::ONE);
+    let z = Fe::select_mask(ic_core::ct::value_barrier(zero), &Fe::ZERO, &Fe::ONE);
     let last = Jac { x, y, z }.to_point();
     let mut out = acc.to_point().add(&last);
     // A base at infinity: the window was meaningless, the answer is too.

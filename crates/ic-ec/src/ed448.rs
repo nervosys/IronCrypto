@@ -392,7 +392,7 @@ impl Fe {
             r[i] = (v as u64) & MASK;
             borrow = v >> 56;
         }
-        let back = core::hint::black_box(borrow as u64);
+        let back = ic_core::ct::value_barrier(borrow as u64);
         let mut carry = 0u64;
         for i in 0..8 {
             let v = r[i] + (P[i] & back) + carry;

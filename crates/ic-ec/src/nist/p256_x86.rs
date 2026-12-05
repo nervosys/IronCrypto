@@ -18,10 +18,11 @@
 //! but two things in it cost more than the arithmetic. A `u128` carry chain
 //! compiles to `setb`/`movzx` pairs and re-materialised carries, because the
 //! compiler cannot hold a carry in the flags across the multiplications that
-//! clobber them. And every final selection goes through `select_ct`'s
+//! clobber them. And every final selection went through `select_ct`'s
 //! `black_box`, which is a store, an empty `asm!` with a memory clobber and a
 //! load -- the barrier that stops the compiler from turning a mask into a
-//! branch. Here the carries stay in the flags, and the selection is `cmovc`,
+//! branch (a register-only barrier since 2026-12-05, without the store and
+//! load). Here the carries stay in the flags, and the selection is `cmovc`,
 //! which the compiler cannot rewrite at all: an `asm!` block is emitted as
 //! written. So the constant-time property that the barrier protects in the
 //! Rust is a property of the text here, and `scripts/check-ct.py` reads this
@@ -813,8 +814,7 @@ pub(crate) unsafe fn ladder_add(
     buf: &mut [MaybeUninit<u64>; LADDER],
     entry: &crate::nist::point::Point<crate::p256::P256>,
 ) {
-    use crate::nist::arith::{select, Field};
-    use crate::p256::Fp;
+    use crate::nist::arith::select;
     for (k, c) in [entry.x(), entry.y(), entry.z()].iter().enumerate() {
         for (j, w) in c.0.iter().enumerate() {
             buf[4 * (3 + k) + j].write(*w);
@@ -826,7 +826,7 @@ pub(crate) unsafe fn ladder_add(
     unsafe { super::p256_x86_point::add_adx(buf) };
     // SAFETY: slots 0 to 8 are written.
     let [ax, ay, az, ex, ey, ez, sx, sy, sz] = unsafe { read::<LADDER, 9>(buf, 0) };
-    let [entry_inf, acc_inf] = core::hint::black_box([Fp(ez).zero_mask(), Fp(az).zero_mask()]);
+    let [entry_inf, acc_inf] = crate::nist::arith::barrier2([zero_mask(&ez), zero_mask(&az)]);
     for (k, (a, (e, s))) in [ax, ay, az]
         .iter()
         .zip([ex, ey, ez].iter().zip([sx, sy, sz].iter()))
@@ -837,6 +837,21 @@ pub(crate) unsafe fn ladder_add(
             buf[4 * k + j].write(*w);
         }
     }
+}
+
+/// All ones when the four words are zero: `Field::zero_mask`, with the OR of
+/// the words behind a register barrier before the test, for the two
+/// additions below. Without it, once their masks went behind register
+/// barriers rather than `black_box`, LLVM tested the words for zero in SSE2
+/// and moved the verdicts out with `movmskps`, a float-domain instruction
+/// that Intel's data-operand-independent timing list does not name, in
+/// `ct_p256_ladder_add`. Here only: in the generic `Field::zero_mask` the
+/// same barrier cost ECDSA P-384 signing about a sixth of its time.
+#[inline(always)]
+fn zero_mask(w: &[u64; 4]) -> u64 {
+    let acc = ic_core::ct::value_barrier(w[0] | w[1] | w[2] | w[3]);
+    // 1 if any bit is set, so 0 - 1 for zero and 1 - 1 otherwise.
+    ((acc | acc.wrapping_neg()) >> 63).wrapping_sub(1)
 }
 
 /// One digit's addition in [`table_mul`]: `(x, y)`, the window's entry for
@@ -876,7 +891,7 @@ pub(crate) unsafe fn table_add(
     // All ones for a zero digit, which adds the identity: as in
     // `AffineWindow::add_to`.
     let keep = ((digit as u8 as u64).wrapping_sub(1) >> 63).wrapping_neg();
-    let [acc_inf, keep] = core::hint::black_box([Fp(az).zero_mask(), keep]);
+    let [acc_inf, keep] = crate::nist::arith::barrier2([zero_mask(&az), keep]);
     let lifted = [*x, *y, Fp::ONE.0];
     for (k, (a, (l, s))) in [ax, ay, az]
         .iter()

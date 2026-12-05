@@ -189,6 +189,23 @@ CMVP validated.
   unchanged and the cost measured at parity. X448, ECDH and Ed25519 signing
   leave residue too and are not scrubbed yet (docs/CONSTANT_TIME.md,
   "Stack scrubbing after X25519").
+- **The NIST curves and Ed448's encoding leave fewer secrets on the stack.**
+  Their optimisation barriers on secret-derived values -- carries and
+  borrows, the digit-sign and zero-digit masks, each word `Field::cmov`
+  selects from a secret table entry or the accumulator, the identity masks of
+  the point additions, the divsteps' decisions and signs when inverting
+  ECDSA's nonce -- were `black_box`, which stored each to the stack, where
+  the last stayed after the operation returned. They now use
+  `ct::value_barrier`. `Field::cmov` also barriers each word it writes, so the
+  select stays scalar as before, and P-256's x86-64 additions barrier the OR
+  they test for zero, so their identity test does not move to `movmskps`. The compiled
+  probes have no new branch or indexed load, and fewer stack operands on
+  x86-64 and AArch64. The table scans' one-hot masks (`masks_for`, 128 bytes
+  encoding the last digit) are unchanged and still stay on the stack
+  (docs/CONSTANT_TIME.md, "NIST curves and Ed448: register barriers").
+  Outputs are unchanged. ECDSA P-256 and P-384 signing, ECDH P-256 and
+  P-384 and X448 measured at parity; ECDH P-521 about 10 percent faster on
+  one machine.
 
 ## 0.6.0
 

@@ -275,7 +275,7 @@ pub(crate) fn sub(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
     let (d1, br) = sbb(a[1], b[1], br);
     let (d2, br) = sbb(a[2], b[2], br);
     let (d3, br) = sbb(a[3], b[3], br);
-    let mask = core::hint::black_box(br.wrapping_neg());
+    let mask = ic_core::ct::value_barrier(br.wrapping_neg());
     let (r0, c) = adc(d0, P[0] & mask, 0);
     let (r1, c) = adc(d1, P[1] & mask, c);
     let (r2, c) = adc(d2, P[2] & mask, c);

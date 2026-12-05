@@ -4099,3 +4099,205 @@ each barrier no longer makes: `Decompose` at ML-DSA-65's `gamma2` runs six
 barriers, so twelve memory operations, a coefficient, over the 1536
 coefficients of `w`. Peak stack is unchanged (17 KiB verify, 67 KiB
 sign, 74 KiB keygen, as measured by the same tool).
+
+## NIST curves and Ed448: register barriers, 2026-12-05
+
+Hardening, not constant time; the follow-on to "Register-only value
+barrier" for `ic-ec`'s NIST curves and Ed448's field encoding. Every
+`black_box` there on a secret-derived value stored the value to the stack
+for the barrier, and `ic-ec` scrubs nothing, so the last one of each stayed
+after the operation returned. The sites, from the inventory taken for this
+change, and what each now uses:
+
+| Site | What the value is | Now |
+| --- | --- | --- |
+| `arith::select_ct` | the carry or borrow of every Montgomery addition, subtraction, reduction | `value_barrier` |
+| `mont_field!` `sub_raw` | P-256's scalar ring and P-384's rings: the borrow | `value_barrier` |
+| `mont_field!` `Field::cmov`, the mask | the sign of a secret digit, a zero digit, an input at infinity | `value_barrier` |
+| `mont_field!` `Field::cmov`, each word of `b` | the negated `y` of the secret-selected table entry, or the accumulator | `value_barrier`, and one on each word written (below) |
+| `p256_field::sub` | the borrow | `value_barrier` |
+| `p384_x86::mul_scalar` `top_zero` | whether the scalar's top digit is zero | `value_barrier` |
+| `p521_58::select` `neg`, `mul_scalar_bytes*` `zero` (both fields) | the last digit's sign, whether the lowest digit is zero | `value_barrier` |
+| `safegcd` `hdstep`, `divstep` (not x86-64), `normalize` (all) | the divsteps' decisions and the signs of the inverse of a secret, ECDSA's nonce among them | `value_barrier` (`i64`) |
+| `ed448::Fe::to_bytes` | the final subtraction's borrow | `value_barrier` |
+| `Point::add_unequal`, `Point::add_affine_unequal_or_keep`, `p256_x86::ladder_add`, `table_add`, `p384_x86::ladder_add`, `p521_58` `add_affine_or_keep` (both fields) | a pair: the accumulator at infinity, a zero digit | `arith::barrier2`, one `value_barrier` each |
+
+`barrier2` is local to `ic-ec` (`nist/arith.rs`). Each of the pair's masks
+only selects between two values with an AND; neither is an index or a count,
+and nothing relates the two, so a barrier on each removes everything the
+barrier on the array did, which was each mask's range.
+
+Two changes were needed beyond the swap, both found in the compiled code:
+
+- **`Field::cmov`** put each word of `b` behind `black_box` so the select
+  stayed a word at a time: a vectorised one paired two registers' halves with
+  `shufps` (79dddb7). Behind register barriers alone, LLVM paired them again,
+  loading `a` in SSE2 registers and building `b`'s pairs with `punpcklqdq`.
+  What had kept the words apart was the memory clobber: no store to `a` could
+  be combined across it. A barrier on each word written restores that: every
+  store is of a value LLVM cannot see, and the compiled select is a scalar
+  `xor`/`and`/`xor` and a store per word. Out of line, `Point::cmov` then
+  left P-521's complete addition copying its result through `memcpy`, which
+  `check-ct.py` rejects (`ct_p521_58_mul_scalar`, `ct_p521_adx_mul_scalar`);
+  it is now `#[inline(always)]`, as the optimiser had inlined it everywhere
+  before.
+- **P-256's identity tests in `p256_x86::ladder_add` and `table_add`**: with
+  the pair stored by `black_box`, LLVM tested the coordinates for zero in
+  SSE2 and stored the vector verdicts. With the pair in general registers it
+  moved them out of `ct_p256_ladder_add` with `movmskps`, which Intel's
+  data-operand-independent timing list does not name and which no probe had
+  before. The two functions now test with a local `zero_mask` that puts the
+  OR of the words behind a register barrier first: an `or` chain and
+  `cmp $1` / `sbb` in general registers, and no `movmskp*` anywhere in the
+  x86-64 probe assembly. The same barrier in the generic `Field::zero_mask`
+  also worked, and cost ECDSA P-384 signing about a sixth of its time (40 to
+  43 microseconds against 45 to 55, alternating), so it is not there. The
+  generic `Point::add_unequal` had `movmskps` before this change (a scratch
+  probe) and no longer does: it tests with `or`, `sete`, `neg`.
+
+### Compiled code
+
+`check-ct.py`'s assembly for `x86_64-unknown-linux-gnu` and
+`aarch64-unknown-linux-gnu` (rustc 1.100.0), before and after.
+`ct_p256_fp_cmov`'s select, before (per word):
+
+```text
+movq    24(%rsp), %rax
+movq    %rax, 8(%rsp)
+leaq    8(%rsp), %rax
+#APP
+#NO_APP
+movq    8(%rsp), %rdx
+xorq    %rcx, %rdx
+andq    16(%rsp), %rdx
+xorq    %rcx, %rdx
+```
+
+After:
+
+```text
+movq    (%rsi), %r8
+#APP
+# r8
+#NO_APP
+xorq    %rcx, %r8
+andq    %rax, %r8
+xorq    %rcx, %r8
+#APP
+# r8
+#NO_APP
+movq    %r8, (%rdi)
+```
+
+The mask is in `%rax` throughout; the store of the `Choice` byte before it
+(`movb %bpl, 7(%rsp)`) is `Choice::unwrap_u8`'s own `black_box`, in
+`ic-core`, not changed here.
+
+The pair in `Point::add_unequal` (P-256, a scratch probe; there is no
+permanent one), before, x86-64:
+
+```text
+movq    %rax, 192(%rsp)
+movq    %rcx, 200(%rsp)
+leaq    192(%rsp), %rax
+#APP
+#NO_APP
+movdqa  192(%rsp), %xmm9
+```
+
+(before that, `pcmpeqd`, `movmskps`, `cmpl $1`, `sbbq` for each mask).
+After, each mask is `orq` of the words, `sete`, `negq`, through its own
+register block and broadcast from there, with no store. AArch64, before:
+`stp x8, x9, [x29, #-160]`, then `ld1r` of each; after, `csetm x9, eq`
+through a `// x9` block and `dup v17.2d, x9`, and the same for the other, no
+store.
+
+Across the two targets, per function: no NIST or Ed448 function has a new
+branch or a new register-indexed load, and all but three that changed have
+fewer stack operands (P-521's `add_raw` 23 to 24 on x86-64, and P-256's
+`ct_p256_fp_is_odd` and `ct_p256_fp_reduce` on AArch64, 4 to 6 and 5 to 6,
+where `from_mont` is now inlined into them; x86-64: `ct_p256_ladder_add` 49
+to 21, `ct_p256_table_add` 57 to 33, `ct_p384_ladder_add` 32 to 23, `ct_p256_fp_cmov` 39 to 24,
+`ct_p521_58_mul_scalar` 419 to 326; AArch64: `ct_p521_58_mul_scalar` 902 to
+327, P-521's divsteps batch 410 to 166, and P-256's and P-384's divsteps
+batches, scratch probes, 367 to 116 and 479 to 159). New mnemonics are
+integer ones only (`cmpq`/`sbbq` for `negq`/`sete`, `andq`, `xorq`); on
+AArch64, `bsl`, `ext` and `dup` on data in `Point::add_unequal`, where the
+code before used `bit`, `bif`, `ld1r` and `uzp1`. Float-domain instructions (`movaps`, `movups`, `xorps` and kin) went
+down in `ct_p256_ladder_add` (6 to 0), `ct_p384_ladder_add` (24 to 20) and
+`ct_p521_58_add_affine` (84 to 80), and up nowhere.
+
+### Left as they are
+
+- **`arith::masks_for`, the table scans' one-hot masks.** The array is the
+  operand of a rolled loop over the entries -- `movq -88(%rsp,%rax,8)` in
+  P-384's `AffineWindow::select`, `[sp]` to `[sp, #128]` and a copy at
+  `[sp, #192]` in P-521's `select` on AArch64 -- and of the AVX2 and IFMA
+  scans, which take it by address. It is in memory whatever its barrier is,
+  so a register barrier per element would not remove it, and a loop over a
+  counter cannot index registers. Removing it means computing each entry's
+  mask inside the scan from the digit and the public counter, behind a
+  register barrier, or clearing the array afterwards; either changes every
+  scan, the proved AVX2 kernel's caller among them, and is not done here.
+  Until then 128 bytes encoding the last digit's magnitude stay on the stack
+  after each multiplication; a scrub at the operation's entry clears them.
+- **`p384_x86::mul_scalar` `base_inf`, `p521_58` `add_unequal_assign`.** The
+  input point and the window's base: public.
+- **`p521_58` and `p521_58::adx` canonicalisation, `p521_field::is_p`,
+  `ed448::reduce`.** The mask is set only for a value equal to p or 2^521
+  (P-521), or with probability about 2^-86 (Ed448's reduction modulo L): in
+  practice the same every call.
+- **`Choice::unwrap_u8` and `Choice::mask`**, which every `Field::cmov`
+  reaches: `ic-core`'s, changed separately.
+
+### Probe coverage
+
+Probed, on the targets listed: `select_ct` and `p256_field::sub` (P-256
+field probes, all nine), `sub_raw` (`ct_p256_fn_sub`), `Field::cmov`
+(`ct_p256_fp_cmov`, `ct_p256_fn_cmov`, inside `ct_p384_comb_select`),
+`ladder_add`/`table_add` (`ct_p256_ladder_add`, `ct_p256_table_add`,
+`ct_p384_ladder_add`, x86-64), P-521's `select` and `add_affine_or_keep`
+(`ct_p521_58_*`, `ct_p521_adx_*`, 64-bit), `normalize` and x86-64's divsteps
+(`ct_p*_invert`, x86-64), P-521's portable divsteps (inside
+`ct_p521_58_mul_scalar` on AArch64), `Fe::to_bytes` (`ct_ed448_fe_to_bytes`).
+
+Not probed: `Point::add_unequal` and `Point::add_affine_unequal_or_keep`
+(the generic curves' multiplication and the generator table's additions),
+`p384_x86::mul_scalar` as a whole (so `top_zero`), and P-256's and P-384's
+portable divsteps (`hdstep`, `divstep`), whose inversion probes are x86-64
+only. Scratch probes on the first and the last were read for this change and
+not kept.
+
+### Checks
+
+- `check-ct.py` on `x86_64-unknown-linux-gnu` and
+  `aarch64-unknown-linux-gnu` passes with no change to a probe, rule or
+  ceiling (and on all nine in `scripts/check.sh`).
+- `cargo test -p ic-ec` passes: the curves' vectors exercise every changed
+  site. Mutations, each restored, each failing `ic-ec`'s library tests:
+  `barrier2` returning its masks swapped (52 failures); `Field::zero_mask`'s
+  OR forced odd before its test (52); `p256_x86`'s local `zero_mask` the same
+  (1); the word `Field::cmov` writes flipped in its
+  low bit when selected (98); `p256_field::sub`'s mask cut to its low bit
+  (3); `normalize`'s negation mask forced to zero (43); `Fe::to_bytes`'s
+  borrow cut to its low bit (22); P-521's digit-sign mask forced to zero
+  (10).
+
+### Speed
+
+A scratch binary over the public entry points, built from the tree with
+and without this change (release, fat LTO, the workspace's profile), run
+alternately six times each within a few minutes on the Zen 5 machine while
+other builds ran; best of seven batches, in microseconds, ranges over the six
+runs:
+
+| Operation | Before | After | Read |
+| --- | --- | --- | --- |
+| ECDSA P-256 sign | 8.11 to 8.72 | 7.90 to 8.74 | parity |
+| ECDSA P-384 sign | 40.0 to 43.2 | 41.3 to 44.0 | parity |
+| ECDH P-256 | 25.5 to 27.6 | 24.0 to 26.8 | parity |
+| ECDH P-384 | 75.4 to 82.6 | 72.6 to 79.0 | parity |
+| ECDH P-521 | 229 to 250 | 206 to 225 | faster, just outside the spread |
+| X448 | 111.0 to 115.8 | 103.9 to 113.6 | parity |
+
+P-521's gain was not isolated.

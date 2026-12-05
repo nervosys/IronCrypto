@@ -375,8 +375,12 @@ pub(crate) const fn select<const N: usize>(mask: u64, a: [u64; N], b: [u64; N]) 
 /// `flag.wrapping_neg()` for a flag the compiler can see is 0 or 1 -- a carry, a
 /// borrow. A compiler that knows that may recognise `b ^ (mask & (a ^ b))` as
 /// "choose `a` or `b`", and on a CPU with no conditional move, such as
-/// Cortex-M0, emit a branch on a secret. `black_box` hides the mask's range,
-/// the same barrier `ic_core::ct::Choice` puts on every value it releases.
+/// Cortex-M0, emit a branch on a secret. The barrier hides the mask's range.
+/// It is `ic_core::ct::value_barrier`, which keeps the mask in a register:
+/// `core::hint::black_box`, used here before 2026-12-05, stored it to the
+/// stack, where the last carry or borrow of a field operation stayed after
+/// the call returned (docs/CONSTANT_TIME.md, "NIST curves and Ed448: register
+/// barriers").
 ///
 /// Defence in depth rather than a fix, and worth being exact about: with rustc
 /// 1.98 no branch comes back on Cortex-M0 or RISC-V when the barrier is
@@ -386,11 +390,32 @@ pub(crate) const fn select<const N: usize>(mask: u64, a: [u64; N], b: [u64; N]) 
 /// what this workspace's constant-time policy exists to avoid.
 ///
 /// `select` itself stays `const`, and barrier-free, for the curve constants
-/// computed at compile time, where nothing is secret and `black_box` is not
+/// computed at compile time, where nothing is secret and no barrier is
 /// allowed.
 #[inline]
 pub(crate) fn select_ct<const N: usize>(mask: u64, a: [u64; N], b: [u64; N]) -> [u64; N] {
-    select(core::hint::black_box(mask), a, b)
+    select(ic_core::ct::value_barrier(mask), a, b)
+}
+
+/// Two masks, each behind [`ic_core::ct::value_barrier`]: the identity
+/// tests of the point additions, which used to share one `black_box` on the
+/// pair.
+///
+/// Per element is the same guarantee here. Each mask only ever selects
+/// between two values, with an AND; neither is an index or a count, and
+/// nothing relates the two. A barrier on each removes everything the
+/// optimiser knew about that mask -- that it is 0 or all ones, that it came
+/// from a comparison with zero -- which is all the barrier on the pair
+/// removed. What the pair's `black_box` also did was store both to the stack,
+/// where the last pair, whether the last digit was zero, stayed after the
+/// call returned. The table scans' one-hot masks, where the array does
+/// matter, keep theirs: [`masks_for`].
+#[inline(always)]
+pub(crate) fn barrier2(masks: [u64; 2]) -> [u64; 2] {
+    [
+        ic_core::ct::value_barrier(masks[0]),
+        ic_core::ct::value_barrier(masks[1]),
+    ]
 }
 
 /// The masks for a scan of `E` entries, for [`Field::or_masked`]: entry
@@ -543,8 +568,8 @@ pub trait Field: Copy + Clone + core::fmt::Debug + PartialEq + Eq + Sized {
     /// scan's cost, and an AND and an OR per word is half a selection's work.
     fn or_masked(a: &mut Self, b: &Self, mask: u64);
     /// All ones when zero, zero otherwise, **without** a barrier: for a
-    /// caller that gathers several masks and puts them behind one
-    /// (`core::hint::black_box` on the array) before using any.
+    /// caller that gathers several masks and puts them behind barriers
+    /// ([`barrier2`]) before using any.
     fn zero_mask(&self) -> u64;
     /// `a` where `mask` is all ones, `b` where it is zero, without a
     /// barrier: the mask must already be behind one.
@@ -648,7 +673,7 @@ macro_rules! mont_field {
                 // Cortex-M0 compiles to branches on the borrow. Masking behind
                 // the barrier leaves it nothing to specialise, and is one
                 // addition where that was an addition and a selection.
-                let mask = core::hint::black_box(borrow.wrapping_neg());
+                let mask = ic_core::ct::value_barrier(borrow.wrapping_neg());
                 let mut m = Self::MODULUS;
                 for limb in m.iter_mut() {
                     *limb &= mask;
@@ -857,11 +882,25 @@ macro_rules! mont_field {
                 <Self as $crate::nist::arith::Field>::is_zero(&d)
             }
 
+            /// The mask, each word of `b` and each word written behind
+            /// register barriers: the mask so it is not rewritten into a
+            /// branch, the words so the select stays one word at a time (a
+            /// vectorised one paired two registers' halves with `shufps`,
+            /// which is not on Intel's data-operand-independent list).
+            ///
+            /// They were `black_box`, which stored each to the stack, so the
+            /// last word of `b` -- of a secret-selected table entry, or of
+            /// the accumulator -- stayed there after the call returned. Its
+            /// memory clobber was also what kept the words apart: with only
+            /// `b`'s words behind register barriers, LLVM paired them into
+            /// SSE2 registers again. The barrier on each word written leaves
+            /// it nothing to pair: every store is of a value it cannot see.
             #[inline]
             fn cmov(a: &mut Self, b: &Self, choice: ic_core::ct::Choice) {
-                let mask = core::hint::black_box((choice.unwrap_u8() as u64).wrapping_neg());
+                let mask = ic_core::ct::value_barrier((choice.unwrap_u8() as u64).wrapping_neg());
                 for (x, y) in a.0.iter_mut().zip(b.0.iter()) {
-                    *x ^= mask & (*x ^ core::hint::black_box(*y));
+                    let v = *x ^ (mask & (*x ^ ic_core::ct::value_barrier(*y)));
+                    *x = ic_core::ct::value_barrier(v);
                 }
             }
 

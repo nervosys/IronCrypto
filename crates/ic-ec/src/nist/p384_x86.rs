@@ -317,7 +317,7 @@ pub(crate) fn mul_scalar(
     let identity = Point::<P384>::identity();
     *xy = window.select(digits[n - 1]);
     let top: &(Fp, Fp) = &xy;
-    let top_zero = core::hint::black_box(zero_digit(digits[n - 1]));
+    let top_zero = ic_core::ct::value_barrier(zero_digit(digits[n - 1]));
     put(
         &mut buf,
         super::p384_x86_point::DOUBLE_IN_PLACE_X,
@@ -395,7 +395,7 @@ pub(crate) unsafe fn ladder_add(
     unsafe { super::p384_x86_point::add_affine_adx(buf) };
     // SAFETY: slots 0 to 7 are written.
     let [ax, ay, az, _, _, sx, sy, sz] = unsafe { read::<LADDER, 8>(buf, 0) };
-    let [acc_inf, keep] = core::hint::black_box([Fp(az).zero_mask(), zero_digit(digit)]);
+    let [acc_inf, keep] = crate::nist::arith::barrier2([Fp(az).zero_mask(), zero_digit(digit)]);
     let lifted = [*x, *y, Fp::ONE.0];
     for (k, (a, (l, s))) in [ax, ay, az]
         .iter()

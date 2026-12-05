@@ -55,7 +55,8 @@
 //!
 //! The number of divsteps is fixed, and each is branch-free: its two
 //! decisions -- the sign of `zeta` or `delta`, whether `g` is odd -- become
-//! conditional moves on x86-64 and masks behind `black_box` elsewhere, as
+//! conditional moves on x86-64 and masks behind `ic_core::ct::value_barrier`
+//! (until 2026-12-05 `black_box`, which stored each to the stack) elsewhere, as
 //! do the signs that `normalize` acts on, and `update_de`'s signs are masks.
 //! The only conditions in the source are on the modulus's limbs and on limb
 //! indices, and each modulus is a type ([`Modulus`]) with its own copy of the
@@ -216,8 +217,8 @@ fn hdstep(zeta: &mut i64, f: &mut i64, g: &mut i64) {
     // Masks for zeta < 0 and for g odd. Behind the barrier, as libsecp256k1
     // puts them behind `volatile`, so that the compiler cannot see they are 0
     // or all ones and branch on them.
-    let mut mask1 = core::hint::black_box(*zeta >> 63);
-    let c2 = core::hint::black_box(*g & 1);
+    let mut mask1 = ic_core::ct::value_barrier(*zeta >> 63);
+    let c2 = ic_core::ct::value_barrier(*g & 1);
     let mask2 = c2.wrapping_neg();
     // f, negated when zeta < 0, added to g when g is odd.
     let x = (*f ^ mask1).wrapping_sub(mask1);
@@ -237,8 +238,8 @@ fn hdstep(zeta: &mut i64, f: &mut i64, g: &mut i64) {
 #[inline(always)]
 fn divstep(delta: &mut i64, f: &mut i64, g: &mut i64) {
     // Masks for delta > 0 and for g odd, behind the barrier as in `hdstep`.
-    let c1 = core::hint::black_box(delta.wrapping_neg() >> 63);
-    let c2 = core::hint::black_box(*g & 1);
+    let c1 = ic_core::ct::value_barrier(delta.wrapping_neg() >> 63);
+    let c2 = ic_core::ct::value_barrier(*g & 1);
     let odd = c2.wrapping_neg();
     let swap = c1 & odd;
     // f, negated on a swap; added to g where g is odd. On a swap f becomes
@@ -491,11 +492,11 @@ fn normalize<const N: usize>(r: &mut Signed62<N>, sign: i64, info: &ModInfo<N>) 
     // compiled `x += m & mask` into a branch on the sign, around the whole
     // addition, which `ct_p384_fp_invert` found.
     // Add the modulus if negative, then negate if asked: into (-m, m).
-    let cond_add = core::hint::black_box(r[N - 1] >> 63);
+    let cond_add = ic_core::ct::value_barrier(r[N - 1] >> 63);
     for (x, &mi) in r.iter_mut().zip(md) {
         *x += mi & cond_add;
     }
-    let cond_negate = core::hint::black_box(sign >> 63);
+    let cond_negate = ic_core::ct::value_barrier(sign >> 63);
     for x in r.iter_mut() {
         *x = (*x ^ cond_negate) - cond_negate;
     }
@@ -505,7 +506,7 @@ fn normalize<const N: usize>(r: &mut Signed62<N>, sign: i64, info: &ModInfo<N>) 
         r[i] &= m62;
     }
     // Add the modulus again if still negative: into [0, m).
-    let cond_add = core::hint::black_box(r[N - 1] >> 63);
+    let cond_add = ic_core::ct::value_barrier(r[N - 1] >> 63);
     for (x, &mi) in r.iter_mut().zip(md) {
         *x += mi & cond_add;
     }
