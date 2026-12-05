@@ -595,7 +595,7 @@ fn select(xs: &[Fe; 16], ys: &[Fe; 16], digit: i8) -> (Fe, Fe, u64) {
         found |= mask;
     }
     let y = Fe(y);
-    let neg = core::hint::black_box(negative.wrapping_neg());
+    let neg = ic_core::ct::value_barrier(negative.wrapping_neg());
     (Fe(x), Fe::select_mask(neg, &y.neg(), &y), !found)
 }
 
@@ -606,7 +606,7 @@ impl Jac {
     #[inline(always)]
     fn add_affine_or_keep(&mut self, x2: &Fe, y2: &Fe, keep: u64) {
         let (sum, _, _) = self.add_affine_formula(x2, y2);
-        let [self_inf, keep] = core::hint::black_box([self.z.zero_mask(), keep]);
+        let [self_inf, keep] = super::arith::barrier2([self.z.zero_mask(), keep]);
         let x = Fe::select_mask(self_inf, x2, &sum.x);
         let y = Fe::select_mask(self_inf, y2, &sum.y);
         let z = Fe::select_mask(self_inf, &Fe::ONE, &sum.z);
@@ -674,7 +674,7 @@ fn mul_scalar_bytes_portable(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> 
         acc.double_assign();
     }
     let (x, y, zero) = select(&xs, &ys, digits[0]);
-    let z = Fe::select_mask(core::hint::black_box(zero), &Fe::ZERO, &Fe::ONE);
+    let z = Fe::select_mask(ic_core::ct::value_barrier(zero), &Fe::ZERO, &Fe::ONE);
     let last = Jac { x, y, z }.to_point();
     let mut out = acc.to_point().add(&last);
     // A base at infinity: the window was meaningless, the answer is too.

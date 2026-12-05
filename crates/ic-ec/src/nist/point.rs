@@ -386,9 +386,9 @@ impl<C: Curve> Point<C> {
     /// that makes its loop such a caller.
     pub(crate) fn add_unequal(&self, other: &Self) -> Self {
         let (sum, _, _) = self.add_formula(other);
-        // Both identity tests behind one barrier.
+        // Both identity tests behind register barriers.
         let [other_inf, self_inf] =
-            core::hint::black_box([other.z.zero_mask(), self.z.zero_mask()]);
+            super::arith::barrier2([other.z.zero_mask(), self.z.zero_mask()]);
         let result = Self::select_masked(other_inf, self, &sum);
         Self::select_masked(self_inf, other, &result)
     }
@@ -439,7 +439,7 @@ impl<C: Curve> Point<C> {
     /// [`Point::add_affine_unequal`], or `self` unchanged where `keep` is
     /// all ones: the generator table's zero digit, whose identity has no
     /// affine form. `keep` need not be behind a barrier yet; it is put behind
-    /// one together with the identity test, one barrier for both.
+    /// one together with the identity test.
     pub(crate) fn add_affine_unequal_or_keep(
         &self,
         x2: &C::Field,
@@ -452,7 +452,7 @@ impl<C: Curve> Point<C> {
             y: *y2,
             z: C::Field::ONE,
         };
-        let [self_inf, keep] = core::hint::black_box([self.z.zero_mask(), keep]);
+        let [self_inf, keep] = super::arith::barrier2([self.z.zero_mask(), keep]);
         let result = Self::select_masked(self_inf, &lifted, &sum);
         Self::select_masked(keep, self, &result)
     }
@@ -556,7 +556,12 @@ impl<C: Curve> Point<C> {
     }
 
     /// Constant-time conditional move.
-    #[inline]
+    ///
+    /// Always inlined, as the optimiser inlined it everywhere while the
+    /// field's `cmov` used `black_box`: out of line, P-521's complete
+    /// addition copied its result out through a call to `memcpy`, which
+    /// `scripts/check-ct.py` rejects in `ct_p521_58_mul_scalar`.
+    #[inline(always)]
     pub(crate) fn cmov(a: &mut Self, b: &Self, choice: Choice) {
         C::Field::cmov(&mut a.x, &b.x, choice);
         C::Field::cmov(&mut a.y, &b.y, choice);
