@@ -841,7 +841,7 @@ IronCrypto faster). The machine was loaded by other jobs.
 #### Curve25519 on MULX/ADX, after the changes of 2026-10-13
 
 The X25519 and Ed25519 rows above are from before the MULX/ADX field's
-changes listed in CHANGELOG.md (Unreleased, Performance). Measured since
+changes listed in CHANGELOG.md (0.3.1, Performance). Measured since
 with `cargo run --release -- graviola-25519`, which alternates the two
 libraries in batches of 200 calls, forty times, and takes each side's
 fastest batch, so that load reaching one reaches the other. Three rounds,
@@ -889,7 +889,7 @@ rows).
 #### P-256 and P-384 without AVX-512, 2026-10-14
 
 The P-256 and P-384 rows of the table above, and the last run's, predate
-this. What changed is in CHANGELOG.md (Unreleased, Performance): the field
+this. What changed is in CHANGELOG.md (0.3.1, Performance): the field
 corrections by `cmov`, the doubling's fused operations on P-256 too, the
 formulas' operations reordered, the multiplications on one buffer with the
 doublings in place, P-384's window affine, and the inversions' divsteps in
@@ -1032,7 +1032,7 @@ here; the gap was the doublings and the scalar arithmetic, and the read and
 the addition summing exactly when timed apart: the read of the next window
 was outside the out-of-order window, behind a 1400-instruction addition.
 
-Two changes (CHANGELOG.md, Unreleased). The read of the next window moved
+Two changes (CHANGELOG.md, 0.3.1). The read of the next window moved
 inside the addition's assembly block, in `ymm` registers on AVX2, which hid
 most of it; that made sixteen-entry windows affordable, so the digits are
 now signed radix 32: 26 steps of two additions instead of 32, against 39 KiB
@@ -1142,7 +1142,7 @@ section is what changed that.
 
 #### RSA, with Karatsuba at 32 words and a five-bit window
 
-Four changes (CHANGELOG.md, Unreleased, has each): Karatsuba for the
+Four changes (CHANGELOG.md, 0.3.1, has each): Karatsuba for the
 32-word product and square, as Graviola has; a five-bit window from 16
 words up (on x86-64 with `std`); the exponentiation's table read on AVX2, entry by entry; and
 every assembly block of the backend aligned to 64 bytes, after two builds
@@ -1191,7 +1191,7 @@ not an older CPU; frequency and cache are the same as in the default column.
 
 Two changes, and a corrected comparison. The 128- and 256-bit AES-GCM
 kernels were rewritten as assembly with a cheaper GHASH reduction, and the
-512-bit kernel took the same reduction (CHANGELOG.md, Unreleased). And
+512-bit kernel took the same reduction (CHANGELOG.md, 0.3.1). And
 `--cfg ic_no_vaes` was added, which switches off VAES as well, so that the
 eight-block AES-NI kernel -- what Skylake or Zen 2 runs -- can be measured
 on this machine as the default.
@@ -1256,7 +1256,7 @@ figures, with and without `ic_no_avx512`, are above.
 
 ChaCha20-Poly1305 at 64 bytes, HMAC-SHA256 at 200 and SHA-256 at 64 were
 level with Graviola: 1.07-1.47, 0.93 and 1.01-1.03 above. Each was
-measured first for what it pays per message (CHANGELOG.md, Unreleased, has
+measured first for what it pays per message (CHANGELOG.md, 0.3.1, has
 the breakdown): at 64 bytes ChaCha20-Poly1305 ran the portable block
 function twice -- the Poly1305 key's block and the message's -- and the
 26-bit Poly1305; SHA-256 and HMAC paid for the state's shuffle into and out
