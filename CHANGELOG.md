@@ -189,6 +189,23 @@ CMVP validated.
   unchanged and the cost measured at parity. X448, ECDH and Ed25519 signing
   leave residue too and are not scrubbed yet (docs/CONSTANT_TIME.md,
   "Stack scrubbing after X25519").
+- **X448, ECDH, ECDSA, Ed25519 and Ed448 signing scrub the stack they
+  used**, in `std` builds, as X25519 does: X448's `public_key` and `agree`;
+  ECDH's `public_key`, `public_key_compressed`, `agree` and
+  `PreparedPublicKey::agree` and ECDSA's `public_key`,
+  `public_key_compressed` and `sign`, on every prime curve; Ed25519's
+  `public_key` and `sign` and `Ed25519Key`'s `from_seed` and `sign`; Ed448's
+  `sign` and `Ed448Key::sign_with_context`. Without it they left 600 to
+  15 500 secret-dependent bytes in dead stack, as deep as 41 KiB (ECDSA
+  P-384 signing); with it, none below the caller's frame, on the IFMA,
+  MULX/ADX, portable and 32-bit-limb paths. The size is per operation and
+  curve, 8 to 64 KiB, by measurement. A new test,
+  `ic-ec/tests/stack_scrub.rs`, fails if a scrub stops running. Without
+  `std`, Ed25519 now wipes its expanded-seed and nonce hashes and ECDH its
+  encoded shared secret. Outputs are unchanged and the cost measured at
+  parity. `Ed448::public_key` and `Ed448Key::from_seed` are not scrubbed
+  yet (docs/CONSTANT_TIME.md, "Stack scrubbing after the other
+  elliptic-curve operations").
 
 ## 0.6.0
 

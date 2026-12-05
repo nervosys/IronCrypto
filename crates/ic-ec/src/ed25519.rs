@@ -1275,13 +1275,15 @@ impl Algorithm for Ed25519 {
     const NAME: &'static str = "Ed25519";
 }
 
-/// Expand a 32-byte seed into the clamped scalar and the nonce prefix.
+/// Expand a 32-byte seed into the clamped scalar and the nonce prefix. The
+/// hash, which is both, is wiped once they are copied out.
 fn expand_seed(seed: &[u8]) -> ([u8; 32], [u8; 32]) {
-    let h = Sha512::digest(seed);
+    let mut h = Sha512::digest(seed);
     let mut a = [0u8; 32];
     let mut prefix = [0u8; 32];
     a.copy_from_slice(&h.as_ref()[..32]);
     prefix.copy_from_slice(&h.as_ref()[32..]);
+    h.zeroize();
     a[0] &= 248;
     a[31] &= 127;
     a[31] |= 64;
@@ -1373,16 +1375,38 @@ fn shr1(k: &mut [u64; 5]) {
     k[4] >>= 1;
 }
 
-/// `SHA-512(parts...)` reduced modulo the group order.
+/// `SHA-512(parts...)` reduced modulo the group order. The unreduced hash
+/// is wiped: for the nonce `r` it is as secret as `r`.
 fn hash_to_scalar(parts: &[&[u8]]) -> [u8; 32] {
     let mut h = Sha512::new();
     for p in parts {
         h.update(p);
     }
-    let digest = h.finalize();
+    let mut digest = h.finalize();
     let mut wide = [0u8; 64];
     wide.copy_from_slice(digest.as_ref());
-    scalar::reduce_wide(&wide)
+    digest.zeroize();
+    let out = scalar::reduce_wide(&wide);
+    wide.zeroize();
+    out
+}
+
+/// Bytes of stack below each signing and key-derivation entry point
+/// scrubbed on return, in hosted builds (`ic_core::stack_scrub`). The
+/// deepest secret-dependent byte any of them left below its caller,
+/// measured on x86-64 on the IFMA, MULX/ADX, portable and 32-bit-limb
+/// fields, was 5647 bytes (`Ed25519::sign`, 32-bit limbs); 4 KiB does not
+/// clear it and 8 KiB does (docs/CONSTANT_TIME.md, "Stack scrubbing after
+/// the other elliptic-curve operations").
+#[cfg(feature = "std")]
+const STACK_SCRUB: usize = 8192;
+
+/// Overwrite the dead frames a signing or key-derivation entry point left,
+/// in hosted builds; nothing without `std`, as for X25519.
+#[inline(always)]
+fn scrub_stack() {
+    #[cfg(feature = "std")]
+    ic_core::stack_scrub::<STACK_SCRUB>();
 }
 
 /// A signing key with its public key already derived.
@@ -1423,13 +1447,23 @@ impl Ed25519Key {
     pub fn from_seed(seed: &[u8]) -> Result<Self> {
         ic_core::module::operational()?;
         ensure!(seed.len() == 32, InvalidLength, "ed25519 seed");
+        let key = Self::from_seed_unscrubbed(seed);
+        scrub_stack();
+        Ok(key)
+    }
+
+    /// `from_seed` after its checks: the expansion and the multiplication
+    /// live in this frame and below it, where `scrub_stack` reaches once it
+    /// returns.
+    #[inline(never)]
+    fn from_seed_unscrubbed(seed: &[u8]) -> Self {
         let (scalar, prefix) = expand_seed(seed);
         let public = mul_basepoint_compressed(&scalar);
-        Ok(Self {
+        Self {
             scalar,
             prefix,
             public,
-        })
+        }
     }
 
     /// The public key, already derived.
@@ -1445,7 +1479,15 @@ impl Ed25519Key {
             InvalidLength,
             "ed25519 signature buffer"
         );
+        self.sign_unscrubbed(message, signature);
+        scrub_stack();
+        Ok(())
+    }
 
+    /// `sign` after its checks, in its own frame as
+    /// [`Self::from_seed_unscrubbed`] is. `signature` is 64 bytes.
+    #[inline(never)]
+    fn sign_unscrubbed(&self, message: &[u8], signature: &mut [u8]) {
         // r = H(prefix || M), deterministic -- Ed25519 needs no RNG at signing
         // time, which removes an entire class of nonce-reuse failures.
         let mut r = hash_to_scalar(&[&self.prefix, message]);
@@ -1457,7 +1499,6 @@ impl Ed25519Key {
         signature[..32].copy_from_slice(&big_r);
         signature[32..].copy_from_slice(&s);
         r.zeroize();
-        Ok(())
     }
 }
 
@@ -1470,10 +1511,8 @@ impl SignatureScheme for Ed25519 {
         ic_core::module::operational()?;
         ensure!(private_key.len() == 32, InvalidLength, "ed25519 seed");
         ensure!(out.len() == 32, InvalidLength, "ed25519 public key buffer");
-        let (mut a, mut prefix) = expand_seed(private_key);
-        out.copy_from_slice(&mul_basepoint_compressed(&a));
-        a.zeroize();
-        prefix.zeroize();
+        public_key_unscrubbed(private_key, out);
+        scrub_stack();
         Ok(())
     }
 
@@ -1488,8 +1527,11 @@ impl SignatureScheme for Ed25519 {
 
         // One shot: expand, derive the public key, sign, discard. A caller
         // signing more than once should hold an `Ed25519Key` instead and pay
-        // the derivation once.
-        Ed25519Key::from_seed(private_key)?.sign(message, signature)
+        // the derivation once. The key lives in `sign_unscrubbed`'s frame,
+        // and one scrub covers both steps.
+        sign_unscrubbed(private_key, message, signature);
+        scrub_stack();
+        Ok(())
     }
 
     fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
@@ -1526,6 +1568,25 @@ impl SignatureScheme for Ed25519 {
         }
         Ed25519VerifyKey::from_bytes(public_key)?.verify(message, signature)
     }
+}
+
+/// `Ed25519::public_key` after its checks: the expanded seed and the
+/// multiplication live in this frame and below it, where `scrub_stack`
+/// reaches once it returns.
+#[inline(never)]
+fn public_key_unscrubbed(seed: &[u8], out: &mut [u8]) {
+    let (mut a, mut prefix) = expand_seed(seed);
+    out.copy_from_slice(&mul_basepoint_compressed(&a));
+    a.zeroize();
+    prefix.zeroize();
+}
+
+/// `Ed25519::sign` after its checks, in its own frame as
+/// [`public_key_unscrubbed`] is: the seed is 32 bytes and `signature` 64.
+/// The key is wiped when it drops, here.
+#[inline(never)]
+fn sign_unscrubbed(seed: &[u8], message: &[u8], signature: &mut [u8]) {
+    Ed25519Key::from_seed_unscrubbed(seed).sign_unscrubbed(message, signature);
 }
 
 /// A public key with its point already recovered.

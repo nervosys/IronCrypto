@@ -1194,7 +1194,17 @@ impl Ed448Key {
             "ed448 signature buffer"
         );
         ensure!(context.len() <= 255, InvalidParameter, "ed448 context");
+        self.sign_unscrubbed(context, message, signature);
+        scrub_stack();
+        Ok(())
+    }
 
+    /// `sign_with_context` after its checks: the nonce and the
+    /// multiplication live in this frame and below it, where `scrub_stack`
+    /// reaches once it returns. `signature` is `2 * LEN` bytes and `context`
+    /// at most 255.
+    #[inline(never)]
+    fn sign_unscrubbed(&self, context: &[u8], message: &[u8], signature: &mut [u8]) {
         let mut r = hash_to_scalar(context, &[&self.prefix, message]);
         let big_r = mul_basepoint(&r).compress();
         let k = hash_to_scalar(context, &[&big_r, &self.public, message]);
@@ -1203,7 +1213,6 @@ impl Ed448Key {
         signature[..LEN].copy_from_slice(&big_r);
         signature[LEN..].copy_from_slice(&s);
         r.zeroize();
-        Ok(())
     }
 }
 
@@ -1221,13 +1230,47 @@ impl SignatureScheme for Ed448 {
 
     fn sign(private_key: &[u8], message: &[u8], signature: &mut [u8]) -> Result<()> {
         ic_core::module::operational()?;
-        Ed448Key::from_seed(private_key)?.sign(message, signature)
+        let outcome = sign_unscrubbed(private_key, message, signature);
+        scrub_stack();
+        outcome
     }
 
     fn verify(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
         ic_core::module::operational()?;
         Ed448VerifyKey::from_bytes(public_key)?.verify(message, signature)
     }
+}
+
+/// Bytes of stack below the signing entry points scrubbed on return, in
+/// hosted builds (`ic_core::stack_scrub`). The deepest secret-dependent byte
+/// either left below its caller, measured on x86-64 (one field; the
+/// assembly is verification's), was 4183 bytes (`Ed448::sign`); 4 KiB does
+/// not clear it and 8 KiB does (docs/CONSTANT_TIME.md, "Stack scrubbing
+/// after the other elliptic-curve operations").
+#[cfg(feature = "std")]
+const STACK_SCRUB: usize = 8192;
+
+/// Overwrite the dead frames a signing entry point left, in hosted builds;
+/// nothing without `std`, as for X25519.
+#[inline(always)]
+fn scrub_stack() {
+    #[cfg(feature = "std")]
+    ic_core::stack_scrub::<STACK_SCRUB>();
+}
+
+/// `Ed448::sign` after the module check: the expanded key, the nonce and
+/// both multiplications live in this frame and below it, and one scrub
+/// covers them. Refuses what `from_seed` and `sign` refuse, in that order.
+#[inline(never)]
+fn sign_unscrubbed(seed: &[u8], message: &[u8], signature: &mut [u8]) -> Result<()> {
+    let key = Ed448Key::from_seed(seed)?;
+    ensure!(
+        signature.len() == 2 * LEN,
+        InvalidLength,
+        "ed448 signature buffer"
+    );
+    key.sign_unscrubbed(b"", message, signature);
+    Ok(())
 }
 
 /// A public key with its point already recovered and negated, the form the
