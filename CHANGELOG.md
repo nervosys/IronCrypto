@@ -428,6 +428,12 @@ The self-tests number 142 (`TEST_COUNT`), 89 in an approved-only build;
   - the UK NCSC's statement of 2026-12-02, *NCSC advises urgent action on
     migration to post-quantum cryptography*, and its blog of 2026-12-03,
     *Cryptographic agility: part of your PQC migration*;
+  - NIST's statement of 2026-12-03, *NIST Statement on Implications of Recent
+    Research on Cryptographic Security*: confident in its post-quantum
+    standards after assessing the research Anthropic reported, it asks
+    organizations to "aggressively accelerate" the transition and announces
+    a more aggressive deprecation timeline, not yet published. It is not yet
+    recorded in `Assumption::findings()`;
   - Microsoft's *PQC Requirements for UEFI Secure Boot on Windows Devices*,
     which names MLDSA87-ECDSA-P384-SHA512 (OID 1.3.6.1.5.5.7.6.49), the
     composite `ic_sig::composite` implements. Its prefix, labels and OIDs were

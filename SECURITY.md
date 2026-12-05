@@ -320,7 +320,7 @@ hazard rather than a present one.
 
 ## Government advisories
 
-These five documents, one of them published in two places, bear on this
+These six documents, one of them published in two places, bear on this
 library's cryptography and that of the rest of the IronSecurity stack. Only
 documents about cryptography are listed here.
 Quotations are taken from the documents' text; where a site refused automated
@@ -359,8 +359,14 @@ owner supplied, as noted.
    ([blog](https://www.ncsc.gov.uk/blogs/cryptographic-agility-part-of-your-pqc-migration)),
    by Flo D, NCSC Deputy CTO for Cyber Policy and Assessments. Read on
    2026-12-04.
+6. **NIST statement, 2026-12-03:** *NIST Statement on Implications of Recent
+   Research on Cryptographic Security*
+   ([NIST](https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security)),
+   in NIST's post-quantum cryptography pages; it names no office or author.
+   Read on 2026-12-04.
 
-Items 4 and 5 are mapped [below](#the-ncscs-statement-and-blog-and-what-this-library-provides).
+Items 4 and 5 are mapped [below](#the-ncscs-statement-and-blog-and-what-this-library-provides),
+and item 6 [below that](#nists-statement-and-what-this-library-provides).
 
 The press release says "Frontier SI companies have engaged with the U.S.
 government to responsibly disclose recent discoveries that impact the security
@@ -576,6 +582,45 @@ without disrupting operations." Quoted, with this library's bearing on each:
   `ic sbom`, `ic ontology list --json` and `ic ontology assumptions --json`
   describe what this library implements and what each algorithm rests on.
   Tracking a deployment is the operator's.
+
+### NIST's statement, and what this library provides
+
+The statement opens: "Recent reports from Anthropic and the NSA have
+highlighted the critical need for organizations to ensure they are using the
+latest, best available cryptography to protect their data and systems." Its
+assessment: "NIST has assessed the recent research results reported by
+Anthropic and remains confident in the security of our post-quantum
+cryptography standards." It names neither the research nor the standards, and
+it says nothing about hybrids, parameter sets or RSA and elliptic curves; it
+does not define "SI". It is not yet recorded in `Assumption::findings()`.
+It names two actions, the first for organizations and the second for NIST
+and the cryptography community, quoted with this library's bearing on each:
+
+- *"First, organizations should aggressively accelerate their planned
+  transition to post quantum cryptography (PQC), emphasizing and prioritizing
+  high-risk and critical applications and systems."* With no flags, every
+  answer for key establishment and signatures is a post-quantum hybrid at
+  category 5 (MLKEM1024-P384 and the ML-DSA-87 + ECDSA P-384 composite), and
+  `ic_rustls::provider()` offers no classical group. Which systems come first
+  is the operator's.
+- *"Second, ... it is both prudent and urgent that NIST and the cryptography
+  community re-evaluate projections about how long quantum-vulnerable
+  encryption algorithms and standards will continue to be adequate"*, and
+  "NIST is assessing the adequacy of current quantum-vulnerable encryption
+  standards and will soon release a revised and more aggressive deprecation
+  timeline that emphasizes PQC deployment." That timeline is not yet
+  published, so nothing here claims to match it. What a library can provide
+  is the means to act on it: with no flags, classical-only key
+  establishment is never the answer; the classical choices are reached by
+  name, or under the approved-only policy, where ECDH P-384 and ECDSA P-384
+  are answered flagged not quantum-safe; and
+  `ic_fips::disable_assumption` stops everything resting on `rsa`,
+  `ec-discrete-log` or `ff-discrete-log` at run time, without a rebuild.
+
+It also says "NIST, along with others, has produced PQC migration guidance
+that should be used to drive and speed up the process", without naming or
+linking that guidance; this project has not identified which documents it
+means.
 
 ### What belongs to the rest of the stack
 
