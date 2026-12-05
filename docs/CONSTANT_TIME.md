@@ -2363,15 +2363,17 @@ cases.
   and 64 KiB above 256 bits). Ed25519, `ic-ec/src/ed25519.rs`
   (`STACK_SCRUB = 8192`), `std` builds: `Ed25519::public_key`,
   `Ed25519::sign`, `Ed25519Key::from_seed` and `Ed25519Key::sign`. Ed448,
-  `ic-ec/src/ed448.rs` (`STACK_SCRUB = 8192`), `std` builds: `Ed448::sign`
-  and `Ed448Key::sign_with_context` (and so `Ed448Key::sign`). Each with its
+  `ic-ec/src/ed448.rs` (`STACK_SCRUB = 8192`), `std` builds: `Ed448::sign`,
+  `Ed448::public_key`, `Ed448Key::from_seed` and
+  `Ed448Key::sign_with_context` (and so `Ed448Key::sign`). Each with its
   work in an `#[inline(never)]` inner function. Since 2026-12-05; see
-  "Stack scrubbing after the other elliptic-curve operations", below.
+  "Stack scrubbing after the other elliptic-curve operations", below, and
+  for Ed448's key derivation and ECDSA signing's size above 256 bits (now
+  32 KiB), "ECDSA signing's stack depth and the NIST scalars without
+  `std`".
 - Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,
   `PreparedDecapsulationKey`), which are a follow-up; the public SHA-3,
-  SHAKE and cSHAKE functions; `Ed448::public_key` and `Ed448Key::from_seed`,
-  which leave secret-dependent residue (3.6 to 3.7 KiB deep) and are a
-  follow-up; and every verification path.
+  SHAKE and cSHAKE functions; and every verification path.
 
 ### Residue after the per-operation sizes, 2026-10-16
 
@@ -2670,6 +2672,134 @@ to 19.5 us before and 16.9 to 19.3 us after, prepared `agree` 35.5 to 40.5
 and 36.0 to 39.9. It is where the frames land, and both are at parity. A 64 KiB
 `rep stosb` is a few hundred nanoseconds against a P-384 signature of some
 40 us.
+
+### ECDSA signing's stack depth and the NIST scalars without `std`, 2026-12-05
+
+Three follow-ups to the section above.
+
+**Ed448's key derivation.** `Ed448::public_key` and `Ed448Key::from_seed`
+now do their work in `#[inline(never)]` inner functions and scrub 8 KiB on
+return in `std` builds, as Ed448 signing does; `Ed448::sign` builds its key
+through the same inner function, so it still scrubs once. Measured with the
+harness above on the four builds (IFMA, MULX/ADX, portable, 32-bit limbs;
+Ed448 measured the same in all four): before, 3719 / 2547 (`public_key`)
+and 3591 / 2546 (`from_seed`), deepest secret-dependent byte / count; 2 KiB
+leaves 1292 to 1408 bytes, 4 KiB clears them, and 8 KiB is the size Ed448
+already uses. After, no key-dependent byte deeper than 247 bytes for
+`public_key` (58 bytes, the 57-byte output) and 431 bytes for `from_seed`
+(219 bytes: the returned key, 171 bytes, in the probe's and `from_seed`'s
+own frames, which the caller holds anyway; `Ed25519Key::from_seed` shows
+the same, 122 bytes for its 96-byte key). `tests/stack_scrub.rs` covers both;
+with their two scrubs removed it fails on exactly those two, in the debug
+and release test profiles.
+
+**ECDSA signing's depth.** RFC 6979's nonce derivation was inlined into
+`sign`'s frame, and with it an HMAC state for each MAC it computes, each
+built afresh and none sharing a slot: 21672 bytes of frame on P-384
+(x86-64 release, the `__chkstk` argument; 21548 on thumbv7em), held above
+the scalar multiplication. `rfc6979_nonce` is now `#[inline(never)]` and
+holds one keyed state; each MAC's working copy is in a small
+`#[inline(never)]` helper's frame (`hmac`) and each new key's setup in
+another (`rekey`), so at most one of each is live and all are popped before
+the multiplication. Stack adjustments after (beside the saved registers),
+P-384: `sign_unscrubbed` 728 bytes, `rfc6979_nonce` 4312, `hmac` 3488,
+`rekey` 1776 on x86-64; 988, 4244, 3424 and 1720 on thumbv7em. Making the function `#[inline(never)]` alone moved the 21 KiB
+into its frame without shrinking it: on thumbv7em the peak fell only from
+26840 to 24096 bytes (the count below, over `ic-ec`'s own functions).
+
+Peak stack of `sign`, before and after. x86-64: the harness's painted
+high-water mark with every scrub removed (a scratch copy), default build
+before, and the four builds after. Thumbv7em: the deepest call path from
+the public `sign`, summed from each function's prologue (`push`, `vpush`,
+`sub sp`) over direct calls, in a release build of `ic-ec` and its
+dependencies without `std` (rustc 1.100, `--emit asm`); a static figure
+that leaves out `core` and the compiler builtins, so a few hundred bytes
+low, compared like with like.
+
+| Curve | x86-64 before | x86-64 after (4 builds) | thumbv7em before | after |
+| --- | --- | --- | --- | --- |
+| P-256 | 13295 | 9999 to 11519 | 6752 | 4040 |
+| P-384 | 41431 | 20479 to 21623 | 26856 | 11280 |
+| P-521 | 26855 | 11823 to 12975 | 29864 | 12600 |
+| secp256k1 | 5903 | 3999 to 4079 | 7072 | 4360 |
+| brainpoolP256r1 | 5928 | 3983 to 4095 | 7128 | 4416 |
+| brainpoolP384r1 | 25327 | 11871 to 12095 | 26960 | 11272 |
+| brainpoolP512r1 | 26327 | 12463 to 12735 | 28824 | 12400 |
+
+The deepest secret-dependent byte after signing moved with it: on P-384
+20463 to 21535 bytes across the four builds (41359 before), on P-521 and
+the Brainpool curves above 256 bits 11847 to 12951. A harness-side scrub of
+24 KiB leaves 1825 to 2920 bytes on P-384 and 32 KiB leaves none, in every
+build, so `STACK_SCRUB_SIGN_WIDE` is now 32 KiB, where it was 64. On the
+256-bit curves the deepest is 9999 to 11439 (P-256; 13487 before); 8 KiB
+leaves 759 to 2068 bytes, so 16 KiB stays. Signatures are unchanged: the
+RFC 6979 vectors for P-256 and P-384, the P-521 cross-check, and the
+transcription of section 3.2 at one to three rejections all pass. ECDH and
+the public keys, which never had the nonce, changed by 32 to 48 bytes on
+thumbv7em (the guard below).
+
+**The NIST scalars without `std`.** Nothing scrubs without `std`, and the
+scalar types `mont_field!` generates are `Copy` with no `Drop`, so a
+private scalar stayed in its dead slot after the operation returned.
+Making them non-`Copy` would ripple through every curve's arithmetic.
+Instead `Field` has `wipe(&mut self)`, which runs `ic_core::Zeroize` over
+the limb array (a volatile store per limb, then a compiler fence), and
+`nist::arith::Wiped<F>` holds a value and calls `wipe` when it drops, so on
+every way out of the function, `?` and `continue` included. The guard is
+not `Copy`; the value inside still is. Held in it: in ECDH (`public_key`,
+`public_key_compressed`, `agree`, `PreparedPublicKey::agree`) the private
+scalar `d`, and in `finish` the shared x-coordinate; in ECDSA's public keys
+`d`; in `sign`, `d`, `k`, `k^-1`, `r*d` and `e + r*d` (`s = k^-1 (e + r*d)`
+was one expression, and its two intermediates are each enough, with the
+signature, to recover `d`), and `rfc6979_nonce`'s own copy of the candidate,
+the one returned and any skipped.
+
+Compiled code: the wipe is a call to `<[u64] as Zeroize>::zeroize` with the
+slot's address, which the optimiser cannot drop (the callee's stores are
+volatile and it is out of line). x86-64 release, P-256 `agree_unscrubbed`:
+`leaq 112(%rsp), %rcx; movl $4, %edx; callq ...Zeroize7zeroize` on the
+block every return path reaches (that slot is the scalar the multiplication
+was given), and the same with the x-coordinate's slot on the success path.
+Thumbv7em release without `std`, P-384 `sign_unscrubbed`: `add r0, sp,
+#off; movs r1, #6; bl ...Zeroize7zeroize` five times on the success path
+(`r*d`, `e + r*d`, `k^-1`, `k`, `d`), and on each retry and refusal one
+for each guard live at that point (four on the `s == 0` retry, one on the
+`r == 0` retry).
+
+What it does not do. It wipes the guarded variable's storage and nothing
+else. The compiler makes copies the guard cannot see: in registers, in
+spill slots, in callee frames (the multiplication's, the inversion's), and
+in temporaries it moves a value through before the guard holds it. On
+x86-64, for instance, `finish` receives the x-coordinate in an `Option`
+in a temporary and that temporary is not wiped. The secret point inside the
+multiplication and the HMAC tags (`K`, `V`) in `rfc6979_nonce`'s frame are
+not guarded either; the HMAC states wipe themselves when they drop, as
+before. So without `std` this removes the named scalars from dead stack and
+narrows what is left; it does not make dead stack clean, which only a scrub,
+in `std` builds, approaches.
+
+Check: `signing_wipes_its_secret_scalars` (ECDSA, P-256, P-384, P-521) and
+`key_agreement_wipes_its_secrets` (ECDH) count the guards' drops and check
+each found its value zero after the wipe, on the successful paths and on a
+refusal: six for a signature, one for a public key, two for an agreement,
+one when the peer's point is refused after the scalar is loaded. With the
+wipe's store removed both fail (each drop dirty); with one guard removed
+(`k^-1`, or `agree`'s `d`) the counts fail.
+
+Cost. The harness's timing mode, best of nine batches of about 20 ms,
+e4c7a51 and this change alternately, four rounds in the default build and
+four with `ic_no_avx512`, on a machine other agents' builds were sharing.
+Signing measured at parity or faster (P-384 38.0 to 40.7 us before, 38.3
+to 42.2 after, the outliers aside; P-521 81.8 to 84.1 and 80.1 to 99.3),
+as did Ed448's key derivation, the public keys and agreement with
+`ic_no_avx512`. Two gaps in the default build's first run, ECDH
+`public_key` on P-256 (5.7 to 5.9 us against 6.4 to 7.0) and P-521 (70 to
+76 against 79 to 90), did not repeat: six further rounds overlapped (P-256
+5.9 to 8.4 and 6.1 to 6.7), and with the probe's frame moved by 16 to 3600
+bytes both builds spread over the same range (P-256 5.4 to 7.1 and 5.9 to
+7.5 us, P-521 63 to 79 and 59 to 90). A wipe is one call and four to nine
+volatile stores, and the HMAC helpers one call per MAC against two
+compressions; parity is what both should cost.
 
 ## Ed448 on the 64-bit targets, 2026-11-03
 

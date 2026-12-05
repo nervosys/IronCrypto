@@ -21,7 +21,7 @@
 //! order are the same width, so RFC 6979's bit-length juggling collapses to a
 //! straight reduction.
 
-use super::arith::Field;
+use super::arith::{Field, Wiped};
 use super::point::{AffinePoint, Curve, Point};
 use ic_core::traits::internal::Digest;
 use ic_core::traits::internal::Mac;
@@ -61,17 +61,19 @@ const STACK_SCRUB_KEY_WIDE: usize = 32768;
 
 /// Bytes of stack below `sign` scrubbed on return, in hosted builds, for a
 /// curve of at most 256 bits. The deepest secret-dependent byte measured was
-/// 13487 bytes, on P-256 with 32-bit limbs; 16 KiB clears it.
+/// 11439 bytes, on P-256 with 32-bit limbs (13487 before `rfc6979_nonce`
+/// had a frame of its own); 8 KiB does not clear it and 16 KiB does.
 #[cfg(feature = "std")]
 const STACK_SCRUB_SIGN_256: usize = 16384;
 
 /// As [`STACK_SCRUB_SIGN_256`], for the wider curves. The deepest byte
-/// measured was 41359, on P-384 (40287 to 41359 across its paths):
-/// signing's own frame, which holds the RFC 6979 HMAC states, is about
-/// 21 KiB there, and the multiplication runs below it. 32 KiB leaves 2160 to
-/// 4022 secret-dependent bytes; 64 KiB clears them.
+/// measured was 21535, on P-384 (20463 to 21535 across its paths; P-521
+/// and the Brainpool curves 11847 to 12951); 24 KiB leaves 1825 to 2920
+/// secret-dependent bytes and 32 KiB clears them. It was 41359 and 64 KiB
+/// while the RFC 6979 HMAC states sat in signing's frame, above the
+/// multiplication (`rfc6979_nonce`).
 #[cfg(feature = "std")]
-const STACK_SCRUB_SIGN_WIDE: usize = 65536;
+const STACK_SCRUB_SIGN_WIDE: usize = 32768;
 
 /// Overwrite the dead frames a public-key derivation left, sized for `C`,
 /// in hosted builds; nothing without `std`. The branch is on a constant and
@@ -131,6 +133,16 @@ fn bits2int(t: &[u8], order_bits: usize, out: &mut [u8]) {
 /// so a rejected candidate (`r == 0` or `s == 0`) moves to the next one exactly
 /// as the RFC specifies. Those rejections have negligible probability, so the
 /// loop exists for correctness rather than speed.
+///
+/// Never inlined, so that its HMAC state is popped before the scalar
+/// multiplication runs, rather than held in `sign`'s frame above it; and
+/// holding one keyed state, with each MAC's working copy in [`hmac`]'s
+/// frame and each new key's in [`rekey`]'s. Inlined and written out, a
+/// state per MAC, they made `sign`'s frame about 21.7 KiB on P-384 (x86-64
+/// and Cortex-M4 release builds alike), stacked on top of the
+/// multiplication (docs/CONSTANT_TIME.md, "ECDSA signing's stack depth and
+/// the NIST scalars without `std`").
+#[inline(never)]
 fn rfc6979_nonce<C: EcdsaCurve>(
     private_key: &[u8],
     h1: &[u8],
@@ -150,32 +162,26 @@ fn rfc6979_nonce<C: EcdsaCurve>(
     let v = &mut v_buf[..tag_len];
     let k = &mut k_buf[..tag_len];
 
-    // K = HMAC_K(V || 0x00 || int2octets(x) || bits2octets(h1))
-    let mut mac = C::Hmac::new(k)?;
-    mac.update(v);
-    mac.update(&[0x00]);
-    mac.update(private_key);
-    mac.update(e_octets);
-    k.copy_from_slice(mac.finalize().as_ref());
     // Each K is used for two MACs in a row: V = HMAC_K(V), then the next K
     // or a block of T. Its key setup -- two compressions -- is done once
-    // and the keyed state cloned for each.
+    // and the keyed state cloned for each (`hmac`). This frame holds that
+    // one keyed state; each clone, and each new key's setup (`rekey`), is
+    // in a frame of its own that is popped when it returns.
     let mut keyed = C::Hmac::new(k)?;
-    let mut mac = keyed.clone();
-    mac.update(v);
-    v.copy_from_slice(mac.finalize().as_ref());
+
+    // K = HMAC_K(V || 0x00 || int2octets(x) || bits2octets(h1))
+    let tag = hmac(&keyed, &[v, &[0x00], private_key, e_octets]);
+    k.copy_from_slice(tag.as_ref());
+    rekey(&mut keyed, k)?;
+    let tag = hmac(&keyed, &[v]);
+    v.copy_from_slice(tag.as_ref());
 
     // K = HMAC_K(V || 0x01 || int2octets(x) || bits2octets(h1))
-    let mut mac = keyed.clone();
-    mac.update(v);
-    mac.update(&[0x01]);
-    mac.update(private_key);
-    mac.update(e_octets);
-    k.copy_from_slice(mac.finalize().as_ref());
-    keyed = C::Hmac::new(k)?;
-    let mut mac = keyed.clone();
-    mac.update(v);
-    v.copy_from_slice(mac.finalize().as_ref());
+    let tag = hmac(&keyed, &[v, &[0x01], private_key, e_octets]);
+    k.copy_from_slice(tag.as_ref());
+    rekey(&mut keyed, k)?;
+    let tag = hmac(&keyed, &[v]);
+    v.copy_from_slice(tag.as_ref());
 
     let mut found = 0usize;
     let mut t_buf = [0u8; MAX_T];
@@ -189,38 +195,36 @@ fn rfc6979_nonce<C: EcdsaCurve>(
         // SHA-512 gives 512 bits against a 521-bit order.
         let mut tlen = 0usize;
         while tlen * 8 < C::ORDER_BITS {
-            let mut mac = keyed.clone();
-            mac.update(v);
-            v.copy_from_slice(mac.finalize().as_ref());
+            let tag = hmac(&keyed, &[v]);
+            v.copy_from_slice(tag.as_ref());
             let take = core::cmp::min(tag_len, MAX_T - tlen);
             t_buf[tlen..tlen + take].copy_from_slice(&v[..take]);
             tlen += take;
         }
         bits2int(&t_buf[..tlen], C::ORDER_BITS, &mut candidate_buf);
 
-        // Accept only a canonical, non-zero scalar.
+        // Accept only a canonical, non-zero scalar. This frame's copy is
+        // wiped as it leaves, the returned one and a skipped one alike.
         if let Some(candidate) = C::scalar_from_slice(&candidate_buf[..n]) {
+            let candidate = Wiped::new(candidate);
             if !bool::from(candidate.is_zero()) {
                 if found == attempt {
                     k_buf.zeroize();
                     v_buf.zeroize();
                     t_buf.zeroize();
                     candidate_buf.zeroize();
-                    return Ok(candidate);
+                    return Ok(*candidate);
                 }
                 found += 1;
             }
         }
 
         // K = HMAC_K(V || 0x00); V = HMAC_K(V)
-        let mut mac = keyed.clone();
-        mac.update(v);
-        mac.update(&[0x00]);
-        k.copy_from_slice(mac.finalize().as_ref());
-        keyed = C::Hmac::new(k)?;
-        let mut mac = keyed.clone();
-        mac.update(v);
-        v.copy_from_slice(mac.finalize().as_ref());
+        let tag = hmac(&keyed, &[v, &[0x00]]);
+        k.copy_from_slice(tag.as_ref());
+        rekey(&mut keyed, k)?;
+        let tag = hmac(&keyed, &[v]);
+        v.copy_from_slice(tag.as_ref());
     }
 
     k_buf.zeroize();
@@ -231,6 +235,27 @@ fn rfc6979_nonce<C: EcdsaCurve>(
         Internal,
         "rfc6979 nonce generation did not converge"
     ))
+}
+
+/// `HMAC_K(parts...)`, from `keyed`, the state with `K` already set up.
+/// Never inlined, so that the clone it works on is in this frame and popped
+/// on return, not one more state in `rfc6979_nonce`'s.
+#[inline(never)]
+fn hmac<H: Mac>(keyed: &H, parts: &[&[u8]]) -> H::Tag {
+    let mut mac = keyed.clone();
+    for part in parts {
+        mac.update(part);
+    }
+    mac.finalize()
+}
+
+/// Replace `keyed` with a state set up for `key`, the old one wiped as it
+/// drops. Never inlined, for the same reason as [`hmac`]: the new state is
+/// built in this frame.
+#[inline(never)]
+fn rekey<H: Mac>(keyed: &mut H, key: &[u8]) -> Result<()> {
+    *keyed = H::new(key)?;
+    Ok(())
 }
 
 /// Load a private key, rejecting zero and anything at or above `n`.
@@ -269,7 +294,7 @@ pub fn public_key<C: EcdsaCurve>(private_key: &[u8], out: &mut [u8]) -> Result<(
 /// this frame and below it, where `scrub_key_stack` reaches once it returns.
 #[inline(never)]
 fn public_key_unscrubbed<C: EcdsaCurve>(private_key: &[u8], out: &mut [u8]) -> Result<()> {
-    let d = load_private_key::<C>(private_key)?;
+    let d = Wiped::new(load_private_key::<C>(private_key)?);
     let q = Point::<C>::mul_generator(&d)
         .to_affine()
         .ok_or(ic_core::err!(Internal, "public key is the identity"))?;
@@ -303,7 +328,7 @@ fn public_key_compressed_unscrubbed<C: EcdsaCurve>(
     private_key: &[u8],
     out: &mut [u8],
 ) -> Result<()> {
-    let d = load_private_key::<C>(private_key)?;
+    let d = Wiped::new(load_private_key::<C>(private_key)?);
     let q = Point::<C>::mul_generator(&d)
         .to_affine()
         .ok_or(ic_core::err!(Internal, "public key is the identity"))?;
@@ -339,7 +364,7 @@ fn sign_unscrubbed<C: EcdsaCurve>(
     signature: &mut [u8],
 ) -> Result<()> {
     let n = C::SCALAR_BYTES;
-    let d = load_private_key::<C>(private_key)?;
+    let d = Wiped::new(load_private_key::<C>(private_key)?);
 
     let digest = C::Digest::digest(message);
     let h1 = digest.as_ref();
@@ -347,8 +372,12 @@ fn sign_unscrubbed<C: EcdsaCurve>(
 
     // Both rejections below have negligible probability; the loop is here so
     // that "negligible" never becomes "silently wrong".
+    //
+    // The nonce, its inverse, `r*d` and `e + r*d` are each as good as the
+    // private key to whoever holds one with the signature; like `d`, they
+    // are wiped as they leave scope, on every path (`Wiped`).
     for attempt in 0..8 {
-        let k = rfc6979_nonce::<C>(private_key, h1, attempt)?;
+        let k = Wiped::new(rfc6979_nonce::<C>(private_key, h1, attempt)?);
 
         let x = Point::<C>::mul_generator(&k)
             .to_affine_x()
@@ -359,7 +388,10 @@ fn sign_unscrubbed<C: EcdsaCurve>(
         }
 
         // s = k^-1 (e + r*d)
-        let s = k.invert().mul(&e.add(&r.mul(&d)));
+        let k_inv = Wiped::new(k.invert());
+        let rd = Wiped::new(r.mul(&d));
+        let sum = Wiped::new(e.add(&rd));
+        let s = k_inv.mul(&sum);
         if bool::from(s.is_zero()) {
             continue;
         }
@@ -630,6 +662,49 @@ mod tests {
     fn nonces_after_rejection_follow_rfc_6979() {
         nonces_agree::<P256>();
         nonces_agree::<P384>();
+    }
+
+    /// Every secret scalar signing and key derivation hold in their own
+    /// frames is wiped as it leaves scope, on the refusals too: the count of
+    /// `Wiped` drops is the count of guarded values, and each found its value
+    /// zero after the wipe. Signing with one attempt holds six: `d`,
+    /// `rfc6979_nonce`'s copy of the nonce, `k`, `k^-1`, `r*d` and
+    /// `e + r*d`.
+    #[cfg(feature = "std")]
+    fn secret_scalars_are_wiped<C: EcdsaCurve>() {
+        use crate::nist::arith::wiped_probe;
+        let n = C::SCALAR_BYTES;
+        // Below the order on every curve.
+        let mut key = std::vec![0x5au8; n];
+        key[0] = 0;
+        let mut sig = std::vec![0u8; 2 * n];
+        let mut pk = std::vec![0u8; 1 + 2 * C::FIELD_BYTES];
+        let mut pkc = std::vec![0u8; 1 + C::FIELD_BYTES];
+
+        wiped_probe::reset();
+        sign::<C>(&key, b"wipe", &mut sig).unwrap();
+        assert_eq!(wiped_probe::snapshot(), (6, 0), "{} sign", C::NAME);
+
+        wiped_probe::reset();
+        public_key::<C>(&key, &mut pk).unwrap();
+        assert_eq!(wiped_probe::snapshot(), (1, 0), "{} public_key", C::NAME);
+        wiped_probe::reset();
+        public_key_compressed::<C>(&key, &mut pkc).unwrap();
+        assert_eq!(wiped_probe::snapshot(), (1, 0), "{} compressed", C::NAME);
+        verify::<C>(&pk, b"wipe", &sig).unwrap();
+
+        // A zero key is refused before anything is loaded: nothing to wipe.
+        wiped_probe::reset();
+        assert!(sign::<C>(&std::vec![0u8; n], b"wipe", &mut sig).is_err());
+        assert_eq!(wiped_probe::snapshot(), (0, 0), "{} refused", C::NAME);
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn signing_wipes_its_secret_scalars() {
+        secret_scalars_are_wiped::<P256>();
+        secret_scalars_are_wiped::<P384>();
+        secret_scalars_are_wiped::<crate::p521::P521>();
     }
 
     /// Where a verification's time goes, piece by piece, on whichever

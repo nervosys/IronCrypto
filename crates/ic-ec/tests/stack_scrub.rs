@@ -1,7 +1,7 @@
 //! The elliptic-curve operations on secrets scrub the stack they used.
 //!
 //! In `std` builds X448, ECDH and ECDSA on the prime curves, Ed25519 and
-//! Ed448 signing do their work in an inner function and call
+//! Ed448 do their work on the private key in an inner function and call
 //! `ic_core::stack_scrub` when it returns (docs/CONSTANT_TIME.md, "Stack
 //! scrubbing after the other elliptic-curve operations"). This checks that
 //! the scrub runs, the way the measurement that sized it did: the stack below
@@ -33,9 +33,7 @@ const PAINT: u8 = 0xA5;
 const MARGIN: usize = 1024;
 
 /// The scrub sizes in the library: X448 and the Edwards curves; ECDH and
-/// ECDSA public keys on curves of 256 bits; on the wider curves. ECDSA
-/// signing on the wider curves scrubs 64 KiB; its window is checked as far
-/// as the wider public keys'.
+/// ECDSA on curves of 256 bits; on the wider curves.
 #[cfg(not(ic_approved_only))]
 const SCRUB_8K: usize = 8192;
 const SCRUB_16K: usize = 16384;
@@ -251,14 +249,27 @@ fn other_curves(failures: &mut Vec<String>) {
         failures,
     );
 
-    // Ed448: signing only. `Ed448::public_key` and `Ed448Key::from_seed` do
-    // not scrub yet.
     let ed448 = [[0x11u8; 57], [0x5au8; 57]];
     let mut sig = [0u8; 114];
+    let mut pk = [0u8; 57];
+    check(
+        "Ed448 public_key",
+        SCRUB_8K,
+        &mut |w| Ed448::public_key(black_box(&ed448[w]), &mut pk).unwrap(),
+        failures,
+    );
     check(
         "Ed448 sign",
         SCRUB_8K,
         &mut |w| Ed448::sign(black_box(&ed448[w]), b"stack scrub", &mut sig).unwrap(),
+        failures,
+    );
+    check(
+        "Ed448Key::from_seed",
+        SCRUB_8K,
+        &mut |w| {
+            black_box(Ed448Key::from_seed(black_box(&ed448[w])).unwrap());
+        },
         failures,
     );
     let ed = [

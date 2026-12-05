@@ -551,6 +551,82 @@ pub trait Field: Copy + Clone + core::fmt::Debug + PartialEq + Eq + Sized {
     fn select_mask(mask: u64, a: &Self, b: &Self) -> Self;
     /// Whether the canonical integer is odd — the SEC1 compression sign bit.
     fn is_odd(&self) -> Choice;
+    /// Overwrite the limbs with zeros by volatile stores and a compiler
+    /// fence (`ic_core::Zeroize` on the limb array), which the optimiser
+    /// may not remove as dead. For a secret about to leave scope; see
+    /// [`Wiped`], which calls it on every way out.
+    fn wipe(&mut self);
+}
+
+/// A secret ring element -- a private scalar, a nonce, its inverse -- whose
+/// limbs are wiped ([`Field::wipe`]) when it leaves scope, on every way out,
+/// `?` and `continue` included.
+///
+/// For builds without `std`, where no stack scrub follows the operation: the
+/// element types are `Copy` and have no `Drop`, so without this a scalar
+/// stays in its dead slot after the function returns. The guard is not
+/// `Copy`; the element inside still is.
+///
+/// What it wipes is this variable's storage and nothing else. Copies the
+/// compiler made -- in registers, in spill slots, in a callee's frame, in a
+/// temporary it moved the value through before it reached the guard -- are
+/// not reachable from here, so this narrows what dead stack holds and does
+/// not empty it (docs/CONSTANT_TIME.md, "ECDSA signing's stack depth and
+/// the NIST scalars without `std`"). The test build records at each drop
+/// whether the value was zero after the wipe (`wiped_probe`).
+pub(crate) struct Wiped<F: Field>(F);
+
+impl<F: Field> Wiped<F> {
+    #[inline(always)]
+    pub(crate) fn new(value: F) -> Self {
+        Self(value)
+    }
+}
+
+impl<F: Field> core::ops::Deref for Wiped<F> {
+    type Target = F;
+    #[inline(always)]
+    fn deref(&self) -> &F {
+        &self.0
+    }
+}
+
+impl<F: Field> Drop for Wiped<F> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.wipe();
+        #[cfg(all(test, feature = "std"))]
+        wiped_probe::record(self.0 == F::ZERO);
+    }
+}
+
+/// Test-only record of every [`Wiped`] drop on this thread.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod wiped_probe {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static DROPS: Cell<usize> = const { Cell::new(0) };
+        static DIRTY: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn record(clear: bool) {
+        DROPS.with(|c| c.set(c.get() + 1));
+        if !clear {
+            DIRTY.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    /// Clears the record. Call at the start of a test.
+    pub(crate) fn reset() {
+        DROPS.with(|c| c.set(0));
+        DIRTY.with(|c| c.set(0));
+    }
+
+    /// `(drops, drops that found their value not zero)` since [`reset`].
+    pub(crate) fn snapshot() -> (usize, usize) {
+        (DROPS.with(Cell::get), DIRTY.with(Cell::get))
+    }
 }
 
 /// Generate a constant-time Montgomery residue ring.
@@ -890,6 +966,11 @@ macro_rules! mont_field {
             #[inline]
             fn is_odd(&self) -> ic_core::ct::Choice {
                 ic_core::ct::Choice::from_u8((self.from_mont()[0] & 1) as u8)
+            }
+
+            #[inline]
+            fn wipe(&mut self) {
+                ic_core::Zeroize::zeroize(&mut self.0);
             }
         }
     };

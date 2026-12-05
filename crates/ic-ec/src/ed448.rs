@@ -1160,13 +1160,23 @@ impl Ed448Key {
     pub fn from_seed(seed: &[u8]) -> Result<Self> {
         ic_core::module::operational()?;
         ensure!(seed.len() == LEN, InvalidLength, "ed448 seed");
+        let key = Self::from_seed_unscrubbed(seed);
+        scrub_stack();
+        Ok(key)
+    }
+
+    /// `from_seed` after its checks: the expansion and the multiplication
+    /// live in this frame and below it, where `scrub_stack` reaches once it
+    /// returns. `seed` is `LEN` bytes.
+    #[inline(never)]
+    fn from_seed_unscrubbed(seed: &[u8]) -> Self {
         let (scalar, prefix) = expand_seed(seed);
         let public = mul_basepoint(&scalar).compress();
-        Ok(Self {
+        Self {
             scalar,
             prefix,
             public,
-        })
+        }
     }
 
     /// The public key.
@@ -1224,7 +1234,9 @@ impl SignatureScheme for Ed448 {
     fn public_key(private_key: &[u8], out: &mut [u8]) -> Result<()> {
         ic_core::module::operational()?;
         ensure!(out.len() == LEN, InvalidLength, "ed448 public key buffer");
-        out.copy_from_slice(Ed448Key::from_seed(private_key)?.public_key());
+        ensure!(private_key.len() == LEN, InvalidLength, "ed448 seed");
+        public_key_unscrubbed(private_key, out);
+        scrub_stack();
         Ok(())
     }
 
@@ -1241,21 +1253,30 @@ impl SignatureScheme for Ed448 {
     }
 }
 
-/// Bytes of stack below the signing entry points scrubbed on return, in
-/// hosted builds (`ic_core::stack_scrub`). The deepest secret-dependent byte
-/// either left below its caller, measured on x86-64 (one field; the
-/// assembly is verification's), was 4183 bytes (`Ed448::sign`); 4 KiB does
-/// not clear it and 8 KiB does (docs/CONSTANT_TIME.md, "Stack scrubbing
-/// after the other elliptic-curve operations").
+/// Bytes of stack below the signing and key-derivation entry points
+/// scrubbed on return, in hosted builds (`ic_core::stack_scrub`). The
+/// deepest secret-dependent byte any of them left below its caller, measured
+/// on x86-64 (one field; the assembly is verification's), was 4183 bytes
+/// (`Ed448::sign`); 4 KiB does not clear it and 8 KiB does
+/// (docs/CONSTANT_TIME.md, "Stack scrubbing after the other elliptic-curve
+/// operations").
 #[cfg(feature = "std")]
 const STACK_SCRUB: usize = 8192;
 
-/// Overwrite the dead frames a signing entry point left, in hosted builds;
-/// nothing without `std`, as for X25519.
+/// Overwrite the dead frames a signing or key-derivation entry point left,
+/// in hosted builds; nothing without `std`, as for X25519.
 #[inline(always)]
 fn scrub_stack() {
     #[cfg(feature = "std")]
     ic_core::stack_scrub::<STACK_SCRUB>();
+}
+
+/// `Ed448::public_key` after its checks, in its own frame as
+/// [`Ed448Key::from_seed_unscrubbed`] is: the seed is `LEN` bytes and `out`
+/// `LEN`. The key is wiped when it drops, here.
+#[inline(never)]
+fn public_key_unscrubbed(seed: &[u8], out: &mut [u8]) {
+    out.copy_from_slice(&Ed448Key::from_seed_unscrubbed(seed).public);
 }
 
 /// `Ed448::sign` after the module check: the expanded key, the nonce and
@@ -1263,13 +1284,13 @@ fn scrub_stack() {
 /// covers them. Refuses what `from_seed` and `sign` refuse, in that order.
 #[inline(never)]
 fn sign_unscrubbed(seed: &[u8], message: &[u8], signature: &mut [u8]) -> Result<()> {
-    let key = Ed448Key::from_seed(seed)?;
+    ensure!(seed.len() == LEN, InvalidLength, "ed448 seed");
     ensure!(
         signature.len() == 2 * LEN,
         InvalidLength,
         "ed448 signature buffer"
     );
-    key.sign_unscrubbed(b"", message, signature);
+    Ed448Key::from_seed_unscrubbed(seed).sign_unscrubbed(b"", message, signature);
     Ok(())
 }
 

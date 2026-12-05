@@ -4,7 +4,7 @@
 //! specifies. It is **not** a key: it is a field element that must go through a
 //! KDF before use. The ontology records that as a `serious` constraint.
 
-use super::arith::Field;
+use super::arith::{Field, Wiped};
 use super::gentable::{Comb, HasGeneratorTable};
 use super::point::{AffinePoint, Curve, Point};
 use ic_core::{ensure, Result, Zeroize};
@@ -76,7 +76,7 @@ pub fn public_key<C: HasGeneratorTable>(private_key: &[u8], out: &mut [u8]) -> R
 /// this frame and below it, where `scrub_stack` reaches once it returns.
 #[inline(never)]
 fn public_key_unscrubbed<C: HasGeneratorTable>(private_key: &[u8], out: &mut [u8]) -> Result<()> {
-    let d = load_scalar::<C>(private_key)?;
+    let d = Wiped::new(load_scalar::<C>(private_key)?);
     let q = Point::<C>::mul_generator(&d)
         .to_affine()
         .ok_or(ic_core::err!(Internal, "public key is the identity"))?;
@@ -114,7 +114,7 @@ fn public_key_compressed_unscrubbed<C: HasGeneratorTable>(
     private_key: &[u8],
     out: &mut [u8],
 ) -> Result<()> {
-    let d = load_scalar::<C>(private_key)?;
+    let d = Wiped::new(load_scalar::<C>(private_key)?);
     let q = Point::<C>::mul_generator(&d)
         .to_affine()
         .ok_or(ic_core::err!(Internal, "public key is the identity"))?;
@@ -147,7 +147,7 @@ fn agree_unscrubbed<C: Curve>(
     peer_public_key: &[u8],
     out: &mut [u8],
 ) -> Result<()> {
-    let d = load_scalar::<C>(private_key)?;
+    let d = Wiped::new(load_scalar::<C>(private_key)?);
     let q = load_peer::<C>(peer_public_key)?;
     finish(Point::<C>::from_affine(&q).mul_scalar(&d), out)
 }
@@ -179,16 +179,16 @@ fn load_peer<C: Curve>(peer_public_key: &[u8]) -> Result<AffinePoint<C>> {
 }
 
 /// Write the shared secret, the affine x-coordinate of `shared`, into `out`,
-/// whose length the caller has checked. The encoding is wiped once copied,
-/// which matters without `std`, where no scrub follows.
+/// whose length the caller has checked. The coordinate and its encoding are
+/// wiped once copied, which matters without `std`, where no scrub follows.
 fn finish<C: Curve>(shared: Point<C>, out: &mut [u8]) -> Result<()> {
-    let x = shared.to_affine_x().ok_or(ic_core::err!(
+    let x = Wiped::new(shared.to_affine_x().ok_or(ic_core::err!(
         InvalidParameter,
         "ecdh key agreement produced the identity"
-    ))?;
-    let mut x = x.to_bytes();
-    out.copy_from_slice(x.as_ref());
-    x.as_mut().zeroize();
+    ))?);
+    let mut bytes = x.to_bytes();
+    out.copy_from_slice(bytes.as_ref());
+    bytes.as_mut().zeroize();
     Ok(())
 }
 
@@ -251,7 +251,7 @@ impl<C: Curve> PreparedPublicKey<C> {
     /// `agree`'s work is, so that the scrub reaches it.
     #[inline(never)]
     fn agree_unscrubbed(&self, private_key: &[u8], out: &mut [u8]) -> Result<()> {
-        let d = load_scalar::<C>(private_key)?;
+        let d = Wiped::new(load_scalar::<C>(private_key)?);
         finish(self.comb.mul(&d), out)
     }
 }
@@ -413,6 +413,51 @@ mod tests {
             }
         }
         found
+    }
+
+    /// Every secret ECDH holds in its own frames as a ring element -- the
+    /// private scalar, and in `finish` the shared x-coordinate -- is wiped
+    /// as it leaves scope, on a refusal after the scalar is loaded too: the
+    /// count of `Wiped` drops is the count of guarded values, and each found
+    /// its value zero after the wipe.
+    #[cfg(feature = "std")]
+    fn secrets_are_wiped<C: HasGeneratorTable>() {
+        use crate::nist::arith::wiped_probe;
+        let mut s = Stream(7);
+        let sk = private_key::<C>(&mut s);
+        let peer = public::<C>(&private_key::<C>(&mut s), false);
+        let mut out = std::vec![0u8; C::FIELD_BYTES];
+        let mut pk = std::vec![0u8; 1 + 2 * C::FIELD_BYTES];
+        let mut pkc = std::vec![0u8; 1 + C::FIELD_BYTES];
+
+        wiped_probe::reset();
+        public_key::<C>(&sk, &mut pk).unwrap();
+        assert_eq!(wiped_probe::snapshot(), (1, 0), "{} public_key", C::NAME);
+        wiped_probe::reset();
+        public_key_compressed::<C>(&sk, &mut pkc).unwrap();
+        assert_eq!(wiped_probe::snapshot(), (1, 0), "{} compressed", C::NAME);
+        wiped_probe::reset();
+        agree::<C>(&sk, &peer, &mut out).unwrap();
+        assert_eq!(wiped_probe::snapshot(), (2, 0), "{} agree", C::NAME);
+        let prepared = PreparedPublicKey::<C>::new(&peer).unwrap();
+        wiped_probe::reset();
+        prepared.agree(&sk, &mut out).unwrap();
+        assert_eq!(wiped_probe::snapshot(), (2, 0), "{} prepared", C::NAME);
+
+        // The scalar is loaded before the peer's point is refused.
+        let mut bad = peer.clone();
+        bad[1] ^= 1;
+        wiped_probe::reset();
+        assert!(agree::<C>(&sk, &bad, &mut out).is_err());
+        assert_eq!(wiped_probe::snapshot(), (1, 0), "{} refused", C::NAME);
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn key_agreement_wipes_its_secrets() {
+        secrets_are_wiped::<P256>();
+        secrets_are_wiped::<P384>();
+        secrets_are_wiped::<P521>();
     }
 
     #[test]
