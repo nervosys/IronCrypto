@@ -300,6 +300,7 @@ mod tests {
             "ic_ec::",
             "ic_rsa::",
             "ic_mlkem::",
+            "ic_frodokem::",
             "ic_mldsa::",
             "ic_hpke::",
             "ic_ratchet::",

@@ -698,7 +698,7 @@ leaving the stronger claim to stand for all of them.
 | Block ciphers | AES-128/192/256 |
 | Modes | CBC, CTR, PKCS#7, AES Key Wrap (KW and KWP), AES-128/256-XTS for storage (SP 800-38E, IEEE 1619) |
 | AEADs | AES-128/192/256-GCM, AES-128/192/256-CCM, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM-SIV, AES-SIV-256/384/512 (RFC 5297), AES-128/192/256-OCB3 (RFC 7253) |
-| Post-quantum | ML-KEM-512, -768 and -1024 (FIPS 203), ML-DSA-44, -65 and -87 (FIPS 204), each ACVP-checked. SLH-DSA (FIPS 205), all twelve parameter sets, pure and pre-hash, ACVP-checked. Composite ML-DSA with Ed25519, Ed448 or ECDSA P-384 (draft-ietf-lamps-pq-composite-sigs-19), checked against the draft's vectors. Composite ML-KEM with ECDH on P-256, P-384 or P-521, among them id-MLKEM1024-ECDH-P384-SHA3-256 (`ic_hpke::composite_kem`), experimental: an IETF draft (draft-ietf-lamps-pq-composite-kem-23) checked against its vectors, whose SHA3-256 combiner CNSA 2.0 does not list |
+| Post-quantum | ML-KEM-512, -768 and -1024 (FIPS 203), ML-DSA-44, -65 and -87 (FIPS 204), each ACVP-checked. SLH-DSA (FIPS 205), all twelve parameter sets, pure and pre-hash, ACVP-checked. Composite ML-DSA with Ed25519, Ed448 or ECDSA P-384 (draft-ietf-lamps-pq-composite-sigs-19), checked against the draft's vectors. Composite ML-KEM with ECDH on P-256, P-384 or P-521, among them id-MLKEM1024-ECDH-P384-SHA3-256 (`ic_hpke::composite_kem`), experimental: an IETF draft (draft-ietf-lamps-pq-composite-kem-23) checked against its vectors, whose SHA3-256 combiner CNSA 2.0 does not list. FrodoKEM-1344, SHAKE and AES (`ic-frodokem`, draft-longa-cfrg-frodokem-03), checked against all 100 of the designers' known-answer cases for each: not FIPS approved, for use only in a hybrid with ML-KEM or ECDH, which is not yet provided, so `recommend` never offers it |
 | KDFs | HKDF, PBKDF2, SP 800-108 counter mode, scrypt, Argon2id/i/d at versions 1.3 and 1.0, with PHC strings for password storage, caller-provided memory, and lanes on threads -- what the `argon2` crate offers; bcrypt and yescrypt verification, and `ic_kdf::password` to verify any of these and move it to Argon2id |
 | DRBGs | HMAC_DRBG, CTR_DRBG, plus an OS-seeded auto-reseeding `Rng` |
 | Curves | P-256, P-384, and P-521 (ECDSA with RFC 6979 nonces, ECDH), secp256k1 and brainpoolP256r1, P384r1 and P512r1 (ECDSA, ECDH), X25519, X448, Ed25519, Ed448 |
@@ -754,15 +754,20 @@ The ontology registers algorithms this library does **not** provide, marked
   sound but adds nothing AES does not, with no hardware support and no NIST
   approval; FIPS 186-5 removed DSA; and P-192 gives 80-bit security, below
   SP 800-131A's 112.
-- **HQC, FrodoKEM and FN-DSA (Falcon)** — `planned`, not implemented. Each
-  is a post-quantum scheme resting on something other than the module
-  lattices of ML-KEM and ML-DSA: HQC on quasi-cyclic syndrome decoding,
-  FrodoKEM on plain LWE, FN-DSA on NTRU lattices (the `qc-syndrome-decoding`,
-  `lwe` and `ntru` assumptions). NIST selected HQC as a backup for ML-KEM, but
-  the FIPS for HQC and the one for FN-DSA are under development, with no draft
-  published; FrodoKEM is in an ISO amendment and NIST did not select it. None
-  is FIPS approved, and `recommend` never offers one, not even as an answer to
-  obtain elsewhere.
+- **HQC, FrodoKEM-640 and -976, and FN-DSA (Falcon)** — `planned`, not
+  implemented. Each is a post-quantum scheme resting on something other than
+  the module lattices of ML-KEM and ML-DSA: HQC on quasi-cyclic syndrome
+  decoding, FrodoKEM on plain LWE, FN-DSA on NTRU lattices (the
+  `qc-syndrome-decoding`, `lwe` and `ntru` assumptions). NIST selected HQC as
+  a backup for ML-KEM, but the FIPS for HQC and the one for FN-DSA are under
+  development, with no draft published; FrodoKEM is in an ISO amendment
+  according to its designers, and NIST did not select it. None is FIPS
+  approved, and `recommend` never offers one, not even as an answer to obtain
+  elsewhere.
+- **FrodoKEM-1344** — implemented (`ic-frodokem`), vector-tested against the
+  designers' known-answer files, and not FIPS approved. It belongs only in a
+  hybrid with ML-KEM or ECDH, and a hybrid with ML-KEM is not yet provided,
+  so `recommend` never offers it on its own. eFrodoKEM is not implemented.
 - **Classic McEliece** — `excluded`, and not planned. NIST no longer considers
   it in its process, and BSI's note of 2026-09-29 says it "should currently no
   longer be used in new developments or when planning new cryptographic

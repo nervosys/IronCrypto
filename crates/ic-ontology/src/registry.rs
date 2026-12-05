@@ -2195,6 +2195,75 @@ const MLKEM1024_P: [Param; 4] = [
     },
 ];
 
+/// FrodoKEM-1344's sizes, draft-longa-cfrg-frodokem-03 Table 6; the AES and
+/// SHAKE variants share them.
+const FRODOKEM1344_P: [Param; 4] = [
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 21520,
+        max: 21520,
+        recommended: 21520,
+        note: "seedA (16 bytes), then the 1344 x 8 matrix B at 16 bits an entry.",
+    },
+    Param {
+        name: "secret-key",
+        unit: Unit::Bytes,
+        min: 43088,
+        max: 43088,
+        recommended: 43088,
+        note: "The rejection value s, the public key, S^T at 16 bits an entry, and the public key's hash.",
+    },
+    Param {
+        name: "ciphertext",
+        unit: Unit::Bytes,
+        min: 21696,
+        max: 21696,
+        recommended: 21696,
+        note: "c1 (21,504 bytes), c2 (128) and the 64-byte salt. Fourteen times ML-KEM-1024's; budget for it in protocol design.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "Combine it with an ML-KEM or ECDH secret in a KDF; never use it alone.",
+    },
+];
+
+/// FrodoKEM-1344's rules, for both variants.
+const FRODOKEM1344_CONSTRAINTS: [Constraint; 2] = [
+    Constraint {
+        id: "frodokem-only-in-a-hybrid",
+        requirement: "Use FrodoKEM-1344 only in a hybrid: derive the session key from its shared \
+                      secret together with one from ML-KEM or ECDH, never from FrodoKEM's \
+                      alone. This library does not yet provide the combination.",
+        consequence: "BSI TR-02102-1 (version 2026-01) recommends FrodoKEM-976 and FrodoKEM-1344 \
+                      (section 2.4.1), and says \"It is recommended to use quantum-safe KEMs in \
+                      a hybrid manner\" (section 2.4) and that it \"currently only recommends \
+                      the hybrid use (see Section 2.2) of quantum-safe methods in combination \
+                      with classical methods.\" Its designers say \"it is RECOMMENDED to use \
+                      FrodoKEM in combination with a classical scheme\" \
+                      (draft-longa-cfrg-frodokem-03, section 10). Both name a classical \
+                      partner, so a combination with ML-KEM alone diversifies the lattice \
+                      assumption but does not meet their wording; ECDH does. The ontology \
+                      never recommends FrodoKEM for this reason.",
+        severity: Severity::Serious,
+    },
+    Constraint {
+        id: "do-not-reveal-decapsulation-failures",
+        requirement: "Return the shared secret decapsulation gives you, whatever it is, and \
+                      never signal that a ciphertext was malformed.",
+        consequence: "A ciphertext that does not re-encrypt to itself yields a secret derived \
+                      from s (implicit rejection, section 7.3). Reporting the difference \
+                      rebuilds the decryption oracle the transform removes. Decapsulation \
+                      returns an error only for a buffer of the wrong length, which reveals \
+                      nothing about the ciphertext's contents.",
+        severity: Severity::Critical,
+    },
+];
+
 const KEYWRAP_P: [Param; 3] = [
     Param {
         name: "kek",
@@ -5037,12 +5106,13 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
                 checks and expands the key once; `PreparedDecapsulationKey` does the same for \
                 decapsulation.",
     },
-    // -- Post-quantum KEMs listed, not implemented -----------------------
+    // -- Post-quantum KEMs that do not rest on module lattices -----------
     //
-    // Key establishment that does not rest on module lattices. None is in
-    // this build, and `recommend` never offers one: each entry is here so
-    // that a request for it by name is answered with its status and the
-    // reason, rather than with "unknown".
+    // HQC, FrodoKEM-640 and -976, and Classic McEliece are not in this build;
+    // each entry is here so that a request for it by name is answered with
+    // its status and the reason, rather than with "unknown". FrodoKEM-1344 is
+    // in it, in two variants, but only as a component of a hybrid that is not
+    // yet provided. `recommend` offers none of them (`select::NEVER_STANDALONE`).
     Entry {
         id: "hqc",
         name: "HQC",
@@ -5098,18 +5168,19 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
     },
     Entry {
         id: "frodokem",
-        name: "FrodoKEM",
-        aliases: &["frodo", "frodokem-640", "frodokem-976", "frodokem-1344", "efrodokem"],
-        summary: "Post-quantum key encapsulation from plain, unstructured LWE, standardized by \
-                  ISO but not selected by NIST. Planned: not implemented.",
+        name: "FrodoKEM-640 and FrodoKEM-976",
+        aliases: &["frodo", "frodokem-640", "frodokem-976", "efrodokem"],
+        summary: "Post-quantum key encapsulation from plain, unstructured LWE, at categories 1 \
+                  and 3, and the ephemeral eFrodoKEM. Planned: not implemented. FrodoKEM-1344 \
+                  is implemented, as frodokem-1344-shake and frodokem-1344-aes.",
         class: Class::Kem,
         family: "FrodoKEM",
         purposes: &[Purpose::KeyEstablishment],
-        // FrodoKEM-640 to -1344 are at categories 1 to 5; the floor is quoted.
+        // FrodoKEM-640 and -976 are at categories 1 and 3; the floor is quoted.
         strength: Strength { classical: 128, quantum: 128 },
         fips: FipsStatus::NotApproved,
         status: ImplStatus::Planned,
-        standards: &["NIST IR 8413-upd1"],
+        standards: &["draft-longa-cfrg-frodokem-03", "NIST IR 8413-upd1"],
         params: &NO_PARAMS,
         constraints: &[Constraint {
             id: "frodokem-976-or-1344",
@@ -5123,17 +5194,92 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         performance: Performance::Moderate,
         rust_path: "",
         example: "",
-        notes: "Planned, not implemented. NIST IR 8413-upd1 (July 2022) records that FrodoKEM \
-                \"will not be considered further for standardization\", and that its security \
-                \"depends on the plain LWE problem rather than on its structured variants \
-                (Module-LWE or Ring-LWE).\" That is why it is planned: key establishment that \
-                does not rest on the module lattices ML-KEM rests on. The FrodoKEM team states \
-                that it \"is standardized by ISO as part of ISO/IEC 18033-2:2006/Amd 2:2026\"; \
-                the amendment is not cited here because its text was not read. BSI TR-02102-1 \
-                recommends FrodoKEM-976 and FrodoKEM-1344. The sets are FrodoKEM-640, -976 and \
-                -1344 at categories 1, 3 and 5, each with AES and SHAKE variants, and \
-                eFrodoKEM. Not FIPS approved. Until it is implemented, establish keys with the \
-                MLKEM1024-P384 hybrid (ic_hpke::mlkem1024_p384).",
+        notes: "Planned, not implemented. These are FrodoKEM-640, FrodoKEM-976 and eFrodoKEM. \
+                FrodoKEM-1344 is implemented (frodokem-1344-shake, frodokem-1344-aes). NIST IR \
+                8413-upd1 (July 2022) records that FrodoKEM \"will not be considered further \
+                for standardization\", and that its security \"depends on the plain LWE \
+                problem rather than on its structured variants (Module-LWE or Ring-LWE).\" \
+                The FrodoKEM team states that it \"is standardized by ISO as part of ISO/IEC \
+                18033-2:2006/Amd 2:2026\"; the amendment is not cited here because its text \
+                was not read. BSI TR-02102-1 recommends FrodoKEM-976 and FrodoKEM-1344. \
+                eFrodoKEM drops the salt and must not be used where one public key may \
+                produce 2^8 ciphertexts or more (draft-longa-cfrg-frodokem-03, section 8), a \
+                condition an API cannot enforce. Not FIPS approved.",
+    },
+    Entry {
+        id: "frodokem-1344-shake",
+        name: "FrodoKEM-1344-SHAKE",
+        aliases: &["frodokem-1344", "frodo-1344-shake", "frodokem1344shake"],
+        summary: "Post-quantum key encapsulation from plain, unstructured LWE, at category 5, \
+                  with the matrix generated by SHAKE128. Not FIPS approved; use only in a \
+                  hybrid.",
+        class: Class::Kem,
+        family: "FrodoKEM",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 256, quantum: 256 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-longa-cfrg-frodokem-03", "FIPS 202", "NIST IR 8413-upd1"],
+        params: &FRODOKEM1344_P,
+        constraints: &FRODOKEM1344_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "shake128" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+            Edge { relation: Relation::PairsWith, target: "ml-kem-1024" },
+        ],
+        // Each operation multiplies by a 1344 x 1344 matrix it generates as
+        // it goes. Not benchmarked: the release KAT run (1,200 operations
+        // over four test threads in 4.5 s on x86-64) puts one at roughly ten
+        // milliseconds, a hundred times ML-KEM's.
+        performance: Performance::Slow,
+        rust_path: if_built("ic_frodokem::FrodoKem1344Shake"),
+        example: if_built("let mut pk = vec![0u8; ic_frodokem::PUBLIC_KEY_LEN];\nlet mut sk = vec![0u8; ic_frodokem::SECRET_KEY_LEN];\nic_frodokem::FrodoKem1344Shake::keygen_slices(&mut rng, &mut pk, &mut sk)?;\nlet mut ct = vec![0u8; ic_frodokem::CIPHERTEXT_LEN];\nic_frodokem::FrodoKem1344Shake::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;\nic_frodokem::FrodoKem1344Shake::decapsulate_slices(&sk, &ct, &mut secret)?;"),
+        notes: "Salted FrodoKEM-1344 from draft-longa-cfrg-frodokem-03, an Internet-Draft; its \
+                authors say that revision is aligned with ISO/IEC 18033-2:2006/Amd 2:2026 for \
+                FrodoKEM-976 and -1344 (draft-irtf-cfrg-frodokem-security-considerations-00, \
+                section 5.1), but the ISO text was not read. Its security rests on plain LWE, \
+                not on the module lattices ML-KEM rests on, which is why it is here: key \
+                establishment that a result against Module-LWE would not reach. Checked \
+                against all 100 known-answer cases of the designers' KAT file \
+                (microsoft/PQCrypto-LWEKE at 6f92cb7), every byte of key pair, ciphertext and \
+                shared secret. The matrix A is generated a few rows at a time and never held. \
+                Never recommended: it belongs in a hybrid with ML-KEM or ECDH \
+                (frodokem-only-in-a-hybrid), which this library does not yet provide. Not FIPS \
+                approved, and NIST did not select it.",
+    },
+    Entry {
+        id: "frodokem-1344-aes",
+        name: "FrodoKEM-1344-AES",
+        aliases: &["frodo-1344-aes", "frodokem1344aes"],
+        summary: "Post-quantum key encapsulation from plain, unstructured LWE, at category 5, \
+                  with the matrix generated by AES-128. Not FIPS approved; use only in a \
+                  hybrid.",
+        class: Class::Kem,
+        family: "FrodoKEM",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 256, quantum: 256 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-longa-cfrg-frodokem-03", "FIPS 197", "FIPS 202", "NIST IR 8413-upd1"],
+        params: &FRODOKEM1344_P,
+        constraints: &FRODOKEM1344_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "aes-128" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+            Edge { relation: Relation::PairsWith, target: "ml-kem-1024" },
+        ],
+        // As for the SHAKE variant; faster than it only with AES hardware.
+        performance: Performance::Slow,
+        rust_path: if_built("ic_frodokem::FrodoKem1344Aes"),
+        example: if_built("let mut pk = vec![0u8; ic_frodokem::PUBLIC_KEY_LEN];\nlet mut sk = vec![0u8; ic_frodokem::SECRET_KEY_LEN];\nic_frodokem::FrodoKem1344Aes::keygen_slices(&mut rng, &mut pk, &mut sk)?;\nlet mut ct = vec![0u8; ic_frodokem::CIPHERTEXT_LEN];\nic_frodokem::FrodoKem1344Aes::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;\nic_frodokem::FrodoKem1344Aes::decapsulate_slices(&sk, &ct, &mut secret)?;"),
+        notes: "FrodoKEM-1344-SHAKE with the matrix A generated by AES-128 instead of \
+                SHAKE128; everything else, and every size, is the same, but the two are \
+                different algorithms and do not interoperate. Checked against all 100 \
+                known-answer cases of the designers' AES KAT file, as the SHAKE variant is \
+                against its own. The designers' reason for the variant is speed on hardware \
+                with AES instructions; the portable AES here has none, so prefer the SHAKE \
+                variant unless a peer requires this one. Never recommended, for the same \
+                reason (frodokem-only-in-a-hybrid). Not FIPS approved.",
     },
     Entry {
         id: "classic-mceliece",

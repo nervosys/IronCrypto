@@ -40,6 +40,9 @@ SYMBOLS = (
     "ct_pack8_12", "ct_barrett_reduce", "ct_montgomery_reduce", "ct_select_u32", "ct_select_u64", "ct_hex_encode",
     "ct_base64_encode",
     "ct_select_u8", "ct_eq_4", "ct_zero_4", "ct_lt_be_4", "ct_cmov_4", "ct_cswap_4",
+    # FrodoKEM-1344: the sampler, the decoding of M, and decapsulation's
+    # comparison and selection.
+    "ct_frodo_sample", "ct_frodo_decode", "ct_frodo_verify_select",
 )
 # P-256 field and scalar operations: what hashing to the curve, the OPRF,
 # ECDH and ECDSA are built from.

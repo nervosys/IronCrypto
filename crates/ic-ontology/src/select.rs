@@ -364,6 +364,16 @@ pub enum NoRecommendation {
     NothingSatisfiesPolicy,
 }
 
+/// Entries implemented here that are never an answer on their own:
+/// FrodoKEM-1344, whose shared secret belongs only in a hybrid with ML-KEM or
+/// ECDH (its `frodokem-only-in-a-hybrid` constraint), a hybrid this library
+/// does not yet provide. [`recommend`] drops them before it ranks anything,
+/// so no policy and no exclusion makes one the primary, the alternative, or
+/// the algorithm `KnownButUnavailable` names; with Module-LWE excluded,
+/// post-quantum key agreement still has no answer. They stay in the
+/// registry, where a request for one by name finds it.
+pub const NEVER_STANDALONE: &[&str] = &["frodokem-1344-shake", "frodokem-1344-aes"];
+
 /// Whether `e`, matching a policy, may be named as the answer this build
 /// lacks: implemented but not vouched for, or planned and approved by a
 /// published FIPS. A refused (`Excluded`) entry never is, and nor is a
@@ -396,7 +406,7 @@ pub fn recommend(intent: Intent, policy: Policy) -> Result<Recommendation, NoRec
     };
     let (class, purpose) = intent.shape();
 
-    let base = Query::new().purpose(purpose);
+    let base = Query::new().purpose(purpose).standalone_only();
     let base = match class {
         Some(c) => base.class(c),
         None => base,
@@ -2437,6 +2447,106 @@ mod exclusion_tests {
             recommend(Intent::AgreeKey, p).unwrap_err(),
             NoRecommendation::NothingSatisfiesPolicy
         );
+    }
+
+    /// FrodoKEM-1344 is implemented but belongs only in a hybrid that is not
+    /// yet provided, so it is never an answer: not the primary, not the
+    /// alternative, not the algorithm to obtain elsewhere, under any intent,
+    /// any policy (FIPS or not, either ranking, any AES-hardware setting, any
+    /// quantum floor) and any exclusion. With Module-LWE excluded it is the
+    /// only implemented post-quantum KEM left, and the answer is still
+    /// `NothingSatisfiesPolicy`.
+    #[test]
+    fn frodokem_is_never_recommended() {
+        use Assumption::*;
+        let lattices = Assumptions::EMPTY.with(ModuleLwe).with(ModuleSis);
+        let classical = Assumptions::EMPTY
+            .with(Rsa)
+            .with(EcDiscreteLog)
+            .with(FfDiscreteLog);
+        let mut exclusions = std::vec![
+            Assumptions::EMPTY,
+            lattices,
+            lattices.union(classical),
+            Assumptions::EMPTY.with(ModuleLwe).union(classical),
+        ];
+        exclusions.extend(Assumption::ALL.iter().map(|a| Assumptions::EMPTY.with(*a)));
+        let mut bases = std::vec::Vec::new();
+        for base in [
+            Policy::DEFAULT,
+            Policy::FIPS_APPROVED,
+            Policy::CNSA,
+            Policy::POST_QUANTUM,
+        ] {
+            for p in [base, base.compat()] {
+                for aes_hardware in [false, true] {
+                    for min_quantum_bits in [0, 128, 192, 256] {
+                        bases.push(Policy {
+                            aes_hardware,
+                            min_quantum_bits,
+                            ..p
+                        });
+                    }
+                }
+            }
+        }
+        let mut answered = 0;
+        for base in &bases {
+            for excluded in &exclusions {
+                let p = Policy {
+                    excluded: *excluded,
+                    ..*base
+                };
+                for intent in Intent::ALL {
+                    match recommend(*intent, p) {
+                        Ok(r) => {
+                            answered += 1;
+                            for e in [Some(r.primary), r.alternative].into_iter().flatten() {
+                                assert!(
+                                    !NEVER_STANDALONE.contains(&e.id),
+                                    "{} under {p:?}: {}",
+                                    intent.id(),
+                                    e.id
+                                );
+                            }
+                        }
+                        Err(NoRecommendation::KnownButUnavailable { id }) => assert!(
+                            !NEVER_STANDALONE.contains(&id),
+                            "{}: told to obtain {id}",
+                            intent.id()
+                        ),
+                        Err(NoRecommendation::NothingSatisfiesPolicy) => {}
+                    }
+                }
+            }
+        }
+        assert!(answered > 0, "the loop exercised nothing");
+
+        // The case that matters. Without the filter, FrodoKEM matches post-
+        // quantum key agreement with Module-LWE excluded by class, purpose,
+        // strength and status (in a build that has it); with it, nothing does.
+        let p = Policy {
+            excluded: Assumptions::EMPTY.with(ModuleLwe),
+            ..Policy::POST_QUANTUM
+        };
+        let unfiltered = Query::new()
+            .purpose(Purpose::KeyEstablishment)
+            .class(Class::Kem)
+            .min_quantum_bits(p.min_quantum_bits)
+            .excluding(p.excluded)
+            .available_only();
+        if !cfg!(ic_approved_only) {
+            for id in NEVER_STANDALONE {
+                assert!(unfiltered.run().any(|e| e.id == *id), "{id} should match");
+            }
+        }
+        assert!(unfiltered.standalone_only().run().next().is_none());
+        for policy in [p, p.compat()] {
+            assert_eq!(
+                recommend(Intent::AgreeKey, policy).unwrap_err(),
+                NoRecommendation::NothingSatisfiesPolicy
+            );
+        }
     }
 
     /// `POST_QUANTUM`, except in an approved-only build. There the CNSA 2.0

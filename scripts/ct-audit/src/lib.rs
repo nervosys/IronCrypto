@@ -82,6 +82,32 @@ pub fn ct_montgomery_reduce(a: i32) -> i16 {
     ic_mlkem::poly::montgomery_reduce(a)
 }
 
+// FrodoKEM-1344's secret-handling helpers: the CDT sampler over the whole
+// table, applied to every entry of S, S', E, E' and E''; the decoding of one
+// entry of M = C - B'S, the recovered message; and decapsulation's
+// comparison of the ciphertext with its re-encryption, folded into the
+// choice between k' and the rejection value s, on eight entries, into an out-parameter.
+#[no_mangle]
+pub fn ct_frodo_sample(r: u16) -> u16 {
+    ic_frodokem::ct_probes::sample(r)
+}
+
+#[no_mangle]
+pub fn ct_frodo_decode(c: u16) -> u8 {
+    ic_frodokem::ct_probes::decode(c)
+}
+
+#[no_mangle]
+pub fn ct_frodo_verify_select(
+    packed: &[u8; 16],
+    words: &[u16; 8],
+    k: &[u8; 32],
+    s: &[u8; 32],
+    out: &mut [u8; 32],
+) {
+    ic_frodokem::ct_probes::verify_select(packed, words, k, s, out)
+}
+
 #[no_mangle]
 pub fn ct_select_u32(flag: u8, a: u32, b: u32) -> u32 {
     ic_core::ct::select_u32(ic_core::ct::Choice::from_u8(flag), a, b)

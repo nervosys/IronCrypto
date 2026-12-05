@@ -40,6 +40,7 @@ pub struct Query {
     available_only: bool,
     family: Option<&'static str>,
     excluded: Assumptions,
+    standalone_only: bool,
 }
 
 impl Query {
@@ -55,6 +56,7 @@ impl Query {
             available_only: false,
             family: None,
             excluded: Assumptions::EMPTY,
+            standalone_only: false,
         }
     }
 
@@ -108,6 +110,13 @@ impl Query {
         self
     }
 
+    /// Drop the entries that are never an answer on their own,
+    /// [`crate::select::NEVER_STANDALONE`]: what `recommend` ranks.
+    pub const fn standalone_only(mut self) -> Self {
+        self.standalone_only = true;
+        self
+    }
+
     /// Restrict to one family, e.g. `"SHA-2"`.
     pub const fn family(mut self, family: &'static str) -> Self {
         self.family = Some(family);
@@ -139,6 +148,9 @@ impl Query {
             if e.family != f {
                 return false;
             }
+        }
+        if self.standalone_only && crate::select::NEVER_STANDALONE.contains(&e.id) {
+            return false;
         }
         if !self.excluded.is_empty() {
             // An entry the ontology cannot resolve rests on nothing it knows.
@@ -238,7 +250,9 @@ mod tests {
         // failure of it. ML-KEM-512 and ML-KEM-1024 joined it once their own
         // ACVP vectors passed. HPKE is in the class too: its core is a KEM, and
         // the class has no closer member for public-key encryption. RSA-OAEP, key
-        // transport, is there for the same reason.
+        // transport, is there for the same reason. FrodoKEM-1344 is available
+        // here too; that `recommend` never offers it is held by its own filter
+        // (`standalone_only`), not by this one.
         let kems: Vec<&str> = Query::new()
             .class(Class::Kem)
             .available_only()
@@ -260,6 +274,8 @@ mod tests {
                 "mlkem1024-ecdh-p521-sha3-256",
                 "ml-kem-512",
                 "ml-kem-1024",
+                "frodokem-1344-shake",
+                "frodokem-1344-aes",
                 "rsa-oaep-sha256",
                 "rsa-oaep-sha384",
                 "rsa-oaep-sha512"

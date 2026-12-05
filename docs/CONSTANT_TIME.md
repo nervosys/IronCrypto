@@ -23,12 +23,12 @@ previous result's name failed two tests; restoring it passed all eight.
 
 ## What it checks
 
-Forty-four exported probes call the actual implementations on every target,
+Forty-seven exported probes call the actual implementations on every target,
 186 more on x86-64, seven more on aarch64, and seventeen more on both 64-bit
 architectures: Ed448's twelve and the five of P-521's 58-bit field. That is
-247 on each x86-64 target (linux-gnu and Android), 68 on each aarch64
-target (linux-gnu, Android, iOS and the iOS simulator), and 44 on each of the
-three 32-bit targets: 898 gating probe/target checks over nine targets.
+250 on each x86-64 target (linux-gnu and Android), 71 on each aarch64
+target (linux-gnu, Android, iOS and the iOS simulator), and 47 on each of the
+three 32-bit targets: 925 gating probe/target checks over nine targets.
 Their public sizes and algorithm parameters are fixed; secret inputs remain
 runtime arguments.
 Release optimization with fat LTO exposes the called implementation inside
@@ -42,6 +42,13 @@ release profile; this is not the workspace binary's overflow-checked profile.
   sampling a word at a time for eta 2 and 3, the twelve-bit field
   reduction modulo q, packing and unpacking eight twelve-bit fields, and
   Barrett and Montgomery reduction.
+- FrodoKEM-1344's helpers that see secrets: the CDT sampler, which compares
+  against all six bounds of the table every time and applies the sign with
+  arithmetic; the decoding of one entry of M = C - B'S into four message
+  bits; and decapsulation's comparison of the ciphertext with its
+  re-encryption, folded into the choice between k' and the rejection value
+  s, on eight entries (sixteen packed bytes). The matrix products themselves are not
+  probed: their loops run over public dimensions and index only by them.
 - Core 8-, 32- and 64-bit selection; four-byte equality, zero checking,
   big-endian ordering, conditional copy and swap; one-byte hex encoding and
   three-byte Base64 encoding.

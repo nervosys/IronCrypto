@@ -179,6 +179,10 @@ pub use ic_core as core_types;
 pub use ic_drbg as drbg;
 pub use ic_ec as ec;
 pub use ic_fips as fips;
+// FrodoKEM-1344 is not approved, and `--cfg ic_approved_only` empties the
+// crate; a component for a hybrid, never recommended on its own.
+#[cfg(not(ic_approved_only))]
+pub use ic_frodokem as frodokem;
 pub use ic_hash as hash;
 pub use ic_hpke as hpke;
 pub use ic_kdf as kdf;
@@ -420,6 +424,35 @@ mod tests {
         assert_eq!(p("private-key"), Some(Ed25519::PRIVATE_KEY_LEN));
         assert_eq!(p("public-key"), Some(Ed25519::PUBLIC_KEY_LEN));
         assert_eq!(p("signature"), Some(Ed25519::SIGNATURE_LEN));
+    }
+
+    /// FrodoKEM-1344's sizes in the ontology are the crate's, for both
+    /// variants, and each type's `ID` is its entry.
+    #[cfg(not(ic_approved_only))]
+    #[test]
+    fn frodokem_sizes_match_the_ontology() {
+        use ic_core::traits::Algorithm;
+        for id in [
+            crate::frodokem::FrodoKem1344Shake::ID,
+            crate::frodokem::FrodoKem1344Aes::ID,
+        ] {
+            let e = ic_ontology::get(id).unwrap_or_else(|| panic!("{id} is not in the ontology"));
+            assert_eq!(e.id, id);
+            let p = |name: &str| {
+                e.params
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| (p.min as usize, p.max as usize, p.recommended as usize))
+            };
+            for (name, len) in [
+                ("public-key", crate::frodokem::PUBLIC_KEY_LEN),
+                ("secret-key", crate::frodokem::SECRET_KEY_LEN),
+                ("ciphertext", crate::frodokem::CIPHERTEXT_LEN),
+                ("shared-secret", crate::frodokem::SHARED_SECRET_LEN),
+            ] {
+                assert_eq!(p(name), Some((len, len, len)), "{id} {name}");
+            }
+        }
     }
 
     /// The RSA entries' size bounds are the ones `ic_rsa` enforces: the

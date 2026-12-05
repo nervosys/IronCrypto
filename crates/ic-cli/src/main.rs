@@ -1217,18 +1217,33 @@ mod tests {
     /// answered with its status and the assumption it rests on, and
     /// `--without` accepts the new assumption ids. Excluding the lattices
     /// still leaves post-quantum key agreement with no answer: a planned KEM
-    /// is not one.
+    /// is not one, and nor is FrodoKEM-1344, which is implemented but only
+    /// for a hybrid.
     #[test]
     fn unbuilt_post_quantum_schemes_are_shown_and_not_recommended() {
+        let built = "available";
         for (name, id, status, assumption) in [
-            ("hqc", "hqc", "planned", "qc-syndrome-decoding"),
-            ("frodokem-1344", "frodokem", "planned", "lwe"),
-            ("falcon", "fn-dsa", "planned", "ntru"),
+            ("hqc", "hqc", "planned", &["qc-syndrome-decoding"][..]),
+            ("frodokem-976", "frodokem", "planned", &["lwe"]),
+            // Built on SHAKE (and AES), so Keccak (and AES) through its edges.
+            (
+                "frodokem-1344",
+                "frodokem-1344-shake",
+                built,
+                &["keccak", "lwe"],
+            ),
+            (
+                "frodokem-1344-aes",
+                "frodokem-1344-aes",
+                built,
+                &["aes", "keccak", "lwe"],
+            ),
+            ("falcon", "fn-dsa", "planned", &["ntru"]),
             (
                 "classic-mceliece",
                 "classic-mceliece",
                 "excluded",
-                "goppa-decoding",
+                &["goppa-decoding"],
             ),
         ] {
             let out = run(&["ontology", "show", name, "--json"]).unwrap();
@@ -1251,7 +1266,7 @@ mod tests {
                 .iter()
                 .filter_map(|v| v.as_str())
                 .collect();
-            assert_eq!(rests, [assumption], "{name}");
+            assert_eq!(rests, assumption, "{name}");
         }
 
         let out = run(&[
@@ -1273,8 +1288,36 @@ mod tests {
             Some("impossible"),
             "{out}"
         );
-        for id in ["hqc", "frodokem", "classic-mceliece"] {
+        for id in [
+            "hqc",
+            "frodokem",
+            "frodokem-1344-shake",
+            "frodokem-1344-aes",
+            "classic-mceliece",
+        ] {
             assert!(!out.contains(&format!("\"{id}\"")), "{id}: {out}");
+        }
+
+        // With only Module-LWE excluded, FrodoKEM-1344 is the one implemented
+        // post-quantum KEM left, and it is still not the answer.
+        for extra in [None, Some("--compat")] {
+            let mut args = std::vec![
+                "recommend",
+                "agree-key",
+                "--post-quantum",
+                "--without",
+                "module-lwe",
+                "--json",
+            ];
+            args.extend(extra);
+            let out = run(&args).unwrap();
+            let parsed = ic_json::parse(&out).unwrap();
+            assert_eq!(
+                parsed.get("status").and_then(|v| v.as_str()),
+                Some("impossible"),
+                "{extra:?}: {out}"
+            );
+            assert!(!out.contains("\"frodokem-1344"), "{extra:?}: {out}");
         }
     }
 

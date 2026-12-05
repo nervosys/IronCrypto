@@ -1,6 +1,6 @@
 # Changelog
 
-All twenty-five crates share a version and are released together, so this covers
+All twenty-six crates share a version and are released together, so this covers
 all of them.
 
 ## Unreleased
@@ -8,9 +8,40 @@ all of them.
 Four post-quantum schemes this library does not implement now have ontology
 entries, so that a request for one by name is answered with its status and
 the reason rather than "unknown algorithm". None is in the build, none is FIPS
-approved, and `recommend` never offers one. IronCrypto is not CMVP validated.
+approved, and `recommend` never offers one. FrodoKEM-1344 is implemented, in a
+new crate, as a component for a hybrid; it is not FIPS approved, and
+`recommend` never offers it either. IronCrypto is not CMVP validated.
 
 ### Added
+
+- **`ic-frodokem`**, a new crate (so there are twenty-six): salted
+  FrodoKEM-1344-SHAKE and FrodoKEM-1344-AES from
+  draft-longa-cfrg-frodokem-03, key generation, encapsulation and
+  decapsulation, `no_std`, with the 1344 x 1344 matrix generated a few rows
+  at a time and never held. Each variant reproduces all 100 of the
+  designers' known-answer cases (microsoft/PQCrypto-LWEKE at 6f92cb7), every
+  byte of key pair, ciphertext and shared secret; the bundled vectors keep
+  the seed, the shared secret and SHA-256 of the rest
+  (`scripts/gen_frodokem_vectors.py`). Not FIPS approved. Use it only in a
+  hybrid with ML-KEM or ECDH; this release does not provide that hybrid.
+  eFrodoKEM, FrodoKEM-640 and FrodoKEM-976 are not implemented. Re-exported
+  as `ironcrypto::frodokem`.
+- **Ontology entries `frodokem-1344-shake` and `frodokem-1344-aes`**,
+  `available`, `not-approved`, resting on `lwe`, with the serious constraint
+  `frodokem-only-in-a-hybrid` quoting BSI TR-02102-1 and the draft.
+  `recommend` drops them before ranking (`ic_ontology::select::NEVER_STANDALONE`,
+  `Query::standalone_only`), so post-quantum key agreement with Module-LWE
+  excluded still has no answer. The `frodokem` entry now covers only the
+  planned FrodoKEM-640, FrodoKEM-976 and eFrodoKEM, and the alias
+  `frodokem-1344` resolves to the SHAKE variant.
+- **Two self-tests**, `frodokem-1344-shake` and `frodokem-1344-aes`, each the
+  designers' case 0 through all three operations. `TEST_COUNT` is 144, still
+  89 in an approved-only build, which leaves FrodoKEM out.
+- **Three constant-time probes**, `ct_frodo_sample`, `ct_frodo_decode` and
+  `ct_frodo_verify_select`, in `scripts/check-ct.py`.
+- **`Zeroize` for `[u16]` and `[u16; N]`** in `ic-core`.
+- **draft-longa-cfrg-frodokem-03** in the standards knowledgebase, as an
+  informational Internet-Draft.
 
 - **`hqc`** (HQC; aliases include `hqc-128` and `hqc-1`), **`frodokem`**
   (`frodokem-640`, `-976`, `-1344`, `efrodokem`) and **`fn-dsa`** (FN-DSA,

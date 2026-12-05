@@ -1821,6 +1821,53 @@ ic_hpke::mlkem1024_p384::decapsulate(&sk, &ct, &mut secret)?;",
     Ok(())
 }
 
+/// FrodoKEM-1344, both variants: the example's calls, compiled, and the two
+/// secrets shown to agree. Written once per variant, verbatim, because the
+/// comparison with the registry is textual.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn frodokem_1344_examples_compile_and_match() -> Result<()> {
+    let mut rng = drbg::Rng::from_entropy(&[0x5a; 48], b"frodokem example")?;
+    let mut secret = [0u8; 32];
+
+    let mut pk = vec![0u8; ic_frodokem::PUBLIC_KEY_LEN];
+    let mut sk = vec![0u8; ic_frodokem::SECRET_KEY_LEN];
+    ic_frodokem::FrodoKem1344Shake::keygen_slices(&mut rng, &mut pk, &mut sk)?;
+    let mut ct = vec![0u8; ic_frodokem::CIPHERTEXT_LEN];
+    ic_frodokem::FrodoKem1344Shake::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;
+    let sent = secret;
+    ic_frodokem::FrodoKem1344Shake::decapsulate_slices(&sk, &ct, &mut secret)?;
+    assert_eq!(sent, secret);
+    check_example(
+        "frodokem-1344-shake",
+        "let mut pk = vec![0u8; ic_frodokem::PUBLIC_KEY_LEN];
+let mut sk = vec![0u8; ic_frodokem::SECRET_KEY_LEN];
+ic_frodokem::FrodoKem1344Shake::keygen_slices(&mut rng, &mut pk, &mut sk)?;
+let mut ct = vec![0u8; ic_frodokem::CIPHERTEXT_LEN];
+ic_frodokem::FrodoKem1344Shake::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;
+ic_frodokem::FrodoKem1344Shake::decapsulate_slices(&sk, &ct, &mut secret)?;",
+    );
+
+    let mut pk = vec![0u8; ic_frodokem::PUBLIC_KEY_LEN];
+    let mut sk = vec![0u8; ic_frodokem::SECRET_KEY_LEN];
+    ic_frodokem::FrodoKem1344Aes::keygen_slices(&mut rng, &mut pk, &mut sk)?;
+    let mut ct = vec![0u8; ic_frodokem::CIPHERTEXT_LEN];
+    ic_frodokem::FrodoKem1344Aes::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;
+    let sent = secret;
+    ic_frodokem::FrodoKem1344Aes::decapsulate_slices(&sk, &ct, &mut secret)?;
+    assert_eq!(sent, secret);
+    check_example(
+        "frodokem-1344-aes",
+        "let mut pk = vec![0u8; ic_frodokem::PUBLIC_KEY_LEN];
+let mut sk = vec![0u8; ic_frodokem::SECRET_KEY_LEN];
+ic_frodokem::FrodoKem1344Aes::keygen_slices(&mut rng, &mut pk, &mut sk)?;
+let mut ct = vec![0u8; ic_frodokem::CIPHERTEXT_LEN];
+ic_frodokem::FrodoKem1344Aes::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;
+ic_frodokem::FrodoKem1344Aes::decapsulate_slices(&sk, &ct, &mut secret)?;",
+    );
+    Ok(())
+}
+
 /// HPKE: the sender's two calls, compiled, then opened by the recipient so
 /// the example is shown to do what it says.
 #[test]
