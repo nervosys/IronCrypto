@@ -829,6 +829,33 @@ confirmed all twenty-five 0.6.0 packages live. The first upload was
 `ic-core` at 2026-12-05 02:09:34 UTC (2026-12-04 in the maintainer's time
 zone) and the last `ic-cli` at 02:10:31 UTC.
 
+## Notification submission for 0.7.0
+
+On 2026-12-04 this agent drafted an updated notice for 0.7.0, which adds one
+package (`ic-frodokem`) and new cryptographic functionality: FrodoKEM-1344
+and a three-way hybrid KEM of ML-KEM-1024, FrodoKEM-1344-SHAKE and ECDH
+P-384. On 2026-12-05 it was re-checked against the integrated tree, local
+`master` at `0c89c1c`. The text, now in
+`docs/export/update-0.7.0-as-printed.md`, is addressed to `crypt@bis.doc.gov`
+and `enc@nsa.gov`. It names the GitHub repository and the twenty-six
+crates.io packages, and leaves the contact fields and the date of the
+previous notification blank. It was printed in full for the maintainer on
+2026-12-05 ("Print the export notice"). The maintainer then wrote "Sent" and,
+asked, answered that it went out as printed, with version 0.7.0 and both of
+the clauses they had been asked to decide kept: the hybrid described as "a
+construction published in the source", and the ISO/IEC 18033-2:2006/Amd 2:2026
+sentence attributed to FrodoKEM's authors.
+
+The as-printed file's "Checked against" section, which was not part of the
+printed message, says that ISO/IEC 18033-2:2006/Amd 2:2026,
+draft-longa-cfrg-frodokem-03, SP 800-227 and SP 800-56C Rev. 2 were not read
+for the notice: its statements about them are the repository's.
+
+This records those replies. It does not record the sent message, its
+completed fields, its sending time or its recipients, none of which have been
+supplied here. `ic-frodokem` has not been published; this notice is meant to
+precede its first publication.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
