@@ -1,0 +1,287 @@
+//! The elliptic-curve operations on secrets scrub the stack they used.
+//!
+//! In `std` builds X448, ECDH and ECDSA on the prime curves, Ed25519 and
+//! Ed448 signing do their work in an inner function and call
+//! `ic_core::stack_scrub` when it returns (docs/CONSTANT_TIME.md, "Stack
+//! scrubbing after the other elliptic-curve operations"). This checks that
+//! the scrub runs, the way the measurement that sized it did: the stack below
+//! the caller is painted, the operation is called with one key and then with
+//! another, and the two images are compared. The window compared runs from
+//! 1 KiB below the probe to 1 KiB short of the operation's scrub size. Every
+//! operation here leaves key-dependent bytes in it without the scrub, in
+//! debug and release builds alike (on x86-64; 2026-12-05); with it, none.
+//!
+//! What it does not check is whether each scrub is deep enough. That depends
+//! on the optimiser, and this runs in whatever profile the tests are built in
+//! (unoptimised by default, where frames are larger than in a release build);
+//! the sizes were measured on release builds. The window stops short of the
+//! scrub's size by 1 KiB, for the frames between the probe and the scrub's
+//! caller, and starts at 1 KiB so that the probe's own frames, which hold
+//! the output, are not counted.
+
+#![cfg(all(feature = "std", not(miri)))]
+
+use ic_core::traits::{KeyAgreement, SignatureScheme};
+use std::hint::black_box;
+
+/// Bytes painted and read back below the probe: more than the largest
+/// scrub checked.
+const REGION: usize = 40 * 1024;
+const PAINT: u8 = 0xA5;
+/// Where the window checked starts, in bytes below the probe's frame, and how
+/// far short of the scrub's size it stops.
+const MARGIN: usize = 1024;
+
+/// The scrub sizes in the library: X448 and the Edwards curves; ECDH and
+/// ECDSA public keys on curves of 256 bits; on the wider curves. ECDSA
+/// signing on the wider curves scrubs 64 KiB; its window is checked as far
+/// as the wider public keys'.
+#[cfg(not(ic_approved_only))]
+const SCRUB_8K: usize = 8192;
+const SCRUB_16K: usize = 16384;
+const SCRUB_32K: usize = 32768;
+
+#[inline(never)]
+fn paint() {
+    let mut buf = [PAINT; REGION + 4096];
+    black_box(&mut buf);
+}
+
+#[inline(never)]
+fn here() -> usize {
+    let marker = 0u8;
+    black_box(&marker) as *const u8 as usize
+}
+
+#[inline(never)]
+fn call(f: &mut dyn FnMut(usize), which: usize) {
+    f(which);
+}
+
+/// Paint, call `f(which)`, and read back the `REGION` bytes below this frame.
+#[inline(never)]
+fn image(f: &mut dyn FnMut(usize), which: usize) -> Vec<u8> {
+    let mut out = vec![0u8; REGION];
+    let top = here();
+    paint();
+    call(f, which);
+    let base = top - REGION;
+    for (i, o) in out.iter_mut().enumerate() {
+        // SAFETY: the address lies in this thread's stack, below the current
+        // frame and inside the `REGION + 4096` bytes `paint` wrote, so it is
+        // mapped and readable; nothing else writes it while this runs.
+        *o = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
+    }
+    out
+}
+
+/// Bytes in `window` below the probe whose value depends on which key was
+/// used: they differ between the two keys and agree between two runs with
+/// the same key. Returns the count and the deepest.
+fn key_dependent(f: &mut dyn FnMut(usize), window: core::ops::Range<usize>) -> (usize, usize) {
+    // Warm: tables, CPU detection and the module's self-tests.
+    f(0);
+    f(1);
+    let a = image(f, 0);
+    let a2 = image(f, 0);
+    let b = image(f, 1);
+    let b2 = image(f, 1);
+    let mut count = 0;
+    let mut deepest = 0;
+    for depth in window {
+        let i = REGION - depth;
+        if a[i] != b[i] && a[i] == a2[i] && b[i] == b2[i] {
+            count += 1;
+            deepest = deepest.max(depth);
+        }
+    }
+    (count, deepest)
+}
+
+fn key(len: usize, fill: u8) -> Vec<u8> {
+    let mut k = vec![fill; len];
+    // Below the group order on every curve here.
+    k[0] = 0;
+    k
+}
+
+/// Check `f`, whose operation scrubs `scrub` bytes.
+fn check(name: &str, scrub: usize, f: &mut dyn FnMut(usize), failures: &mut Vec<String>) {
+    let window = MARGIN..scrub - MARGIN;
+    let (count, deepest) = key_dependent(f, window.clone());
+    if count != 0 {
+        failures.push(format!(
+            "{name}: {count} key-dependent bytes {window:?} below the caller, deepest {deepest}"
+        ));
+    }
+}
+
+fn key_agreement<K: KeyAgreement>(name: &str, scrub: usize, failures: &mut Vec<String>) {
+    let keys = [key(K::PRIVATE_KEY_LEN, 0x11), key(K::PRIVATE_KEY_LEN, 0x5a)];
+    let mut peer = vec![0u8; K::PUBLIC_KEY_LEN];
+    K::public_key(&key(K::PRIVATE_KEY_LEN, 0x33), &mut peer).unwrap();
+    let mut out = vec![0u8; K::PUBLIC_KEY_LEN.max(K::SHARED_SECRET_LEN)];
+    check(
+        &format!("{name} public_key"),
+        scrub,
+        &mut |w| {
+            K::public_key(black_box(&keys[w]), &mut out[..K::PUBLIC_KEY_LEN]).unwrap();
+        },
+        failures,
+    );
+    check(
+        &format!("{name} agree"),
+        scrub,
+        &mut |w| {
+            K::agree(black_box(&keys[w]), &peer, &mut out[..K::SHARED_SECRET_LEN]).unwrap();
+        },
+        failures,
+    );
+}
+
+fn signature<S: SignatureScheme>(name: &str, scrub: usize, failures: &mut Vec<String>) {
+    let keys = [key(S::PRIVATE_KEY_LEN, 0x11), key(S::PRIVATE_KEY_LEN, 0x5a)];
+    let mut out = vec![0u8; S::PUBLIC_KEY_LEN.max(S::SIGNATURE_LEN)];
+    check(
+        &format!("{name} public_key"),
+        scrub,
+        &mut |w| {
+            S::public_key(black_box(&keys[w]), &mut out[..S::PUBLIC_KEY_LEN]).unwrap();
+        },
+        failures,
+    );
+    check(
+        &format!("{name} sign"),
+        scrub,
+        &mut |w| {
+            S::sign(
+                black_box(&keys[w]),
+                b"stack scrub",
+                &mut out[..S::SIGNATURE_LEN],
+            )
+            .unwrap();
+        },
+        failures,
+    );
+}
+
+macro_rules! prepared {
+    ($name:literal, $ecdh:ty, $prepared:ty, $scrub:expr, $failures:ident) => {{
+        type K = $ecdh;
+        let len = <K as KeyAgreement>::PRIVATE_KEY_LEN;
+        let keys = [key(len, 0x11), key(len, 0x5a)];
+        let mut peer = vec![0u8; <K as KeyAgreement>::PUBLIC_KEY_LEN];
+        K::public_key(&key(len, 0x33), &mut peer).unwrap();
+        let prepared = <$prepared>::new(&peer).unwrap();
+        let mut out = vec![0u8; <K as KeyAgreement>::SHARED_SECRET_LEN];
+        check(
+            concat!($name, " PreparedPublicKey::agree"),
+            $scrub,
+            &mut |w| prepared.agree(black_box(&keys[w]), &mut out).unwrap(),
+            $failures,
+        );
+    }};
+}
+
+fn run() -> Vec<String> {
+    let mut failures = Vec::new();
+    prime_curves(&mut failures);
+    #[cfg(not(ic_approved_only))]
+    other_curves(&mut failures);
+    failures
+}
+
+/// ECDH and ECDSA on the NIST curves, which every build has.
+fn prime_curves(failures: &mut Vec<String>) {
+    use ic_ec::*;
+    key_agreement::<EcdhP256>("ECDH P-256", SCRUB_16K, failures);
+    key_agreement::<EcdhP384>("ECDH P-384", SCRUB_32K, failures);
+    key_agreement::<p521::EcdhP521>("ECDH P-521", SCRUB_32K, failures);
+    prepared!(
+        "P-256",
+        EcdhP256,
+        p256::PreparedPublicKey,
+        SCRUB_16K,
+        failures
+    );
+    prepared!(
+        "P-384",
+        EcdhP384,
+        p384::PreparedPublicKey,
+        SCRUB_32K,
+        failures
+    );
+    prepared!(
+        "P-521",
+        p521::EcdhP521,
+        p521::PreparedPublicKey,
+        SCRUB_32K,
+        failures
+    );
+    signature::<EcdsaP256Sha256>("ECDSA P-256", SCRUB_16K, failures);
+    signature::<EcdsaP384Sha384>("ECDSA P-384", SCRUB_32K, failures);
+    signature::<p521::EcdsaP521Sha512>("ECDSA P-521", SCRUB_32K, failures);
+}
+
+/// X448, Ed25519 and Ed448, which FIPS approved-only builds leave out.
+#[cfg(not(ic_approved_only))]
+fn other_curves(failures: &mut Vec<String>) {
+    use ic_ec::*;
+    key_agreement::<X448>("X448", SCRUB_8K, failures);
+    signature::<Ed25519>("Ed25519", SCRUB_8K, failures);
+
+    let seeds = [[0x11u8; 32], [0x5au8; 32]];
+    check(
+        "Ed25519Key::from_seed",
+        SCRUB_8K,
+        &mut |w| {
+            black_box(Ed25519Key::from_seed(black_box(&seeds[w])).unwrap());
+        },
+        failures,
+    );
+    let ed = [
+        Ed25519Key::from_seed(&seeds[0]).unwrap(),
+        Ed25519Key::from_seed(&seeds[1]).unwrap(),
+    ];
+    let mut sig = [0u8; 64];
+    check(
+        "Ed25519Key::sign",
+        SCRUB_8K,
+        &mut |w| ed[w].sign(b"stack scrub", &mut sig).unwrap(),
+        failures,
+    );
+
+    // Ed448: signing only. `Ed448::public_key` and `Ed448Key::from_seed` do
+    // not scrub yet.
+    let ed448 = [[0x11u8; 57], [0x5au8; 57]];
+    let mut sig = [0u8; 114];
+    check(
+        "Ed448 sign",
+        SCRUB_8K,
+        &mut |w| Ed448::sign(black_box(&ed448[w]), b"stack scrub", &mut sig).unwrap(),
+        failures,
+    );
+    let ed = [
+        Ed448Key::from_seed(&ed448[0]).unwrap(),
+        Ed448Key::from_seed(&ed448[1]).unwrap(),
+    ];
+    check(
+        "Ed448Key::sign",
+        SCRUB_8K,
+        &mut |w| ed[w].sign(b"stack scrub", &mut sig).unwrap(),
+        failures,
+    );
+}
+
+#[test]
+fn secret_operations_leave_no_key_dependent_stack_below_the_caller() {
+    // A thread of its own, so that the stack is large enough whatever the
+    // test runner's default, and nothing else runs on it.
+    let failures = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failures.is_empty(), "{failures:#?}");
+}

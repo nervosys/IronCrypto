@@ -7,7 +7,38 @@
 use super::arith::Field;
 use super::gentable::{Comb, HasGeneratorTable};
 use super::point::{AffinePoint, Curve, Point};
-use ic_core::{ensure, Result};
+use ic_core::{ensure, Result, Zeroize};
+
+/// Bytes of stack below each operation on the private key scrubbed on
+/// return, in hosted builds (`ic_core::stack_scrub`), for a curve of at most
+/// 256 bits. The deepest secret-dependent byte any of them left below its
+/// caller, measured on x86-64 on every P-256 path (AVX-512 IFMA, MULX/ADX,
+/// portable 64-bit, 32-bit limbs), secp256k1 and brainpoolP256r1, was 11471
+/// bytes (`agree` on P-256); 8 KiB does not clear it and 16 KiB does
+/// (docs/CONSTANT_TIME.md, "Stack scrubbing after the other elliptic-curve
+/// operations").
+#[cfg(feature = "std")]
+const STACK_SCRUB_256: usize = 16384;
+
+/// As [`STACK_SCRUB_256`], for the wider curves: P-384, P-521 and
+/// brainpoolP384r1 and P512r1. The deepest byte measured was 21487 (`agree`
+/// on P-384); 16 KiB does not clear it and 32 KiB does.
+#[cfg(feature = "std")]
+const STACK_SCRUB_WIDE: usize = 32768;
+
+/// Overwrite the dead frames an operation on the private key left, sized
+/// for `C`, in hosted builds; nothing without `std`, where a 16 or 32 KiB
+/// frame does not belong on a constrained stack. The branch is on a
+/// constant and folds away.
+#[inline(always)]
+fn scrub_stack<C: Curve>() {
+    #[cfg(feature = "std")]
+    if C::FIELD_BYTES <= 32 {
+        ic_core::stack_scrub::<STACK_SCRUB_256>();
+    } else {
+        ic_core::stack_scrub::<STACK_SCRUB_WIDE>();
+    }
+}
 
 /// Load and validate a private scalar.
 fn load_scalar<C: Curve>(bytes: &[u8]) -> Result<C::Scalar> {
@@ -36,6 +67,15 @@ pub fn public_key<C: HasGeneratorTable>(private_key: &[u8], out: &mut [u8]) -> R
         InvalidLength,
         "ecdh public key buffer"
     );
+    let outcome = public_key_unscrubbed::<C>(private_key, out);
+    scrub_stack::<C>();
+    outcome
+}
+
+/// `public_key` after its checks: the scalar and the multiplication live in
+/// this frame and below it, where `scrub_stack` reaches once it returns.
+#[inline(never)]
+fn public_key_unscrubbed<C: HasGeneratorTable>(private_key: &[u8], out: &mut [u8]) -> Result<()> {
     let d = load_scalar::<C>(private_key)?;
     let q = Point::<C>::mul_generator(&d)
         .to_affine()
@@ -62,6 +102,18 @@ pub fn public_key_compressed<C: HasGeneratorTable>(
         InvalidLength,
         "ecdh compressed key buffer"
     );
+    let outcome = public_key_compressed_unscrubbed::<C>(private_key, out);
+    scrub_stack::<C>();
+    outcome
+}
+
+/// `public_key_compressed` after its checks, in its own frame as
+/// [`public_key_unscrubbed`] is.
+#[inline(never)]
+fn public_key_compressed_unscrubbed<C: HasGeneratorTable>(
+    private_key: &[u8],
+    out: &mut [u8],
+) -> Result<()> {
     let d = load_scalar::<C>(private_key)?;
     let q = Point::<C>::mul_generator(&d)
         .to_affine()
@@ -82,6 +134,19 @@ pub fn agree<C: Curve>(private_key: &[u8], peer_public_key: &[u8], out: &mut [u8
         InvalidLength,
         "ecdh shared secret buffer"
     );
+    let outcome = agree_unscrubbed::<C>(private_key, peer_public_key, out);
+    scrub_stack::<C>();
+    outcome
+}
+
+/// `agree` after its checks, in its own frame as [`public_key_unscrubbed`]
+/// is.
+#[inline(never)]
+fn agree_unscrubbed<C: Curve>(
+    private_key: &[u8],
+    peer_public_key: &[u8],
+    out: &mut [u8],
+) -> Result<()> {
     let d = load_scalar::<C>(private_key)?;
     let q = load_peer::<C>(peer_public_key)?;
     finish(Point::<C>::from_affine(&q).mul_scalar(&d), out)
@@ -114,13 +179,16 @@ fn load_peer<C: Curve>(peer_public_key: &[u8]) -> Result<AffinePoint<C>> {
 }
 
 /// Write the shared secret, the affine x-coordinate of `shared`, into `out`,
-/// whose length the caller has checked.
+/// whose length the caller has checked. The encoding is wiped once copied,
+/// which matters without `std`, where no scrub follows.
 fn finish<C: Curve>(shared: Point<C>, out: &mut [u8]) -> Result<()> {
     let x = shared.to_affine_x().ok_or(ic_core::err!(
         InvalidParameter,
         "ecdh key agreement produced the identity"
     ))?;
-    out.copy_from_slice(x.to_bytes().as_ref());
+    let mut x = x.to_bytes();
+    out.copy_from_slice(x.as_ref());
+    x.as_mut().zeroize();
     Ok(())
 }
 
@@ -174,6 +242,15 @@ impl<C: Curve> PreparedPublicKey<C> {
             InvalidLength,
             "ecdh shared secret buffer"
         );
+        let outcome = self.agree_unscrubbed(private_key, out);
+        scrub_stack::<C>();
+        outcome
+    }
+
+    /// `agree` after its checks, in its own frame as the one-shot
+    /// `agree`'s work is, so that the scrub reaches it.
+    #[inline(never)]
+    fn agree_unscrubbed(&self, private_key: &[u8], out: &mut [u8]) -> Result<()> {
         let d = load_scalar::<C>(private_key)?;
         finish(self.comb.mul(&d), out)
     }

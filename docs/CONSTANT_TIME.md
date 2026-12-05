@@ -2353,11 +2353,25 @@ cases.
   `public_key` and `agree`, each with its work in an `#[inline(never)]`
   inner function. Since 2026-12-05; see "Stack scrubbing after X25519",
   below.
+- X448, `ic-ec/src/x448.rs` (`STACK_SCRUB = 8192`), `std` builds:
+  `public_key` and `agree`. ECDH on every prime curve,
+  `ic-ec/src/nist/ecdh.rs` (`STACK_SCRUB_256 = 16384` for curves of at most
+  256 bits, `STACK_SCRUB_WIDE = 32768` above), `std` builds: `public_key`,
+  `public_key_compressed`, `agree` and `PreparedPublicKey::agree`. ECDSA on
+  every prime curve, `ic-ec/src/nist/ecdsa.rs`, `std` builds: `public_key`
+  and `public_key_compressed` (16 and 32 KiB, as ECDH's) and `sign` (16 KiB,
+  and 64 KiB above 256 bits). Ed25519, `ic-ec/src/ed25519.rs`
+  (`STACK_SCRUB = 8192`), `std` builds: `Ed25519::public_key`,
+  `Ed25519::sign`, `Ed25519Key::from_seed` and `Ed25519Key::sign`. Ed448,
+  `ic-ec/src/ed448.rs` (`STACK_SCRUB = 8192`), `std` builds: `Ed448::sign`
+  and `Ed448Key::sign_with_context` (and so `Ed448Key::sign`). Each with its
+  work in an `#[inline(never)]` inner function. Since 2026-12-05; see
+  "Stack scrubbing after the other elliptic-curve operations", below.
 - Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,
   `PreparedDecapsulationKey`), which are a follow-up; the public SHA-3,
-  SHAKE and cSHAKE functions; X448, ECDH on the Weierstrass curves and
-  Ed25519 and Ed448 signing, which leave secret-dependent residue too (the
-  section below measures three of them); and every verification path.
+  SHAKE and cSHAKE functions; `Ed448::public_key` and `Ed448Key::from_seed`,
+  which leave secret-dependent residue (3.6 to 3.7 KiB deep) and are a
+  follow-up; and every verification path.
 
 ### Residue after the per-operation sizes, 2026-10-16
 
@@ -2474,9 +2488,9 @@ the call site. The other targets keep the volatile stores.
   than `N`. The residue the harness measures below the caller's frame, after
   the per-operation sizes, is the 9 to 11 code-address bytes at the public
   function's own frame, which no scrub inside it can reach.
-- The ML-KEM, ML-DSA and X25519 scrubs are `std`-only, because a 8 to 64 KiB
-  frame does not belong on a constrained stack. KMAC's 2 KiB scrub runs in
-  every build.
+- The ML-KEM, ML-DSA and elliptic-curve scrubs are `std`-only, because a 8
+  to 64 KiB frame does not belong on a constrained stack. KMAC's 2 KiB scrub
+  runs in every build.
 
 ### Stack scrubbing after X25519, 2026-12-05
 
@@ -2538,7 +2552,124 @@ scrub would just cover the 4039 bytes; 8 KiB for margin), ECDH on P-256
 entry point. Without `std` none of the X25519 entry points scrubs; its
 portable ladder reached 1.6 to 2.1 KiB on x86-64, which a 2 KiB scrub, as
 KMAC's, would not quite cover, and the depth on a Cortex-M was not
-measured.
+measured. The follow-ups were done the same day; see the next section.
+
+### Stack scrubbing after the other elliptic-curve operations, 2026-12-05
+
+The operations the section above left: X448, ECDH and ECDSA on the prime
+curves, Ed25519 and Ed448 signing. Each public entry point now checks its
+arguments, does its work in an `#[inline(never)]` inner function and calls
+`stack_scrub::<N>` when that returns, in `std` builds, as X25519 does. The
+NIST ECDH and ECDSA code is generic, so the same entry points serve
+secp256k1 and the Brainpool curves; their size is chosen per curve from
+`FIELD_BYTES` (or `SCALAR_BYTES`), a constant, and the compiled code calls
+`stack_scrub` with the one size for that curve and no branch (x86-64
+release: `stack_scrub<0x4000>` after P-256's `agree`, `<0x8000>` after
+P-384's, `<0x10000>` after P-384's `sign`, `<0x2000>` after X448, Ed25519
+and Ed448).
+
+Measured with the harness of the section above, extended to every
+operation here, to two runs per key (a byte that differs between two runs
+with the same key is not counted; there were 0 to 36 such bytes, at the
+harness's frame), and to four builds: the default (AVX-512 IFMA where an
+operation has it), `--cfg ic_no_avx512` (MULX/ADX), portable (a scratch copy
+with `p256_x86::has_adx` returning false, plus `ic_no_avx512` and
+`ic_ec_portable`; there is no switch for the NIST curves' MULX/ADX path),
+and `--cfg ic_limb32` (the 32-bit-limb fields). secp256k1, brainpoolP512r1
+and Ed448 signing measured the same in the first three builds, and P-521
+differed only in `agree` on the portable one. Deepest
+secret-dependent byte below the probe's frame and the count of such bytes,
+with no scrub:
+
+| Operation | Default | MULX/ADX | Portable | 32-bit limbs |
+| --- | --- | --- | --- | --- |
+| X448 `public_key` | 3878 / 1893 | 3878 / 1892 | 2886 / 2105 | 2886 / 2105 |
+| X448 `agree` | 4087 / 1938 | 4087 / 1939 | 3095 / 2150 | 3095 / 2150 |
+| ECDH P-256 `public_key` | 10511 / 2488 | 10543 / 2058 | 9599 / 1492 | 10575 / 2985 |
+| ECDH P-256 `agree` | 11471 / 1922 | 11471 / 1803 | 10399 / 1047 | 11471 / 1758 |
+| ECDH P-256 prepared `agree` | 8751 / 1925 | 8751 / 2366 | 6998 / 879 | 8783 / 1958 |
+| ECDH P-384 `public_key` | 19951 / 4077 | 19951 / 4463 | 18879 / 2780 | 19951 / 4848 |
+| ECDH P-384 `agree` | 21487 / 3220 | 21487 / 3042 | 20079 / 1909 | 21327 / 3505 |
+| ECDH P-384 prepared `agree` | 17135 / 3288 | 17135 / 3732 | 15055 / 1753 | 17167 / 3450 |
+| ECDH P-521 `public_key` | 5351 / 3410 | the same | the same | 6655 / 4165 |
+| ECDH P-521 `agree` | 8631 / 3283 | the same | 7191 / 3093 | 9615 / 3500 |
+| ECDH secp256k1 `agree` | 3855 / 1272 | the same | the same | 4207 / 1242 |
+| ECDH brainpoolP512r1 `agree` | 7103 / 2705 | the same | the same | 8063 / 3073 |
+| ECDSA P-256 `sign` | 13135 / 3219 | 13167 / 2810 | 12223 / 2105 | 13487 / 4242 |
+| ECDSA P-384 `sign` | 41359 / 14654 | 41359 / 15510 | 40287 / 13630 | 41359 / 15487 |
+| ECDSA P-521 `sign` | 26855 / 13515 | the same | the same | 27983 / 15332 |
+| ECDSA secp256k1 `sign` | 5823 / 2580 | the same | the same | 6143 / 2694 |
+| ECDSA brainpoolP512r1 `sign` | 26319 / 14664 | the same | the same | 27551 / 15231 |
+| Ed25519 `public_key` | 3423 / 1536 | 4743 / 610 | 2151 / 1173 | 3279 / 2077 |
+| Ed25519 `sign` | 4063 / 1037 | 5383 / 922 | 4119 / 1122 | 5647 / 2445 |
+| `Ed25519Key::sign` | 3647 / 879 | 4967 / 761 | 3799 / 988 | 5231 / 2237 |
+| Ed448 `sign` | 4183 / 1775 | the same | the same | the same |
+| `Ed448Key::sign` | 3783 / 1487 | the same | the same | the same |
+
+ECDSA `public_key` measured as ECDH's (the same multiplication);
+`Ed25519Key::from_seed` as `Ed25519::public_key`, within 32 bytes.
+brainpoolP256r1 and P384r1, measured in the default and 32-bit-limb builds,
+reach 3863 to 5951 bytes in `agree` and 5847 to 25967 in `sign`, inside the
+sizes below and clean after them. ECDSA
+signing on the curves wider than 256 bits goes some 21 KiB deeper than the
+public key: `sign`'s own frame, with RFC 6979's HMAC states inlined into
+it, is 21720 bytes on P-384 (x86-64 release; `__chkstk` with 21720), and
+the multiplication runs below it.
+
+`stack_scrub::<N>` called by the harness straight after each operation
+returned, the smallest `N` of 2, 4, 8, 16, 32 and 64 KiB that left no
+secret-dependent byte in all four builds, and the size chosen:
+
+| Operations | Clean at | Chosen |
+| --- | --- | --- |
+| X448 | 4 KiB (9 bytes to spare on `agree`) | 8 KiB |
+| ECDH, and ECDSA public keys, 256 bits | 16 KiB (P-256; secp256k1 8 KiB) | 16 KiB |
+| ECDH, and ECDSA public keys, wider | 32 KiB (P-384; P-521 16, P512r1 8) | 32 KiB |
+| ECDSA `sign`, 256 bits | 16 KiB (P-256; secp256k1 8 KiB) | 16 KiB |
+| ECDSA `sign`, wider | 64 KiB (P-384; P-521 and P512r1 32 KiB) | 64 KiB |
+| Ed25519, every entry point | 8 KiB (4 KiB leaves 12 to 1168 bytes) | 8 KiB |
+| Ed448 signing | 8 KiB (4 KiB leaves 79 bytes) | 8 KiB |
+
+With the scrubs in the library, the same harness finds, in each of the four
+builds and for every operation above, secret-dependent bytes no deeper than
+271 bytes below the probe, as many as the operation's output (58 for X448's
+56-byte key, 132 for P-521's 133-byte public key, 112 for Ed448's 114-byte
+signature): the output buffer in the probe's own frame, which no scrub
+inside the operation reaches by design. `Ed448::public_key` and
+`Ed448Key::from_seed`, not changed, still leave 3591 to 3719 bytes deep.
+
+Wiped as well, for builds without `std`, where nothing scrubs: Ed25519's
+expanded-seed hash in `expand_seed` and its unreduced nonce hash in
+`hash_to_scalar` (Ed448's already were), and ECDH's encoded shared secret
+in `finish`. The NIST scalars (`d`, `k`, `k^-1`) are `Copy` field elements
+with no `Zeroize`; without `std` they stay in dead stack, as before.
+
+Check: `crates/ic-ec/tests/stack_scrub.rs`, `std` only, paints 40 KiB below
+a probe, calls each scrubbed entry point with two keys, twice each, and
+fails if any byte between 1 KiB below the probe and 1 KiB short of that
+operation's `N` depends on the key. It checks that the scrub runs, not that
+`N` is enough: it runs in the test profile, unoptimised by default. With
+every scrub replaced by nothing, all 23 operations it covers fail, in the
+debug and release test profiles; restored, it passed 13 runs of 13. A
+first version that checked only 1 to 4 KiB missed six of them in release
+(P-256's and P-384's key agreement and P-256's public key, whose residue
+between 2 and 4 KiB is overwritten with data that does not depend on the
+key), so the window is the scrub's.
+
+Cost. The harness's timing mode, best of nine batches of about 20 ms, base
+(234cd73) and this change alternately, four rounds in the default build and
+three with `ic_no_avx512`, on a machine other builds were sharing: the
+spreads overlap for every operation but two, P-384's `public_key` and
+prepared `agree` on IFMA, 11 to 29 percent slower in each of two separate
+runs. Neither is the scrub's cost: the base build with the harness calling
+`stack_scrub` of 0 to 32 KiB after each call measured P-384's ECDH
+`public_key` at 18.9 to 20.0 us with 32 KiB and 19.0 to 19.8 us without;
+and timed with the probe's frame moved by 16 to 3600 bytes (eight
+offsets), both builds spread over the same range, ECDSA `public_key` 17.4
+to 19.5 us before and 16.9 to 19.3 us after, prepared `agree` 35.5 to 40.5
+and 36.0 to 39.9. It is where the frames land, and both are at parity. A 64 KiB
+`rep stosb` is a few hundred nanoseconds against a P-384 signature of some
+40 us.
 
 ## Ed448 on the 64-bit targets, 2026-11-03
 

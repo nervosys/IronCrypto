@@ -44,6 +44,59 @@ pub trait EcdsaCurve: Curve + crate::nist::gentable::HasGeneratorTable {
     }
 }
 
+/// Bytes of stack below `public_key` and `public_key_compressed` scrubbed on
+/// return, in hosted builds (`ic_core::stack_scrub`), for a curve of at most
+/// 256 bits; the same multiplication as ECDH's, and the same sizes. The
+/// deepest secret-dependent byte measured below the caller on x86-64, on
+/// every P-256 path, secp256k1 and brainpoolP256r1, was 10575 bytes; 16 KiB
+/// clears it (docs/CONSTANT_TIME.md, "Stack scrubbing after the other
+/// elliptic-curve operations").
+#[cfg(feature = "std")]
+const STACK_SCRUB_KEY_256: usize = 16384;
+
+/// As [`STACK_SCRUB_KEY_256`], for the wider curves. The deepest byte
+/// measured was 19951, on P-384; 32 KiB clears it.
+#[cfg(feature = "std")]
+const STACK_SCRUB_KEY_WIDE: usize = 32768;
+
+/// Bytes of stack below `sign` scrubbed on return, in hosted builds, for a
+/// curve of at most 256 bits. The deepest secret-dependent byte measured was
+/// 13487 bytes, on P-256 with 32-bit limbs; 16 KiB clears it.
+#[cfg(feature = "std")]
+const STACK_SCRUB_SIGN_256: usize = 16384;
+
+/// As [`STACK_SCRUB_SIGN_256`], for the wider curves. The deepest byte
+/// measured was 41359, on P-384 (40287 to 41359 across its paths):
+/// signing's own frame, which holds the RFC 6979 HMAC states, is about
+/// 21 KiB there, and the multiplication runs below it. 32 KiB leaves 2160 to
+/// 4022 secret-dependent bytes; 64 KiB clears them.
+#[cfg(feature = "std")]
+const STACK_SCRUB_SIGN_WIDE: usize = 65536;
+
+/// Overwrite the dead frames a public-key derivation left, sized for `C`,
+/// in hosted builds; nothing without `std`. The branch is on a constant and
+/// folds away.
+#[inline(always)]
+fn scrub_key_stack<C: Curve>() {
+    #[cfg(feature = "std")]
+    if C::SCALAR_BYTES <= 32 {
+        ic_core::stack_scrub::<STACK_SCRUB_KEY_256>();
+    } else {
+        ic_core::stack_scrub::<STACK_SCRUB_KEY_WIDE>();
+    }
+}
+
+/// As [`scrub_key_stack`], after a signature.
+#[inline(always)]
+fn scrub_sign_stack<C: Curve>() {
+    #[cfg(feature = "std")]
+    if C::SCALAR_BYTES <= 32 {
+        ic_core::stack_scrub::<STACK_SCRUB_SIGN_256>();
+    } else {
+        ic_core::stack_scrub::<STACK_SCRUB_SIGN_WIDE>();
+    }
+}
+
 /// Widest scalar this module handles, for stack buffers.
 const MAX_SCALAR: usize = 66;
 
@@ -207,6 +260,15 @@ pub fn public_key<C: EcdsaCurve>(private_key: &[u8], out: &mut [u8]) -> Result<(
         InvalidLength,
         "ecdsa public key buffer"
     );
+    let outcome = public_key_unscrubbed::<C>(private_key, out);
+    scrub_key_stack::<C>();
+    outcome
+}
+
+/// `public_key` after its checks: the scalar and the multiplication live in
+/// this frame and below it, where `scrub_key_stack` reaches once it returns.
+#[inline(never)]
+fn public_key_unscrubbed<C: EcdsaCurve>(private_key: &[u8], out: &mut [u8]) -> Result<()> {
     let d = load_private_key::<C>(private_key)?;
     let q = Point::<C>::mul_generator(&d)
         .to_affine()
@@ -229,6 +291,18 @@ pub fn public_key_compressed<C: EcdsaCurve>(private_key: &[u8], out: &mut [u8]) 
         InvalidLength,
         "ecdsa compressed key buffer"
     );
+    let outcome = public_key_compressed_unscrubbed::<C>(private_key, out);
+    scrub_key_stack::<C>();
+    outcome
+}
+
+/// `public_key_compressed` after its checks, in its own frame as
+/// [`public_key_unscrubbed`] is.
+#[inline(never)]
+fn public_key_compressed_unscrubbed<C: EcdsaCurve>(
+    private_key: &[u8],
+    out: &mut [u8],
+) -> Result<()> {
     let d = load_private_key::<C>(private_key)?;
     let q = Point::<C>::mul_generator(&d)
         .to_affine()
@@ -250,6 +324,21 @@ pub fn sign<C: EcdsaCurve>(private_key: &[u8], message: &[u8], signature: &mut [
         InvalidLength,
         "ecdsa signature buffer"
     );
+    let outcome = sign_unscrubbed::<C>(private_key, message, signature);
+    scrub_sign_stack::<C>();
+    outcome
+}
+
+/// `sign` after its checks: the private scalar, the nonce, its inverse and
+/// the RFC 6979 state live in this frame and below it, where
+/// `scrub_sign_stack` reaches once it returns.
+#[inline(never)]
+fn sign_unscrubbed<C: EcdsaCurve>(
+    private_key: &[u8],
+    message: &[u8],
+    signature: &mut [u8],
+) -> Result<()> {
+    let n = C::SCALAR_BYTES;
     let d = load_private_key::<C>(private_key)?;
 
     let digest = C::Digest::digest(message);
