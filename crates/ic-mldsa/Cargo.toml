@@ -24,3 +24,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 [dependencies]
 ic-core = { workspace = true }
 ic-hash = { workspace = true }
+
+# testvectors/mldsa-ntt-reference.json is JSON. `ic-json` is this workspace's own parser, and
+# only the tests read it.
+[dev-dependencies]
+ic-json = { workspace = true }

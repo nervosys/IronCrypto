@@ -1460,6 +1460,11 @@ every input inside the kernel's documented contract:
   along a row is argued, not proved: each row starts at zero and takes at
   most seven products of at most 5514723, so the sum stays within
   38603061 < 8q ([CONSTANT_TIME.md](CONSTANT_TIME.md#ml-dsa-on-avx2)).
+  IronProof's composition of these blocks into the transforms reads the call
+  order of `ntt` and `inv_ntt` in `crates/ic-mldsa/src/avx2.rs` as it stood at
+  054f2c2, so `the_avx2_ntt_driver_is_the_one_ironproof_read`
+  (`crates/ic-mldsa/src/ironproof.rs`) pins both bodies and fails on any
+  change; re-read the composition before updating that pin.
 - RSA-2048 (MULX/ADX): the 16-word schoolbook multiplication and squaring,
   the Karatsuba middle terms, the 16-word absolute difference, the final
   conditional subtraction, and the 2048-bit Montgomery reduction (one

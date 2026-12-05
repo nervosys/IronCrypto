@@ -68,6 +68,7 @@ that effort in the most confusing way available.
 | `slh-dsa-keygen.json`, `slh-dsa-siggen.json`, `slh-dsa-sigver.json` | `parameter_set`, then seeds and keys; `sk`, `message`, `context`, `additional_randomness`, `signature_sha256`; `pk`, `message`, `context`, `signature`, `valid` | ACVP `SLH-DSA-keyGen-FIPS205`, `SLH-DSA-sigGen-FIPS205`, `SLH-DSA-sigVer-FIPS205`, converted by `scripts/gen_slh_dsa_vectors.py`. **Bundled** as a subset the script describes; `--full` writes every case to a directory of your choosing, and `IC_SLH_DSA_FULL=<dir>` makes the test run them |
 | `ml-dsa-mu.json` | `parameter_set`, `kind`, `source`, `pk`, `mu` or `message`, `sk`, `rnd`, `signature`, `valid` | ACVP `ML-DSA-sigGen-FIPS204` and `ML-DSA-sigVer-FIPS204` internal-interface groups, all three sets, external mu and M', converted by `scripts/gen_mldsa_mu_vectors.py`. **Bundled** |
 | `ml-dsa-65-siggen.json` | `sk`, `message`, `context`, `rnd`, `signature` | ACVP `ML-DSA-sigGen-FIPS204`. Use the deterministic groups, or supply `rnd` for hedged ones. **Bundled**: both |
+| `mldsa-ntt-reference.json` | `w`, `ntt_w`, `intt_w`, `a`, `b`, `mul_ntt_ab`, each 256 integers in `[0, q)`, not hex | Not an external vector: FIPS 204 `NTT`, `NTT^-1` and `MultiplyNTT` from this library's portable transform, for IronProof's Lean proof. Written by the ignored test `generate_reference_file` in `crates/ic-mldsa/src/ironproof.rs`; `the_committed_reference_matches_the_code` regenerates every case and compares. **Bundled** |
 
 ## Published files kept as served
 
