@@ -43,7 +43,10 @@ ic-core = { workspace = true }
 # Test-only, and both depend on this crate: `Sealer::derive` takes its KDF as a
 # type parameter because this crate cannot depend on `ic-kdf`, and the
 # documentation example and tests name HKDF-SHA-384 to call it. Dev-dependency
-# cycles are legal in Cargo and add nothing to the library's own graph.
+# cycles are legal in Cargo and add nothing to the library's own graph, but
+# `cargo publish --workspace` orders by them when they carry a version, and
+# this cycle stopped the 0.6.0 publish at ic-mac. Path-only, with no version,
+# cargo strips them from the published manifest and the cycle is gone there.
 [dev-dependencies]
-ic-kdf = { workspace = true }
-ic-mac = { workspace = true }
+ic-kdf = { path = "../ic-kdf" }
+ic-mac = { path = "../ic-mac" }
