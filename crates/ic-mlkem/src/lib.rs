@@ -167,6 +167,10 @@ pub mod ct_probes {
     }
 }
 pub mod encode;
+// Test-only support for IronProof's Lean proof of the NTT: a FIPS 203
+// reference file from the portable transform.
+#[cfg(test)]
+mod ironproof;
 pub mod kem;
 pub mod kem1024;
 pub mod kem512;

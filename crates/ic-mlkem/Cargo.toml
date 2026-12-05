@@ -25,6 +25,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(ic_no_avx512)
 ic-core = { workspace = true }
 ic-hash = { workspace = true }
 
-# Only the tests need a DRBG; the library takes any `RandomSource`.
+# Only the tests need a DRBG; the library takes any `RandomSource`. Only the tests read
+# testvectors/mlkem-ntt-reference.json, with `ic-json`, this workspace's own parser.
 [dev-dependencies]
 ic-drbg = { workspace = true, features = ["std"] }
+ic-json = { workspace = true }
