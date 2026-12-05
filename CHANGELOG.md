@@ -3,6 +3,21 @@
 All twenty-five crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Changed
+
+- **Composite ML-DSA cites RFC 10073.** draft-ietf-lamps-pq-composite-sigs-19
+  was published as RFC 10073 in November 2026 with no change to an OID, a
+  label, the prefix, `M'` or an encoding, and with the same Appendix E
+  vectors: every field of the four cases this library implements was
+  compared with `testvectors/composite-mldsa-draft19.json` and is equal
+  (docs/FIPS.md). The ontology's standard `draft-ietf-lamps-pq-composite-sigs-19`
+  is now `RFC 10073`, status current, and the four composite entries cite it;
+  code matching on the old identifier has to change. `ic recommend` no longer
+  says to pin revision 19. No signature logic changed, and the composites are
+  still not approved-mode: the construction is not a NIST-approved scheme.
+
 ## 0.6.0
 
 CNSA 2.0 is the default: CNSA 2.0 first, post-quantum fallback, never

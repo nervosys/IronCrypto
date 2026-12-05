@@ -439,7 +439,7 @@ pub(crate) use composite_ops::{
 };
 
 // The composite is compiled out of an approved-only build (see
-// ic_sig::composite): its parts are approved, the construction is a draft.
+// ic_sig::composite): its parts are approved, the construction is not.
 #[cfg(ic_approved_only)]
 pub(crate) fn composite_generate(sk: &mut [u8], pk: &mut [u8]) -> Res {
     wipe_on_error(Err(IC_ERR_UNSUPPORTED), &mut [sk, pk])

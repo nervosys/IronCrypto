@@ -1857,18 +1857,21 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
-        id: "draft-ietf-lamps-pq-composite-sigs-19",
-        title: "Composite ML-DSA for use in X.509 Public Key Infrastructure",
+        id: "RFC 10073",
+        title: "Composite Module-Lattice-Based Digital Signature Algorithm (ML-DSA) for Use in \
+                X.509 Public Key Infrastructure",
         body: Body::Ietf,
         scope: Scope::Algorithm,
         year: 2026,
-        status: StandardStatus::Informational,
+        status: StandardStatus::Current,
         superseded_by: &[],
-        url: "https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-sigs/19/",
+        url: "https://www.rfc-editor.org/rfc/rfc10073",
         summary: "ML-DSA and a traditional signature over one pre-hashed, labelled message, \
-                  both required. An Internet-Draft of the LAMPS working group, not yet an RFC: \
-                  its labels, prefix and object identifiers may change before it becomes one. \
-                  Appendix E carries the vectors this library is checked against.",
+                  both required. A Proposed Standard of the LAMPS working group, November \
+                  2026, published from draft-ietf-lamps-pq-composite-sigs-19 with its \
+                  labels, prefix, object identifiers and encodings unchanged. Appendix E \
+                  carries the vectors this library is checked against, the same values as \
+                  the draft's.",
         requirements: &NO_REQS,
     },
     Standard {

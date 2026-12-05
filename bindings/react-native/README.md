@@ -15,7 +15,7 @@ cryptography happens there, in IronCrypto. The code here only moves bytes.
 
 ML-DSA-87 (FIPS 204) and ECDSA P-384 with SHA-384 (FIPS 186-5, RFC 6979
 nonces, low-s signatures), signed side by side and verified with both
-required; each alone, for protocols that carry them separately; the draft-19
+required; each alone, for protocols that carry them separately; the RFC 10073
 composite `id-MLDSA87-ECDSA-P384-SHA512`; key generation from the OS-seeded
 DRBG; and a version and capability query.
 
@@ -100,7 +100,7 @@ rebuild the native app; a JavaScript reload is not enough.
 In `crates/ic-ffi`, by `cargo test`: every C entry point round-trips and
 agrees with the ordinary `ic_mldsa`, `ic_ec` and `ic_sig` APIs both ways;
 every null pointer and wrong length is refused; RFC 6979 A.2.6, NIST's ACVP
-ML-DSA-87 vectors, Wycheproof's ML-DSA-87 files and the composite draft's
+ML-DSA-87 vectors, Wycheproof's ML-DSA-87 files and RFC 10073's composite
 Appendix E pass through the C ABI; the header is parsed and compared with the
 Rust; and the JNI entry points are run against a stand-in for the Java VM's
 function table and compared with the C ones. Not checked: the real JVM, a

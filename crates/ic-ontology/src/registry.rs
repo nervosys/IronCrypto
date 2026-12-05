@@ -717,8 +717,8 @@ const COMPOSITE_44_ED25519_P: [Param; 4] = composite_params(1344, 64, 2484);
 const COMPOSITE_65_ED25519_P: [Param; 4] = composite_params(1984, 64, 3373);
 const COMPOSITE_87_ED448_P: [Param; 4] = composite_params(2649, 89, 4741);
 
-/// ML-DSA-87 with ECDSA on P-384: the traditional half's encodings are the
-/// draft's section 4 ones, and its signature is DER, so of varying length.
+/// ML-DSA-87 with ECDSA on P-384: the traditional half's encodings are
+/// RFC 10073's section 4 ones, and its signature is DER, so of varying length.
 const COMPOSITE_87_P384_P: [Param; 4] = [
     Param {
         name: "private-key",
@@ -797,7 +797,7 @@ const COMPOSITE_CONSTRAINTS: [Constraint; 2] = [
         id: "fresh-component-keys",
         requirement: "Generate both component keys for the composite, and use them nowhere else: \
                       not alone, not in another composite.",
-        consequence: "The draft's non-separability argument assumes it. A component key also \
+        consequence: "RFC 10073's non-separability argument assumes it. A component key also \
                       used alone lets a signature made by that key alone be offered where the \
                       composite was expected to be needed.",
         severity: Severity::Critical,
@@ -5113,7 +5113,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         strength: Strength { classical: 128, quantum: 128 },
         fips: FipsStatus::NotApproved,
         status: NOT_APPROVED_STATUS,
-        standards: &["draft-ietf-lamps-pq-composite-sigs-19", "FIPS 204", "RFC 8032"],
+        standards: &["RFC 10073", "FIPS 204", "RFC 8032"],
         params: &COMPOSITE_44_ED25519_P,
         constraints: &COMPOSITE_LOWER_CONSTRAINTS,
         edges: &[
@@ -5127,8 +5127,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         notes: "id-MLDSA44-Ed25519-SHA512, 1.3.6.1.5.5.7.6.39, pre-hash SHA-512. Both halves sign `M' = Prefix || Label || len(ctx) || ctx || PH(M)`, ML-DSA \
                 under the label as its own context; a signature verifies only if \
                 both do, so it stands while either component does. The ontology's \
-                assumptions read it conservatively and list both. Draft 19, not yet an \
-                RFC: checked against its Appendix E vectors, whose public keys it \
+                assumptions read it conservatively and list both. RFC 10073, from \
+                draft 19 with the wire format unchanged: checked against its Appendix E vectors, whose public keys it \
                 derives and whose signatures it verifies; ML-DSA signing is hedged, so \
                 its own signatures differ from theirs. Not approved-mode, since the \
                 EdDSA component is not.",
@@ -5144,7 +5144,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         strength: Strength { classical: 192, quantum: 192 },
         fips: FipsStatus::NotApproved,
         status: NOT_APPROVED_STATUS,
-        standards: &["draft-ietf-lamps-pq-composite-sigs-19", "FIPS 204", "RFC 8032"],
+        standards: &["RFC 10073", "FIPS 204", "RFC 8032"],
         params: &COMPOSITE_65_ED25519_P,
         constraints: &COMPOSITE_LOWER_CONSTRAINTS,
         edges: &[
@@ -5158,8 +5158,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         notes: "id-MLDSA65-Ed25519-SHA512, 1.3.6.1.5.5.7.6.48, pre-hash SHA-512. Both halves sign `M' = Prefix || Label || len(ctx) || ctx || PH(M)`, ML-DSA \
                 under the label as its own context; a signature verifies only if \
                 both do, so it stands while either component does. The ontology's \
-                assumptions read it conservatively and list both. Draft 19, not yet an \
-                RFC: checked against its Appendix E vectors, whose public keys it \
+                assumptions read it conservatively and list both. RFC 10073, from \
+                draft 19 with the wire format unchanged: checked against its Appendix E vectors, whose public keys it \
                 derives and whose signatures it verifies; ML-DSA signing is hedged, so \
                 its own signatures differ from theirs. Not approved-mode, since the \
                 EdDSA component is not.",
@@ -5175,7 +5175,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         strength: Strength { classical: 256, quantum: 256 },
         fips: FipsStatus::NotApproved,
         status: NOT_APPROVED_STATUS,
-        standards: &["draft-ietf-lamps-pq-composite-sigs-19", "FIPS 204", "RFC 8032"],
+        standards: &["RFC 10073", "FIPS 204", "RFC 8032"],
         params: &COMPOSITE_87_ED448_P,
         constraints: &COMPOSITE_CONSTRAINTS,
         edges: &[
@@ -5189,8 +5189,8 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         notes: "id-MLDSA87-Ed448-SHAKE256, 1.3.6.1.5.5.7.6.51, pre-hash SHAKE256 to 64 bytes. Both halves sign `M' = Prefix || Label || len(ctx) || ctx || PH(M)`, ML-DSA \
                 under the label as its own context; a signature verifies only if \
                 both do, so it stands while either component does. The ontology's \
-                assumptions read it conservatively and list both. Draft 19, not yet an \
-                RFC: checked against its Appendix E vectors, whose public keys it \
+                assumptions read it conservatively and list both. RFC 10073, from \
+                draft 19 with the wire format unchanged: checked against its Appendix E vectors, whose public keys it \
                 derives and whose signatures it verifies; ML-DSA signing is hedged, so \
                 its own signatures differ from theirs. Not approved-mode, since the \
                 EdDSA component is not.",
@@ -5206,7 +5206,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         strength: Strength { classical: 256, quantum: 256 },
         fips: FipsStatus::NotApproved,
         status: NOT_APPROVED_STATUS,
-        standards: &["draft-ietf-lamps-pq-composite-sigs-19", "FIPS 204", "FIPS 186-5", "RFC 6979"],
+        standards: &["RFC 10073", "FIPS 204", "FIPS 186-5", "RFC 6979"],
         params: &COMPOSITE_87_P384_P,
         constraints: &COMPOSITE_CONSTRAINTS,
         edges: &[
@@ -5219,7 +5219,7 @@ ic_hpke::composite_kem::decapsulate(CompositeKem::MlKem1024EcdhP521, &sk, &ct, &
         example: if_built("let mut sig = [0u8; 4731];
 let n = ic_sig::composite::sign(Composite::MlDsa87EcdsaP384Sha512, &sk, msg, b\"\", &mut rng, &mut sig)?;
 ic_sig::composite::verify(Composite::MlDsa87EcdsaP384Sha512, &pk, msg, b\"\", &sig[..n])?;"),
-        notes: "id-MLDSA87-ECDSA-P384-SHA512, 1.3.6.1.5.5.7.6.49, pre-hash SHA-512. Both halves sign `M' = Prefix || Label || len(ctx) || ctx || PH(M)`, ML-DSA under the label as its own context and ECDSA as ecdsa-with-SHA384; a signature verifies only if both do, so it stands while either ML-DSA-87 or P-384 does. The two halves are the signature algorithms of CNSA 2.0 and CNSA 1.0, which makes this the hybrid signature for a national-security profile that will not deploy ML-DSA alone. The ECDSA half is deterministic (RFC 6979); the ML-DSA half is hedged. The signature's ECDSA half is DER, so `sign` takes a buffer of the maximum and returns the length. Draft 19, not yet an RFC: checked against its Appendix E vector, whose public key it derives and whose signatures it verifies. Not approved-mode and left out of an approved-only build: both components are approved, but the composite construction is not a NIST-approved scheme and this module claims no approval for it. In approved mode, sign with ML-DSA-87 and ECDSA P-384 separately and require both.",
+        notes: "id-MLDSA87-ECDSA-P384-SHA512, 1.3.6.1.5.5.7.6.49, pre-hash SHA-512. Both halves sign `M' = Prefix || Label || len(ctx) || ctx || PH(M)`, ML-DSA under the label as its own context and ECDSA as ecdsa-with-SHA384; a signature verifies only if both do, so it stands while either ML-DSA-87 or P-384 does. The two halves are the signature algorithms of CNSA 2.0 and CNSA 1.0, which makes this the hybrid signature for a national-security profile that will not deploy ML-DSA alone. The ECDSA half is deterministic (RFC 6979); the ML-DSA half is hedged. The signature's ECDSA half is DER, so `sign` takes a buffer of the maximum and returns the length. RFC 10073, from draft 19 with the wire format unchanged: checked against its Appendix E vector, whose public key it derives and whose signatures it verifies. Not approved-mode and left out of an approved-only build: both components are approved, but the composite construction is not a NIST-approved scheme and this module claims no approval for it. In approved mode, sign with ML-DSA-87 and ECDSA P-384 separately and require both.",
     },
     Entry {
         id: "aes-256-kw",

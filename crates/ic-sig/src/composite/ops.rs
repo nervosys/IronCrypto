@@ -6,7 +6,7 @@ use ic_core::traits::internal::{Digest, Xof};
 use ic_core::traits::{RandomSource, SignatureScheme};
 use ic_core::{ensure, err, Result, Zeroize, Zeroizing};
 
-/// The prefix every message representative starts with (draft section 2.2).
+/// The prefix every message representative starts with (RFC section 2.2).
 const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
 
 /// The longest representative: prefix, the longest label, the context
@@ -51,11 +51,12 @@ impl Composite {
 
 /// Encode a composite private key from its parts: the 32-byte ML-DSA seed
 /// and the traditional private key -- the EdDSA seed, or ECDSA's 48-byte
-/// P-384 scalar, which is wrapped as the RFC 5915 `ECPrivateKey` draft
-/// section 4 requires. `out` must be exactly [`Composite::private_key_len`].
+/// P-384 scalar, which is wrapped as the RFC 5915 `ECPrivateKey` that RFC
+/// 10073 section 4 requires. `out` must be exactly
+/// [`Composite::private_key_len`].
 ///
 /// A scalar of zero, or at or above the group order, is refused with
-/// `InvalidParameter`. The draft forbids reusing either part in another key,
+/// `InvalidParameter`. The RFC forbids reusing either part in another key,
 /// composite or not; that is the caller's to keep.
 pub fn private_key_from_parts(
     algorithm: Composite,
@@ -106,10 +107,10 @@ pub fn private_key_from_parts(
     Ok(())
 }
 
-/// Generate a fresh composite key pair: both components from `rng`, as draft
-/// section 3.1 requires. `private_key` and `public_key` must be exactly their
-/// lengths. A P-384 scalar out of range, probability about 2^-190, is drawn
-/// again.
+/// Generate a fresh composite key pair: both components from `rng`, as RFC
+/// 10073 section 3.1 requires. `private_key` and `public_key` must be exactly
+/// their lengths. A P-384 scalar out of range, probability about 2^-190, is
+/// drawn again.
 pub fn generate(
     algorithm: Composite,
     rng: &mut dyn RandomSource,
@@ -290,7 +291,7 @@ pub fn sign(
             <ic_ec::Ed448 as SignatureScheme>::sign(trad, rep, &mut second[..114]).map(|()| 114)
         }),
         (Composite::MlDsa87EcdsaP384Sha512, Some(d)) => go!(sign87, |second| {
-            // `ecdsa-with-SHA384` over M', then DER (draft section 4).
+            // `ecdsa-with-SHA384` over M', then DER (RFC section 4).
             let mut fixed = Zeroizing::new([0u8; 96]);
             <ic_ec::p384::EcdsaP384Sha384 as SignatureScheme>::sign(d, rep, fixed.get_mut())
                 .and_then(|()| ic_pkix::ecdsa_signature::to_der(fixed.get(), second))
@@ -381,14 +382,15 @@ impl RandomSource for Fixed {
 
 /// The known-answer test for one composite.
 ///
-/// The private key of the draft's Appendix E vector must derive its public
-/// key, compared by SHA-256 rather than embedded whole: the digest was taken
-/// of the draft's key by `scripts/gen_composite_sig_vectors.py`'s output, and
-/// the test in `ironcrypto/tests/composite_sig.rs` compares the whole key.
+/// The private key of the Appendix E vector -- RFC 10073's, the same bytes
+/// as draft-19's -- must derive its public key, compared by SHA-256 rather
+/// than embedded whole: the digest was taken of that key by
+/// `scripts/gen_composite_sig_vectors.py`'s output, and the test in
+/// `ironcrypto/tests/composite_sig.rs` compares the whole key.
 /// Then a signature made here must verify, and fail once corrupted.
 pub fn self_test(algorithm: Composite) -> Result<()> {
-    // draft-ietf-lamps-pq-composite-sigs-19, Appendix E: `sk`, and SHA-256
-    // of `pk`.
+    // RFC 10073, Appendix E, the same values as draft-19's: `sk`, and
+    // SHA-256 of `pk`.
     let (sk_hex, pk_digest_hex): (&[u8], &[u8; 64]) = match algorithm {
         Composite::MlDsa44Ed25519Sha512 => (
             &b"01d8df59152d8a44e39a25e6775ef18a0044b20e58c2c4346ac37c27d152176c5bea6c2454617bfb48479eb8b13b711a98116b73f7ecac30faf1dd9b4fa17d68"[..],

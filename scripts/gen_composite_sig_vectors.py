@@ -13,8 +13,10 @@ context are copied into each case. The draft's digest is checked, so a
 different text is refused rather than converted.
 
 Values from the specification's own appendix, which the authors generated
-with their reference implementation. An Internet-Draft is not a standard, and
-these vectors change with it.
+with their reference implementation. RFC 10073, published from this draft,
+carries the same Appendix E values (compared field by field on 2026-12-04;
+docs/FIPS.md), so the file serves for the RFC; this script still reads only
+the draft's text, whose digest it checks.
 """
 
 import base64

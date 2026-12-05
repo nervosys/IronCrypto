@@ -99,8 +99,8 @@ considered and rejected:
     signature that must also verify. Alone it bets everything on Module-LWE
     and Module-SIS (no-lattice-alone). Sign with it and with ECDSA P-384, and
     require both.
-  mldsa87-ecdsa-p384-sha512: The CNSA 2.0 answer, but not approved-mode: a
-    composite from an Internet-Draft.
+  mldsa87-ecdsa-p384-sha512: The CNSA 2.0 answer, but not approved-mode: the
+    composite construction (RFC 10073) is not a NIST-approved scheme.
   ecdsa-p256-sha256: Approved, but weaker than CNSA 1.0's P-384, so the CNSA
     2.0 ranking does not answer it; ask with --compat for it.
 ```
@@ -192,7 +192,7 @@ under a semi-expanded private key whose `s1` or `s2` was out of range.
 `PrivateKeyInfo`, `PublicKeyInfo` or `KeyAlgorithm` exhaustively: each gained
 an `Ed448` variant and became `#[non_exhaustive]`, so add a wildcard arm. It
 added Ed448 signatures (RFC 8032), composite ML-DSA signatures with Ed25519
-or Ed448 (draft-ietf-lamps-pq-composite-sigs-19), and password-encrypted
+or Ed448 (draft-ietf-lamps-pq-composite-sigs-19, now RFC 10073), and password-encrypted
 PKCS#8 keys under PBES2, and made ML-KEM key generation faster.
 **0.3.2** was compatible with 0.3.1 and added no algorithm: ML-KEM's
 Keccak calls run eight lanes wide on AVX-512, preparing a NIST-curve ECDH
@@ -698,7 +698,7 @@ leaving the stronger claim to stand for all of them.
 | Block ciphers | AES-128/192/256 |
 | Modes | CBC, CTR, PKCS#7, AES Key Wrap (KW and KWP), AES-128/256-XTS for storage (SP 800-38E, IEEE 1619) |
 | AEADs | AES-128/192/256-GCM, AES-128/192/256-CCM, ChaCha20-Poly1305, XChaCha20-Poly1305, AES-128/256-GCM-SIV, AES-SIV-256/384/512 (RFC 5297), AES-128/192/256-OCB3 (RFC 7253) |
-| Post-quantum | ML-KEM-512, -768 and -1024 (FIPS 203), ML-DSA-44, -65 and -87 (FIPS 204), each ACVP-checked. SLH-DSA (FIPS 205), all twelve parameter sets, pure and pre-hash, ACVP-checked. Composite ML-DSA with Ed25519, Ed448 or ECDSA P-384 (draft-ietf-lamps-pq-composite-sigs-19), checked against the draft's vectors. Composite ML-KEM with ECDH on P-256, P-384 or P-521, among them id-MLKEM1024-ECDH-P384-SHA3-256 (`ic_hpke::composite_kem`), experimental: an IETF draft (draft-ietf-lamps-pq-composite-kem-23) checked against its vectors, whose SHA3-256 combiner CNSA 2.0 does not list |
+| Post-quantum | ML-KEM-512, -768 and -1024 (FIPS 203), ML-DSA-44, -65 and -87 (FIPS 204), each ACVP-checked. SLH-DSA (FIPS 205), all twelve parameter sets, pure and pre-hash, ACVP-checked. Composite ML-DSA with Ed25519, Ed448 or ECDSA P-384 (RFC 10073), checked against its Appendix E vectors. Composite ML-KEM with ECDH on P-256, P-384 or P-521, among them id-MLKEM1024-ECDH-P384-SHA3-256 (`ic_hpke::composite_kem`), experimental: an IETF draft (draft-ietf-lamps-pq-composite-kem-23) checked against its vectors, whose SHA3-256 combiner CNSA 2.0 does not list |
 | KDFs | HKDF, PBKDF2, SP 800-108 counter mode, scrypt, Argon2id/i/d at versions 1.3 and 1.0, with PHC strings for password storage, caller-provided memory, and lanes on threads -- what the `argon2` crate offers; bcrypt and yescrypt verification, and `ic_kdf::password` to verify any of these and move it to Argon2id |
 | DRBGs | HMAC_DRBG, CTR_DRBG, plus an OS-seeded auto-reseeding `Rng` |
 | Curves | P-256, P-384, and P-521 (ECDSA with RFC 6979 nonces, ECDH), secp256k1 and brainpoolP256r1, P384r1 and P512r1 (ECDSA, ECDH), X25519, X448, Ed25519, Ed448 |

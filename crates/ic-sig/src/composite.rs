@@ -1,7 +1,7 @@
 //! Composite ML-DSA: ML-DSA and a traditional signature over one message,
-//! both required, per draft-ietf-lamps-pq-composite-sigs-19.
+//! both required, per RFC 10073.
 //!
-//! Four of the draft's algorithms: the three whose traditional half is EdDSA,
+//! Four of the RFC's algorithms: the three whose traditional half is EdDSA,
 //! and ML-DSA-87 with ECDSA on P-384, whose halves are CNSA 2.0's and CNSA
 //! 1.0's signature algorithms:
 //!
@@ -19,11 +19,11 @@
 //! ```
 //!
 //! ML-DSA under the algorithm's label as its own context, EdDSA with none,
-//! ECDSA as `ecdsa-with-SHA384` (draft section 6), which hashes `M'` again
+//! ECDSA as `ecdsa-with-SHA384` (RFC section 6), which hashes `M'` again
 //! with SHA-384. A signature verifies only if both halves do, so it stands
 //! while either ML-DSA or the curve does.
 //!
-//! The encodings are concatenations (draft section 4): a public key is the
+//! The encodings are concatenations (RFC section 4): a public key is the
 //! ML-DSA key then the traditional key, a private key the 32-byte ML-DSA seed
 //! then the traditional private key, a signature the ML-DSA signature then
 //! the traditional one. For EdDSA every component is fixed length, so each
@@ -35,16 +35,18 @@
 //! composite's longest and [`sign`] returns the length it wrote.
 //!
 //! ECDSA signing here is deterministic, RFC 6979, as it is everywhere in this
-//! library; the draft asks only that each half be signed per its own
+//! library; the RFC asks only that each half be signed per its own
 //! specification, and FIPS 186-5 allows either. ML-DSA's half is hedged.
 //!
-//! An Internet-Draft, not yet an RFC: the label, the prefix and the OIDs are
-//! the draft's and change if it does. Checked against its Appendix E vectors.
+//! RFC 10073 (November 2026) was published from
+//! draft-ietf-lamps-pq-composite-sigs-19 with the wire format unchanged:
+//! the label, the prefix, the OIDs and the encodings are the draft's, and so
+//! are the Appendix E vectors this is checked against.
 
 // Every composite is compiled out of an approved-only build. The EdDSA ones
 // need EdDSA, which that build leaves out. ML-DSA-87 with ECDSA P-384 is built
-// from two approved components, but the composite construction is an
-// Internet-Draft, not a NIST-approved scheme, and this module claims no
+// from two approved components, but the composite construction (RFC 10073)
+// is not a NIST-approved scheme, and this module claims no
 // approval for it -- as it claims none for the MLKEM1024-P384 combiner. An
 // approved-only build signs with ML-DSA-87 and ECDSA P-384 separately and
 // requires both. The algorithm names and lengths stay, so keys and
@@ -87,7 +89,7 @@ impl Composite {
         }
     }
 
-    /// The signature label, bound into every signature (draft section 6).
+    /// The signature label, bound into every signature (RFC section 6).
     pub const fn label(self) -> &'static [u8] {
         match self {
             Self::MlDsa44Ed25519Sha512 => b"COMPSIG-MLDSA44-Ed25519-SHA512",
@@ -169,7 +171,7 @@ impl Composite {
 
 /// The 48-byte P-384 scalar of an ECDSA composite's traditional private key:
 /// an RFC 5915 `ECPrivateKey` naming P-384 and carrying no public key, as
-/// draft section 4 requires.
+/// RFC 10073 section 4 requires.
 #[cfg(not(ic_approved_only))]
 fn p384_scalar(trad: &[u8]) -> ic_core::Result<&[u8]> {
     use ic_pkix::{private_key::parse_ec_private_key, KeyAlgorithm, PrivateKeyInfo};

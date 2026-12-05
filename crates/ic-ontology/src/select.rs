@@ -696,8 +696,8 @@ fn cnsa(intent: Intent, policy: Policy, base: Query) -> Result<Recommendation, N
                 ),
                 r(
                     "mldsa87-ecdsa-p384-sha512",
-                    "The CNSA 2.0 answer, but not approved-mode: a composite from an \
-                     Internet-Draft.",
+                    "The CNSA 2.0 answer, but not approved-mode: the composite \
+                     construction (RFC 10073) is not a NIST-approved scheme.",
                 ),
                 r(
                     "ecdsa-p256-sha256",
@@ -864,7 +864,7 @@ fn cnsa_rationale(id: &str) -> &'static str {
              answer is the composite of ML-DSA-87 and ECDSA P-384, CNSA 1.0's signature: it \
              verifies only if both do, so it stands while either does, at category 5. Where a \
              format has no codepoint for it, sign with both separately and require both. It is \
-             an Internet-Draft; pin revision 19 with your peers."
+             RFC 10073, unchanged on the wire from draft 19."
         }
         "mldsa87-ed448-shake256" => {
             "The post-quantum fallback: ML-DSA-87 with Ed448, both required. The CNSA 2.0 \
@@ -1358,7 +1358,7 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
                          both check, so it stands while either does. Prefer it to ML-DSA alone: \
                          lattice cryptanalysis is young. Category 5, the highest, as CIRG \
                          recommends after a 2026 quantum algorithm for module lattices at large \
-                         ring degrees. It is an Internet-Draft; pin revision 19 with your peers.",
+                         ring degrees. It is RFC 10073, unchanged on the wire from draft 19.",
                         available("slh-dsa"),
                         [
                             Some(Rejected {

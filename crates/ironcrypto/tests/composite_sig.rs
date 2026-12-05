@@ -1,16 +1,18 @@
-//! Composite ML-DSA against draft-ietf-lamps-pq-composite-sigs-19.
+//! Composite ML-DSA against RFC 10073.
 //!
 //! `testvectors/composite-mldsa-draft19.json`, from
 //! `scripts/gen_composite_sig_vectors.py`: Appendix E's three EdDSA
-//! composites and id-MLDSA87-ECDSA-P384-SHA512. For each:
+//! composites and id-MLDSA87-ECDSA-P384-SHA512, converted from
+//! draft-ietf-lamps-pq-composite-sigs-19, whose Appendix E values RFC 10073
+//! carries unchanged (docs/FIPS.md). For each:
 //!
-//! - the private key derives the draft's public key byte for byte;
-//! - the draft's signature verifies, over the empty context and over its
+//! - the private key derives the RFC's public key byte for byte;
+//! - the RFC's signature verifies, over the empty context and over its
 //!   context, and neither verifies under the other context, another message,
 //!   or another composite;
 //! - a signature made here verifies, and fails with either half altered.
 //!
-//! ML-DSA signing is hedged, so the draft's signatures cannot be reproduced
+//! ML-DSA signing is hedged, so the RFC's signatures cannot be reproduced
 //! byte for byte; the public key and verification are what the vectors hold.
 #![cfg(not(ic_approved_only))]
 
@@ -49,7 +51,7 @@ fn composites_match_the_draft() {
         assert_eq!(pk.len(), alg.public_key_len(), "{name}");
         assert_eq!(sk.len(), alg.private_key_len(), "{name}");
         if alg == Composite::MlDsa87EcdsaP384Sha512 {
-            // DER: the draft's two signatures are 4730 bytes, and its
+            // DER: the RFC's two signatures are 4730 bytes, and its
             // certificate's 4731, so both lengths are exercised.
             assert!(s.len() <= alg.signature_len(), "{name}");
         } else {
@@ -189,7 +191,7 @@ fn pkcs8_of(oid: &[u8], parameters: bool, key: &[u8], after: &[u8]) -> Vec<u8> {
 }
 
 /// The composites through `SubjectPublicKeyInfo`, PKCS#8, `ic_sig::verify`
-/// and `SoftwareSigner`, against the draft's keys and the self-signed
+/// and `SoftwareSigner`, against the RFC's keys and the self-signed
 /// certificate each case carries.
 #[test]
 fn composites_through_spki_pkcs8_and_certificates() {
@@ -249,7 +251,7 @@ fn composites_through_spki_pkcs8_and_certificates() {
             );
         }
 
-        // The draft's PKCS#8 key signs, and reports the certificate's key.
+        // The RFC's PKCS#8 key signs, and reports the certificate's key.
         let signer =
             SoftwareSigner::from_pkcs8(&sk_pkcs8).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert_eq!(signer.algorithms(), [alg], "{name}");
@@ -273,7 +275,7 @@ fn composites_through_spki_pkcs8_and_certificates() {
         );
 
         // Against the rule rather than a value. These builders reproduce the
-        // draft's encodings first, so each refusal below is for the one thing
+        // RFC's encodings first, so each refusal below is for the one thing
         // changed.
         assert_eq!(spki_of(&oid, false, &pk), spki, "{name}");
         assert_eq!(pkcs8_of(&oid, false, &sk, &[]), sk_pkcs8, "{name}");
@@ -314,8 +316,8 @@ fn composites_through_spki_pkcs8_and_certificates() {
     }
 }
 
-/// The ECDSA composite's halves, each checked on its own against the draft's
-/// vector by a transcription of draft sections 2.2 and 3.3 that does not go
+/// The ECDSA composite's halves, each checked on its own against the RFC's
+/// vector by a transcription of RFC sections 2.2 and 3.3 that does not go
 /// through `composite`: `M'` built here, the ML-DSA-87 half verified with the
 /// label as its context, the ECDSA half verified as P-384 with SHA-384 over
 /// `M'`. Then the same for a signature made here, whose ECDSA half must be
@@ -441,7 +443,7 @@ fn the_ecdsa_composite_refuses_what_the_draft_does_not_allow() {
     refused(&s[..4627]);
     refused(&[&s[..], &[0u8][..]].concat());
     refused(&[&s[..], &vec![0u8; 4731 - s.len() + 1][..]].concat());
-    // The draft's s has a 49-byte s-integer or r-integer and the other 48:
+    // The RFC's s has a 49-byte s-integer or r-integer and the other 48:
     // re-encode r with a superfluous leading zero, which strict DER refuses.
     let ec = &s[4627..];
     assert_eq!(ec[0], 0x30);
@@ -472,7 +474,7 @@ fn the_ecdsa_composite_refuses_what_the_draft_does_not_allow() {
     zero[39..87].fill(0);
     assert!(composite::public_key(alg, &zero, &mut pk_out).is_err());
     assert!(composite::sign(alg, &zero, &m, b"", &mut rng, &mut out).is_err());
-    // The same key with its publicKey field, which the draft leaves out, is
+    // The same key with its publicKey field, which the RFC leaves out, is
     // no longer 96 bytes.
     let mut ec_key = sk[34..96].to_vec();
     let mut bits = vec![0x03, 0x62, 0x00];

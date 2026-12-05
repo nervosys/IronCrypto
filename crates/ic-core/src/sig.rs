@@ -63,7 +63,7 @@ pub enum SignatureAlgorithm {
     /// ML-DSA-87 (FIPS 204), pure, with an empty context.
     MlDsa87,
     /// Composite ML-DSA-44 and Ed25519 with SHA-512
-    /// (draft-ietf-lamps-pq-composite-sigs-19), with an empty context.
+    /// (RFC 10073), with an empty context.
     MlDsa44Ed25519Sha512,
     /// Composite ML-DSA-65 and Ed25519 with SHA-512, with an empty context.
     MlDsa65Ed25519Sha512,

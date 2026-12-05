@@ -4,7 +4,7 @@
 //!
 //! It offers ML-DSA-87 (FIPS 204), ECDSA over P-384 with SHA-384 (FIPS 186-5,
 //! RFC 6979), the two signed side by side as independent signatures, the
-//! draft-19 composite `id-MLDSA87-ECDSA-P384-SHA512` from
+//! RFC 10073 composite `id-MLDSA87-ECDSA-P384-SHA512` from
 //! [`ic_sig::composite`], seeds from [`ic_drbg::Rng::from_os`], and a version
 //! and capability query. It implements no cryptography: every operation is a
 //! call into `ic-mldsa`, `ic-ec`, `ic-sig` or `ic-drbg`, and this crate checks
@@ -153,7 +153,7 @@ pub const IC_CAP_MLDSA87: u32 = 1 << 0;
 pub const IC_CAP_ECDSA_P384: u32 = 1 << 1;
 /// [`ic_ffi_capabilities`]: the two side by side, both required.
 pub const IC_CAP_MLDSA87_P384_PAIR: u32 = 1 << 2;
-/// [`ic_ffi_capabilities`]: the draft-19 composite. Absent from an
+/// [`ic_ffi_capabilities`]: the RFC 10073 composite. Absent from an
 /// approved-only build.
 pub const IC_CAP_COMPOSITE_MLDSA87_P384: u32 = 1 << 3;
 /// [`ic_ffi_capabilities`]: an operating-system entropy source, so hedged
