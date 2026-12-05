@@ -242,6 +242,7 @@ fn matrix_xof(seed: &[u8; 32], i: u8, j: u8) -> XofReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec::Vec;
 
     /// FIPS 203 algorithm 7, transcribed literally, squeezing three bytes at a
     /// time rather than in chunks.

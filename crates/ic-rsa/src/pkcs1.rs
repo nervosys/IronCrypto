@@ -260,6 +260,7 @@ pkcs1_scheme!(
 mod tests {
     use super::*;
     use crate::testkey::{test_private_key, test_public_key};
+    use std::vec;
 
     /// The DigestInfo prefixes published in RFC 8017 §9.2 note 1. If the
     /// encoder and these disagree, one of them is wrong — and they were arrived

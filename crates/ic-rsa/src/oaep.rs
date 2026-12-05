@@ -423,6 +423,7 @@ mod tests {
     use super::*;
     use crate::testkey::{test_private_key, test_public_key};
     use ic_hash::Sha256;
+    use std::{format, vec, vec::Vec};
 
     fn rng(label: &[u8]) -> ic_drbg::Rng {
         ic_drbg::Rng::from_entropy(&[0x42u8; 32], label).unwrap()

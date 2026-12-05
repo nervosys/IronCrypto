@@ -1349,6 +1349,7 @@ fn small_modinv(a: u64, m: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{println, vec};
 
     /// `e * d = 1 + m * k` for some `k < e`, checked in arithmetic one limb
     /// wider than `m` and independent of how `d` was computed.

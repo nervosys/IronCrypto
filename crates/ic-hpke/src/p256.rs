@@ -390,6 +390,7 @@ impl SelfTest for HpkeP256 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{format, vec, vec::Vec};
 
     #[test]
     fn self_test_passes() {

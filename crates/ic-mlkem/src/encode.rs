@@ -342,6 +342,7 @@ mod proofs;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{vec, vec::Vec};
 
     struct Rng(u64);
     impl Rng {

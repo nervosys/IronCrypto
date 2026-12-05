@@ -1542,6 +1542,7 @@ fn pow_public_in<const L: usize, E: Engine<L>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec;
 
     /// `select_masks` sets exactly the mask its digit names, for every digit
     /// of both table sizes.
@@ -1984,7 +1985,7 @@ mod tests {
     /// test below could be comparing the portable path with itself.
     #[test]
     fn the_fast_backends_are_selected_where_the_cpu_has_them() {
-        #[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+        #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
         {
             let adx = std::is_x86_feature_detected!("bmi2") && std::is_x86_feature_detected!("adx");
             let ifma = !cfg!(ic_no_avx512)
@@ -2004,6 +2005,12 @@ mod tests {
                 let want = if adx { Backend::Adx } else { Backend::Portable };
                 assert_eq!(backend_for(limbs), want, "{limbs} limbs");
             }
+        }
+        // Without `std` there is no runtime detection, so nothing is selected
+        // but the portable path, whatever the CPU has.
+        #[cfg(not(feature = "std"))]
+        for limbs in [4, 16, 24, 32, 64] {
+            assert_eq!(backend_for(limbs), Backend::Portable, "{limbs} limbs");
         }
         for limbs in [1, 2, 3, 5, 17, 31] {
             assert_eq!(backend_for(limbs), Backend::Portable, "{limbs} limbs");
@@ -2309,7 +2316,7 @@ mod tests {
     /// `2^(B+1)`; a product written over its own input gives what it gives
     /// written elsewhere; and the radix conversions invert each other.
     #[test]
-    #[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+    #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
     fn one_ifma_product_is_right() {
         let mut g = Gen(4);
         if !ifma::handles(16) {
@@ -2379,7 +2386,7 @@ mod tests {
     /// for small `d`, against the portable product: every output is
     /// normalised and bounded, and the reduction comes out right.
     #[test]
-    #[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+    #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
     fn ifma_products_are_exact_on_operands_near_the_top_of_their_range() {
         let mut g = Gen(77);
         if !ifma::handles(16) {
@@ -2390,7 +2397,7 @@ mod tests {
         extreme_products_at::<40>(&mut g);
     }
 
-    #[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+    #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
     fn extreme_products_at<const N: usize>(g: &mut Gen) {
         use ifma::Ctx;
         let limbs = N - 8;
@@ -2465,7 +2472,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+    #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
     fn one_ifma_product_at<const N: usize>(g: &mut Gen) {
         use ifma::Ctx;
         let limbs = N - 8;

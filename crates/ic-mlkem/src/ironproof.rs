@@ -51,11 +51,11 @@
 //! `i64` with each `gamma` computed by exponentiation; and the composition
 //! against schoolbook negacyclic multiplication.
 
-#[cfg(feature = "std")]
 mod reference {
     use crate::poly::{Poly, N, Q};
     use ic_core::traits::internal::Xof;
     use ic_hash::{Shake128, XofReader};
+    use std::{format, string::String, vec::Vec};
 
     /// The cases' seed: SHAKE128 of exactly these bytes.
     const SEED: &[u8] = b"IronCrypto ML-KEM NTT reference for IronProof, v1";

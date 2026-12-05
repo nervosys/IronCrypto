@@ -137,8 +137,8 @@ step "tests without std"
 # unbuilt: ic-mldsa's stopped compiling and nothing noticed. These are the crates
 # whose tests build and pass without std; add one when its tests do. One cargo
 # per crate, so a dev-dependency of one cannot unify `std` onto another.
-for crate in ic-cipher ic-core ic-drbg ic-hash ic-kdf ic-lms ic-mac ic-mldsa \
-    ic-pkix ic-ratchet ic-sig ic-xmss; do
+for crate in ic-cipher ic-core ic-drbg ic-frodokem ic-hash ic-hpke ic-kdf ic-lms \
+    ic-mac ic-mldsa ic-mlkem ic-pkix ic-ratchet ic-sig ic-slhdsa ic-xmss; do
     echo "-- $crate"
     cargo test -p "$crate" --no-default-features
 done

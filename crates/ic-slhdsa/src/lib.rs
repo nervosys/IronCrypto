@@ -83,6 +83,10 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 use ic_core::traits::internal::{Digest, Xof};
 
 use ic_core::traits::internal::Mac;
@@ -1643,6 +1647,7 @@ const SELF_TEST_PK: &str = "a868f1bd5debc12d4c9fad66aabd0a94b546df247be4c457f3d4
 mod tests {
     use super::*;
     use ic_core::ErrorKind;
+    use std::{vec, vec::Vec};
 
     #[test]
     fn self_test_passes() {

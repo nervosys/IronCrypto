@@ -12,6 +12,10 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+// The tests allocate, which a build without `std` still runs.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 // AVX2 NTT and base multiplication, behind runtime detection. See `avx2`;
 // the kernels that see secrets are generated assembly, `avx2_kernels`.
 #[cfg(all(target_arch = "x86_64", any(feature = "std", feature = "ct-probes")))]
