@@ -259,7 +259,7 @@ impl<'a> PublicKey<'a> {
             return Ok(Self::HssLms(key));
         }
         if let Some(c) = composite::Composite::from_oid(id) {
-            // draft-ietf-lamps-pq-composite-sigs-19 section 5: parameters
+            // RFC 10073 section 5: parameters
             // absent, and the key the two components' concatenated.
             ensure!(
                 parameters_absent,

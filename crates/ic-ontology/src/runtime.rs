@@ -158,7 +158,7 @@ pub fn capabilities() -> impl Iterator<Item = Capability> {
             id: "c-abi",
             present: true,
             note: "The ic-ffi crate is a C ABI over ML-DSA-87, ECDSA P-384 with SHA-384, the two \
-                   signed side by side with both required, and the draft-19 composite \
+                   signed side by side with both required, and the RFC 10073 composite \
                    MLDSA87-ECDSA-P384-SHA512, for callers that are not Rust: caller-owned \
                    buffers with explicit lengths, integer status codes, no panic across the \
                    boundary, and a hand-written header that a test holds to the Rust. Optional \

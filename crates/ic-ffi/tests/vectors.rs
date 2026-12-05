@@ -20,7 +20,8 @@
 //!   case through `ic_mldsa87_verify`, including the wrong-length ones the
 //!   Rust API cannot even be handed; and every sign-from-seed case through
 //!   `ic_mldsa87_public_key` and `ic_mldsa87_sign`.
-//! - **draft-ietf-lamps-pq-composite-sigs-19, Appendix E**
+//! - **RFC 10073, Appendix E**, the same values as
+//!   draft-ietf-lamps-pq-composite-sigs-19's
 //!   (`testvectors/composite-mldsa-draft19.json`), the
 //!   `id-MLDSA87-ECDSA-P384-SHA512` case: the public key derived from the
 //!   private key, and both signatures verified, through the composite entry
@@ -371,7 +372,7 @@ fn wycheproof_mldsa87_sign_from_seed() {
     assert_eq!(tally["deterministic: reproduced"], 74);
 }
 
-// -- draft-ietf-lamps-pq-composite-sigs-19, Appendix E -----------------------
+// -- RFC 10073 (draft-19's values), Appendix E -------------------------------
 
 #[cfg(not(ic_approved_only))]
 #[test]

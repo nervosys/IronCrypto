@@ -669,9 +669,10 @@ and it is `ic recommend sign-data`'s default answer. Checked on 2026-12-04
 against RFC 10073 (November 2026): the prefix
 `CompositeAlgorithmSignatures2025`, the label
 `COMPSIG-MLDSA87-ECDSA-P384-SHA512` and the OIDs of all four composites this
-library implements are the RFC's. The code and the ontology still cite
-draft-ietf-lamps-pq-composite-sigs-19, and the vectors have not yet been
-re-checked against the RFC's appendix. Everything else the page requires is
+library implements are the RFC's. The code and the ontology cite the RFC,
+and the vectors were re-checked against its Appendix E the same day: every
+field of all four cases equals the file converted from draft-19's
+(docs/FIPS.md). Everything else the page requires is
 firmware's: the EFI Cryptographic Indicator Table, EFI images carrying several
 independently verifiable signatures, To-Be-Signed certificate hashes in
 db and DBX, KEK-signed KEK updates, and at least 256 KB of NVRAM. This library

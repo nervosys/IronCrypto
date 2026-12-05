@@ -21,7 +21,7 @@ unbuilt, untested and unpublished; its README says what that means.
 | ML-DSA-87 | `ic_mldsa87_keypair`, `ic_mldsa87_public_key`, `ic_mldsa87_sign` (from the seed), `ic_mldsa87_sign_expanded` (from FIPS 204's expanded key), `ic_mldsa87_verify`; hedged by default, `IC_SIGN_DETERMINISTIC` on request |
 | ECDSA P-384 | `ic_p384_generate`, `ic_p384_public_key` (SEC1 uncompressed), `ic_p384_public_key_compressed`, `ic_p384_sign` (RFC 6979, SHA-384, low-s, `r \|\| s`), `ic_p384_verify` (either key form; high-s accepted, as FIPS 186-5 has it) |
 | both, side by side | `ic_mldsa87_p384_sign`, `ic_mldsa87_p384_verify`: two independent signatures over one message, both required |
-| composite | `ic_composite_generate`, `ic_composite_public_key`, `ic_composite_sign`, `ic_composite_verify`: `id-MLDSA87-ECDSA-P384-SHA512` from draft-ietf-lamps-pq-composite-sigs-19, through `ic_sig::composite`; absent (`IC_ERR_UNSUPPORTED`) from an approved-only build |
+| composite | `ic_composite_generate`, `ic_composite_public_key`, `ic_composite_sign`, `ic_composite_verify`: `id-MLDSA87-ECDSA-P384-SHA512` from RFC 10073, through `ic_sig::composite`; absent (`IC_ERR_UNSUPPORTED`) from an approved-only build |
 
 The side-by-side pair is what an application should use. The ontology's
 ML-DSA-87 entry carries a critical constraint -- deploy it beside a classical
@@ -168,4 +168,5 @@ provides; a bare-metal caller links the rlib and supplies its own.
 ## Not claimed
 
 This crate holds no CMVP certificate and claims no FIPS validation. The
-composite is an Internet-Draft, compiled out of approved-only builds.
+composite (RFC 10073) is not a NIST-approved scheme, and is compiled out of
+approved-only builds.

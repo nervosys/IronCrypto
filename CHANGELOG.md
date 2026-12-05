@@ -146,6 +146,16 @@ CMVP validated.
   standard approving it, is now never named; such a policy gets
   `NothingSatisfiesPolicy`. No answer changes for the entries that existed in
   0.6.0, which never reached that path.
+- **Composite ML-DSA cites RFC 10073.** draft-ietf-lamps-pq-composite-sigs-19
+  was published as RFC 10073 in November 2026 with no change to an OID, a
+  label, the prefix, `M'` or an encoding, and with the same Appendix E
+  vectors: every field of the four cases this library implements was
+  compared with `testvectors/composite-mldsa-draft19.json` and is equal
+  (docs/FIPS.md). The ontology's standard `draft-ietf-lamps-pq-composite-sigs-19`
+  is now `RFC 10073`, status current, and the four composite entries cite it;
+  code matching on the old identifier has to change. `ic recommend` no longer
+  says to pin revision 19. No signature logic changed, and the composites are
+  still not approved-mode: the construction is not a NIST-approved scheme.
 
 ## 0.6.0
 

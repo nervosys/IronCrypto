@@ -180,7 +180,7 @@ behaviour can reproduce it from a shell.
 | `ic-fips` | state machine, approved-mode policy, CAST table, service indicator. Under `--cfg ic_approved_only` the non-approved algorithms are not compiled, in any crate, and the module starts, and stays, in approved mode |
 | `ironcrypto` | facade, prelude, and the ontology/implementation agreement tests |
 | `ic-cli` | shared ops, CLI, MCP server, SBOM, timing harness |
-| `ic-ffi` | a C ABI for callers that are not Rust: ML-DSA-87, ECDSA P-384 with SHA-384, the two side by side, and the draft-19 composite, over caller buffers with integer status codes; a hand-written header (`include/ironcrypto_ffi.h`) held to the Rust by a test; optional hand-declared JNI entry points. No cryptography of its own. See [FFI.md](FFI.md); `bindings/react-native/` is the unbuilt React Native module over it |
+| `ic-ffi` | a C ABI for callers that are not Rust: ML-DSA-87, ECDSA P-384 with SHA-384, the two side by side, and the RFC 10073 composite, over caller buffers with integer status codes; a hand-written header (`include/ironcrypto_ffi.h`) held to the Rust by a test; optional hand-declared JNI entry points. No cryptography of its own. See [FFI.md](FFI.md); `bindings/react-native/` is the unbuilt React Native module over it |
 | `ic-rustls` | IronCrypto as a rustls `CryptoProvider`: TLS 1.2 and 1.3, QUIC packet and header protection, signing and verification. The one crate that depends on something outside the workspace |
 
 ## Testing strategy

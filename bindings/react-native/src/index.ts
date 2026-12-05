@@ -228,8 +228,8 @@ export function p384Verify(publicKey: Uint8Array, message: Uint8Array, signature
   return verdict('p384Verify', Native.p384Verify(publicKey, message, signature));
 }
 
-// ---- Composite id-MLDSA87-ECDSA-P384-SHA512 (draft-ietf-lamps-pq-composite-sigs-19). ----
-// An Internet-Draft. Its component keys must be generated for it and used
+// ---- Composite id-MLDSA87-ECDSA-P384-SHA512 (RFC 10073). ----
+// Its component keys must be generated for it and used
 // nowhere else: never assemble one from the hybrid keys above.
 
 export function compositeGenerate(): { privateKey: Uint8Array; publicKey: Uint8Array } {

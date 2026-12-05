@@ -348,7 +348,7 @@ impl SoftwareSigner {
             return Self::ml_dsa(&MlDsaPrivateKey::from_der(der)?);
         }
         if let Some(c) = crate::composite::Composite::from_oid(id) {
-            // draft-ietf-lamps-pq-composite-sigs-19 section 5: parameters
+            // RFC 10073 section 5: parameters
             // absent, and the private key octet string is the raw key, the
             // ML-DSA seed then the EdDSA seed.
             ensure!(

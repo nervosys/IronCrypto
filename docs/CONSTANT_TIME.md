@@ -467,7 +467,7 @@ leakage on that machine, not a proof of its absence.
 ## Curve25519 without AVX-512, 2026-10-13
 
 The MULX/ADX field's signing table read, X25519's doubling step and the
-field inversion changed (CHANGELOG.md, Unreleased). Two probes are new:
+field inversion changed (CHANGELOG.md, 0.3.1). Two probes are new:
 
 - `ct_ed25519_fe64_select`: `fe64::edwards::select`, the scan of a window's
   eight entries by the secret digit. Every entry is read, the one wanted kept
@@ -495,7 +495,7 @@ field runs under it.
 
 ## Ed25519 signing on AVX2, 2026-10-14
 
-Signing without AVX-512 IFMA changed twice (CHANGELOG.md, Unreleased): the
+Signing without AVX-512 IFMA changed twice (CHANGELOG.md, 0.3.1): the
 basepoint multiplication on the MULX/ADX field now takes signed radix-32
 digits against sixteen-entry windows, read in vector registers inside the
 additions, where the CPU has AVX2; and on x86-64 the scalar arithmetic

@@ -189,8 +189,9 @@ int32_t ic_mldsa87_p384_verify(const uint8_t *mldsa_pk, size_t mldsa_pk_len,
                                const uint8_t *mldsa_sig, size_t mldsa_sig_len,
                                const uint8_t *p384_sig, size_t p384_sig_len);
 
-/* ---- Composite id-MLDSA87-ECDSA-P384-SHA512 (draft-ietf-lamps-pq-composite-sigs-19)
- * An Internet-Draft: pin revision 19 with your peers. Its component keys must
+/* ---- Composite id-MLDSA87-ECDSA-P384-SHA512 (RFC 10073)
+ * Published from draft-ietf-lamps-pq-composite-sigs-19, wire format unchanged.
+ * Its component keys must
  * be generated for it and used nowhere else, so there is no call to build one
  * from existing keys. IC_ERR_UNSUPPORTED in an approved-only build. -------- */
 
