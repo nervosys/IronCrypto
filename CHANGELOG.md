@@ -292,6 +292,28 @@ CMVP validated.
   targets; outputs are unchanged and speed is at parity
   (docs/CONSTANT_TIME.md, "Register-only barriers in RSA, ML-KEM and
   FrodoKEM").
+- **`Ed448::public_key` and `Ed448Key::from_seed` scrub the stack they
+  used**, in `std` builds, 8 KiB, as Ed448 signing does. They left 3.4 to
+  3.7 KiB of secret-dependent residue; now none below the caller's frame,
+  on the four x86-64 builds measured. `tests/stack_scrub.rs` covers them.
+- **ECDSA signing needs far less stack.** RFC 6979's HMAC states were
+  inlined into `sign`'s frame, one per MAC, about 21.7 KiB on P-384, above
+  the scalar multiplication. The nonce derivation is now a separate frame
+  holding one keyed state, popped before the multiplication. Peak stack of
+  `sign`, release builds: P-384 from 26 856 to 11 280 bytes on Cortex-M4
+  (thumbv7em, no `std`) and from 41 431 to 21 623 bytes on x86-64; P-521
+  from 29 864 to 12 600 and 26 855 to 11 823; P-256 from 6 752 to 4 040
+  and 13 295 to 10 991. The `std` scrub after signing on curves wider than
+  256 bits drops from 64 KiB to 32 KiB, by measurement. Signatures are
+  unchanged (RFC 6979 vectors) and the cost measured at parity.
+- **Without `std`, ECDH and ECDSA wipe the secret scalars they hold**:
+  the private scalar, and in signing the nonce, its inverse, `r*d` and
+  `e + r*d`, and in ECDH the shared x-coordinate, each by volatile stores
+  as it leaves scope, on every return path. The scalar types stay `Copy`;
+  a guard (`Wiped`) does the wipe. It clears those variables' own storage,
+  not copies the compiler made in registers or other frames
+  (docs/CONSTANT_TIME.md, "ECDSA signing's stack depth and the NIST
+  scalars without `std`").
 
 ## 0.6.0
 
