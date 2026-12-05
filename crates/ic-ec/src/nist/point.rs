@@ -1113,6 +1113,39 @@ impl<C: Curve> AffinePoint<C> {
     }
 }
 
+/// Words in and out, for the compiled-code gate (`scripts/check-ct.py`):
+/// the generic incomplete additions on P-256, each with its pair of
+/// identity masks behind register barriers (`arith::barrier2`).
+#[cfg(feature = "ct-probes")]
+pub(crate) mod probes {
+    use super::Point;
+    use crate::p256::{Fp, P256};
+
+    fn point(p: &[[u64; 4]; 3]) -> Point<P256> {
+        Point::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]))
+    }
+
+    fn words(r: &Point<P256>) -> [[u64; 4]; 3] {
+        [r.x().0, r.y().0, r.z().0]
+    }
+
+    /// [`Point::add_unequal`]: what the generic `Point::mul_scalar` adds
+    /// each digit's entry with.
+    pub(crate) fn add_unequal(p: &[[u64; 4]; 3], q: &[[u64; 4]; 3]) -> [[u64; 4]; 3] {
+        words(&point(p).add_unequal(&point(q)))
+    }
+
+    /// [`Point::add_affine_unequal_or_keep`]: the generator table's and a
+    /// prepared key's additions, `p` kept where `keep` is all ones.
+    pub(crate) fn add_affine_or_keep(
+        p: &[[u64; 4]; 3],
+        q: &[[u64; 4]; 2],
+        keep: u64,
+    ) -> [[u64; 4]; 3] {
+        words(&point(p).add_affine_unequal_or_keep(&Fp(q[0]), &Fp(q[1]), keep))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

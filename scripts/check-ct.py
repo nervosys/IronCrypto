@@ -79,6 +79,20 @@ P521_58 = tuple(
     for op in ("mul", "square", "double", "add_affine", "mul_scalar")
 )
 SYMBOLS += P521_58
+# The generic curves' incomplete additions on P-256, each selecting its
+# result by two identity masks behind register barriers (`Point::add_unequal`,
+# the generic multiplication's; `Point::add_affine_unequal_or_keep`, the
+# generator table's and a prepared key's), and the divsteps inversions of
+# P-256's two rings and P-384's field: in assembly on x86-64, `safegcd`'s Rust
+# steps (`hdstep`, `divstep`) elsewhere. The divsteps are 64-bit only; the
+# additions' field on the 32-bit targets is the generic Montgomery word loop
+# the P-256 probes above already read, so, like Ed448's, these are required
+# on the 64-bit targets only.
+NIST_64 = (
+    "ct_p256_add_unequal", "ct_p256_add_affine_or_keep",
+    "ct_p256_fp_invert", "ct_p256_fn_invert", "ct_p384_fp_invert",
+)
+SYMBOLS += NIST_64
 # The x86-64 Curve25519 backends: the MULX/ADX field, X25519's ladder step and
 # signing's group operations on it, and the AVX-512 IFMA four-lane forms.
 # They compile for x86-64 only, so they are required there and nowhere else.
@@ -98,9 +112,9 @@ X86_ONLY = (
     # whole blocks of that assembly; the P-256 probes above, built without
     # `std`, compile to the baseline sequence, so these name the others.
     # P-384's field multiplication and squaring specialised to its prime, its
-    # scalar ring's multiplication, its point formulas, and its field
-    # inversion by divsteps exist only here. So do the divsteps inversions
-    # of P-256's two rings: 64-bit only, and x86-64 is the 64-bit target.
+    # scalar ring's multiplication and its point formulas exist only here.
+    # (The divsteps inversions of P-256's two rings and P-384's field, 64-bit
+    # only, are NIST_64 below.)
     "ct_p256_fp_mul_adx", "ct_p256_fp_square_adx",
     # The field's addition and subtraction on words: the assembly that
     # p256_field dispatches to, without the conversions around it.
@@ -108,14 +122,14 @@ X86_ONLY = (
     # Its multiplication and squaring without ADX, on words, likewise.
     "ct_p256_fp_mul_plain_words", "ct_p256_fp_square_plain_words",
     "ct_p256_point_double_adx", "ct_p256_point_add_adx",
-    "ct_p256_point_add_affine_adx", "ct_p256_fp_invert", "ct_p256_fn_invert",
+    "ct_p256_point_add_affine_adx",
     "ct_p384_fp_mul_adx", "ct_p384_fp_sqr_adx", "ct_p384_fn_mul_adx",
     "ct_p384_point_double_adx", "ct_p384_point_add_adx",
-    "ct_p384_point_add_affine_adx", "ct_p384_fp_invert",
+    "ct_p384_point_add_affine_adx",
     # P-521's field multiplication and squaring, reduced by its Mersenne
     # prime, on words, and both rings' inversions by divsteps. All four are
-    # 64-bit only, and like the P-256 and P-384 divsteps they are held here
-    # on x86-64.
+    # 64-bit only, and held here on x86-64; on aarch64 P-521's portable
+    # divsteps are read inside ct_p521_58_mul_scalar.
     "ct_p521_fp_mul_words", "ct_p521_fp_square_words", "ct_p521_fp_invert",
     "ct_p521_fn_invert",
     # The doublings in place that the multiplications without IFMA run five
@@ -125,6 +139,10 @@ X86_ONLY = (
     # signing reads it, has its own.
     "ct_p256_point_double_in_place_adx", "ct_p384_point_double_in_place_adx",
     "ct_p384_ladder_add", "ct_p256_ladder_add", "ct_p256_table_add",
+    # The start of P-384's multiplication on MULX/ADX: the top digit's read
+    # from the affine window, and the accumulator set from it or to the
+    # identity by its zero-digit mask (`top_zero`).
+    "ct_p384_mul_scalar_start",
     # RSA's windowed-exponentiation table read at 2048 bits. Its masked scan is
     # unrolled on x86-64. On the 32-bit targets and RISC-V LLVM keeps the entry
     # loop rolled, a loop over a public count, so the probe is x86-64 only.
@@ -315,7 +333,7 @@ def symbols_for(target):
         return tuple(s for s in SYMBOLS if s not in X86_ONLY)
     return tuple(s for s in SYMBOLS
                  if s not in X86_ONLY and s not in AARCH64_ONLY and s not in ED448
-                 and s not in P521_58)
+                 and s not in P521_58 and s not in NIST_64)
 
 # Runtime-library routines a probe may call on a target, because their bodies
 # are disassembled from that target's compiler_builtins and held to the same
@@ -520,6 +538,11 @@ X86_EXCUSE_CEILINGS = {
     # entries of 64 bytes). The digit decides only the masks. Read on
     # 2026-10-14.
     "ct_p384_ladder_add": {"counter loop": 1},
+    # The start of P-384's multiplication: the same read of the affine
+    # window, `AffineWindow::select`'s loop over its sixteen entries, before
+    # the `top_zero` selects, which are straight-line. Read on 2026-12-05,
+    # rustc 1.100.0.
+    "ct_p384_mul_scalar_start": {"counter loop": 1},
     "ct_p256_ladder_add": {"counter loop": 1},
     "ct_p256_table_add": {"counter loop": 1},
     # AES-GCM: each loop's `decq; jne` back edge, the counter the fixed group

@@ -30,7 +30,7 @@
 //! only feed a multiplication or a square. A product accepts any limbs below
 //! `2^61`: a column is at most nine terms of `2^61 * 2^62`, under `2^127`.
 
-use super::arith::{masks_for, Field};
+use super::arith::{Field, ScanMasks};
 use super::gentable::{digit_count, WIDTH};
 use super::point::{AffinePoint, Point};
 use crate::p521::{Fn, Fp, P521};
@@ -581,18 +581,22 @@ fn normalize(inv: &mut Fe, prev: &Fe, z: &Fe, x: &mut Fe, y: &mut Fe) {
 fn select(xs: &[Fe; 16], ys: &[Fe; 16], digit: i8) -> (Fe, Fe, u64) {
     let negative = ((digit as u8) >> 7) as u64;
     let magnitude = ((digit as i16 ^ (digit as i16 >> 7)) - (digit as i16 >> 7)) as u8;
-    let masks = masks_for::<16>(u32::from(magnitude), 1);
     let mut x = [0u64; 9];
     let mut y = [0u64; 9];
     let mut found = 0u64;
-    for ((ex, ey), mask) in xs.iter().zip(ys.iter()).zip(masks) {
-        for (w, l) in x.iter_mut().zip(ex.0.iter()) {
-            *w |= l & mask;
+    {
+        // Wiped where they are as the block ends (`ScanMasks`).
+        let mut masks = ScanMasks::<16>::zeroed();
+        masks.set(u32::from(magnitude), 1);
+        for ((ex, ey), &mask) in xs.iter().zip(ys.iter()).zip(masks.get()) {
+            for (w, l) in x.iter_mut().zip(ex.0.iter()) {
+                *w |= l & mask;
+            }
+            for (w, l) in y.iter_mut().zip(ey.0.iter()) {
+                *w |= l & mask;
+            }
+            found |= mask;
         }
-        for (w, l) in y.iter_mut().zip(ey.0.iter()) {
-            *w |= l & mask;
-        }
-        found |= mask;
     }
     let y = Fe(y);
     let neg = ic_core::ct::value_barrier(negative.wrapping_neg());

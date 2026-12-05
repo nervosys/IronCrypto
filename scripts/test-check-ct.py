@@ -155,6 +155,25 @@ class P521FieldSymbolTests(unittest.TestCase):
         self.assertEqual(audit.inspect(asm, "thumbv7em-none-eabihf"), [])
 
 
+class Nist64SymbolTests(unittest.TestCase):
+    """The generic P-256 additions and the P-256 and P-384 divsteps
+    inversions are required on every 64-bit target, x86-64 and aarch64
+    alike, and on no 32-bit one."""
+
+    def test_required_on_64_bit_targets_only(self):
+        for target in audit.TARGETS:
+            with self.subTest(target):
+                wide = target.startswith(("x86_64", "aarch64"))
+                self.assertEqual(set(audit.NIST_64) <= set(audit.symbols_for(target)), wide)
+                self.assertFalse(not wide and set(audit.NIST_64) & set(audit.symbols_for(target)))
+        self.assertFalse(set(audit.NIST_64) & (set(audit.X86_ONLY) | set(audit.AARCH64_ONLY)))
+        for name in audit.NIST_64:
+            asm = assembly().replace(f"{name}:", "unrelated:")
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "missing probe"):
+                audit.inspect(asm, "aarch64-unknown-linux-gnu")
+        self.assertEqual(audit.inspect(asm, "thumbv7em-none-eabihf"), [])
+
+
 class Aarch64SymbolTests(unittest.TestCase):
     """The aarch64-only probes are required there and nowhere else, and
     aarch64 runs every probe that is not x86-64-only."""
@@ -169,7 +188,7 @@ class Aarch64SymbolTests(unittest.TestCase):
         common = set(audit.symbols_for("thumbv7em-none-eabihf"))
         self.assertEqual(set(audit.symbols_for(a64)),
                          common | set(audit.AARCH64_ONLY) | set(audit.ED448)
-                         | set(audit.P521_58))
+                         | set(audit.P521_58) | set(audit.NIST_64))
         self.assertFalse(set(audit.AARCH64_ONLY) & set(audit.symbols_for("x86_64-unknown-linux-gnu")))
         self.assertIn(a64, audit.TARGETS)
 

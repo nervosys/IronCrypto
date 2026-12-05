@@ -75,6 +75,25 @@ macro_rules! probes {
 probes!(Fp, fp_reduce, fp_add, fp_sub, fp_mul, fp_neg, fp_cmov, fp_eq, fp_is_odd);
 probes!(Scalar, fn_reduce, fn_add, fn_sub, fn_mul, fn_neg, fn_cmov, fn_eq, fn_is_odd);
 
+/// The generic curves' incomplete Jacobian addition, on P-256: what
+/// `Point::mul_scalar` adds each digit's entry with where no assembly
+/// multiplication applies, and the two identity masks that select its
+/// result, each behind its own register barrier. Montgomery-form words in
+/// and out.
+#[inline(always)]
+pub fn p256_add_unequal(p: &[[u64; 4]; 3], q: &[[u64; 4]; 3]) -> [[u64; 4]; 3] {
+    crate::nist::point::probes::add_unequal(p, q)
+}
+
+/// The generic mixed addition with its keep mask, on P-256: the generator
+/// table's and a prepared key's additions (`AffineWindow::add_to`), the
+/// accumulator at infinity and a zero digit each behind its own register
+/// barrier; `p` kept where `keep` is all ones.
+#[inline(always)]
+pub fn p256_add_affine_or_keep(p: &[[u64; 4]; 3], q: &[[u64; 4]; 2], keep: u64) -> [[u64; 4]; 3] {
+    crate::nist::point::probes::add_affine_or_keep(p, q, keep)
+}
+
 /// Ed25519's scalar reduction, `x mod L` for a 512-bit `x`: what turns a hash
 /// into the secret nonce `r`, and finishes `S`.
 #[cfg(not(ic_approved_only))]
@@ -319,8 +338,9 @@ pub use crate::nist::p384_x86_point::{
 /// gives it: what ECDH's shared secret and every public key pass through, on
 /// a secret-derived `Z`. Words in and out rather than bytes, so the probe is
 /// the inversion and not the generic Montgomery conversions around it, whose
-/// word loop the compiler keeps rolled.
-#[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+/// word loop the compiler keeps rolled. On every 64-bit target: x86-64 runs
+/// the divsteps in assembly (`safegcd_x86`), the others `safegcd::divstep`.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
 #[inline(always)]
 pub fn p384_fp_invert(a: &[u64; 6]) -> [u64; 6] {
     crate::nist::safegcd::invert_384::<crate::p384::FpModulus>(a)
@@ -538,21 +558,42 @@ mod adx_steps {
         // SAFETY: the caller's guarantees are `table_add`'s.
         unsafe { crate::nist::p256_x86::table_add(buf, &x.0, &y.0, digit) }
     }
+
+    /// The start of P-384's multiplication on MULX/ADX, the top digit
+    /// secret: the entry's read from an affine window, as in
+    /// [`p384_ladder_add`], and the accumulator set from it, or to the
+    /// identity for a zero digit, by the `top_zero` mask
+    /// (`nist::p384_x86::start`). The rest of `mul_scalar` is the doublings
+    /// and the additions probed on their own, the window's construction
+    /// from the public point, and the complete addition at the end.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub fn p384_mul_scalar_start(
+        comb: &P384Comb,
+        digit: i8,
+        buf: &mut [core::mem::MaybeUninit<u64>; crate::nist::p384_x86::LADDER],
+    ) {
+        let (x, y) = comb.0.first_window().select(digit);
+        crate::nist::p384_x86::start(buf, &x.0, &y.0, digit);
+    }
 }
 #[cfg(target_arch = "x86_64")]
-pub use adx_steps::{p256_ladder_add, p256_scan_avx2, p256_table_add, p384_ladder_add};
+pub use adx_steps::{
+    p256_ladder_add, p256_scan_avx2, p256_table_add, p384_ladder_add, p384_mul_scalar_start,
+};
 
 /// P-256's two inversions by divsteps, the same way: the field's, on ECDH's
 /// and every public key's `Z`, and the scalar ring's, on ECDSA's secret
-/// nonce.
-#[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+/// nonce. On every 64-bit target, as [`p384_fp_invert`]: elsewhere than
+/// x86-64 the divsteps are `safegcd::hdstep`.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
 #[inline(always)]
 pub fn p256_fp_invert(a: &[u64; 4]) -> [u64; 4] {
     crate::nist::safegcd::invert::<crate::p256::FpModulus>(a)
 }
 
 /// See [`p256_fp_invert`].
-#[cfg(all(target_arch = "x86_64", not(ic_limb32)))]
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
 #[inline(always)]
 pub fn p256_fn_invert(a: &[u64; 4]) -> [u64; 4] {
     crate::nist::safegcd::invert::<crate::p256::FnModulus>(a)
