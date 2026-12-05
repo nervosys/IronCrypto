@@ -84,6 +84,15 @@ new crate, as a component for a hybrid; it is not FIPS approved, and
   with nothing excluded every `recommend` answer is unchanged, held by a new
   test against answers recorded before the change.
 
+- **NIST's statement of 2026-12-03 in `Assumption::findings()`**, citing the
+  NIST page: its assessment that it "remains confident in the security of our
+  post-quantum cryptography standards", and its first action, on `module-lwe`
+  and `module-sis`; its coming "revised and more aggressive deprecation
+  timeline" for quantum-vulnerable standards, on `rsa`, `ec-discrete-log` and
+  `ff-discrete-log`. Each has `reaches_implemented_parameters: false`. The
+  statement names neither the research, the standards nor any algorithm, and
+  the findings say so. SECURITY.md no longer says it is unrecorded.
+
 ### Changed
 
 - **`KnownButUnavailable` names only an algorithm a caller could rely on
