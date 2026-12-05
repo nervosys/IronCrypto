@@ -144,7 +144,6 @@ fn the_avx2_ntt_driver_is_the_one_ironproof_read() {
 
 /// The pin is not vacuous: one offset changed, one call moved, or one table
 /// swapped fails it, and comments and layout do not.
-#[cfg(feature = "std")]
 #[test]
 fn the_driver_pin_refuses_a_changed_driver() {
     let source = include_str!("avx2.rs");
@@ -186,11 +185,11 @@ fn the_driver_pin_refuses_a_changed_driver() {
     );
 }
 
-#[cfg(feature = "std")]
 mod reference {
     use crate::poly::{Poly, MONT, N, Q};
     use ic_core::traits::internal::Xof;
     use ic_hash::{Shake128, XofReader};
+    use std::{format, string::String, vec::Vec};
 
     /// The cases' seed: SHAKE128 of exactly these bytes.
     const SEED: &[u8] = b"IronCrypto ML-DSA NTT reference for IronProof, v1";

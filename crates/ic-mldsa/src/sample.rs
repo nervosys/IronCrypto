@@ -288,6 +288,7 @@ fn bounded_xof(rho: &[u8; 64], nonce: u16) -> XofReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{vec, vec::Vec};
 
     #[test]
     fn coeff_from_half_byte_is_the_specification_for_every_nibble() {

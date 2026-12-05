@@ -380,6 +380,7 @@ pub(crate) fn hint_unpack_bits(data: &[u8], omega: usize, hints: &mut [HintRow])
 mod tests {
     use super::*;
     use crate::rounding::{GAMMA2_32, GAMMA2_88};
+    use std::{vec, vec::Vec};
 
     struct Rng(u64);
 
