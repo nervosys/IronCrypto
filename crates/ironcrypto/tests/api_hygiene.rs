@@ -171,21 +171,22 @@ fn public_predicates_cannot_be_ignored() {
 /// property through ordinary field drop. Adding a `Drop` to it as well would
 /// suggest the wipe lives there when it does not.
 const MUST_WIPE_ON_DROP: &[&str] = &[
-    "Schedule",         // AES round keys
-    "ChaCha20Poly1305", // the AEAD's key and derived one-time key
-    "Poly1305",         // the one-time authentication key
-    "Ghash",            // the GCM subkey
-    "Polyval",          // the GCM-SIV subkey
-    "Cmac",             // k1 and k2, derived from the key
-    "CtrDrbg",          // the generator's internal state
-    "HmacDrbg",         // likewise
-    "Blake2b",          // keyed hashing state
-    "Sponge",           // SHA-3 and everything built on it, including KMAC
-    "Core256",          // SHA-2 chaining state, and so HMAC's ipad/opad
-    "Core512",          // likewise
-    "RsaPrivateKey",    // d, the primes and the CRT parameters
-    "SigningKey",       // ML-DSA's seed and key hash; s1, s2, t0 are wiped per use
-    "Ed448Key",         // the pruned scalar and the nonce prefix
+    "Schedule",                 // AES round keys
+    "ChaCha20Poly1305",         // the AEAD's key and derived one-time key
+    "Poly1305",                 // the one-time authentication key
+    "Ghash",                    // the GCM subkey
+    "Polyval",                  // the GCM-SIV subkey
+    "Cmac",                     // k1 and k2, derived from the key
+    "CtrDrbg",                  // the generator's internal state
+    "HmacDrbg",                 // likewise
+    "Blake2b",                  // keyed hashing state
+    "Sponge",                   // SHA-3 and everything built on it, including KMAC
+    "Core256",                  // SHA-2 chaining state, and so HMAC's ipad/opad
+    "Core512",                  // likewise
+    "RsaPrivateKey",            // d, the primes and the CRT parameters
+    "SigningKey",               // ML-DSA's seed and key hash; s1, s2, t0 are wiped per use
+    "Ed448Key",                 // the pruned scalar and the nonce prefix
+    "PreparedDecapsulationKey", // ML-KEM's s and the rejection seed z
 ];
 
 /// Every type on that list must implement `Drop`.

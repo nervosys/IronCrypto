@@ -95,6 +95,50 @@ pub(crate) const fn stack_scrub_bytes(k: usize, keygen: bool) -> usize {
     }
 }
 
+/// Bytes of stack below the caller's frame that the prepared-key forms scrub
+/// on return, in hosted builds only: [`PreparedDecapsulationKey::new`] when
+/// `construct`, and the prepared encapsulation and decapsulation otherwise.
+///
+/// Measured as [`stack_scrub_bytes`] was, with two inputs that differ only in
+/// the secret (`s` for the decapsulation key, `m` for encapsulation): the
+/// bytes below the caller's frame that differ between the two and repeat for
+/// the same input, on the AVX2 path and with AVX2 detection forced off
+/// (release, x86-64, 2026-12-05). Without a scrub the prepared encapsulation
+/// leaves them to 4.8 to 7.6 KiB below the caller and the prepared
+/// decapsulation to 5.7 to 9.3 KiB, across the three parameter sets: 16 KiB,
+/// as the one-shot hot path, where 12 KiB was the smallest size tried that
+/// cleared every case. Constructing a decapsulation key leaves them to
+/// 5.4 KiB (ML-KEM-512), 9.6 KiB (-768) and 14.5 KiB (-1024), copies of `s`
+/// from assembling the key and moving it out: 32 KiB, since construction runs
+/// once per key and 16 KiB would leave ML-KEM-1024 a 1.9 KiB margin. The
+/// basis is in docs/CONSTANT_TIME.md, "Stack scrubbing after the prepared
+/// ML-KEM keys".
+///
+/// [`PreparedDecapsulationKey::new`]: crate::kem::PreparedDecapsulationKey::new
+#[cfg(feature = "std")]
+pub(crate) const fn prepared_scrub_bytes(construct: bool) -> usize {
+    if construct {
+        32768
+    } else {
+        16384
+    }
+}
+
+/// Calls `ic_core::stack_scrub::<N>` when dropped: for a function that
+/// returns a large value holding a secret, so that the scrub runs after the
+/// value is in the caller's return place, where the function need not hold a
+/// copy of it in its own frame.
+#[cfg(feature = "std")]
+pub(crate) struct ScrubOnDrop<const N: usize>;
+
+#[cfg(feature = "std")]
+impl<const N: usize> Drop for ScrubOnDrop<N> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        ic_core::stack_scrub::<N>();
+    }
+}
+
 /// Held for each whole ML-KEM operation on secret data (key generation,
 /// encapsulation, decapsulation, expanding a decapsulation key): Intel's MCDT
 /// mitigation (`ic_core::mcdt`) and a vector-register clear when it drops
@@ -884,6 +928,29 @@ macro_rules! ml_kem {
                         );
                     }
                 });
+            }
+
+            /// Dropping a prepared decapsulation key clears its secrets, `s`
+            /// and `z`, in place. The public parts (`t`, `A^T`, `H(ek)`) are
+            /// left: they are the encapsulation key's.
+            #[test]
+            #[allow(unsafe_code)]
+            fn a_prepared_decapsulation_key_clears_its_secrets_on_drop() {
+                let mut ek = [0u8; ENCAPS_KEY_LEN];
+                let mut dk = [0u8; DECAPS_KEY_LEN];
+                $name::keygen_deterministic(&bytes(7), &bytes(8), &mut ek, &mut dk).unwrap();
+                let mut key =
+                    core::mem::ManuallyDrop::new(PreparedDecapsulationKey::new(&dk).unwrap());
+                assert!(key.s.iter().any(|p| p.c.iter().any(|&c| c != 0)));
+                assert!(key.z.iter().any(|&b| b != 0));
+                let t_before = key.t;
+                // SAFETY: `key` is initialised, dropped exactly once here, and
+                // only its plain-data fields are read afterwards, never dropped
+                // again (`ManuallyDrop`).
+                unsafe { core::ptr::drop_in_place(&mut *key) };
+                assert!(key.s.iter().all(|p| p.c.iter().all(|&c| c == 0)), "s");
+                assert!(key.z.iter().all(|&b| b == 0), "z");
+                assert_eq!(key.t, t_before, "t is public and left");
             }
 
             #[allow(clippy::needless_range_loop)]
@@ -2144,7 +2211,9 @@ macro_rules! ml_kem {
         /// per-call work: draw `m`, `G`, the noise, and the encryption.
         ///
         /// The output is byte for byte what the unprepared functions produce
-        /// for the same key and message.
+        /// for the same key and message. With `std`, encapsulation scrubs the
+        /// stack it used below the caller on return, since `m` and the shared
+        /// secret are secret though the key is not (`ic_core::stack_scrub`).
         ///
         /// # Size
         ///
@@ -2199,6 +2268,9 @@ macro_rules! ml_kem {
                     self.encapsulate_inner(&m, ct, shared);
                 }
                 m.zeroize();
+                // `m` and the shared secret are secret though the key is not.
+                #[cfg(feature = "std")]
+                ic_core::stack_scrub::<{ $crate::scheme::prepared_scrub_bytes(false) }>();
                 drawn
             }
 
@@ -2213,9 +2285,14 @@ macro_rules! ml_kem {
             ) -> Result<()> {
                 ic_core::module::operational()?;
                 self.encapsulate_inner(m, ct, shared);
+                #[cfg(feature = "std")]
+                ic_core::stack_scrub::<{ $crate::scheme::prepared_scrub_bytes(false) }>();
                 Ok(())
             }
 
+            /// The encapsulation, after the module check. `inline(never)`, so
+            /// that the scrub in the public callers reaches its frame.
+            #[inline(never)]
             fn encapsulate_inner(
                 &self,
                 m: &[u8; 32],
@@ -2260,7 +2337,9 @@ macro_rules! ml_kem {
         ///
         /// It holds `s` and the rejection seed `z`, and clears both when
         /// dropped. It implements neither `Clone` nor a `Debug` that shows
-        /// them.
+        /// them. With `std`, [`Self::new`] and [`Self::decapsulate`] scrub
+        /// the stack they used below the caller on return
+        /// (`ic_core::stack_scrub`); the caller's own copies are its own.
         ///
         /// # Size
         ///
@@ -2290,6 +2369,23 @@ macro_rules! ml_kem {
             /// the module has failed.
             pub fn new(dk: &[u8; DECAPS_KEY_LEN]) -> Result<Self> {
                 ic_core::module::operational()?;
+                // The key is assembled below this frame and moved out, which
+                // leaves copies of `s` there: see
+                // `crate::scheme::prepared_scrub_bytes`. The scrub runs from
+                // a guard, after the key has been written straight into this
+                // function's return place; a local holding it here would be
+                // a copy of `s` in this frame, which no scrub from it reaches
+                // (an unoptimised build keeps one).
+                #[cfg(feature = "std")]
+                let _scrub =
+                    $crate::scheme::ScrubOnDrop::<{ $crate::scheme::prepared_scrub_bytes(true) }>;
+                Self::new_inner(dk)
+            }
+
+            /// [`Self::new`] after the module check. `inline(never)`, so that
+            /// the scrub in `new` reaches its frame.
+            #[inline(never)]
+            fn new_inner(dk: &[u8; DECAPS_KEY_LEN]) -> Result<Self> {
                 // Intel's MCDT mitigation and a vector-register clear, for
                 // the whole operation: see `crate::scheme::mcdt_and_wipe`.
                 let _guards = $crate::scheme::mcdt_and_wipe();
@@ -2329,6 +2425,20 @@ macro_rules! ml_kem {
                 shared: &mut [u8; SHARED_SECRET_LEN],
             ) -> Result<()> {
                 ic_core::module::operational()?;
+                self.decapsulate_inner(ct, shared);
+                #[cfg(feature = "std")]
+                ic_core::stack_scrub::<{ $crate::scheme::prepared_scrub_bytes(false) }>();
+                Ok(())
+            }
+
+            /// [`Self::decapsulate`] after the module check. `inline(never)`,
+            /// so that the scrub in `decapsulate` reaches its frame.
+            #[inline(never)]
+            fn decapsulate_inner(
+                &self,
+                ct: &[u8; CIPHERTEXT_LEN],
+                shared: &mut [u8; SHARED_SECRET_LEN],
+            ) {
                 // Intel's MCDT mitigation and a vector-register clear, for
                 // the whole operation: see `crate::scheme::mcdt_and_wipe`.
                 let _guards = $crate::scheme::mcdt_and_wipe();
@@ -2354,7 +2464,6 @@ macro_rules! ml_kem {
                 k.zeroize();
                 r.zeroize();
                 reject.zeroize();
-                Ok(())
             }
 
             /// `J(z || c)`, and the re-encryption noise for coins `r`.

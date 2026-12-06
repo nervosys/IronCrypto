@@ -2390,9 +2390,14 @@ cases.
   (`STACK_SCRUB = 8192`), `std` builds: OAEP `decrypt`, after decoding.
   Since 2026-12-05; see "Stack scrubbing after the RSA private operation",
   below.
-- Not scrubbed: the prepared-key forms (`PreparedEncapsulationKey`,
-  `PreparedDecapsulationKey`), which are a follow-up; the public SHA-3,
-  SHAKE and cSHAKE functions; RSA key generation and finite-field
+- ML-KEM's prepared keys, `scheme.rs` (`prepared_scrub_bytes`), `std`
+  builds: `PreparedDecapsulationKey::decapsulate` and
+  `PreparedEncapsulationKey::encapsulate` and `encapsulate_deterministic`
+  (16 KiB), and `PreparedDecapsulationKey::new` (32 KiB), each with its work
+  in an `#[inline(never)]` inner function. Since 2026-12-05; see "Stack
+  scrubbing after the prepared ML-KEM keys", below.
+- Not scrubbed: `PreparedEncapsulationKey::new`, whose input and output are
+  public; the public SHA-3, SHAKE and cSHAKE functions; RSA key generation and finite-field
   Diffie-Hellman, not measured; and every verification path.
 
 ### Residue after the per-operation sizes, 2026-10-16
@@ -2513,6 +2518,106 @@ the call site. The other targets keep the volatile stores.
 - The ML-KEM, ML-DSA and elliptic-curve scrubs are `std`-only, because a 8
   to 64 KiB frame does not belong on a constrained stack. KMAC's 2 KiB scrub
   runs in every build.
+
+### Stack scrubbing after the prepared ML-KEM keys, 2026-12-05
+
+`PreparedDecapsulationKey` and `PreparedEncapsulationKey` were left out of
+the scrubs above. A prepared key is built once and used for many operations,
+so the scrub that matters is the per-operation one, and its cost is paid on
+every call.
+
+What they leave. Scratch harness (not in the repository), release with the
+workspace profile, x86-64 (Zen 5), on the default build (AVX2, and AVX-512
+for the public matrix sampling) and with AVX2 detection forced off (`avx2()`
+in `ic-mlkem/src/poly.rs` and `ic-hash/src/sha2.rs` patched to answer no for
+the measurement; the repository has no switch for it). The stack below the
+probe is painted, the operation is run with two inputs that differ only in
+the secret, twice each, and a byte counts when it differs between the two
+and repeats for the same one. The decapsulation keys share their public
+half, its hash and `z` and differ only in `s` (`H(ek)` covers only the
+public half, so both pass the hash check); the encapsulations use one key
+and differ only in `m`. Depths are below the frame that calls the operation,
+which the probe marks just before the call: that frame's own copies of a
+returned key are the caller's. Secret-dependent bytes, and the deepest, in
+bytes, without a scrub (AVX2 / portable):
+
+| Operation | ML-KEM-512 | ML-KEM-768 | ML-KEM-1024 |
+| --- | --- | --- | --- |
+| `decapsulate` | 798 to 5671 / 1385 to 6783 | 792 to 6989 / 1304 to 8015 | 814 to 8507 / 1316 to 9311 |
+| `encapsulate_deterministic` | 819 to 4815 / 1378 to 5935 | 804 to 6519 / 1326 to 6847 | 808 to 7319 / 1316 to 7631 |
+| `PreparedDecapsulationKey::new` | 992 to 5391 / 996 to 5447 | 1473 to 9551 / 1475 to 8999 | 1976 to 14495 / 1978 to 13607 |
+
+Encapsulation leaves bytes that depend on `m`, which is the shared secret's
+seed, though the key is public. Construction leaves copies of `s`: the key
+is assembled in a frame below the caller and moved out.
+
+With `stack_scrub::<N>` called by the harness straight after each operation,
+from the frame that called it: 8 KiB clears every encapsulation and the
+ML-KEM-512 and -768 decapsulations, and leaves 133 (AVX2) and 619
+(portable) bytes of ML-KEM-1024's decapsulation; 12 KiB clears all of them.
+Construction is clear at 8 KiB for ML-KEM-512, 12 KiB for -768 (8 KiB leaves
+6 bytes) and 16 KiB for -1024 (12 KiB leaves 8 to 10).
+
+The sizes: 16 KiB for the operations, the one-shot hot path's size, 6.7 KiB
+beyond the deepest residue; 12 KiB clears them with 2.7 KiB to spare at
+ML-KEM-1024, the margin the one-shot sizing judged too small. 32 KiB for
+construction, where 16 KiB would leave ML-KEM-1024 1.9 KiB; it runs once per
+key. The `std` builds only, as the one-shot scrubs.
+
+How it is called. `decapsulate`, `encapsulate` and
+`encapsulate_deterministic` call an `#[inline(never)]` inner function and
+scrub when it returns, on every path (`encapsulate` scrubs whether or not
+the random source succeeded). `new` returns a key of up to 12 KiB by value,
+so it scrubs from a guard (`ScrubOnDrop`) that drops after the inner
+function has written the key into `new`'s return place. With
+`let key = Self::new_inner(dk); stack_scrub(); key` instead, a debug build
+keeps a copy of the key in `new`'s own frame, above anything the scrub
+reaches: the harness found `s` at 4.3, 7.8 and 12.5 KiB below the caller in
+an unoptimised build, and none with the guard.
+
+After: no secret-dependent byte below the caller's frame, in every case
+above, on both paths. In an unoptimised build, ML-KEM-1024's construction
+still leaves 48 bytes at 48 KiB, below the 32 KiB scrub: debug frames are
+larger, and the sizes are for release builds.
+
+What the keys hold. `PreparedDecapsulationKey` holds `s` and `z` and wipes
+both on drop (it did already); the rest, `t`, `A^T` and `H(ek)`, is the
+encapsulation key's. `PreparedEncapsulationKey` holds nothing secret.
+
+Cost, alternating builds in one session (base, the structure without the
+scrub, 8 KiB, 12 KiB, 16 KiB), eight rounds, each a median of nine batches
+of 4000 calls; medians, microseconds, base against 16 KiB:
+
+| Set | Prepared decapsulation | Prepared encapsulation |
+| --- | --- | --- |
+| ML-KEM-512 | 4.53 / 4.65 (+2.7%) | 2.61 / 2.70 (+3.5%) |
+| ML-KEM-768 | 5.77 / 6.15 (+6.7%) | 2.80 / 2.89 (+3.1%) |
+| ML-KEM-1024 | 7.44 / 7.57 (+1.8%) | 3.70 / 3.86 (+4.5%) |
+
+The inner-function structure without the scrub measured at parity (-1.7 to
++0.6 percent). An earlier thirteen rounds of base against 16 KiB put
+ML-KEM-768 decapsulation at +1.5 percent and the others at +1.1 to
++5.7 percent, with every spread overlapping. 8 and 12 KiB measured +1.3 to
++4.7 percent, no cheaper than 16 within the noise, so a smaller size buys
+nothing measurable. A 16 KiB scrub alone takes 73 to 94 ns, 1 to 3 percent
+of these operations; the cost in place reads at about 3 percent.
+Construction (2.0 to 4.8 microseconds) costs 0.1 to 0.4 microseconds more,
+once per key.
+
+Check: `crates/ic-mlkem/tests/stack_scrub.rs`, `std` only, not under Miri,
+the same paint-and-diff over the window from 1 KiB below the calling frame
+to 1 KiB short of the scrub size, for `new`, `decapsulate`, `encapsulate`
+(with a fixed-output random source) and `encapsulate_deterministic` on all
+three sets. Removing any one of the four scrubs fails that operation's three
+rows and no other, in debug and release builds; restored. And
+`a_prepared_decapsulation_key_clears_its_secrets_on_drop` in `scheme.rs`:
+removing the wipe of `s`, or of `z`, from the `Drop` fails it; restored.
+`api_hygiene`'s list of types that must wipe on drop now names
+`PreparedDecapsulationKey`; deleting its `Drop` fails that test.
+
+Hybrids: nothing outside `ic-mlkem` uses the prepared keys (ic-hpke's
+composite KEM prepares only its elliptic-curve public key), so the hybrids
+go through the one-shot functions, which were scrubbed already.
 
 ### Stack scrubbing after X25519, 2026-12-05
 

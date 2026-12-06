@@ -3,6 +3,28 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Changed
+
+- **The prepared ML-KEM keys scrub the stack they used**, in `std` builds,
+  as the one-shot functions do: `PreparedDecapsulationKey::decapsulate` and
+  `PreparedEncapsulationKey::encapsulate` and `encapsulate_deterministic`
+  overwrite 16 KiB below themselves on return, and
+  `PreparedDecapsulationKey::new` 32 KiB. Without it, decapsulation left
+  0.8 to 1.4 thousand bytes that depend on `s` in dead stack, to 9.3 KiB
+  below the caller; encapsulation as many that depend on `m`, to 7.6 KiB,
+  though the key is public; and construction copies of `s`, to 14.5 KiB
+  (ML-KEM-1024). With it, none below the caller's frame, on the AVX2 and
+  the portable path, for all three parameter sets. A new test,
+  `ic-mlkem/tests/stack_scrub.rs`, fails if a scrub stops running, and
+  another that dropping a prepared decapsulation key clears `s` and `z`
+  (it did already). Outputs are unchanged (ACVP vectors). The scrub costs
+  about 3 percent of a prepared operation of 2.6 to 7.6 microseconds,
+  1.8 to 6.7 percent across runs, and 0.1 to 0.4 microseconds once per
+  constructed key (docs/CONSTANT_TIME.md, "Stack scrubbing after the
+  prepared ML-KEM keys").
+
 ## 0.7.0
 
 Four post-quantum schemes this library does not implement now have ontology
