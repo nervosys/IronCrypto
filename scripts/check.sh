@@ -125,7 +125,10 @@ step "compiled-code constant-time probes"
 # directory installs all of it.
 # The last four are the phones, each read on its own rather than taken to
 # match linux-gnu: their baselines differ, and so does the code
-# (docs/PLATFORMS.md).
+# (docs/PLATFORMS.md). The phones step below builds the library on stable, not
+# the pinned compiler, so stable needs the four as well: rustup target add
+# aarch64-linux-android x86_64-linux-android aarch64-apple-ios
+# aarch64-apple-ios-sim
 # The isolated harness uses LTO over the real library implementations.
 python scripts/test-check-ct.py
 python scripts/check-ct.py
@@ -176,9 +179,9 @@ fi
 step "phones"
 # The library for iOS and Android, with std and without, and with the ARMv8
 # backends. Rlibs and static libraries need no linker, so this needs no NDK and
-# no Apple SDK, and the targets are the ones check-ct.py above already
-# requires. ic-ffi is the one crate that is also a cdylib, and a cdylib has to
-# be linked: it is built here as rlib and staticlib, so its code is compiled
+# no Apple SDK. It builds on stable, whose four targets are listed at the
+# probes step above (check-ct.py's come with its pinned toolchain). ic-ffi is
+# the one crate that is also a cdylib, and a cdylib has to be linked: it is built here as rlib and staticlib, so its code is compiled
 # (and linted below) for every phone, and only linking the shared library is
 # left out. What runs on a device is scripts/android-test.sh (an emulator or a
 # phone over adb) and scripts/ios-sim-test.sh (a Mac); neither runs here
