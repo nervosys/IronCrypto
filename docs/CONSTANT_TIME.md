@@ -3387,8 +3387,10 @@ clears it on drop only if it set it, so a caller's own setting, or an
 enclosing guard, is left as it was. The guard is taken in the dispatchers,
 around each call into a kernel: the three AES entry points in `aes.rs`, the
 `PMULL` multiply and eight-block absorb in `gcm.rs`, and the four SHA-256 and
-SHA-512 compression calls in `sha2.rs`. It is not taken inside the kernels,
-so the seven aarch64 probes, which call the kernels directly, are unchanged.
+SHA-512 compression calls in `sha2.rs`; since 2026-12-05, also around the key
+setup in `aes.rs`'s `expand` (see "Which calls hold the guard" below). It is
+not taken inside the kernels, so the seven aarch64 probes, which call the
+kernels directly, are unchanged.
 Detection is `ic_core::cpu::has_dit`: at run time with `std`, from
 `target_feature = "dit"` without it, and otherwise absent, in which case the
 guard does nothing. On a core without FEAT_DIT any access to the register is
@@ -3438,6 +3440,65 @@ Not established:
   IronProof check, and they are unchanged.
 - **Speculation.** AWS-LC has proposed a speculation barrier after setting
   the mode on Apple cores. Not done here.
+
+### Which calls hold the guard, 2026-12-05
+
+A missing guard changes no output, so no vector or differential test sees
+it, and nothing in the types makes a new call site take one.
+`crates/ironcrypto/tests/dit_coverage.rs` reads the source instead, as
+`api_hygiene.rs` does, so it runs on any host. It lists the kernels and
+fails:
+
+- if a listed kernel is no longer defined where the list says (a rename);
+- if a call to one, in any crate's `src/` outside `#[cfg(test)]` code, has
+  no `let`-bound `ic_core::dit::Guard::enter()` earlier in the same function,
+  in its block or one enclosing it (`let _ =` drops the guard at once and
+  does not count), unless an allowlist names the function and kernel with a
+  reason; or if an allowlist entry matches no unguarded call;
+- if a kernel has no guarded call at all, which means the scan has lost it;
+- if a `use` brings a kernel module in under another name or imports from
+  it without being listed with the call forms it creates (`gcm.rs`'s
+  `pmull as ghash_hw`, the probes' `aarch64::{self as aes, Keys}`);
+- if a file with aarch64 intrinsics, a NEON or SHA target feature, or `asm!`
+  beside an aarch64 `cfg` is not classified, so a new kernel (a NEON ML-KEM,
+  say) fails until it is listed.
+
+The kernels: `aes::aarch64::Keys::load` (the round keys through `LD1`, the
+decryption keys through `AESIMC`), `encrypt_block`, `decrypt_block` and
+`encrypt_blocks` (`AESE`/`AESMC`, `AESD`/`AESIMC`); `pmull::mul` and
+`pmull::absorb8` (`H`, its powers and the accumulator through
+`PMULL`/`PMULL2`); and `sha2::aarch64::compress256` and `compress512` (keys
+under HMAC and HKDF, through `SHA256*`/`SHA512*`). Allowed without a guard:
+the eight `ct_probes` wrappers, six in `ic-cipher` and two in `sha2.rs`,
+which are compiled for the gate and IronProof to read and never called by
+the library; IronProof's targets take DIT as the caller's precondition. The
+other aarch64 files are `ic_core::dit` itself and `value_barrier`, whose
+`asm!` emits no instruction.
+
+Writing it found one call outside the guard: `aes.rs`'s `expand` ran
+`aarch64::Keys::load`, which puts every round key through `AESIMC`, without
+it, on every AES key set up on the ARMv8 backend. IronProof's AES probes,
+which read that load inlined, are proved only with DIT set. It now takes the
+guard as the other dispatchers do. Not run on aarch64 for this change: the
+edit adds the same line the other call sites have.
+
+Mutations: the guard taken out of `Sha512`'s `compress`, together with the
+`expand` guard (the state before this change), fails naming both sites,
+`sha2.rs:748 in fn compress` and `aes.rs:345 in fn expand`; `compress512`
+renamed, definition and calls, fails with the kernel not found and its
+allowlist entry stale; `let _dit` in `mul_acc` turned into `let _` fails as
+a dropped guard and an unguarded `pmull::mul`; `barrier.rs` taken out of the
+file list fails both ways. A second test holds the scanner to small sources
+whose answer is known (a guard in a closed block, in another function, after
+the call, MCDT's guard, a call in a comment, a string or a test module).
+
+Limits: it is a text scan. Comments and literals are blanked and braces
+counted, so a call through a function pointer, a path assembled by a macro,
+or a closure run after its guard has dropped would pass. The public
+`ic_cipher::aes::aarch64` module (public so the probes can reach it) lets a
+caller outside this repository call the kernels without a guard; their
+safety contract names the CPU features, not the mode. Portable code on
+aarch64 runs without DIT, as before.
 
 ## BLAKE3 on eight chunks, x86-64, 2026-11-28
 
