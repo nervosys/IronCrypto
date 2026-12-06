@@ -856,6 +856,35 @@ completed fields, its sending time or its recipients, none of which have been
 supplied here. `ic-frodokem` has not been published; this notice is meant to
 precede its first publication.
 
+## 0.7.0 release authorization
+
+0.7.0 adds one package, `ic-frodokem`, so the locations are twenty-six. It
+adds cryptographic functionality 0.6.0 did not have; the printed notice
+lists it. What was integrated after the notice was printed adds none:
+optimizer barriers kept in registers, stack scrubbing and wiping of secret
+intermediates, compiled-code probe coverage, tests built without `std`, the
+FrodoKEM citation moved to draft-longa-cfrg-frodokem-04 (whose sections 1
+to 12 are character for character those of -03), and ontology entries for
+the one-time pad and the Wegman-Carter MAC, which are recorded as planned
+and have no implementation.
+
+The maintainer wrote "Sent" after the notice was printed and, later, "Push,
+release, tag, and publish 0.7.0 and the blog post once it is ready."
+Publication proceeds on them.
+
+`cargo publish --workspace --dry-run` at `607c856` ("Version 0.7.0")
+packaged and verified all twenty-six. `35b27bc` corrected one README row
+(the composite signature code cites RFC 10073, not draft-19). This agent
+fast-forwarded `master` from `234cd73` to `35b27bc`, tagged `v0.7.0` at
+`35b27bc` and pushed both in one push; the pre-push hook ran the full check
+and passed. It then ran `cargo publish --workspace` from that tagged tree.
+
+GitHub shows `master` and `v0.7.0` at `35b27bc`. The crates.io API
+confirmed all twenty-six 0.7.0 packages live, none yanked. The first upload
+was `ic-core` at 2026-12-06 00:21:23 UTC (2026-12-05 in the maintainer's time
+zone) and the last `ic-cli` at 00:22:15 UTC. `ic-frodokem`'s first
+publication followed the notice the maintainer reported sent.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
