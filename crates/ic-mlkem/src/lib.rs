@@ -171,8 +171,9 @@ pub mod ct_probes {
     }
 }
 pub mod encode;
-// Test-only support for IronProof's Lean proof of the NTT: a FIPS 203
-// reference file from the portable transform.
+// Test-only support for IronProof: a FIPS 203 reference file from the
+// portable transform, for its Lean proof of the NTT, and a pin of the AVX2
+// NTT driver's call order, for its composition of the proved AVX2 blocks.
 #[cfg(test)]
 mod ironproof;
 pub mod kem;
