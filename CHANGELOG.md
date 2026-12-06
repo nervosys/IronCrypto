@@ -330,6 +330,24 @@ CMVP validated.
   `ct_p384_mul_scalar_start` (P-384's top digit under `top_zero`, now
   `p384_x86::start`). `check-ct.py` passes on all nine targets with no
   ceiling raised.
+- **The NIST selects no longer leave the selected entry or the digit's
+  sign on the stack.** On x86-64, P-384's affine window read spilled two
+  words of `y` and the sign below the stack pointer, Brainpool P-512r1's
+  ten words, P-256's copied `y` to the stack for its assembly `sub`, and
+  P-384's Jacobian read and P-256's AVX2 scan returned the entry through a
+  copy in their own frames; builds without `std` scrubbed none of it. The
+  selects now write into the caller's entry (`select_into`), the scans
+  store straight into it (the AVX2 kernel unchanged, given it as its
+  out-parameter), and the negation is `Field::negate_masked`: `p - y`
+  selected limb by limb, each limb read once. Read in the compiled code on
+  x86-64 and AArch64 for every curve on the generic code; nothing is stored
+  but the wiped masks. `check-ct.py` gains `STACK_CLEAN`, a rule that a
+  probe's frame holds only zeros where it stored when it returns, and four
+  probes it holds on both 64-bit targets (`ct_p384_comb_select`, now off
+  x86-64 too, `ct_p256_table_select`, `ct_p256_window_select`,
+  `ct_p384_window_select`); the old code fails it. ECDSA and ECDH on
+  P-256, P-384 and P-521 measured at parity (docs/CONSTANT_TIME.md, "The
+  selects' entry and sign, into the caller's memory").
 
 ## 0.6.0
 

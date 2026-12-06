@@ -230,6 +230,54 @@ pub fn ct_p256_add_affine_or_keep(
     ic_ec::ct_probes::p256_add_affine_or_keep(p, q, keep)
 }
 
+// The secret digit's read of a window, on every 64-bit target, each into
+// the caller's entry: every entry under a mask, and `y` negated in place for
+// a negative digit. A prepared P-384 key's affine window (ECDH), the P-256
+// generator table's thirty-two affine entries (signing; the SSE2 scan, as
+// without `std` there is no AVX2 detection), and the Jacobian windows of
+// P-256 and P-384 (the multiplications by a point). Each loop over the
+// entries is excused by rule in check-ct.py, up to a ceiling, and each frame
+// must be left with nothing but zeros where it stored (`STACK_CLEAN`).
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p384_comb_select(
+    comb: &ic_ec::ct_probes::P384Comb,
+    digit: i8,
+    out: &mut ic_ec::ct_probes::P384AffineEntry,
+) {
+    ic_ec::ct_probes::p384_comb_select(comb, digit, out)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_table_select(
+    table: &ic_ec::ct_probes::P256Table,
+    digit: i8,
+    out: &mut ic_ec::ct_probes::P256AffineEntry,
+) {
+    ic_ec::ct_probes::p256_table_select(table, digit, out)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_window_select(
+    window: &ic_ec::ct_probes::P256Window,
+    digit: i8,
+    out: &mut ic_ec::ct_probes::P256JacobianEntry,
+) {
+    ic_ec::ct_probes::p256_window_select(window, digit, out)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p384_window_select(
+    window: &ic_ec::ct_probes::P384Window,
+    digit: i8,
+    out: &mut ic_ec::ct_probes::P384JacobianEntry,
+) {
+    ic_ec::ct_probes::p384_window_select(window, digit, out)
+}
+
 // The divsteps inversions of P-256's two rings and P-384's field, on every
 // 64-bit target: x86-64 runs the steps in assembly (`safegcd_x86`), the
 // others in Rust (`safegcd::hdstep` for P-256, `divstep` for P-384).
@@ -844,19 +892,6 @@ mod x86_p256 {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires BMI2 and ADX.
         unsafe { ic_ec::ct_probes::p384_point_double_in_place_adx(buf) }
-    }
-
-    /// The secret digit's read of a window of a prepared P-384 key, for
-    /// ECDH: every entry under a mask, and the conditional negation. Its loop
-    /// over the sixteen entries is excused by rule in check-ct.py, up to a
-    /// ceiling. The additions that follow are the formulas probed above.
-    #[no_mangle]
-    pub fn ct_p384_comb_select(
-        comb: &ic_ec::ct_probes::P384Comb,
-        digit: i8,
-        out: &mut [[u64; 6]; 2],
-    ) {
-        ic_ec::ct_probes::p384_comb_select(comb, digit, out)
     }
 
     /// One digit's addition in P-384's multiplication on MULX/ADX, the

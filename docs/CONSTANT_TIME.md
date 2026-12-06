@@ -159,10 +159,14 @@ release profile; this is not the workspace binary's overflow-checked profile.
   (`ct_rsa_ifma_pow_2048`, RSA-2048's modulus): under the same rule, with
   no branch but a loop's own counter. See "The IFMA exponentiation" below.
 
-- On x86-64 only, the window read of a prepared P-384 public key in ECDH
-  (`ct_p384_comb_select`): a secret digit's masked read of sixteen affine
-  entries and the conditional negation. See "Prepared ECDH public keys"
-  below.
+- On both 64-bit targets, a secret digit's read of a window into the
+  caller's entry: a prepared P-384 public key's in ECDH
+  (`ct_p384_comb_select`, x86-64 only until 2026-12-05), the P-256
+  generator table's (`ct_p256_table_select`) and the Jacobian windows of
+  P-256 and P-384 (`ct_p256_window_select`, `ct_p384_window_select`), each
+  a masked read of every entry and the negation in place. These four must
+  also leave their frames clean (`STACK_CLEAN`). See "Prepared ECDH public
+  keys" and "The selects' entry and sign, into the caller's memory" below.
 
 - On x86-64 only, the multiplications on MULX/ADX without IFMA: the
   doublings in place (`ct_p256_point_double_in_place_adx`,
@@ -5074,7 +5078,8 @@ What is still left in these frames, unchanged: two of the selected
 entry's words and the digit's sign that P-384's select spills (`-112(%rsp)`
 to `-124(%rsp)`), and the sign byte `Choice::unwrap_u8`'s `black_box`
 stores (into the wiped masks' first word, `-96(%rsp)`), which a scrub at
-the operation's entry clears in `std` builds only.
+the operation's entry clears in `std` builds only. (Both since gone: "The
+selects' entry and sign, into the caller's memory".)
 
 ### Speed
 
@@ -5090,3 +5095,157 @@ highest:
 | ECDH P-256 | 25.0 to 29.3 | 24.9 to 29.6 | parity |
 | ECDH P-384 | 72.5 to 88.8 | 74.0 to 82.2 | parity |
 | ECDH P-521 | 190 to 230 | 171 to 224 | parity |
+
+## The selects' entry and sign, into the caller's memory, 2026-12-05
+
+The item "NIST probe gaps and the scan masks" left open: P-384's
+`AffineWindow::select` spilled two words of the selected entry and the
+digit's sign below the stack pointer on x86-64, where they stayed after it
+returned. Read in the compiled code of the selects of every curve on the
+generic code, x86-64 (with and without `--cfg ic_no_avx512`, which selects
+the same select functions) and AArch64, it was one case of three.
+
+### What was left, and why
+
+Read from a scratch staticlib calling the public ECDSA and ECDH entry points
+(release, fat LTO, `std`), and from the probes' build:
+
+- **Register pressure in the negation.** The select scanned the entry into
+  registers, then negated `y` (`Field::neg`, `sub(0, y)`) and kept `y` for
+  the conditional move after it (`Field::cmov`): the value and its negation
+  live at once. On x86-64, P-384's six limbs left two of `y` (`-112(%rsp)`,
+  `-120(%rsp)`) and the sign (`movl %edx, -124(%rsp)`), the sign spilled
+  because it is needed after the twelve. Brainpool P-512r1's eight left the
+  sign, ten words and the output pointer (`-124(%rsp)` to `-40(%rsp)`).
+  `Point::conditional_negate`, out of line in P-384's Jacobian select, left
+  three limbs although `y` was in memory: the compiler loads it once, before
+  the first store, and spills rather than reload. Not a `black_box`: every
+  barrier here was already the register-only one, and the sign's
+  (`Choice::unwrap_u8`) is too.
+- **P-256's `sub` takes its operands by address.** The x86-64 field
+  subtraction is an `asm!` block reading `[a]` and `[b]`, so `neg` copied
+  `y` to the stack for it: 32 bytes at `64(%rsp)` in the generator table's
+  select, at `-128(%rsp)` in the Jacobian window's (into the masks' slots,
+  after they were wiped).
+- **A by-value return.** P-256's AVX2 scan writes through its out-parameter;
+  `p256_x86::scan` returned the entry, so it gave the kernel a buffer in its
+  own frame and copied it out. P-384's Jacobian select built the entry in its
+  frame (`128(%rsp)` to `271(%rsp)`), negated it there, and copied it to the
+  caller with `memcpy`.
+
+AArch64's 31 registers hold all of it: every standalone select there stored
+only the masks, which are wiped, before and after. P-521's own select
+(`p521_58`) was clean on both, and is unchanged. secp256k1's and Brainpool
+P-256r1's selects were clean on x86-64 too, by register count.
+
+### The change
+
+- `Window::select_into` and `AffineWindow::select_into` write the entry into
+  the caller's `out`: the multiplications' guarded slot (`Secret`) where they
+  keep one, a local otherwise. `Curve::scan_affine` and `scan_point` take the
+  same `out`, and `p256_x86::scan_into` hands it to the AVX2 kernel as its
+  out-parameter. The kernels are not touched: `scan_avx2` compiles to the
+  same instructions and is called with `out` in `rdi` and the masks' address
+  in `rdx`. The SSE2 and word scans store their lanes into `out`.
+- `Field::negate_masked` replaces `neg` then `cmov`: `p - y`, which for
+  `y < p` never borrows, selected limb by limb where the mask is set and `y`
+  is not zero (`p - 0` is `p`; the negation of zero is zero). One subtraction
+  from a constant, each limb read once; the limbs stream through. The OR for
+  the zero test goes behind `value_barrier` before the test, as
+  `zero_mask`'s callers have it (without it LLVM tested the OR in the vector
+  unit, `pcmpeqd` and `movmskps`); the sign is widened to a mask between two
+  register barriers, as `Field::cmov` builds one from a `Choice`. The same
+  for P-256: the generic subtraction, not the `asm!` one, so nothing is
+  copied for it. `Point::conditional_negate` is gone; `negate_y_masked`, and
+  the IFMA path's last entry, use it.
+- The ScanMasks wipe stays where 0264cee put it, at the end of the scan's
+  block, before the negation.
+
+### Compiled, after
+
+x86-64, the production build: no select stores anything to the stack but the
+masks, wiped, and the address `black_box` stores for them. P-384's affine
+select: the scan's six lanes go to `(%rdx)` .. `32(%rdx)` for `x`, the wipe,
+then `y` from the lanes into registers, its OR behind the barrier
+(`# rdi`), `p - y` and the selection, and `movdqu`/`movq` to `48(%rdx)` ..
+`88(%rdx)`; three pushes and an 8-byte frame where there were six and 32
+bytes. One branch, the scan's loop back edge, as before. P-256's table
+select: the AVX2 call with `rdi = out`; its frame from 320 bytes to 272.
+P-384's Jacobian select: no frame, no call to `conditional_negate` or
+`memcpy`. Brainpool P-512r1's: no spill. No secret-indexed load or new
+branch in any: the indexed loads are the counter-indexed mask read and the
+entry walk they had.
+
+AArch64: unchanged in kind; the Jacobian selects store only the masks and
+their address, cleared word by word, and save `d8` (P-384) or `x19`/`x20`
+(Brainpool P-512r1) on entry.
+
+### A rule for it
+
+`check-ct.py` gains `STACK_CLEAN`: for the probes listed, every store into a
+function's own frame, followed through its calls, must be covered by a later
+store of zeros before it returns. A callee-saved register stored before the
+function writes it (the caller's value), the address of a stack slot (what
+`black_box` stores for `ScanMasks`), and an immediate are exempt; a stack
+address passed to a call, a store it cannot place, or a stack pointer it
+cannot follow fails. It reads x86-64 and AArch64, all six of those targets.
+It is a check on the frame's own slots, in program order, not a data-flow
+proof: a store on a branch not taken counts as made.
+
+The probes it holds are four new ones in `NIST_64`, each a select into the
+caller's entry: `ct_p384_comb_select` (moved from `X86_ONLY`: a prepared
+P-384 key's affine window), `ct_p256_table_select` (the generator table's
+thirty-two affine entries), `ct_p256_window_select` and
+`ct_p384_window_select` (the Jacobian windows). Each also passes the branch
+rules, its loop over the entries excused once per target. Without `std` the
+P-256 table probe reads the SSE2 scan; the AVX2 path was read in the
+production build above.
+
+Break-checks, each restored. The old `neg` and `cmov` in place of
+`negate_masked` in `AffineWindow::select_into` fails `STACK_CLEAN` in
+`ct_p384_comb_select` (`movl %esi, -124(%rsp)`, `-120(%rsp)`, `-112(%rsp)`,
+the slots reported open) and in `ct_p256_table_select` (`y` copied for
+`sub`); the same in `Point::negate_y_masked` fails both Jacobian probes.
+AArch64 passes either way, as before. `test-check-ct.py` has thirteen tests
+of the rule, four of which fail when zero stores stop clearing. The test
+`negate_masked_is_a_conditional_neg` compares it with `neg` on fields of
+four, six, eight and nine limbs, zero included; it fails with the zero test
+removed, which no curve vector catches (a negative digit's entry is never
+zero), and inverting the mask fails 67 of `ic-ec`'s library tests.
+
+`check-ct.py` passes on all nine targets: x86-64 256 probes, aarch64 80.
+
+### Speed
+
+A scratch binary over the public entry points (release, fat LTO), built
+from 6fea21f and from this tree, each with and without `--cfg
+ic_no_avx512`, the four alternated twelve times on the Zen 5 while other
+agents' builds ran; best of seven batches, microseconds, median and lowest
+to third highest:
+
+| Operation | Before | After | Read |
+| --- | --- | --- | --- |
+| ECDSA P-256 sign | 8.55 (7.56 to 8.96) | 8.59 (7.71 to 8.97) | parity |
+| ECDSA P-384 sign | 43.6 (40.0 to 47.3) | 42.8 (40.9 to 44.7) | parity |
+| ECDSA P-521 sign | 94.8 (89.8 to 100) | 89.2 (67.5 to 94.2) | parity |
+| ECDH P-256 | 27.8 (24.7 to 29.3) | 27.5 (25.2 to 28.1) | parity |
+| ECDH P-384 | 85.5 (81.1 to 88.0) | 79.5 (73.8 to 82.9) | parity |
+| ECDH P-521 | 247 (227 to 258) | 213 (180 to 227) | parity |
+| MULX/ADX: ECDSA P-256 sign | 11.7 (9.79 to 12.1) | 9.98 (9.18 to 10.2) | parity |
+| MULX/ADX: ECDSA P-384 sign | 52.5 (41.1 to 53.8) | 52.0 (47.9 to 53.5) | parity |
+| MULX/ADX: ECDH P-256 | 34.2 (31.8 to 35.5) | 33.5 (30.5 to 34.0) | parity |
+| MULX/ADX: ECDH P-384 | 121 (113 to 125) | 113 (108 to 117) | parity |
+| MULX/ADX: ECDH P-521 | 215 (205 to 237) | 223 (175 to 241) | parity |
+
+ECDH P-521 runs `p521_58`, which this does not change, and moved by 14
+percent one way on one build and 4 the other: that is the noise these
+figures carry, so every row is read as parity. No regression shows.
+
+### What is still left
+
+The selected entry itself is in the caller's memory, by design: the
+multiplications on MULX/ADX keep it in a `Secret`, wiped on drop; the generic
+multiplication, `AffineWindow::add_to` and the IFMA paths in a local of
+their own frame, as they held the returned value before (the IFMA ones now
+wipe theirs). Those frames, and everything else the formulas leave, are what
+the `std` scrub at each operation's entry clears.

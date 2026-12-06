@@ -416,13 +416,11 @@ pub fn p521_fn_invert(a: &[u64; 9]) -> [u64; 9] {
 }
 
 /// A P-384 public key prepared for ECDH, for [`p384_comb_select`].
-#[cfg(target_arch = "x86_64")]
 pub struct P384Comb(crate::nist::gentable::Comb<crate::p384::P384>);
 
 /// Prepare a P-384 public key, SEC1 uncompressed, as
 /// `p384::PreparedPublicKey::new` does; `None` if it is not a curve point.
 /// Public input, so not itself a probe.
-#[cfg(target_arch = "x86_64")]
 pub fn p384_comb_new(public_key: &[u8; 97]) -> Option<P384Comb> {
     let q = crate::nist::point::AffinePoint::<crate::p384::P384>::from_sec1(public_key)?;
     Some(P384Comb(crate::nist::gentable::Comb::new(
@@ -430,26 +428,69 @@ pub fn p384_comb_new(public_key: &[u8; 97]) -> Option<P384Comb> {
     )))
 }
 
+/// An affine entry a select writes into, as the multiplications keep one:
+/// the caller's memory, so that a probe reads the select's own frame and
+/// nothing of a copy out of it.
+pub struct AffineEntry<C: crate::nist::point::Curve>(crate::nist::point::AffinePoint<C>);
+
+impl<C: crate::nist::point::Curve> AffineEntry<C> {
+    /// `(0, 0)`.
+    pub fn new() -> Self {
+        Self(crate::nist::point::AffinePoint {
+            x: C::Field::ZERO,
+            y: C::Field::ZERO,
+        })
+    }
+}
+
+impl<C: crate::nist::point::Curve> Default for AffineEntry<C> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A Jacobian entry a select writes into; see [`AffineEntry`].
+pub struct JacobianEntry<C: crate::nist::point::Curve>(crate::nist::point::Point<C>);
+
+impl<C: crate::nist::point::Curve> JacobianEntry<C> {
+    /// The point at infinity.
+    pub fn new() -> Self {
+        Self(crate::nist::point::Point::identity())
+    }
+}
+
+impl<C: crate::nist::point::Curve> Default for JacobianEntry<C> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// [`AffineEntry`] on P-384.
+pub type P384AffineEntry = AffineEntry<crate::p384::P384>;
+/// [`AffineEntry`] on P-256.
+pub type P256AffineEntry = AffineEntry<crate::p256::P256>;
+/// [`JacobianEntry`] on P-256.
+pub type P256JacobianEntry = JacobianEntry<crate::p256::P256>;
+/// [`JacobianEntry`] on P-384.
+pub type P384JacobianEntry = JacobianEntry<crate::p384::P384>;
+
 /// The read each digit of a prepared P-384 key's multiplication makes, the
 /// digit secret: `digit * Q` from the prepared key's first window, affine,
-/// every entry read under a mask and the `y` negated by a move for a
-/// negative digit; `(0, 0)` for a zero digit. The windows differ only in
-/// their entries. Coordinates out as words.
-#[cfg(target_arch = "x86_64")]
+/// every entry read under a mask and `y` negated in place for a negative
+/// digit; `(0, 0)` for a zero digit. The windows differ only in their
+/// entries. Written into `out`, as the multiplications do.
 #[inline(always)]
-pub fn p384_comb_select(comb: &P384Comb, digit: i8, out: &mut [[u64; 6]; 2]) {
-    let (x, y) = comb.0.first_window().select(digit);
-    *out = [x.0, y.0];
+pub fn p384_comb_select(comb: &P384Comb, digit: i8, out: &mut P384AffineEntry) {
+    comb.0.first_window().select_into(digit, &mut out.0);
 }
 
 /// A P-256 point's window of multiples `1..=16`, Jacobian, as the
-/// multiplication on MULX/ADX builds it, for [`p256_ladder_add`].
-#[cfg(target_arch = "x86_64")]
+/// multiplication on MULX/ADX and the generic one build it, for
+/// [`p256_window_select`] and [`p256_ladder_add`].
 pub struct P256Window(crate::nist::gentable::Window<crate::p256::P256>);
 
 /// The window of a P-256 public key, SEC1 uncompressed; `None` if it is not
 /// a curve point. Public input, so not itself a probe.
-#[cfg(target_arch = "x86_64")]
 pub fn p256_window_new(public_key: &[u8; 65]) -> Option<P256Window> {
     let q = crate::nist::point::AffinePoint::<crate::p256::P256>::from_sec1(public_key)?;
     Some(P256Window(crate::nist::gentable::Window::new(
@@ -457,19 +498,53 @@ pub fn p256_window_new(public_key: &[u8; 65]) -> Option<P256Window> {
     )))
 }
 
+/// The read each digit of a P-256 multiplication by a point makes, the
+/// digit secret (`Window::select_into`): every Jacobian entry under a mask,
+/// `y` negated in place for a negative digit, into `out`.
+#[inline(always)]
+pub fn p256_window_select(window: &P256Window, digit: i8, out: &mut P256JacobianEntry) {
+    window.0.select_into(digit, &mut out.0);
+}
+
+/// A P-384 point's window of multiples `1..=16`, Jacobian, as the generic
+/// multiplication builds it, for [`p384_window_select`].
+pub struct P384Window(crate::nist::gentable::Window<crate::p384::P384>);
+
+/// The window of a P-384 public key, SEC1 uncompressed; `None` if it is not
+/// a curve point. Public input, so not itself a probe.
+pub fn p384_window_new(public_key: &[u8; 97]) -> Option<P384Window> {
+    let q = crate::nist::point::AffinePoint::<crate::p384::P384>::from_sec1(public_key)?;
+    Some(P384Window(crate::nist::gentable::Window::new(
+        &crate::nist::point::Point::from_affine(&q),
+    )))
+}
+
+/// [`p256_window_select`] on P-384: eighteen words an entry.
+#[inline(always)]
+pub fn p384_window_select(window: &P384Window, digit: i8, out: &mut P384JacobianEntry) {
+    window.0.select_into(digit, &mut out.0);
+}
+
 /// A window of the P-256 generator table's shape: thirty-two affine
-/// multiples, for [`p256_table_add`].
-#[cfg(target_arch = "x86_64")]
+/// multiples, for [`p256_table_select`] and [`p256_table_add`].
 pub struct P256Table(crate::nist::gentable::AffineWindow<crate::p256::P256, 32>);
 
 /// Such a window, of a P-256 public key, SEC1 uncompressed; `None` if it is
 /// not a curve point. Public input, so not itself a probe.
-#[cfg(target_arch = "x86_64")]
 pub fn p256_table_new(public_key: &[u8; 65]) -> Option<P256Table> {
     let q = crate::nist::point::AffinePoint::<crate::p256::P256>::from_sec1(public_key)?;
     Some(P256Table(crate::nist::gentable::AffineWindow::new(
         &crate::nist::point::Point::from_affine(&q),
     )))
+}
+
+/// The generator table's read in signing, the digit secret: thirty-two
+/// affine entries under masks, `y` negated in place, into `out`. Without
+/// `std` this is the SSE2 scan on x86-64; the AVX2 one is probed as
+/// `p256_scan_avx2`.
+#[inline(always)]
+pub fn p256_table_select(table: &P256Table, digit: i8, out: &mut P256AffineEntry) {
+    table.0.select_into(digit, &mut out.0);
 }
 
 /// The probes of one digit's addition in the multiplications on MULX/ADX,
@@ -512,9 +587,11 @@ mod adx_steps {
         digit: i8,
         buf: &mut [core::mem::MaybeUninit<u64>; crate::nist::p384_x86::LADDER],
     ) {
-        let (x, y) = comb.0.first_window().select(digit);
+        let mut entry = super::P384AffineEntry::new();
+        super::p384_comb_select(comb, digit, &mut entry);
+        let e = &entry.0;
         // SAFETY: the caller's guarantees are `ladder_add`'s.
-        unsafe { crate::nist::p384_x86::ladder_add(buf, &x.0, &y.0, digit) }
+        unsafe { crate::nist::p384_x86::ladder_add(buf, &e.x.0, &e.y.0, digit) }
     }
 
     /// One digit's addition in P-256's multiplication on MULX/ADX, the digit
@@ -533,9 +610,10 @@ mod adx_steps {
         digit: i8,
         buf: &mut [core::mem::MaybeUninit<u64>; crate::nist::p256_x86::LADDER],
     ) {
-        let entry = window.0.select(digit);
+        let mut entry = super::P256JacobianEntry::new();
+        super::p256_window_select(window, digit, &mut entry);
         // SAFETY: the caller's guarantees are `ladder_add`'s.
-        unsafe { crate::nist::p256_x86::ladder_add(buf, &entry) }
+        unsafe { crate::nist::p256_x86::ladder_add(buf, &entry.0) }
     }
 
     /// One digit's addition in P-256's multiplication of the generator on
@@ -554,9 +632,11 @@ mod adx_steps {
         digit: i8,
         buf: &mut [core::mem::MaybeUninit<u64>; crate::nist::p256_x86::TABLE],
     ) {
-        let (x, y) = table.0.select(digit);
+        let mut entry = super::P256AffineEntry::new();
+        super::p256_table_select(table, digit, &mut entry);
+        let e = &entry.0;
         // SAFETY: the caller's guarantees are `table_add`'s.
-        unsafe { crate::nist::p256_x86::table_add(buf, &x.0, &y.0, digit) }
+        unsafe { crate::nist::p256_x86::table_add(buf, &e.x.0, &e.y.0, digit) }
     }
 
     /// The start of P-384's multiplication on MULX/ADX, the top digit
@@ -573,8 +653,10 @@ mod adx_steps {
         digit: i8,
         buf: &mut [core::mem::MaybeUninit<u64>; crate::nist::p384_x86::LADDER],
     ) {
-        let (x, y) = comb.0.first_window().select(digit);
-        crate::nist::p384_x86::start(buf, &x.0, &y.0, digit);
+        let mut entry = super::P384AffineEntry::new();
+        super::p384_comb_select(comb, digit, &mut entry);
+        let e = &entry.0;
+        crate::nist::p384_x86::start(buf, &e.x.0, &e.y.0, digit);
     }
 }
 #[cfg(target_arch = "x86_64")]

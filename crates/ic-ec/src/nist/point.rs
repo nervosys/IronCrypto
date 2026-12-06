@@ -124,18 +124,27 @@ pub trait Curve: Sized {
     }
 
     /// A faster table scan, where the curve has one: the `OR` over `entries`
-    /// of each entry masked by its mask, which `gentable` uses to read one
-    /// entry of a window without indexing by the digit. `None` to use the
-    /// portable loop. P-256 on x86-64 has one, in SSE2 or AVX2.
+    /// of each entry masked by its mask, written into `out`, which `gentable`
+    /// uses to read one entry of a window without indexing by the digit.
+    /// `false`, and `out` untouched, to use the portable loop. P-256 and
+    /// P-384 on x86-64 have one, in SSE2 or AVX2.
+    ///
+    /// Into `out` rather than returned, so that the entry is stored once,
+    /// where the caller keeps it: returned, the AVX2 scan's result was
+    /// written to a buffer in the scan's frame and copied out.
     #[inline(always)]
-    fn scan_affine(_entries: &[AffinePoint<Self>], _masks: &[u64]) -> Option<AffinePoint<Self>> {
-        None
+    fn scan_affine(
+        _entries: &[AffinePoint<Self>],
+        _masks: &[u64],
+        _out: &mut AffinePoint<Self>,
+    ) -> bool {
+        false
     }
 
-    /// The same over Jacobian points, as coordinates.
+    /// The same over Jacobian points.
     #[inline(always)]
-    fn scan_point(_entries: &[Point<Self>], _masks: &[u64]) -> Option<[Self::Field; 3]> {
-        None
+    fn scan_point(_entries: &[Point<Self>], _masks: &[u64], _out: &mut Point<Self>) -> bool {
+        false
     }
 
     /// The same for the mixed addition formula, with `q` affine.
@@ -545,14 +554,15 @@ impl<C: Curve> Point<C> {
         result
     }
 
-    /// Negate in place when `choice` is set.
+    /// Negate in place where `mask` is all ones, keep where it is zero; the
+    /// mask must already be behind a register barrier.
     ///
     /// On a short Weierstrass curve `-(x, y, z)` is `(x, -y, z)`, so this is
-    /// one field negation and a conditional move. Used by the signed-digit
-    /// generator table, which stores only positive multiples.
-    pub(crate) fn conditional_negate(&mut self, choice: Choice) {
-        let ny = self.y.neg();
-        <C::Field as Field>::cmov(&mut self.y, &ny, choice);
+    /// one masked field negation in place ([`Field::negate_masked`]). Used
+    /// by the signed-digit windows, which store only positive multiples.
+    #[inline]
+    pub(crate) fn negate_y_masked(&mut self, mask: u64) {
+        self.y.negate_masked(mask);
     }
 
     /// Constant-time conditional move.
@@ -654,17 +664,21 @@ impl<C: Curve> Point<C> {
         let n = digit_count(bytes.len(), WIDTH);
         let window = Window::new(self);
 
-        let mut acc = window.select(digits[n - 1]);
+        let mut acc = Self::zero();
+        window.select_into(digits[n - 1], &mut acc);
+        let mut entry = Self::zero();
         for i in (1..n - 1).rev() {
             for _ in 0..WIDTH {
                 acc = acc.double();
             }
-            acc = acc.add_unequal(&window.select(digits[i]));
+            window.select_into(digits[i], &mut entry);
+            acc = acc.add_unequal(&entry);
         }
         for _ in 0..WIDTH {
             acc = acc.double();
         }
-        acc.add(&window.select(digits[0]))
+        window.select_into(digits[0], &mut entry);
+        acc.add(&entry)
     }
 
     /// The double-and-add-always ladder [`Self::mul_scalar`] replaced, kept as

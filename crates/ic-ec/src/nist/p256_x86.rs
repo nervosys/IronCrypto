@@ -200,16 +200,22 @@ fn has_avx2() -> bool {
     }
 }
 
-/// `OR` over `entries` of `entry & mask`, word by word: a table scan, every
-/// entry read, at most one mask set, as in `gentable`. `W` words per entry.
+/// `OR` over `entries` of `entry & mask`, word by word, into `out`: a table
+/// scan, every entry read, at most one mask set, as in `gentable`. `W` words
+/// per entry. Every word of `out` is written.
 ///
 /// The portable loop is scalar: LLVM does not vectorise it, and on P-256's
 /// generator table the scans were a third of the cost of `k*G`. Here it is
 /// four 128-bit SSE2 operations per entry, or two 256-bit AVX2 ones where the
 /// CPU has AVX2 -- what Graviola does. Masks and data only: no branch and no
 /// address depends on either.
+///
+/// Into the caller's `out`, which is where the selected entry is kept: the
+/// AVX2 kernel stores through its out-parameter, and when this returned the
+/// entry it did so into a buffer in this frame, which was then copied to
+/// the caller and left in the dead stack.
 #[inline]
-pub(crate) fn scan<const W: usize>(entries: &[[u64; W]], masks: &[u64]) -> [u64; W] {
+pub(crate) fn scan_into<const W: usize>(out: &mut [u64; W], entries: &[[u64; W]], masks: &[u64]) {
     let n = entries.len().min(masks.len());
     let (entries, masks) = (&entries[..n], &masks[..n]);
     // AVX2 for the generator table's eight-word affine entries only: on the
@@ -218,8 +224,8 @@ pub(crate) fn scan<const W: usize>(entries: &[[u64; W]], masks: &[u64]) -> [u64;
     // affine table (5.7 against 6.3 for a public key).
     // Only the eight-word entries take AVX2. The call names `scan_avx2::<8>`
     // whatever `W` is: a call on `W` would instantiate the kernel for every
-    // width `scan` is used at, and its own bound, `W <= 12`, would refuse the
-    // wider ones at compile time. The branch is for `W == 8` alone.
+    // width `scan_into` is used at, and its own bound, `W <= 12`, would refuse
+    // the wider ones at compile time. The branch is for `W == 8` alone.
     // A target without SSE2 registers (`x86_64-unknown-none`, soft-float)
     // can enable neither: rustc 1.100 refuses `target_feature(enable =
     // "sse2")` there (`x86_softfloat_sse`), so it takes the word loop.
@@ -227,47 +233,45 @@ pub(crate) fn scan<const W: usize>(entries: &[[u64; W]], masks: &[u64]) -> [u64;
     {
         if W == 8 && has_avx2() {
             // SAFETY: `W` is 8, so each entry is `[u64; 8]` and `[u64; W]` is
-            // that same array; the CPU has AVX2.
-            return unsafe {
+            // that same array, `out` included; the CPU has AVX2.
+            unsafe {
                 let entries8 = core::slice::from_raw_parts(entries.as_ptr().cast::<[u64; 8]>(), n);
-                let mut r = [0u64; 8];
-                scan_avx2::<8>(&mut r, entries8, masks);
-                core::ptr::read(&r as *const [u64; 8] as *const [u64; W])
-            };
+                let out8 = &mut *(out as *mut [u64; W]).cast::<[u64; 8]>();
+                scan_avx2::<8>(out8, entries8, masks);
+            }
+            return;
         }
         // SAFETY: SSE2 is enabled on this target.
-        unsafe { scan_sse2(entries, masks) }
+        unsafe { scan_sse2(out, entries, masks) }
     }
     #[cfg(not(target_feature = "sse2"))]
     {
-        scan_words(entries, masks)
+        scan_words(out, entries, masks)
     }
 }
 
-/// [`scan`] a word at a time, for a target without SSE2 registers: the same
-/// AND and OR, masks and data only.
+/// [`scan_into`] a word at a time, for a target without SSE2 registers: the
+/// same AND and OR, masks and data only, accumulated in `out`.
 #[cfg(any(test, not(target_feature = "sse2")))]
 #[inline]
-fn scan_words<const W: usize>(entries: &[[u64; W]], masks: &[u64]) -> [u64; W] {
-    let mut acc = [0u64; W];
+fn scan_words<const W: usize>(out: &mut [u64; W], entries: &[[u64; W]], masks: &[u64]) {
+    *out = [0u64; W];
     for (entry, &mask) in entries.iter().zip(masks) {
-        for (a, &w) in acc.iter_mut().zip(entry) {
+        for (a, &w) in out.iter_mut().zip(entry) {
             *a |= w & mask;
         }
     }
-    acc
 }
 
-/// [`scan`] in SSE2, which every x86-64 CPU has and every x86-64 target
+/// [`scan_into`] in SSE2, which every x86-64 CPU has and every x86-64 target
 /// enables but the soft-float one.
 #[cfg(target_feature = "sse2")]
 #[inline]
 #[target_feature(enable = "sse2")]
-fn scan_sse2<const W: usize>(entries: &[[u64; W]], masks: &[u64]) -> [u64; W] {
+fn scan_sse2<const W: usize>(out: &mut [u64; W], entries: &[[u64; W]], masks: &[u64]) {
     use core::arch::x86_64::*;
     // Up to eighteen words, P-384's Jacobian point, in whole lanes.
     const { assert!(W.is_multiple_of(2) && W <= 18) };
-    let mut acc = [0u64; W];
     let mut lanes = [_mm_setzero_si128(); 9];
     for (entry, &mask) in entries.iter().zip(masks) {
         let m = _mm_set1_epi64x(mask as i64);
@@ -279,10 +283,9 @@ fn scan_sse2<const W: usize>(entries: &[[u64; W]], masks: &[u64]) -> [u64; W] {
         }
     }
     for (j, lane) in lanes.iter().enumerate().take(W / 2) {
-        // SAFETY: as above, into `acc`.
-        unsafe { _mm_storeu_si128(acc.as_mut_ptr().add(2 * j).cast(), *lane) };
+        // SAFETY: as above, into `out`, which is `W` words.
+        unsafe { _mm_storeu_si128(out.as_mut_ptr().add(2 * j).cast(), *lane) };
     }
-    acc
 }
 
 /// [`scan`] in AVX2, into `out`.
@@ -342,48 +345,51 @@ pub(crate) unsafe fn scan_avx2<const W: usize>(
     }
 }
 
-/// [`scan`] over affine P-256 points, as their eight words.
+/// [`scan_into`] over affine P-256 points, as their eight words, into `out`.
 #[inline]
 pub(crate) fn scan_affine(
     entries: &[crate::nist::point::AffinePoint<crate::p256::P256>],
     masks: &[u64],
-) -> crate::nist::point::AffinePoint<crate::p256::P256> {
+    out: &mut crate::nist::point::AffinePoint<crate::p256::P256>,
+) {
     use crate::nist::point::AffinePoint;
-    use crate::p256::Fp;
     const _: () = assert!(core::mem::size_of::<AffinePoint<crate::p256::P256>>() == 64);
     // SAFETY: `AffinePoint` is `repr(C)` over two `Fp`, each a
     // `repr(transparent)` `[u64; 4]`, so a slice of them is a slice of
-    // `[u64; 8]` of the same length, alignment and lifetime; the assertion
-    // above holds the size to that.
-    let words: &[[u64; 8]] =
-        // SAFETY: `entries` is a live slice of `AffinePoint`, whose layout the comment
-        // above covers; the pointer and element count are the slice's own.
-        unsafe { core::slice::from_raw_parts(entries.as_ptr().cast(), entries.len()) };
-    let w = scan(words, masks);
-    AffinePoint {
-        x: Fp([w[0], w[1], w[2], w[3]]),
-        y: Fp([w[4], w[5], w[6], w[7]]),
-    }
+    // `[u64; 8]` of the same length, alignment and lifetime, and one of them
+    // is one `[u64; 8]`; the assertion above holds the size to that.
+    let (words, out): (&[[u64; 8]], &mut [u64; 8]) =
+        // SAFETY: `entries` is a live slice of `AffinePoint` and `out` a live,
+        // exclusive one, whose layout the comment above covers; the pointers
+        // and element count are their own.
+        unsafe {
+            (
+                core::slice::from_raw_parts(entries.as_ptr().cast(), entries.len()),
+                &mut *(out as *mut AffinePoint<crate::p256::P256>).cast::<[u64; 8]>(),
+            )
+        };
+    scan_into(out, words, masks);
 }
 
-/// [`scan`] over Jacobian P-256 points, as their twelve words.
+/// [`scan_into`] over Jacobian P-256 points, as their twelve words, into
+/// `out`.
 #[inline]
 pub(crate) fn scan_point(
     entries: &[crate::nist::point::Point<crate::p256::P256>],
     masks: &[u64],
-) -> [[u64; 4]; 3] {
+    out: &mut crate::nist::point::Point<crate::p256::P256>,
+) {
     use crate::nist::point::Point;
     const _: () = assert!(core::mem::size_of::<Point<crate::p256::P256>>() == 96);
     // SAFETY: `Point` is `repr(C)` over three `Fp`, each a
     // `repr(transparent)` `[u64; 4]`; as for `scan_affine`.
-    let words: &[[u64; 12]] =
-        unsafe { core::slice::from_raw_parts(entries.as_ptr().cast(), entries.len()) };
-    let w = scan(words, masks);
-    [
-        [w[0], w[1], w[2], w[3]],
-        [w[4], w[5], w[6], w[7]],
-        [w[8], w[9], w[10], w[11]],
-    ]
+    let (words, out): (&[[u64; 12]], &mut [u64; 12]) = unsafe {
+        (
+            core::slice::from_raw_parts(entries.as_ptr().cast(), entries.len()),
+            &mut *(out as *mut Point<crate::p256::P256>).cast::<[u64; 12]>(),
+        )
+    };
+    scan_into(out, words, masks);
 }
 
 /// A formula's slots with `values` in the first ones and the rest
@@ -701,7 +707,7 @@ pub(crate) fn mul_scalar(
             }
         }
     };
-    *entry = window.select(digits[n - 1]);
+    window.select_into(digits[n - 1], &mut entry);
     put(&mut buf, super::p256_x86_point::DOUBLE_IN_PLACE_X, &entry);
     let doublings = |buf: &mut [MaybeUninit<u64>; LADDER]| {
         let ip: &mut [MaybeUninit<u64>; 48] = (&mut buf[..48])
@@ -715,7 +721,7 @@ pub(crate) fn mul_scalar(
     };
     for i in (1..n - 1).rev() {
         // The scan first: it does not depend on the accumulator.
-        *entry = window.select(digits[i]);
+        window.select_into(digits[i], &mut entry);
         doublings(&mut buf);
         // SAFETY: the CPU has BMI2 and ADX, and slots 0 to 2 hold the
         // accumulator.
@@ -725,7 +731,7 @@ pub(crate) fn mul_scalar(
     // SAFETY: slots 0 to 2 are written.
     let [x, y, z] = unsafe { read::<LADDER, 3>(&buf, super::p256_x86_point::DOUBLE_IN_PLACE_X) };
     let acc = Point::from_coordinates(Fp(x), Fp(y), Fp(z));
-    *entry = window.select(digits[0]);
+    window.select_into(digits[0], &mut entry);
     Some(acc.add(&entry))
 }
 
@@ -777,16 +783,17 @@ pub(crate) fn table_mul<const E: usize>(
     put(&mut buf, 0, &identity.x().0);
     put(&mut buf, 1, &identity.y().0);
     put(&mut buf, 2, &identity.z().0);
-    // The selected entry's coordinates, one guarded slot for every digit.
-    let mut xy = Secret::new(([0u64; 4], [0u64; 4]));
+    // The selected entry's coordinates, one guarded slot for every digit,
+    // which the scan writes into.
+    let mut xy = Secret::new(crate::nist::point::AffinePoint::<P256> {
+        x: Fp::ZERO,
+        y: Fp::ZERO,
+    });
     for (i, &digit) in digits.iter().enumerate().take(first_complete) {
-        let (x, y) = window(windows, i).select(digit);
-        let coords: &mut ([u64; 4], [u64; 4]) = &mut xy;
-        coords.0 = x.0;
-        coords.1 = y.0;
+        window(windows, i).select_into(digit, &mut xy);
         // SAFETY: the CPU has BMI2 and ADX, and slots 0 to 2 hold the
         // accumulator.
-        unsafe { table_add(&mut buf, &coords.0, &coords.1, digit) };
+        unsafe { table_add(&mut buf, &xy.x.0, &xy.y.0, digit) };
     }
     // SAFETY: slots 0 to 2 are written.
     let [x, y, z] = unsafe { read::<TABLE, 3>(&buf, 0) };
@@ -1541,9 +1548,13 @@ mod tests {
             // SAFETY: AVX2 was just detected, and 8 is a multiple of four.
             unsafe { scan_avx2(&mut out, &entries, &masks) };
             assert_eq!(out, want, "AVX2, {pick}");
+            let mut out = [0xa5a5_a5a5_a5a5_a5a5u64; 8];
             // SAFETY: SSE2 is part of the x86-64 baseline.
-            assert_eq!(unsafe { scan_sse2(&entries, &masks) }, want, "SSE2, {pick}");
-            assert_eq!(scan_words(&entries, &masks), want, "words, {pick}");
+            unsafe { scan_sse2(&mut out, &entries, &masks) };
+            assert_eq!(out, want, "SSE2, {pick}");
+            let mut out = [0xa5a5_a5a5_a5a5_a5a5u64; 8];
+            scan_words(&mut out, &entries, &masks);
+            assert_eq!(out, want, "words, {pick}");
         }
         // Two masks at once: the scans OR the masked entries, which a single
         // mask cannot tell from XOR or from overwriting.
@@ -1556,17 +1567,13 @@ mod tests {
             // SAFETY: AVX2 was just detected, and 8 is a multiple of four.
             unsafe { scan_avx2(&mut out, &entries, &masks) };
             assert_eq!(out, want, "AVX2, {pick} and {other}");
+            let mut out = [0u64; 8];
             // SAFETY: SSE2 is part of the x86-64 baseline.
-            assert_eq!(
-                unsafe { scan_sse2(&entries, &masks) },
-                want,
-                "SSE2, {pick} and {other}"
-            );
-            assert_eq!(
-                scan_words(&entries, &masks),
-                want,
-                "words, {pick} and {other}"
-            );
+            unsafe { scan_sse2(&mut out, &entries, &masks) };
+            assert_eq!(out, want, "SSE2, {pick} and {other}");
+            let mut out = [0u64; 8];
+            scan_words(&mut out, &entries, &masks);
+            assert_eq!(out, want, "words, {pick} and {other}");
         }
     }
 

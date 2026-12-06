@@ -192,15 +192,16 @@ impl Curve for P256 {
 
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    fn scan_affine(entries: &[AffinePoint], masks: &[u64]) -> Option<AffinePoint> {
-        Some(crate::nist::p256_x86::scan_affine(entries, masks))
+    fn scan_affine(entries: &[AffinePoint], masks: &[u64], out: &mut AffinePoint) -> bool {
+        crate::nist::p256_x86::scan_affine(entries, masks, out);
+        true
     }
 
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    fn scan_point(entries: &[Point], masks: &[u64]) -> Option<[Fp; 3]> {
-        let [x, y, z] = crate::nist::p256_x86::scan_point(entries, masks);
-        Some([Fp(x), Fp(y), Fp(z)])
+    fn scan_point(entries: &[Point], masks: &[u64], out: &mut Point) -> bool {
+        crate::nist::p256_x86::scan_point(entries, masks, out);
+        true
     }
 
     #[cfg(target_arch = "x86_64")]

@@ -91,6 +91,13 @@ SYMBOLS += P521_58
 NIST_64 = (
     "ct_p256_add_unequal", "ct_p256_add_affine_or_keep",
     "ct_p256_fp_invert", "ct_p256_fn_invert", "ct_p384_fp_invert",
+    # The secret digit's read of a window, into the caller's entry: a
+    # prepared P-384 key's (ECDH), the P-256 generator table's (signing), and
+    # the Jacobian windows of P-256 and P-384. Each loop over the entries is
+    # excused, up to the ceilings below; each must also leave its frame clean
+    # (STACK_CLEAN).
+    "ct_p384_comb_select", "ct_p256_table_select",
+    "ct_p256_window_select", "ct_p384_window_select",
 )
 SYMBOLS += NIST_64
 # The x86-64 Curve25519 backends: the MULX/ADX field, X25519's ladder step and
@@ -220,11 +227,6 @@ X86_ONLY = (
     # each of RSA-3072's, through its own kernel, and at 2048 bits, RSA-2048's
     # modulus. Its loops are excused the same way.
     "ct_rsa_ifma_pow_1024", "ct_rsa_ifma_pow_1536", "ct_rsa_ifma_pow_2048",
-    # The secret digit's read of a prepared P-384 key's window, in ECDH. Its
-    # loop over the sixteen entries is excused by the x86-64 rules below, up
-    # to X86_EXCUSE_CEILINGS. The additions after it are the point formulas
-    # above; the multiplication as a whole is not a probe (CONSTANT_TIME.md).
-    "ct_p384_comb_select",
     # AES-GCM's eight-block (AES-NI, PCLMULQDQ), sixteen-block (VAES-256) and
     # 512-bit (AVX-512) loops at AES-256 over a fixed count of groups, sealing
     # and opening, one group alone, and the twist of a power of H. The 512-bit
@@ -526,9 +528,15 @@ X86_EXCUSE_CEILINGS = {
     "ct_gcm_vaes512x32_seal": {"round-count dispatch": 4, "counter loop": 1,
                                "loop-count guard": 1},
     "ct_gcm_vaes512x32_open": {"round-count dispatch": 2, "counter loop": 1},
-    # A prepared P-384 key's window read: the loop over its sixteen entries,
-    # `incq`/`cmpq $16`/`jne` on the entry counter.
+    # The window reads into the caller's entry: each the loop over the
+    # entries, rax counting them to a constant (`incq`/`cmpq $16`/`jne`, or
+    # `addq $8`/`cmpq $256`/`jne` over the table's thirty-two) and indexing
+    # the masks, the entry pointer stepping by a constant. Read on
+    # 2026-12-05, rustc 1.100.0.
     "ct_p384_comb_select": {"counter loop": 1},
+    "ct_p256_table_select": {"counter loop": 1},
+    "ct_p256_window_select": {"counter loop": 1},
+    "ct_p384_window_select": {"counter loop": 1},
     # One digit's addition in the multiplications on MULX/ADX: each reads
     # its window in one loop, rax counting the entries to a constant and
     # indexing the masks, the entry pointer stepping by a constant -- P-384's
@@ -636,6 +644,13 @@ AARCH64_EXCUSE_CEILINGS = {
     # P-521's ECDH multiplication on the 58-bit field: X86_EXCUSE_CEILINGS'
     # seven loops, as they compile here.
     "ct_p521_58_mul_scalar": {"counter loop": 7},
+    # The window reads into the caller's entry (NIST_64): each the loop over
+    # the entries, `add x8, x8, #8; cmp x8, #128` (or `#256`); `b.ne`, x8
+    # the mask offset from zero. Read on 2026-12-05, rustc 1.100.0.
+    "ct_p384_comb_select": {"counter loop": 1},
+    "ct_p256_table_select": {"counter loop": 1},
+    "ct_p256_window_select": {"counter loop": 1},
+    "ct_p384_window_select": {"counter loop": 1},
     # The loop over the three groups of eight blocks: `subs x11, x11, #128;
     # b.ne` on the remaining length, x11 set to 384 before it.
     "ct_ghash_pmull_absorb8": {"counter loop": 1},
@@ -1825,6 +1840,346 @@ def wipe_failures(assembly, target):
     return failures
 
 
+# Probes whose frames must hold nothing but zeros where they stored when they
+# return (docs/CONSTANT_TIME.md, "The selects' entry and sign, into the
+# caller's memory"): the reads of a window by a secret digit. Read on the
+# 64-bit targets, x86-64 and aarch64, following calls; each function is read
+# in its own frame. A store counts as cleared when a later store of zeros
+# covers it. Exempt: a callee-saved register stored before the function has
+# written it (the caller's value, saved to be restored), the address of a
+# stack slot (the address `black_box` stores for `ScanMasks`), and an
+# immediate constant. A stack address passed to a call, or a store this
+# cannot place, fails.
+STACK_CLEAN = (
+    "ct_p384_comb_select", "ct_p256_table_select",
+    "ct_p256_window_select", "ct_p384_window_select",
+)
+
+_X86_CALLEE_SAVED = frozenset({"b", "bp", "r12", "r13", "r14", "r15"})
+_A64_CALLEE_SAVED = frozenset({f"x{k}" for k in range(19, 31)}
+                              | {f"v{k}" for k in range(8, 16)})
+_X86_ARGS = frozenset({"di", "si", "d", "c", "r8", "r9"})
+_X86_STORE_SIZE = {"b": 1, "w": 2, "l": 4, "q": 8}
+_X86_VECTOR = re.compile(r"%([xyz])mm(\d+)")
+_X86_STACK_MEM = re.compile(r"(-?\d+)?\(%(\w+)(?:,%(\w+),(\d))?\)")
+_X86_ZEROING = {"xor", "xorl", "xorq", "pxor", "vpxor", "vpxord", "vpxorq", "xorps",
+                "vxorps", "xorpd", "vxorpd"}
+
+
+def _x86_store(op, operands):
+    """(size, memory operand, source) when the instruction stores to memory;
+    None otherwise."""
+    if len(operands) != 2 or not _X86_STACK_MEM.fullmatch(operands[1].split("ptr ")[-1]):
+        return None
+    src, dst = operands
+    if not re.fullmatch(r"v?mov\w*|set\w+", op):
+        return None
+    v = _X86_VECTOR.fullmatch(src)
+    if v:
+        size = {"x": 16, "y": 32, "z": 64}[v[1]]
+        if op in {"movq", "vmovq", "movsd", "vmovsd", "movlps", "movhps", "vmovlps",
+                  "vmovhps"}:
+            size = 8
+        elif op in {"movd", "vmovd", "movss", "vmovss"}:
+            size = 4
+        return size, dst, src
+    return _X86_STORE_SIZE.get(op[-1], 8), dst, src
+
+
+def _x86_residue(lines):
+    findings = []
+    delta = 0  # bytes %rsp is below its value at entry
+    written = set()  # GPR families and vector register numbers written
+    zero = set()  # registers known to hold zero
+    stack_regs = {"sp": 0}  # registers holding a stack address: entry-relative offset
+    dirty = {}  # entry-relative byte -> the store that left it
+    for line in instructions_of(lines):
+        op, operands = _att(line)
+        text = line.strip()
+        if op.startswith("ret") or op.startswith("j"):
+            continue
+        if op.startswith("push"):
+            delta += 8
+            f = _family(operands[0]) if operands else None
+            if not (f in _X86_CALLEE_SAVED and f not in written):
+                for b in range(-delta, -delta + 8):
+                    dirty[b] = text
+            stack_regs["sp"] = -delta
+            continue
+        if op.startswith("pop"):
+            delta -= 8
+            f = _family(operands[0]) if operands else None
+            if f:
+                written.add(f)
+                zero.discard(f)
+                stack_regs.pop(f, None)
+            stack_regs["sp"] = -delta
+            continue
+        if len(operands) == 2 and operands[1] == "%rsp" and _IMM.fullmatch(operands[0]):
+            n = int(operands[0][1:], 0)
+            if op in {"subq", "sub"}:
+                delta += n
+            elif op in {"addq", "add"}:
+                delta -= n
+            else:
+                findings.append(f"stack pointer not followed: {text}")
+                return findings
+            stack_regs["sp"] = -delta
+            continue
+        if op.startswith("call"):
+            for f in _X86_ARGS:
+                if f in stack_regs:
+                    findings.append(f"stack address passed to a call: {text}")
+                    break
+            for f in _X86_CALL_WRITES:
+                written.add(f)
+                zero.discard(f)
+                stack_regs.pop(f, None)
+            continue
+        store = _x86_store(op, operands)
+        if store:
+            size, dst, src = store
+            m = _X86_STACK_MEM.fullmatch(dst.split("ptr ")[-1])
+            base = _family("%" + m[2])
+            if base in stack_regs:
+                if m[3]:
+                    findings.append(f"indexed store into the stack: {text}")
+                    continue
+                at = stack_regs[base] + int(m[1] or 0)
+                sf = _family(src)
+                v = _X86_VECTOR.fullmatch(src)
+                key = sf if sf else (int(v[2]) if v else None)
+                if src == "$0" or (key is not None and key in zero):
+                    for b in range(at, at + size):
+                        dirty.pop(b, None)
+                elif src.startswith("$") or (sf in stack_regs):
+                    continue
+                elif sf in _X86_CALLEE_SAVED and sf not in written:
+                    continue
+                else:
+                    for b in range(at, at + size):
+                        dirty[b] = text
+            continue
+        # Register effects.
+        if op in _X86_ZEROING and len(operands) == 2 and operands[0] == operands[1]:
+            f = _family(operands[1])
+            v = _X86_VECTOR.fullmatch(operands[1])
+            key = f if f else (int(v[2]) if v else None)
+            if key is not None:
+                written.add(key)
+                zero.add(key)
+                stack_regs.pop(key, None)
+            continue
+        lea = re.fullmatch(r"lea[lq]?", op) and len(operands) == 2
+        if lea:
+            m = _X86_STACK_MEM.fullmatch(operands[0])
+            f = _family(operands[1])
+            if m and not m[3] and _family("%" + m[2]) in stack_regs and f:
+                stack_regs[f] = stack_regs[_family("%" + m[2])] + int(m[1] or 0)
+                written.add(f)
+                zero.discard(f)
+                continue
+        if op in {"movq", "mov"} and len(operands) == 2 and _family(operands[0]) in stack_regs \
+                and _family(operands[1]):
+            f = _family(operands[1])
+            stack_regs[f] = stack_regs[_family(operands[0])]
+            written.add(f)
+            zero.discard(f)
+            continue
+        ws = _writes(op, operands)
+        if ws is None:
+            ws = set(_X86_CALL_WRITES)
+        if (op.startswith("mov") and len(operands) == 2 and operands[0] == "$0"):
+            f = _family(operands[1])
+            if f:
+                written.add(f)
+                zero.add(f)
+                stack_regs.pop(f, None)
+                continue
+        for f in ws:
+            written.add(f)
+            zero.discard(f)
+            if f != "sp":
+                stack_regs.pop(f, None)
+        if operands:
+            v = _X86_VECTOR.fullmatch(operands[-1])
+            if v and not _READ_ONLY.fullmatch(op):
+                written.add(int(v[2]))
+                zero.discard(int(v[2]))
+    return findings + _ranges(dirty)
+
+
+_A64_VREG = re.compile(r"([qdsbhv])(\d+)(?:\.\w+)?")
+_A64_REG_SIZE = {"x": 8, "w": 4, "q": 16, "d": 8, "s": 4, "h": 2, "b": 1}
+
+
+def _a64_reg(operand):
+    """(family, size) of a register operand: `x5`/`w5` as `x5`, a vector
+    register as `v5`, the zero register as `zr`."""
+    o = operand.strip().lower()
+    if o in {"xzr", "wzr"}:
+        return "zr", 8 if o == "xzr" else 4
+    f = _a64_family(o)
+    if f:
+        return f, 8 if o.startswith("x") or o in {"sp", "fp", "lr"} else 4
+    m = _A64_VREG.fullmatch(o)
+    if m:
+        return f"v{m[2]}", _A64_REG_SIZE.get(m[1], 16)
+    return None, None
+
+
+def _a64_residue(lines):
+    findings = []
+    delta = 0
+    written = set()
+    zero = {"zr"}
+    stack_regs = {"sp": 0}
+    dirty = {}
+    for line in instructions_of(lines):
+        op, operands = _a64(line)
+        text = line.strip()
+        if op in {"ret", "b"} or _A64_CONDITIONAL.fullmatch(op) or op in {
+                "cbz", "cbnz", "tbz", "tbnz"}:
+            continue
+        if op in {"sub", "add"} and len(operands) == 3 and operands[0] == "sp" \
+                and operands[1] == "sp" and _A64_IMM.fullmatch(operands[2]):
+            n = int(operands[2][1:], 0)
+            delta += n if op == "sub" else -n
+            stack_regs["sp"] = -delta
+            continue
+        if op in {"bl", "blr"}:
+            if any(f"x{k}" in stack_regs for k in range(8)):
+                findings.append(f"stack address passed to a call: {text}")
+            for f in _A64_CALL_WRITES | {f"v{k}" for k in range(32)
+                                         if not 8 <= k < 16}:
+                written.add(f)
+                zero.discard(f)
+                stack_regs.pop(f, None)
+            continue
+        if op in _A64_STORES or op in _A64_LOADS:
+            mem = next((k for k, o in enumerate(operands) if o.startswith("[")), None)
+            if mem is None:
+                findings.append(f"memory access not read: {text}")
+                continue
+            inner = operands[mem][1:].rstrip("!").rstrip("]")
+            parts = [p.strip() for p in inner.split(",")]
+            base = _a64_family(parts[0])
+            off = int(parts[1][1:], 0) if len(parts) > 1 and _A64_IMM.fullmatch(parts[1]) else 0
+            indexed = len(parts) > 1 and not _A64_IMM.fullmatch(parts[1])
+            pre = operands[mem].endswith("!")
+            post = int(operands[mem + 1][1:], 0) if mem + 1 < len(operands) else 0
+            regs = operands[:mem]
+            if base in stack_regs:
+                at = stack_regs[base] + (off if not pre else 0)
+                if pre:
+                    stack_regs[base] += off
+                    if base == "sp":
+                        delta = -stack_regs["sp"]
+                    at = stack_regs[base]
+                if op in _A64_STORES:
+                    if indexed:
+                        findings.append(f"indexed store into the stack: {text}")
+                    else:
+                        size = {"strb": 1, "sturb": 1, "stlrb": 1, "strh": 2, "sturh": 2,
+                                "stlrh": 2}.get(op)
+                        for r in regs:
+                            fam, rsize = _a64_reg(r)
+                            n = size or rsize or 8
+                            exempt = (fam in _A64_CALLEE_SAVED and fam not in written) \
+                                or fam in stack_regs
+                            if fam in zero:
+                                for b in range(at, at + n):
+                                    dirty.pop(b, None)
+                            elif not exempt:
+                                for b in range(at, at + n):
+                                    dirty[b] = text
+                            at += n
+                if post:
+                    stack_regs[base] += post
+                    if base == "sp":
+                        delta = -stack_regs["sp"]
+            if op in _A64_LOADS:
+                for r in regs:
+                    fam, _ = _a64_reg(r.strip("{}"))
+                    if fam:
+                        written.add(fam)
+                        zero.discard(fam)
+                        stack_regs.pop(fam, None)
+            continue
+        # Register effects.
+        if not operands:
+            continue
+        fam, _ = _a64_reg(operands[0])
+        if op in _A64_FLAGS_ONLY or fam is None:
+            continue
+        if fam == "sp":
+            findings.append(f"stack pointer not followed: {text}")
+            return findings
+        written.add(fam)
+        stack_regs.pop(fam, None)
+        zero.discard(fam)
+        if op == "mov" and len(operands) == 2:
+            src, _ = _a64_reg(operands[1])
+            if src in stack_regs:
+                stack_regs[fam] = stack_regs[src]
+            elif src in zero or operands[1] in {"#0", "#0x0"}:
+                zero.add(fam)
+        elif op in {"add", "sub"} and len(operands) == 3 and _a64_family(operands[1]) in stack_regs \
+                and _A64_IMM.fullmatch(operands[2]):
+            n = int(operands[2][1:], 0)
+            stack_regs[fam] = stack_regs[_a64_family(operands[1])] + (n if op == "add" else -n)
+        elif op == "movi" and len(operands) >= 2 and operands[1] in {"#0", "#0x0"}:
+            zero.add(fam)
+        elif op == "eor" and len(operands) == 3 and operands[1] == operands[2]:
+            zero.add(fam)
+    return findings + _ranges(dirty)
+
+
+def _ranges(dirty):
+    """Contiguous runs of uncleared bytes, each with its last store."""
+    out = []
+    for b in sorted(dirty):
+        if out and out[-1][1] == b and out[-1][2] == dirty[b]:
+            out[-1][1] = b + 1
+        else:
+            out.append([b, b + 1, dirty[b]])
+    return [f"bytes {lo} to {hi - 1} from the stack pointer at entry left by: {store}"
+            for lo, hi, store in out]
+
+
+def stack_residue(lines, target):
+    """Findings for stores into a function's own stack frame that are not
+    cleared before it returns; see STACK_CLEAN."""
+    if target.startswith("x86_64"):
+        return _x86_residue(lines)
+    if target.startswith("aarch64"):
+        return _a64_residue(lines)
+    return []
+
+
+def stack_failures(assembly, target):
+    """A finding for each STACK_CLEAN probe, or function it calls, that
+    leaves a nonzero store in its frame."""
+    if not target.startswith(("x86_64", "aarch64")):
+        return []
+    functions = bodies(assembly, symbols_for(target))
+    failures = []
+    for probe in STACK_CLEAN:
+        seen = {probe}
+        todo = [probe]
+        while todo:
+            name = todo.pop()
+            for finding in stack_residue(functions[name], target):
+                where = probe if name == probe else f"{probe} -> {name}"
+                failures.append(f"{where}: {finding}")
+            for line in functions[name]:
+                callee = called(line, target, functions)
+                if callee is not None and callee not in seen:
+                    seen.add(callee)
+                    todo.append(callee)
+    return failures
+
+
 def over_ceiling(target, excused):
     """A failure for each rule that excused more than it was reviewed for: per
     rule on the 32-bit targets, per probe and rule on x86-64 and aarch64."""
@@ -1964,7 +2319,7 @@ def main():
         excused = collections.Counter()
         assembly = build_probe(target)
         found = (inspect(assembly, target, excused) + over_ceiling(target, excused)
-                 + wipe_failures(assembly, target))
+                 + wipe_failures(assembly, target) + stack_failures(assembly, target))
         failures.extend(f"{target}: {finding}" for finding in found)
         wiped = (f", {len(X86_WIPED)} checked for cleared vector registers"
                  if target.startswith("x86_64") else "")

@@ -620,6 +620,20 @@ pub trait Field: Copy + Clone + core::fmt::Debug + PartialEq + Eq + Sized {
     /// `a` where `mask` is all ones, `b` where it is zero, without a
     /// barrier: the mask must already be behind one.
     fn select_mask(mask: u64, a: &Self, b: &Self) -> Self;
+    /// `-self` where `mask` is all ones, `self` where it is zero, in place,
+    /// without a barrier on the mask: the caller puts it behind one.
+    ///
+    /// The table scans' conditional negation. `neg` and then `cmov` held
+    /// the value and its negation in registers at once, which on x86-64 is
+    /// more than there are for six limbs, and the compiler spilled the
+    /// overflow to the stack, where it stayed after the call; P-256's `sub`
+    /// takes its operands by address, so the value was copied to the stack
+    /// for it as well. This is one subtraction from the modulus, `p - self`,
+    /// which for a value below `p` never borrows, selected limb by limb
+    /// where the mask is set and the value is not zero (whose negation is
+    /// zero, not `p`): the limbs stream through, a few registers at a time.
+    /// `self` must be below `p`, as every field element is.
+    fn negate_masked(&mut self, mask: u64);
     /// Whether the canonical integer is odd — the SEC1 compression sign bit.
     fn is_odd(&self) -> Choice;
     /// Overwrite the limbs with zeros by volatile stores and a compiler
@@ -1045,6 +1059,27 @@ macro_rules! mont_field {
             }
 
             #[inline]
+            fn negate_masked(&mut self, mask: u64) {
+                // Every value here is below p, so `p - self` never borrows;
+                // it is p for zero, whose negation is zero, so zero keeps
+                // itself. One subtraction from a constant, and a selection
+                // limb by limb.
+                // The OR behind a barrier before the test, as `zero_mask`'s
+                // callers have it: otherwise LLVM tests it in the vector unit
+                // (`pcmpeqd`, `movmskps`) where the limbs arrive from a scan.
+                let mut any = 0u64;
+                for limb in self.0.iter() {
+                    any |= *limb;
+                }
+                let any = ic_core::ct::value_barrier(any);
+                let nonzero =
+                    ic_core::ct::value_barrier(((any | any.wrapping_neg()) >> 63).wrapping_neg());
+                let negate = ic_core::ct::value_barrier(mask & nonzero);
+                let (diff, _) = $crate::nist::arith::sbb(Self::MODULUS, self.0);
+                self.0 = $crate::nist::arith::select(negate, diff, self.0);
+            }
+
+            #[inline]
             fn or_masked(a: &mut Self, b: &Self, mask: u64) {
                 for (x, y) in a.0.iter_mut().zip(b.0.iter()) {
                     *x |= y & mask;
@@ -1218,6 +1253,44 @@ mod tests {
             + case(<crate::p521::P521 as Curve>::Field::MODULUS, 5)
             + case(<crate::p521::P521 as Curve>::Scalar::MODULUS, 6);
         assert_eq!(checked, 6 * 16 * 16);
+    }
+
+    /// `negate_masked` is `neg` under all ones and nothing under zero, on
+    /// zero (whose negation is zero, not p), one, `p - 1` and values spread
+    /// over the field, on fields of four, six, eight and nine limbs.
+    fn negate_masked_agrees_with_neg<F: Field>() {
+        let mut values = std::vec![F::ZERO, F::ONE, F::ONE.neg()];
+        let mut state = 0x243f_6a88_85a3_08d3u64;
+        let mut x = F::ONE;
+        for _ in 0..64 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            x = x.mul(&x.add(&F::ONE)).add(&F::ONE);
+            if state >> 63 == 1 {
+                x = x.neg();
+            }
+            values.push(x);
+        }
+        for v in values {
+            let mut n = v;
+            n.negate_masked(u64::MAX);
+            assert_eq!(n, v.neg(), "{v:?}");
+            let mut k = v;
+            k.negate_masked(0);
+            assert_eq!(k, v, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn negate_masked_is_a_conditional_neg() {
+        negate_masked_agrees_with_neg::<crate::p256::Fp>();
+        negate_masked_agrees_with_neg::<crate::p256::Fn>();
+        negate_masked_agrees_with_neg::<crate::p384::Fp>();
+        negate_masked_agrees_with_neg::<crate::p384::Fn>();
+        negate_masked_agrees_with_neg::<crate::p521::Fp>();
+        #[cfg(not(ic_approved_only))]
+        negate_masked_agrees_with_neg::<crate::brainpool::p512r1::Fp>();
     }
 
     #[test]
