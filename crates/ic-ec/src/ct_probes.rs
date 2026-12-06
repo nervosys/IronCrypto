@@ -111,6 +111,17 @@ pub use crate::ed448::probes as ed448;
 #[cfg(not(ic_approved_only))]
 pub use crate::x448::probes as x448;
 
+/// The portable radix-2^51 field's addition, `Fe::add` (`field.rs`), limbs
+/// in and limbs out: X25519's and Ed25519's field where MULX/ADX is absent,
+/// and the reference IronProof states `fe64_add` against. Only where
+/// `field.rs` is the five-limb field: not on 32-bit RISC-V or under
+/// `ic_limb32`, which take the ten-limb `field32.rs`.
+#[cfg(all(not(ic_approved_only), not(any(target_arch = "riscv32", ic_limb32))))]
+#[inline(always)]
+pub fn fe51_add(a: &[u64; 5], b: &[u64; 5]) -> [u64; 5] {
+    crate::field::Fe(*a).add(&crate::field::Fe(*b)).0
+}
+
 /// `(a * b + c) mod L`, which is `S = k * s + r` in Ed25519 signing.
 #[cfg(not(ic_approved_only))]
 #[inline(always)]
