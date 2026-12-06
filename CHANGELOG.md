@@ -96,6 +96,31 @@ all of them.
   `ct_p384_ifma_scan`). ECDSA and ECDH on P-256 and P-384 measured at
   parity on the IFMA, MULX/ADX and portable builds (docs/CONSTANT_TIME.md,
   "The scalar and the entry in the multiplications' frames").
+- **Ed448 key derivation and signing, FFDH and RFC 6979 leave fewer named
+  secrets in dead stack without `std`.** Measured with two secrets on a
+  painted stack, searching for every eight-byte run of each named secret:
+  Ed448's `public_key`, `Ed448Key::from_seed` and `sign` left the seed,
+  the private scalar and the nonce r: the scalar and prefix were built in
+  locals and copied into the key, and `mul_add` decoded the scalar and r
+  into words it returned by value. The key is now derived in place,
+  `mul_add` decodes into arrays it wipes, and the nonce hash's SHAKE256
+  state is taken out with `mem::take` before `finalize_xof` consumes it:
+  none of the three is found afterwards. FFDH `agree` on ffdhe2048
+  (whose exponentiation ffdhe3072 and ffdhe4096 share) left the whole
+  shared secret 34 KiB down, returned through two copies of which only
+  the last was wiped; the exponentiation now writes into the caller's slot (`FixedModulus::pow_into`), and
+  `FixedUint::from_be_bytes` builds its result in place. RFC 6979's
+  `hmac` helper writes each K and V into a wiped buffer of
+  `rfc6979_nonce`'s, where four tags had been left side by side on the
+  portable P-384 build. What remains is listed in docs/CONSTANT_TIME.md:
+  the field and exponentiation temporaries, 16 bytes of the FFDH key, two
+  copies of the last V inside HMAC-SHA-384's finalization, and RSA key
+  generation's many copies of the primes and CRT values, which only the
+  `std` scrub clears. New tests `ic-ec/tests/no_std_residue.rs` and
+  `ic-rsa/tests/no_std_residue.rs`, run without `std` and, by
+  `scripts/check.sh`, optimised. Signatures, keys and shared secrets are
+  unchanged (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without
+  `std`").
 - The compiled-code probe build is pinned to rustc 1.100.0, in
   `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
   stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where

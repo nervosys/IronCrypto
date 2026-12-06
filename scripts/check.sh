@@ -145,6 +145,13 @@ for crate in ic-cipher ic-core ic-drbg ic-ec ic-fips ic-frodokem ic-hash ic-hpke
     echo "-- $crate"
     cargo test -p "$crate" --no-default-features
 done
+# What dead stack keeps without std depends on the optimiser, so these two run
+# optimised as well: the ic-rsa one only so, and the ic-ec one catches in
+# release what the unoptimised build hides (docs/CONSTANT_TIME.md, "Ed448, RSA
+# and FFDH residue without `std`").
+echo "-- no_std residue, release"
+cargo test --release -p ic-ec --no-default-features --test no_std_residue
+cargo test --release -p ic-rsa --no-default-features --test no_std_residue
 
 step "no_std cross-compilation"
 # The same five CI builds. `wasm32-unknown-unknown` used to be in CI's list and

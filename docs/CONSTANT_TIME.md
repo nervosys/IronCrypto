@@ -5864,3 +5864,186 @@ microseconds, median (lowest to third highest):
 
 Every spread overlaps: parity throughout, the largest median moves (+3.6
 percent on prepared P-384 ECDH, +2.9 on portable P-384 ECDH) inside them.
+
+## Ed448, RSA and FFDH residue without `std`, 2026-12-06
+
+What a one-shot operation leaves in dead stack once it returns, measured at
+76f40ed and after. With `std`, the scrubs already in place (eaea34f for RSA
+key generation and FFDH, the Ed448 and ECDSA scrubs before it) clear the
+operations' own frames, and nothing here changes that. Without `std` there
+is no scrub, so what a frame holds when it dies is what stays. The fixes
+below are in place, and they apply to both builds.
+
+### The measurement
+
+A scratch binary, not in the repository: paint 256 KiB below the caller
+with `0xA5`, run the operation, read it back. Each operation runs twice
+with each of two secrets. A byte counts as key-dependent if it differs
+between the secrets and agrees between the two runs of one secret. The
+dead stack is also searched for every eight-byte run of each named secret,
+big-endian and reversed (one window per match; a whole 57-byte value is 50
+windows). The builds are release, fat LTO, on x86-64. "IFMA" is the
+default build. "portable" is `--cfg ic_no_avx512`: without `std` it gives
+the portable NIST multiplication, which is the one that matters on
+embedded targets. The other secret's results agree with these.
+
+| Operation | Build | Key-dependent bytes, before | After | Named secrets found, before | After |
+| --- | --- | --- | --- | --- | --- |
+| `Ed448::public_key` | no `std` | 3649 | 3539 | seed (50), scalar (97) | none |
+| `Ed448Key::from_seed` | no `std` | 3923 | 3790 | seed (50), scalar (190), prefix (100) | the returned key's own scalar (68) and prefix (100), in the caller's frame |
+| `Ed448::sign` | no `std` | 3100 | 2826 | scalar (51), nonce r (50) | none |
+| `Ed448Key::from_seed` | `std` | 333 | 310 | scalar (93), prefix (100) | the returned key's, as above |
+| ECDSA P-384 sign | no `std`, portable | 5961 | 5771 | K1, V1, K2 (41 each), V2 (123), k (12) | V2 (74), k (12) |
+| ECDSA P-384 sign | no `std`, IFMA | 3183 | 3183 | none | none |
+| `Ffdhe2048::agree` | no `std` | 273 | 22 | Z (249, 34 KiB down), x (9) | x (9) |
+| `Ffdhe2048::public_key` | no `std` | 277 | 22 | x (9) | x (9) |
+| `Ffdhe6144::agree` | no `std` | 6 | 6 | none | none |
+| `RsaPrivateKey::from_primes` (2048) | no `std` | 8249 | 8248 | p, q, dp, dq, qinv: 469 to 1030 each, to 35 KiB down | unchanged |
+| `RsaPrivateKey::generate` (2048) | no `std` | 10971 | 10964 | p, q, CRT values and the two accepted candidates: about 600 each, to 56 KiB down | unchanged |
+| `RsaPrivateKey::from_primes` (2048) | `std` | 1956 | 1956 | 121 each, 1 to 3.7 KiB down | unchanged |
+
+Every other operation measured with `std` (`Ed448::public_key` and `sign`,
+P-384 sign, FFDH on all three groups) leaves at most two key-dependent
+bytes, within 71 bytes of the caller, and no named secret, before and
+after.
+
+### The changes
+
+The one pattern behind most of it: a value moved or returned by value is
+copied, and the copy left behind belongs to no one. Nothing drops a
+moved-from slot, and a callee's returned local outlives its frame.
+
+- **Ed448.** `expand_seed` built the scalar and the prefix in locals,
+  returned them as a tuple, and `from_seed_unscrubbed` copied them into
+  the key, which was then moved out again. The key is now derived in
+  place (`Ed448Key::derive`), and `expand_seed` writes into the key's own
+  fields. `from_seed` returns an `Ok` built before the derivation, so
+  there is no copy for the move to the caller to leave. `mul_add`'s
+  `words` returned the scalar's and the nonce's words by value. It now
+  writes into arrays of `mul_add`'s, which are wiped. `finalize_xof` takes
+  the SHAKE256 state by value, and a move can compile to a copy that
+  leaves the state behind with no drop. `hash_to_scalar`, whose state has
+  absorbed the nonce prefix when it derives r, now takes it out with
+  `mem::take`, which leaves a default state that drops. Without it,
+  signing leaves 107 more key-dependent bytes (2933 against 2826), though
+  no eight-byte run of a named secret. The same `take` in `expand_seed`
+  was tried and measured no difference, so it is not kept. The seed's 50
+  windows in the "before" column went with the restructuring; which copy
+  held them was not traced.
+- **FFDH.** `FixedModulus::pow_mont` built its result in a local
+  (`from_mont`) and returned it, and `pow` returned that again. `ffdh`
+  wiped its own copy, but neither of the two below it, and the shared
+  secret was left 34 KiB down. In the compiled `pow_mont` the
+  2048-bit copy is a `memcpy` of 256 bytes from the frame. The result is
+  now written into the caller's slot: `pow_into`, and `pow_mont` takes an
+  `out`. `ffdh` calls `pow_into`. `pow` keeps its signature for its other
+  callers. `FixedUint::from_be_bytes` builds its `Option` in place. The
+  `memcpy` of the value into the `Some` is gone, and the frame went from
+  544 bytes to 40.
+- **RFC 6979.** Item 3 of the brief: `hmac` was already `#[inline(never)]`.
+  HMAC's state is wiped when it drops: `Hmac` has no `Drop` of its own,
+  but its hash cores wipe the chaining value, the buffer and the message
+  schedule. What nothing wiped was the tag. `hmac` returned `H::Tag`, a
+  `Copy` array, and `rfc6979_nonce` kept the four of key setup, K1, V1, K2
+  and V2, in four slots side by side. `hmac` now writes into a caller's
+  buffer (`k`, or a `tag_buf` that `rfc6979_nonce` wipes), and wipes its
+  own tag. On the IFMA build the multiplication's frames happen to
+  overwrite those slots, which is why it showed nothing before.
+
+### What is left, and why
+
+- **The FFDH key's low words.** Without `std`, sixteen bytes: limbs 0 and 1
+  of the 2048-bit private exponent, about 45 KiB down, at the depth of
+  `pow_mont`'s callees, in all three FFDH operations. The copy was not
+  traced to its source.
+- **The last V, in HMAC-SHA-384's finalization.** On the portable P-384
+  build, V2 is still there twice. The copies are inside
+  `Hmac::finalize` and SHA-384's `finalize`, which take their states by
+  value and keep the full digest in locals they do not wipe. Fixing it
+  means changing `Mac::finalize` and the SHA-2 finalizations
+  library-wide. That is a change of its own, not this one. The same goes
+  for twelve eight-byte windows of the nonce k on that build.
+- **RSA key generation and `from_primes` without `std`.** About five
+  copies of each prime and CRT value, to 35 KiB down (`from_primes`) and
+  56 KiB down (`generate`). The copies come from `Copy` values passed by
+  value, `Modulus::new`'s copies, and moves of the 4.5 KiB key. Removing
+  them means reworking the key's construction. Only the `std` scrub
+  clears them, so without `std` they stay. With `std`, the 121 windows of
+  each are the returned key's own copies, in the caller's frames above the
+  scrub, 1 to 3.7 KiB down (`generate`: 6 to 8.8 KiB).
+- **Field and exponentiation temporaries.** Without `std`, the 2.8 to
+  5.8 KB of key-dependent bytes in the Ed448 and P-384 rows are the field
+  arithmetic's temporaries. None of them is a run of a named secret.
+
+### Checks
+
+Two new tests, both without `std`, both run optimised by
+`scripts/check.sh`:
+
+- `ic-ec/tests/no_std_residue.rs` paints 64 KiB and looks for any
+  eight-byte run of the seed, the scalar or the prefix after
+  `Ed448::public_key`, `Ed448Key::from_seed` (the seed only: the key it
+  returns holds the other two) and `Ed448::sign`, with two seeds. It
+  passes in debug and in release.
+- `ic-rsa/tests/no_std_residue.rs` looks for any sixteen-byte run of the
+  shared secret after `Ffdhe2048::agree`, in either byte order, below the
+  caller. It runs in release only: an unoptimised build keeps the result
+  in temporaries of its own, 40 KiB down.
+
+Break-checks, each restored:
+
+- `mul_add`'s wipe of the scalar's words removed fails the ic-ec test
+  (`sign`: scalar), in debug and in release.
+- `derive` building the scalar and prefix in locals and copying them in
+  fails it in release (`public_key`: scalar and prefix).
+- `pow_mont` returning `from_mont`'s value again fails the ic-rsa test
+  (the secret 21.7 KiB down).
+- `ffdh` calling `pow` again fails it (24.7 KiB down in debug).
+- The RFC 6979 change has no test of its own. It is measured above.
+- `hash_to_scalar`'s `take` is not caught by the tests, because what it
+  removes is not a run of a named secret. It is measured above instead.
+
+The RFC 6979 vectors (RFC 6979 A.2.5 and A.2.6 for P-256 and P-384) and the
+FFDH and RSA tests pass. Signatures, keys and shared secrets are
+unchanged. `check-ct.py` passes.
+
+### Speed
+
+A scratch binary over the public entry points (release, fat LTO), 76f40ed
+in a second worktree against this tree, with `std`: the default build (IFMA
+on the Zen 5) and `ic_no_avx512` (MULX/ADX). Two runs of ten rounds, the
+order alternating each round, 20 seconds apart; best of batches,
+microseconds, median of the twenty (lowest to highest):
+
+| Build | Operation | Before | After |
+| --- | --- | --- | --- |
+| IFMA | `Ed448::public_key` | 51.8 (44.1 to 84.5) | 52.5 (43.7 to 62.5) |
+| IFMA | `Ed448::sign` | 109 (92.1 to 135) | 108 (92.2 to 127) |
+| IFMA | `Ed448Key::sign` | 53.2 (46 to 65) | 55.2 (45.5 to 87.6) |
+| IFMA | ECDSA P-256 sign | 8.26 (7.21 to 9.34) | 8.34 (7.4 to 10.5) |
+| IFMA | ECDSA P-384 sign | 44.8 (42.9 to 53.5) | 41 (37.2 to 63.2) |
+| IFMA | `Ffdhe2048::public_key` | 795 (636 to 3484) | 809 (651 to 1007) |
+| IFMA | `Ffdhe2048::agree` | 1636 (1370 to 5601) | 1625 (1269 to 2165) |
+| IFMA | RSA-2048 private operation | 320 (269 to 435) | 326 (248 to 364) |
+| IFMA | RSA-2048 public operation | 7 (6.3 to 10.2) | 6.94 (6.42 to 8.11) |
+| MULX/ADX | `Ed448::public_key` | 51.5 (44.9 to 61) | 53.8 (46.5 to 116) |
+| MULX/ADX | `Ed448::sign` | 109 (96.1 to 150) | 112 (93.9 to 143) |
+| MULX/ADX | `Ed448Key::sign` | 54.1 (46.1 to 70.3) | 53.8 (46 to 69.1) |
+| MULX/ADX | ECDSA P-256 sign | 9.51 (8.61 to 11.5) | 9.87 (8.87 to 13.1) |
+| MULX/ADX | ECDSA P-384 sign | 52 (46.2 to 60.6) | 52 (47.1 to 67.3) |
+| MULX/ADX | `Ffdhe2048::public_key` | 1929 (1454 to 2471) | 1483 (1342 to 1785) |
+| MULX/ADX | `Ffdhe2048::agree` | 3790 (2968 to 7197) | 2872 (2666 to 3644) |
+| MULX/ADX | RSA-2048 private operation | 432 (407 to 537) | 459 (402 to 514) |
+| MULX/ADX | RSA-2048 public operation | 14.6 (12.1 to 16.4) | 11.5 (10.6 to 13.7) |
+
+Ed448, ECDSA and the IFMA exponentiations are at parity: every spread
+overlaps, and the median moves are inside them. Each of the two runs alone
+had a median move of up to 20 percent that the other did not repeat
+(MULX/ADX `Ed448::public_key` +19.9, then +1.1). On MULX/ADX, FFDH and the
+RSA public operation were 20 to 25 percent faster in both runs. The only
+changes on their path are `pow_mont`'s last product and
+`from_be_bytes`, neither of them in the exponentiation's loop. The likely cause is the frames' new sizes, which move the hot
+loop's stack addresses. That was not confirmed, and the gain is not
+claimed: what matters here is that nothing is slower. The RSA private
+operation, on the same multiplication over half-width moduli, is at
+parity (+6 percent, inside its spread).
