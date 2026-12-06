@@ -57,6 +57,7 @@
 //! leaves thirteen. No sequence here uses more than twelve; the compiler
 //! assigns every one but `rax` and `rdx`, which `mul` and `mulx` dictate.
 
+use super::arith::{Encoded, Secret};
 use core::arch::asm;
 use core::mem::MaybeUninit;
 
@@ -525,83 +526,6 @@ pub(crate) mod ladder_probe {
     }
 }
 
-/// A secret-derived temporary (a digit array, a scalar's bytes, a selected
-/// entry), wiped when it leaves scope by the same volatile stores as
-/// [`Ladder`], on every exit. Plain data only: the wipe writes a zero byte
-/// over every byte of the value, which is a valid value for these integer
-/// arrays and limb structs. The test build records at each drop whether the
-/// value was clear after the wipe ([`secret_probe`]).
-pub(crate) struct Secret<T>(T);
-
-impl<T> Secret<T> {
-    #[inline(always)]
-    pub(crate) fn new(value: T) -> Self {
-        Self(value)
-    }
-}
-
-impl<T> core::ops::Deref for Secret<T> {
-    type Target = T;
-    #[inline(always)]
-    fn deref(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T> core::ops::DerefMut for Secret<T> {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut T {
-        &mut self.0
-    }
-}
-
-impl<T> Drop for Secret<T> {
-    fn drop(&mut self) {
-        let p = core::ptr::addr_of_mut!(self.0).cast::<u8>();
-        for i in 0..core::mem::size_of::<T>() {
-            // SAFETY: `p + i` lies within `self.0`, which this guard owns
-            // exclusively, and a zero byte is a valid value of plain data.
-            unsafe { core::ptr::write_volatile(p.add(i), 0) };
-        }
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-        #[cfg(all(test, feature = "std"))]
-        secret_probe::record(
-            (0..core::mem::size_of::<T>())
-                // SAFETY: every byte was written just above.
-                .all(|i| unsafe { core::ptr::read_volatile(p.add(i)) } == 0),
-        );
-    }
-}
-
-/// Test-only record of every [`Secret`] drop on this thread.
-#[cfg(all(test, feature = "std"))]
-pub(crate) mod secret_probe {
-    use core::cell::Cell;
-
-    std::thread_local! {
-        static DROPS: Cell<usize> = const { Cell::new(0) };
-        static DIRTY: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(crate) fn record(clear: bool) {
-        DROPS.with(|c| c.set(c.get() + 1));
-        if !clear {
-            DIRTY.with(|c| c.set(c.get() + 1));
-        }
-    }
-
-    /// Clears the record. Call at the start of a test.
-    pub(crate) fn reset() {
-        DROPS.with(|c| c.set(0));
-        DIRTY.with(|c| c.set(0));
-    }
-
-    /// `(drops, drops that found their value not clear)` since [`reset`].
-    pub(crate) fn snapshot() -> (usize, usize) {
-        (DROPS.with(Cell::get), DIRTY.with(Cell::get))
-    }
-}
-
 /// Jacobian doubling as one block of assembly, where the CPU has BMI2 and
 /// ADX; `None` where it does not.
 #[inline(always)]
@@ -690,7 +614,7 @@ pub(crate) fn mul_scalar(
     if !has_adx() {
         return None;
     }
-    let secret_bytes = Secret::new(scalar.to_bytes());
+    let secret_bytes = Secret::new(Encoded(scalar.to_bytes()));
     let bytes = secret_bytes.as_ref();
     let digits = Secret::new(signed_digits_w(bytes, WIDTH));
     let n = digit_count(bytes.len(), WIDTH);
@@ -764,7 +688,7 @@ pub(crate) fn table_mul<const E: usize>(
         return None;
     }
     let w = width::<E>();
-    let secret_bytes = Secret::new(scalar.to_bytes());
+    let secret_bytes = Secret::new(Encoded(scalar.to_bytes()));
     let digits = Secret::new(signed_digits_w(secret_bytes.as_ref(), w));
     let n = digit_count(secret_bytes.as_ref().len(), w);
     // The first window whose addition must be complete: public, from the
@@ -799,7 +723,7 @@ pub(crate) fn table_mul<const E: usize>(
     let [x, y, z] = unsafe { read::<TABLE, 3>(&buf, 0) };
     let mut acc = Point::from_coordinates(Fp(x), Fp(y), Fp(z));
     for (i, &digit) in digits.iter().enumerate().take(n).skip(first_complete) {
-        acc = window(windows, i).add_to(&acc, digit, true);
+        acc = window(windows, i).add_to(&acc, digit, true, &mut xy);
     }
     Some(acc)
 }
@@ -1956,7 +1880,7 @@ mod tests {
     #[test]
     fn the_buffer_multiplications_wipe_their_buffers() {
         use super::ladder_probe as probe;
-        use super::secret_probe;
+        use crate::nist::arith::secret_probe;
         use crate::nist::point::Point;
         use crate::p256::P256;
         if !has_adx() {

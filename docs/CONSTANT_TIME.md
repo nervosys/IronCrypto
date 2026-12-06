@@ -5659,3 +5659,178 @@ the `.s` does, by name, declares nothing but LLVM intrinsics and
 `rust_eh_personality` (every crate's code is in it), and its `ct_fe51_add`
 is two `add <2 x i64>` and one `add i64`, which are the two `paddq` and the
 `addq` of the assembly.
+
+## The scalar and the entry in the multiplications' frames, 2026-12-05
+
+Three items for builds without `std`, where no stack scrub runs after an
+operation on a NIST key: the scan masks (`ScanMasks`), the selected entry
+and digit sign that P-384's affine select spilled, and the selected entry in
+the callers' frames. The first two were already gone at 6af4231, by "NIST
+probe gaps and the scan masks" and "The selects' entry and sign, into the
+caller's memory"; this reads them again in the compiled code and puts the
+vector scans under `STACK_CLEAN`. The third, measured, was the smaller part
+of a larger one: the multiplications without `std` left the whole secret
+scalar in their dead frames.
+
+### What a build without `std` left
+
+A scratch harness, not in the repository, as in "Stack scrubbing after
+X25519": `ic-ec` without `std` (no scrub, no CPU detection but the IFMA
+one, which asks CPUID itself), release with fat LTO, x86-64 Windows on the
+Zen 5; 64 KiB below the probe painted, each operation run twice with each of
+two keys, and the bytes from 1 KiB below the probe that differ between the
+keys and agree between the runs counted. It also searched the image for every
+8-byte run of the private key, big-endian and little-endian, and of its
+signed digits at widths 4 and 5. Run on the default build (IFMA) and with
+`--cfg ic_no_avx512` (the portable multiplication, `Point::mul_scalar_generic`,
+since MULX/ADX is chosen at run time only with `std`).
+
+At 6af4231, on both paths, ECDH `public_key` and `agree` on P-256 and P-384
+left the private key itself, big-endian, 8.3 to 18.2 KiB below the caller,
+and its width-5 signed digits beside it or 3.4 to 13.8 KiB deep: the
+multiplication's `scalar.to_bytes()` and `signed_digits_w`, unguarded in
+`mul_scalar_generic`, `Comb::mul_generic` and the three IFMA
+multiplications (the MULX/ADX ones already held both in a `Secret`). ECDSA
+signing runs the same multiplication on the nonce, so it leaves `k` the same
+way (inferred, not searched for: the harness does not know `k`); one
+signature's `k` gives the private key. Key-dependent bytes,
+IFMA / portable: P-256 `public_key` 1036 / 1046, `agree` 1234 / 1245, sign
+940 / 1512; P-384 `public_key` 2050 / 2059, `agree` 2105 / 2112, sign 3001 /
+6037.
+
+### The change
+
+- `Secret<T>`, the guard the MULX/ADX multiplications used, moves from
+  `p256_x86` to `nist::arith`, on every target. It was byte-wise volatile
+  stores under `unsafe`, which this crate allows only in the x86-64
+  assembly modules; it is now `Secret<T: Wipe>`, each type wiping itself
+  without `unsafe`: a scalar's encoding (`Encoded`) and the points by
+  `ic_core::Zeroize` (volatile stores and a fence), the `i8` digits by plain
+  stores of zero followed by `black_box` on the array's address, whose
+  memory clobber keeps them (`ic_core` has no `Zeroize` for `i8`, and
+  `ic-core` is not this change's to edit).
+- `Point::mul_scalar_generic`, `Comb::mul_generic`, `gentable::mul_generic`
+  and the IFMA `mul_scalar`, `comb_mul` and `table_mul` hold the scalar's
+  bytes and digits in `Secret`s. `mul_scalar_generic` and `Comb::mul_generic`
+  hold the selected entry in one, and IFMA `mul_scalar` its last entry in the
+  `Fp` form.
+- `AffineWindow::add_to` reads the entry into the caller's slot rather than
+  a local of its own frame: the `Secret` of the portable and MULX/ADX
+  multiplications, the wiped `entry` of the IFMA ones.
+- `scalar_from_slice` wipes its copy of the private key (P-256, P-384,
+  P-521, and the macro for secp256k1 and the Brainpool curves). Its words
+  are stored in `sign_unscrubbed`'s frame (P-256: four slots of `%rbp`);
+  the harness did not find them afterwards, overwritten by later work, so
+  this is a wipe of a store the compiled code makes, not of a measured
+  residue.
+- `from_bytes`, on every ring `mont_field!` builds, holds the plain limbs it
+  decodes in a `Secret` (`Wipe` for `[u64; N]` is `ic_core::Zeroize`),
+  wiped on both ways out. Without it, the byte copy's wipe above left the
+  same key as limbs: in the residue build, P-384's `scalar_from_slice`, out
+  of line, kept six byte-swapped words at `40(%rsp)` to `87(%rsp)` (the
+  array handed to `to_mont`), and P-256's, inlined into `load_scalar`, four
+  at `40(%rsp)` to `71(%rsp)`; only the first, reused as the byte wipe's
+  temporary, was overwritten. After, six (P-384) and four (P-256) `movq $0`
+  and a `#MEMBARRIER` clear the array where the in-range and out-of-range
+  paths meet; no branch or indexed load was added. A field element's
+  decoding, a public coordinate's, pays the same few stores: ECDSA verify
+  measured at parity against 078a00b (P-256 23.6 / 23.6 µs, P-384 71.8 /
+  73.4 µs, medians of ten alternating rounds, spreads overlapping).
+  `decoding_a_scalar_wipes_its_limbs` counts one clear drop per decoding,
+  in range or not, on P-256, P-384, P-521, secp256k1 and brainpoolP256r1;
+  it fails with the guard removed or its wipe emptied.
+
+After, the same harness finds no run of the key or its digits on either
+path, for any of the six operations. Key-dependent bytes, IFMA / portable:
+P-256 `public_key` 854 / 863, `agree` 1052 / 1062, sign 860 / 1424; P-384
+`public_key` 1928 / 1785, `agree` 1982 / 1838, sign 2911 / 5727. (Each
+signing image also holds two words of `d` 183 bytes below the probe, in
+`sign_unscrubbed`'s save of the callee-saved `xmm6` on Windows: the
+harness's own register, which held the key from searching the ECDH image.
+Run first, signing shows none, before and after.)
+
+Compiled (the portable P-384 multiplication, the harness build): the entry's
+slot, `512(%rbx)` to `655(%rbx)`, cleared by eighteen `movq $0` after the
+last addition; the digits, `1696(%rbx)`, by `movaps` of a zeroed register
+and the address stored for `black_box`; the bytes by `Zeroize`'s eight-byte
+volatile stores. No branch, no indexed load and no barrier changed; the
+wipes are once per multiplication, after its last addition.
+
+### Left
+
+- **The accumulator.** `acc = acc.double()` reads what it writes, so each
+  doubling's result reaches the accumulator through a temporary the compiler
+  places in the multiplication's frame (P-384: `1952(%rbx)`, `memcpy`'d to
+  the slot). A guard on the slot left the temporary, and two slots used in
+  turn still went through a temporary, so the accumulator is not guarded and
+  no claim is made for it. It and the formulas' field temporaries -- what
+  the counts above still are -- are what the `std` scrub clears; without
+  `std` they stay.
+- P-521's `p521_58` multiplication, which recodes the scalar itself
+  (`digits5`), was not read here.
+- The IFMA selects (`ct_p256_ifma_select`, `ct_p384_ifma_select`) pass the
+  masks' address to the out-of-line kernel, which `STACK_CLEAN` refuses on
+  principle; read by hand, the masks are at `8(%rsp)` to `135(%rsp)`,
+  cleared by sixteen `movq $0` straight after the call and a
+  `#MEMBARRIER`, the address alone at `(%rsp)`.
+
+### The selects and the scans, read again
+
+On 6af4231's probe build: P-384's affine select (`ct_p384_comb_select`, a
+tail call to `AffineWindow::select_into`) pushes three registers, stores the
+sixteen masks at `-120(%rsp)` to `(%rsp)` and their address at `-128(%rsp)`,
+and clears the sixteen words with `movq $0` before `#MEMBARRIER` and the
+negation; nothing at `-112..-124(%rsp)` but masks. AArch64 stores them at
+`[sp]` to `[sp, #120]` and clears each with `str xzr`. The four probes
+already in `STACK_CLEAN` pass on both targets.
+
+`STACK_CLEAN` gains the vector scans the masks go to by address, x86-64
+only: `ct_p256_scan_avx2` (P-256's table scan on AVX2, an existing probe,
+already clean) and two new probes, `ct_p256_ifma_scan` and
+`ct_p384_ifma_scan`, the IFMA multiplications' window scan alone (each
+excused one counter loop, the loop over the sixteen entries, as the selects
+are). `stack_failures` skips a listed probe that a target does not build.
+Break-checks, restored: `black_box(m)` on each mask in the IFMA kernel
+fails both new probes (`movq %r8, -8(%rsp)`), and `black_box(mask)` in the
+P-256 AVX2 kernel fails `ct_p256_scan_avx2`. `check-ct.py` on x86-64: 258
+probes; aarch64: 80; both pass.
+
+### Checks
+
+`the_portable_multiplications_wipe_their_temporaries` (P-256, P-384, P-521,
+ten scalars each) counts three clear `Secret` drops for each of
+`mul_scalar_generic` and `Comb::mul_generic`, and checks the two agree;
+`each_multiplication_wipes_the_scalar` three for IFMA `mul_scalar` and two
+for `comb_mul` and `table_mul`, skipped without IFMA. Break-checks,
+restored: no wipe in `Secret`'s `Drop` fails both and the two MULX/ADX
+tests; the digits' zero stores removed (the `black_box` kept) fails the
+same four; the portable entry, the comb's digits or the IFMA entry
+unguarded each fails its test.
+
+### Speed
+
+A scratch binary over the public entry points (release, fat LTO), 6af4231
+in a second worktree against this tree, three builds each: default `std`
+(IFMA on the Zen 5), `std` with `ic_no_avx512` (MULX/ADX), and without `std`
+with `ic_no_avx512` (the portable multiplication). Twelve rounds, the order
+alternating, 30 seconds apart; best of seven batches of about 20 ms,
+microseconds, median (lowest to third highest):
+
+| Build | Operation | Before | After |
+| --- | --- | --- | --- |
+| IFMA | ECDSA P-256 sign | 8.60 (7.99 to 9.83) | 8.60 (7.79 to 9.14) |
+| IFMA | ECDSA P-384 sign | 40.7 (38.0 to 43.4) | 40.5 (37.2 to 42.6) |
+| IFMA | ECDH P-256 | 26.9 (24.6 to 28.6) | 26.8 (23.2 to 31.2) |
+| IFMA | ECDH P-384 | 75.4 (68.1 to 83.9) | 75.1 (70.5 to 96.2) |
+| IFMA | ECDH P-384 prepared | 38.6 (33.1 to 41.4) | 40.0 (33.0 to 44.3) |
+| MULX/ADX | ECDSA P-256 sign | 10.2 (9.06 to 10.7) | 10.2 (9.25 to 11.5) |
+| MULX/ADX | ECDSA P-384 sign | 52.4 (48.5 to 56.6) | 51.8 (45.9 to 55.2) |
+| MULX/ADX | ECDH P-256 | 32.3 (29.4 to 34.6) | 33.3 (28.2 to 34.3) |
+| MULX/ADX | ECDH P-384 | 108 (102 to 117) | 106 (97.0 to 109) |
+| portable, no `std` | ECDSA P-256 sign | 60.5 (56.0 to 71.7) | 61.9 (55.0 to 66.4) |
+| portable, no `std` | ECDSA P-384 sign | 275 (259 to 291) | 273 (252 to 288) |
+| portable, no `std` | ECDH P-256 | 52.9 (48.9 to 56.6) | 53.4 (50.1 to 57.9) |
+| portable, no `std` | ECDH P-384 | 248 (228 to 262) | 255 (224 to 266) |
+
+Every spread overlaps: parity throughout, the largest median moves (+3.6
+percent on prepared P-384 ECDH, +2.9 on portable P-384 ECDH) inside them.

@@ -1095,6 +1095,18 @@ mod x86_nist_ifma {
         unsafe { p::p256_select(w, digit, out) }
     }
 
+    /// The window scan `ct_p256_ifma_select` hands the masks to by
+    /// address, alone: STACK_CLEAN in check-ct.py.
+    ///
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_p256_ifma_scan(w: &[p::P256; 16], masks: &[u64; 16], out: &mut p::P256) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { p::p256_scan(w, masks, out) }
+    }
+
     #[no_mangle]
     pub fn ct_p256_ifma_from_limbs(limbs: &[u64; 5]) -> [u64; 4] {
         p::p256_from_limbs(limbs)
@@ -1212,6 +1224,18 @@ mod x86_nist_ifma {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
         unsafe { p::p384_select(w, digit, out) }
+    }
+
+    /// The window scan `ct_p384_ifma_select` hands the masks to by
+    /// address, alone: STACK_CLEAN in check-ct.py.
+    ///
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_p384_ifma_scan(w: &[p::P384; 16], masks: &[u64; 16], out: &mut p::P384) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { p::p384_scan(w, masks, out) }
     }
 
     #[no_mangle]

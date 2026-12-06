@@ -181,7 +181,10 @@ impl Curve for P256 {
             return None;
         }
         b.copy_from_slice(bytes);
-        Fn::from_bytes(&b)
+        let k = Fn::from_bytes(&b);
+        // A private key's copy, wiped: without `std` nothing else clears it.
+        ic_core::Zeroize::zeroize(&mut b);
+        k
     }
 
     #[cfg(target_arch = "x86_64")]

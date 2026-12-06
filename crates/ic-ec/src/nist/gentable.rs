@@ -53,7 +53,7 @@
 use ic_core::ct::Choice;
 
 use super::arith::Field;
-use super::arith::ScanMasks;
+use super::arith::{Encoded, ScanMasks, Secret};
 use super::point::AffinePoint;
 use super::point::Curve;
 use super::point::Point;
@@ -215,13 +215,22 @@ impl<C: Curve> Comb<C> {
     /// finds scalars on every curve where an incomplete addition at the last
     /// position meets equal inputs, and fails if that position is made
     /// incomplete.
+    ///
+    /// The scalar's bytes and digits and each digit's entry are held in
+    /// guarded slots ([`Secret`]), wiped as this returns, as in
+    /// [`Point::mul_scalar_generic`], and the accumulator is not, for the
+    /// reason given there.
     pub(crate) fn mul_generic(&self, scalar: &C::Scalar) -> Point<C> {
-        let bytes = scalar.to_bytes();
+        let bytes = Secret::new(Encoded(scalar.to_bytes()));
         debug_assert_eq!(bytes.as_ref().len(), C::SCALAR_BYTES);
-        let digits = signed_digits_w(bytes.as_ref(), WIDTH);
+        let digits = Secret::new(signed_digits_w(bytes.as_ref(), WIDTH));
         let n = digit_count(C::SCALAR_BYTES, WIDTH);
         let m = comb_span::<C>();
 
+        let mut entry = Secret::new(AffinePoint {
+            x: C::Field::ZERO,
+            y: C::Field::ZERO,
+        });
         let mut acc = Point::identity();
         for j in (0..m).rev() {
             if j + 1 < m {
@@ -234,7 +243,7 @@ impl<C: Curve> Comb<C> {
                 // Past the top digit: a public position, always zero.
                 let i = c * m + j;
                 if i < n {
-                    acc = window.add_to(&acc, digits[i], complete);
+                    acc = window.add_to(&acc, digits[i], complete, &mut entry);
                 }
             }
         }
@@ -354,19 +363,26 @@ impl<C: Curve, const E: usize> AffineWindow<C, E> {
 
     /// `acc + digit * base`, in constant time. With `complete` false, `acc`
     /// must not equal `digit * base`; see [`mul`].
-    pub(super) fn add_to(&self, acc: &Point<C>, digit: i8, complete: bool) -> Point<C> {
-        let mut entry = AffinePoint {
-            x: C::Field::ZERO,
-            y: C::Field::ZERO,
-        };
-        self.select_into(digit, &mut entry);
+    ///
+    /// The entry is read into the caller's `entry`, a slot the
+    /// multiplication keeps for every digit and wipes once at its end
+    /// ([`Secret`]), not into a local of this frame, where the last digit's
+    /// entry stayed after the multiplication returned.
+    pub(super) fn add_to(
+        &self,
+        acc: &Point<C>,
+        digit: i8,
+        complete: bool,
+        entry: &mut AffinePoint<C>,
+    ) -> Point<C> {
+        self.select_into(digit, entry);
         // A zero digit adds the identity, which has no affine form: the
         // addition is made anyway, of zeros, and discarded. All ones for a
         // zero digit: `digit as u8` is below 256, so subtracting one sets the
         // top bit only from zero.
         let zero = ((digit as u8 as u64).wrapping_sub(1) >> 63).wrapping_neg();
         if complete {
-            let mut out = acc.add(&Point::from_affine(&entry));
+            let mut out = acc.add(&Point::from_affine(entry));
             Point::cmov(&mut out, acc, equal(digit as u8, 0));
             out
         } else {
@@ -471,15 +487,19 @@ pub(crate) fn mul_generic<C: Curve, const E: usize>(
     scalar: &C::Scalar,
 ) -> Point<C> {
     let w = width::<E>();
-    let bytes = scalar.to_bytes();
-    let digits = signed_digits_w(bytes.as_ref(), w);
+    let bytes = Secret::new(Encoded(scalar.to_bytes()));
+    let digits = Secret::new(signed_digits_w(bytes.as_ref(), w));
     let n = digit_count(bytes.as_ref().len(), w);
     debug_assert!(n <= windows.len());
 
+    let mut entry = Secret::new(AffinePoint {
+        x: C::Field::ZERO,
+        y: C::Field::ZERO,
+    });
     let mut acc = Point::identity();
     for (i, digit) in digits.iter().take(n).enumerate() {
         let complete = w * (i + 1) >= C::ORDER_BITS;
-        acc = window(windows, i).add_to(&acc, *digit, complete);
+        acc = window(windows, i).add_to(&acc, *digit, complete, &mut entry);
     }
     acc
 }

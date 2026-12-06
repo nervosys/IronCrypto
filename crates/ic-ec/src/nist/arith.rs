@@ -714,6 +714,150 @@ pub(crate) mod wiped_probe {
     }
 }
 
+/// A secret-derived temporary (a scalar's bytes, its digits, a selected
+/// entry), wiped when it leaves scope, on every exit, by the
+/// value's own [`Wipe`]. The test build records at each drop whether the
+/// value was clear after the wipe ([`secret_probe`]).
+///
+/// Every scalar multiplication on a secret scalar holds its scalar's bytes,
+/// the recoded digits and the selected entry in one of these, on every
+/// backend: without `std` nothing scrubs the stack after the operation, and
+/// the portable multiplication, the prepared key's and the AVX-512 IFMA ones
+/// used to leave the whole scalar, as bytes and as digits, in their dead
+/// frames (docs/CONSTANT_TIME.md, "The scalar and the entry in the
+/// multiplications' frames"). Like [`Wiped`], it wipes this variable's
+/// storage only, not copies the compiler made elsewhere.
+///
+/// Portable, so without `unsafe`: the wipe is the value's [`Wipe`], where
+/// the version that was private to the x86-64 assembly wrote every byte
+/// with a volatile store.
+pub(crate) struct Secret<T: Wipe>(T);
+
+impl<T: Wipe> Secret<T> {
+    #[inline(always)]
+    pub(crate) fn new(value: T) -> Self {
+        Self(value)
+    }
+}
+
+impl<T: Wipe> core::ops::Deref for Secret<T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Wipe> core::ops::DerefMut for Secret<T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+impl<T: Wipe> Drop for Secret<T> {
+    fn drop(&mut self) {
+        self.0.wipe();
+        #[cfg(all(test, feature = "std"))]
+        secret_probe::record(self.0.is_clear());
+    }
+}
+
+/// A value [`Secret`] can hold: one it can overwrite with zeros, in place,
+/// by stores the optimiser keeps.
+pub(crate) trait Wipe {
+    /// Overwrite every word with zeros.
+    fn wipe(&mut self);
+    /// Whether every word is zero, for [`secret_probe`].
+    #[cfg(all(test, feature = "std"))]
+    fn is_clear(&self) -> bool;
+}
+
+/// A scalar's encoding ([`Field::to_bytes`]) for a [`Secret`] slot, wiped by
+/// [`ic_core::Zeroize`], volatile stores and a fence. A wrapper because the
+/// encoding's type is generic, known only as `AsMut<[u8]>`.
+#[derive(Clone, Copy)]
+pub(crate) struct Encoded<B>(pub(crate) B);
+
+impl<B: AsRef<[u8]>> AsRef<[u8]> for Encoded<B> {
+    #[inline(always)]
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+}
+
+impl<B: AsRef<[u8]> + AsMut<[u8]>> Wipe for Encoded<B> {
+    #[inline]
+    fn wipe(&mut self) {
+        ic_core::Zeroize::zeroize(self.0.as_mut());
+    }
+    #[cfg(all(test, feature = "std"))]
+    fn is_clear(&self) -> bool {
+        self.0.as_ref().iter().all(|&b| b == 0)
+    }
+}
+
+/// Signed digits. `ic_core` has no `Zeroize` for `i8`, and this crate has no
+/// `unsafe` outside the x86-64 assembly to make one; so plain stores of zero,
+/// then the array's address into `black_box`, whose memory-clobbering block
+/// might read it, so the stores cannot be dropped as dead. The address is
+/// all it stores, as for [`ScanMasks`].
+impl<const N: usize> Wipe for [i8; N] {
+    #[inline]
+    fn wipe(&mut self) {
+        for d in self.iter_mut() {
+            *d = 0;
+        }
+        core::hint::black_box(&mut *self);
+    }
+    #[cfg(all(test, feature = "std"))]
+    fn is_clear(&self) -> bool {
+        self.iter().all(|&d| d == 0)
+    }
+}
+
+/// Plain limbs, as [`Field::from_bytes`] decodes them: wiped by
+/// [`ic_core::Zeroize`], volatile stores and a fence.
+impl<const N: usize> Wipe for [u64; N] {
+    #[inline]
+    fn wipe(&mut self) {
+        ic_core::Zeroize::zeroize(self);
+    }
+    #[cfg(all(test, feature = "std"))]
+    fn is_clear(&self) -> bool {
+        self.iter().all(|&w| w == 0)
+    }
+}
+
+/// Test-only record of every [`Secret`] drop on this thread.
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod secret_probe {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static DROPS: Cell<usize> = const { Cell::new(0) };
+        static DIRTY: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn record(clear: bool) {
+        DROPS.with(|c| c.set(c.get() + 1));
+        if !clear {
+            DIRTY.with(|c| c.set(c.get() + 1));
+        }
+    }
+
+    /// Clears the record. Call at the start of a test.
+    pub(crate) fn reset() {
+        DROPS.with(|c| c.set(0));
+        DIRTY.with(|c| c.set(0));
+    }
+
+    /// `(drops, drops that found their value not clear)` since [`reset`].
+    pub(crate) fn snapshot() -> (usize, usize) {
+        (DROPS.with(Cell::get), DIRTY.with(Cell::get))
+    }
+}
+
 /// Generate a constant-time Montgomery residue ring.
 ///
 /// `$limbs` is the width in 64-bit words and `$bytes` is the width of the
@@ -979,12 +1123,19 @@ macro_rules! mont_field {
             }
 
             fn from_bytes(bytes: &Self::Bytes) -> Option<Self> {
-                let limbs: [u64; $limbs] = $crate::nist::arith::from_be_bytes(bytes.as_ref());
-                let (_, borrow) = $crate::nist::arith::sbb(limbs, Self::MODULUS);
+                // The plain limbs are the encoding's value: a private key's,
+                // from `scalar_from_slice`. Without `std` nothing scrubs the
+                // stack afterwards, so they are held in a `Secret` and wiped
+                // on both ways out (docs/CONSTANT_TIME.md, "The scalar and
+                // the entry in the multiplications' frames").
+                let limbs = $crate::nist::arith::Secret::new(
+                    $crate::nist::arith::from_be_bytes::<$limbs>(bytes.as_ref()),
+                );
+                let (_, borrow) = $crate::nist::arith::sbb(*limbs, Self::MODULUS);
                 if borrow == 0 {
                     return None;
                 }
-                Some(Self::to_mont(limbs))
+                Some(Self::to_mont(*limbs))
             }
 
             fn from_bytes_reduced(bytes: &Self::Bytes) -> Self {

@@ -73,6 +73,24 @@ all of them.
   `ct_p384_window_select`); the old code fails it. ECDSA and ECDH on
   P-256, P-384 and P-521 measured at parity (docs/CONSTANT_TIME.md, "The
   selects' entry and sign, into the caller's memory").
+- **The NIST scalar multiplications wipe the scalar and the selected
+  entry.** Without `std`, where nothing scrubs the stack, ECDH and ECDSA on
+  P-256 and P-384 left the whole secret scalar -- the private key, or
+  signing's nonce, from which one signature gives the key -- in dead stack,
+  as bytes and as signed digits, 3 to 18 KiB below the caller, on the
+  portable and the AVX-512 IFMA multiplications. The portable, prepared-key and IFMA
+  multiplications now hold the scalar's bytes and digits and the selected
+  entry in wiped slots, as the MULX/ADX ones did; `AffineWindow::add_to`
+  reads its entry into the caller's slot; `scalar_from_slice` wipes its
+  copy of the key, and `from_bytes` the limbs it decodes the key into, on
+  every curve. A paint-and-diff harness finds no run of the key or
+  its digits afterwards; the accumulator and the formulas' temporaries
+  remain, cleared only by the `std` scrub. `check-ct.py`'s `STACK_CLEAN`
+  now also holds the vector scans the masks go to by address
+  (`ct_p256_scan_avx2` and two new probes, `ct_p256_ifma_scan` and
+  `ct_p384_ifma_scan`). ECDSA and ECDH on P-256 and P-384 measured at
+  parity on the IFMA, MULX/ADX and portable builds (docs/CONSTANT_TIME.md,
+  "The scalar and the entry in the multiplications' frames").
 - The compiled-code probe build is pinned to rustc 1.100.0, in
   `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
   stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where

@@ -7,7 +7,8 @@
 //! BMI2 or ADX, and the caller then uses the generic arithmetic, which
 //! computes the same function.
 
-use super::p256_x86::{has_adx, Ladder, Secret};
+use super::arith::{Encoded, Secret};
+use super::p256_x86::{has_adx, Ladder};
 use core::mem::MaybeUninit;
 
 /// `a * b * 2^-384` modulo P-384's prime, canonical; `None` without BMI2
@@ -303,7 +304,7 @@ pub(crate) fn mul_scalar(
     if !has_adx() {
         return None;
     }
-    let secret_bytes = Secret::new(scalar.to_bytes());
+    let secret_bytes = Secret::new(Encoded(scalar.to_bytes()));
     let bytes = secret_bytes.as_ref();
     let digits = Secret::new(signed_digits_w(bytes, WIDTH));
     let n = digit_count(bytes.len(), WIDTH);
@@ -341,7 +342,7 @@ pub(crate) fn mul_scalar(
     // SAFETY: slots 0 to 2 are written.
     let [x, y, z] = unsafe { read::<LADDER, 3>(&buf, super::p384_x86_point::DOUBLE_IN_PLACE_X) };
     let acc = Point::from_coordinates(Fp(x), Fp(y), Fp(z));
-    let mut out = window.add_to(&acc, digits[0], true);
+    let mut out = window.add_to(&acc, digits[0], true, &mut xy);
     let base_inf = core::hint::black_box(p.z().zero_mask());
     Point::cmov(&mut out, &identity, Choice::from_u8((base_inf & 1) as u8));
     Some(out)
@@ -709,8 +710,9 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn the_buffer_multiplication_wipes_its_buffer() {
+        use crate::nist::arith::secret_probe;
         use crate::nist::arith::Field;
-        use crate::nist::p256_x86::{ladder_probe as probe, secret_probe};
+        use crate::nist::p256_x86::ladder_probe as probe;
         use crate::nist::point::Point;
         type S = <P384 as Curve>::Scalar;
         if !has_adx() {
