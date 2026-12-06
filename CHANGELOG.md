@@ -17,6 +17,11 @@ all of them.
   (`FEATURE_BUILDS`). `ct_fe51_add` is the portable radix-2^51 field's
   `Fe::add`, on the 64-bit targets, beside `ct_fe64_add`
   (docs/CONSTANT_TIME.md, "Two probes for IronProof").
+- **Probes of P-256's portable field for IronProof.** `ct_p256_field_add`,
+  `ct_p256_field_sub`, `ct_p256_field_mul` and `ct_p256_field_square` are
+  `nist::p256_field`'s module functions on words below p, not its `active`
+  dispatch (the assembly on x86-64), required on the 64-bit targets
+  (docs/CONSTANT_TIME.md, "P-256's portable field for IronProof").
 
 ### Changed
 

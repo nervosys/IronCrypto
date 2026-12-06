@@ -538,6 +538,35 @@ pub fn ct_fe51_add(a: &[u64; 5], b: &[u64; 5]) -> [u64; 5] {
     ic_ec::ct_probes::fe51_add(a, b)
 }
 
+// P-256's portable field (`p256_field`'s module functions in ic-ec, not its
+// `active` dispatch, which is the assembly on x86-64), on words below p, on
+// the 64-bit targets: the field P-256 runs on aarch64, compiled everywhere
+// pointers are 64 bits, for IronProof to read in this build's LLVM IR and
+// assembly. Words in, words out.
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_field_add(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    ic_ec::ct_probes::p256_field::add(a, b)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_field_sub(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    ic_ec::ct_probes::p256_field::sub(a, b)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_field_mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    ic_ec::ct_probes::p256_field::mul(a, b)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_field_square(a: &[u64; 4]) -> [u64; 4] {
+    ic_ec::ct_probes::p256_field::square(a)
+}
+
 // The x86-64 Curve25519 backends. x86-64 only, which is the only target they
 // compile for; scripts/check-ct.py requires these there and nowhere else.
 #[cfg(target_arch = "x86_64")]
