@@ -459,6 +459,37 @@ mod tests {
         }
     }
 
+    /// The HPKE entries for draft-ietf-hpke-pq-05's KEMs state the sizes
+    /// `ic_hpke::pq` uses, and each CAST type's `ID` is its entry.
+    #[cfg(not(ic_approved_only))]
+    #[test]
+    fn hpke_pq_sizes_match_the_ontology() {
+        use crate::hpke::pq::{HpkeMlKem1024, HpkeMlKem1024P384, HpkeXWing, PqKem};
+        use ic_core::traits::Algorithm;
+        for (id, kem) in [
+            (HpkeMlKem1024P384::ID, PqKem::MlKem1024P384),
+            (HpkeMlKem1024::ID, PqKem::MlKem1024),
+            (HpkeXWing::ID, PqKem::XWing),
+        ] {
+            let e = ic_ontology::get(id).unwrap_or_else(|| panic!("{id} is not in the ontology"));
+            assert_eq!(e.id, id);
+            let p = |name: &str| {
+                e.params
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| (p.min as usize, p.max as usize, p.recommended as usize))
+            };
+            for (name, len) in [
+                ("private-key", kem.private_key_len()),
+                ("public-key", kem.public_key_len()),
+                ("enc", kem.enc_len()),
+                ("tag", crate::hpke::TAG_LEN),
+            ] {
+                assert_eq!(p(name), Some((len, len, len)), "{id} {name}");
+            }
+        }
+    }
+
     /// The RSA entries' size bounds are the ones `ic_rsa` enforces: the
     /// modulus, signature and ciphertext from its smallest modulus to its
     /// largest, and OAEP's longest message at that largest modulus with

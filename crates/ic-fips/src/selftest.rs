@@ -267,6 +267,17 @@ static CASTS: &[Cast] = &[
     ("hpke-p256-sha256", ic_hpke::p256::HpkeP256::self_test),
     #[cfg(not(ic_approved_only))]
     ("hpke-p384-sha384", ic_hpke::p384::HpkeP384::self_test),
+    // draft-ietf-hpke-pq-05: each suite's first encryption from its appendix
+    // A vector, through DeriveKeyPair, the KEM, the key schedule and the AEAD.
+    #[cfg(not(ic_approved_only))]
+    (
+        "hpke-mlkem1024-p384",
+        ic_hpke::pq::HpkeMlKem1024P384::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    ("hpke-ml-kem-1024", ic_hpke::pq::HpkeMlKem1024::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("hpke-x-wing", ic_hpke::pq::HpkeXWing::self_test),
     #[cfg(not(ic_approved_only))]
     ("x-wing", ic_hpke::xwing::XWing::self_test),
     // FrodoKEM-1344: each runs the designers' known-answer case 0 through
@@ -1056,7 +1067,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 145;
+pub const TEST_COUNT: usize = 148;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1161,7 +1172,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "80dbcc6cc58dbf897b82b7a3194510ab2f7e5845fd443c4f07a49e12f9a0e3b5";
+const INTEGRITY_TAG: &str = "f53326cd563d6fae0c3f9a30d132b847602507ec44e1fa95a95ee671b3cf4fa9";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

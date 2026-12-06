@@ -1980,6 +1980,66 @@ fn hpke_p384_example_compiles_and_matches() -> Result<()> {
     Ok(())
 }
 
+/// HPKE with the post-quantum KEMs of draft-ietf-hpke-pq-05: each example
+/// compiled, then the recipient opens what it sealed.
+#[test]
+fn hpke_pq_examples_compile_and_match() -> Result<()> {
+    use ironcrypto::hpke::pq::{self, KeyPair, PqKem, Suite};
+    let mut rng = ironcrypto::drbg::Rng::from_entropy(&[0x51u8; 32], b"example").unwrap();
+
+    let recipient = KeyPair::generate(PqKem::MlKem1024P384, &mut rng)?;
+    let recipient_pk = recipient.public().to_vec();
+    let mut msg = *b"message";
+    let mut tag = [0u8; ironcrypto::hpke::TAG_LEN];
+    let (enc, mut tx) =
+        ic_hpke::pq::setup_sender(ic_hpke::pq::Suite::CNSA, &recipient_pk, b"app/v1", &mut rng)?;
+    tx.seal_in_place(b"aad", &mut msg, &mut tag)?;
+    check_example(
+        "hpke-mlkem1024-p384",
+        "let (enc, mut tx) = ic_hpke::pq::setup_sender(ic_hpke::pq::Suite::CNSA, &recipient_pk, b\"app/v1\", &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;",
+    );
+    let mut rx = pq::setup_receiver(Suite::CNSA, enc.as_bytes(), &recipient, b"app/v1")?;
+    rx.open_in_place(b"aad", &mut msg, &tag)?;
+    assert_eq!(&msg, b"message");
+
+    let recipient = KeyPair::generate(PqKem::MlKem1024, &mut rng)?;
+    let recipient_pk = recipient.public().to_vec();
+    let mut msg = *b"message";
+    let suite = ic_hpke::pq::Suite::new(
+        ic_hpke::pq::PqKem::MlKem1024,
+        ic_hpke::Kdf::Sha384,
+        ic_hpke::Aead::Aes256Gcm,
+    );
+    let (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b"app/v1", &mut rng)?;
+    tx.seal_in_place(b"aad", &mut msg, &mut tag)?;
+    check_example(
+        "hpke-ml-kem-1024",
+        "let suite = ic_hpke::pq::Suite::new(ic_hpke::pq::PqKem::MlKem1024, ic_hpke::Kdf::Sha384, ic_hpke::Aead::Aes256Gcm);\nlet (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;",
+    );
+    let mut rx = pq::setup_receiver(suite, enc.as_bytes(), &recipient, b"app/v1")?;
+    rx.open_in_place(b"aad", &mut msg, &tag)?;
+    assert_eq!(&msg, b"message");
+
+    let recipient = KeyPair::generate(PqKem::XWing, &mut rng)?;
+    let recipient_pk = recipient.public().to_vec();
+    let mut msg = *b"message";
+    let suite = ic_hpke::pq::Suite::new(
+        ic_hpke::pq::PqKem::XWing,
+        ic_hpke::Kdf::Sha256,
+        ic_hpke::Aead::ChaCha20Poly1305,
+    );
+    let (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b"app/v1", &mut rng)?;
+    tx.seal_in_place(b"aad", &mut msg, &mut tag)?;
+    check_example(
+        "hpke-x-wing",
+        "let suite = ic_hpke::pq::Suite::new(ic_hpke::pq::PqKem::XWing, ic_hpke::Kdf::Sha256, ic_hpke::Aead::ChaCha20Poly1305);\nlet (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;",
+    );
+    let mut rx = pq::setup_receiver(suite, enc.as_bytes(), &recipient, b"app/v1")?;
+    rx.open_in_place(b"aad", &mut msg, &tag)?;
+    assert_eq!(&msg, b"message");
+    Ok(())
+}
+
 /// SLH-DSA: generate, sign and verify, at the cheapest parameter set.
 #[test]
 fn slh_dsa_example_compiles_and_matches() -> Result<()> {

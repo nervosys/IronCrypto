@@ -608,7 +608,14 @@ const RFC9180_REQS: [Requirement; 3] = [
         statement: "A context shall not seal or open past the last sequence number its nonce \
                     can represent.",
         rationale: "Reaching it would reuse a nonce under the same AEAD key.",
-        applies_to: &["hpke-x25519-sha256", "hpke-p256-sha256", "hpke-p384-sha384"],
+        applies_to: &[
+            "hpke-x25519-sha256",
+            "hpke-p256-sha256",
+            "hpke-p384-sha384",
+            "hpke-mlkem1024-p384",
+            "hpke-ml-kem-1024",
+            "hpke-x-wing",
+        ],
         compliance: Compliance::Met {
             file: "crates/ic-hpke/src/lib.rs",
             symbol: "an_exhausted_context_refuses_rather_than_reusing_a_nonce",
@@ -2034,6 +2041,39 @@ pub static STANDARDS: &[Standard] = &[
         summary: "The generic frameworks for combining a post-quantum KEM with a traditional one or a \
                   nominal group, among them the CG framework with the C2PRI combiner, and the \
                   properties each needs of its components. An Internet-Draft, not yet an RFC.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "draft-ietf-hpke-pq-05",
+        title: "Post-Quantum and Post-Quantum/Traditional Hybrid Algorithms for HPKE",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/05/",
+        summary: "HPKE KEMs for ML-KEM alone and for the hybrids MLKEM768-P256, MLKEM1024-P384 \
+                  and X-Wing, each taken as its own document defines it, with DeriveKeyPair by \
+                  SHAKE256 LabeledDerive and keys and encapsulations serialized as themselves. \
+                  A working-group Internet-Draft, not yet an RFC. Appendix A carries the \
+                  vectors this library is checked against (A.3, A.5, A.6, and A.13's KEM half), \
+                  also in its repository at tag draft-ietf-hpke-pq-05.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "draft-ietf-hpke-hpke-06",
+        title: "Hybrid Public Key Encryption",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Informational,
+        superseded_by: &[],
+        url: "https://datatracker.ietf.org/doc/draft-ietf-hpke-hpke/06/",
+        summary: "The revision of RFC 9180, an Internet-Draft in the RFC Editor's queue, not yet \
+                  an RFC. Cited here for section 4.4's LabeledDerive, the single-stage \
+                  derivation the post-quantum KEMs' DeriveKeyPair uses; RFC 9180's two-stage key \
+                  schedule is unchanged for the HKDF suites. Its SHAKE and TurboSHAKE KDFs are \
+                  not implemented.",
         requirements: &NO_REQS,
     },
     Standard {

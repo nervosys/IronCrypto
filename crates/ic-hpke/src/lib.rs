@@ -30,13 +30,15 @@
 //!
 //! # Under the CNSA 2.0 default
 //!
-//! HPKE has no default suite here: the caller names the AEAD on every call.
-//! Name AES-256-GCM, CNSA 2.0's, as the example does. Every HPKE KEM here
-//! establishes its key on a curve alone, so no HPKE suite is in the CNSA 2.0
-//! profile: to encrypt to a public key under the library's default, use
-//! [`mlkem1024_p384`], ML-KEM-1024 with ECDH on P-384, which is what
-//! `ic recommend agree-key` answers, and AES-256-GCM over the derived key.
-//! [`xwing`] is the post-quantum fallback.
+//! The DHKEM functions at this crate's root and in [`p256`] and [`p384`]
+//! have no default suite: the caller names the AEAD on every call. Each of
+//! those KEMs establishes its key on a curve alone, so none is in the CNSA
+//! 2.0 profile. To encrypt to a public key under the library's default, use
+//! [`pq`] with [`pq::Suite::CNSA`]: HPKE with MLKEM1024-P384 (ML-KEM-1024
+//! with ECDH on P-384, the KEM `ic recommend agree-key` answers),
+//! HKDF-SHA384 and AES-256-GCM, from draft-ietf-hpke-pq-05, an
+//! Internet-Draft. [`pq`] also has X-Wing, [`xwing`], the post-quantum
+//! fallback, and ML-KEM-1024 alone.
 //! [`mlkem1024_frodokem1344_p384`] adds FrodoKEM-1344, on plain LWE, for a
 //! policy that must treat Module-LWE as broken; `ic recommend agree-key`
 //! answers it only then. It is IronCrypto's own construction and not FIPS
@@ -44,11 +46,13 @@
 //!
 //! # What is here, and what is not
 //!
-//! Base mode only: no PSK, auth or auth-PSK modes. Three KEMs: X25519, here,
-//! P-256 in [`p256`] and P-384 in [`p384`], each with its own KDF -- MLS
-//! cipher suites 1, 2 and 7. That is what Encrypted Client Hello and MLS use;
-//! the other modes and KEMs are not implemented rather than half-implemented.
-//! The export interface is here.
+//! Base mode only: no PSK, auth or auth-PSK modes. Three DHKEMs: X25519,
+//! here, P-256 in [`p256`] and P-384 in [`p384`], each with its own KDF --
+//! MLS cipher suites 1, 2 and 7. That is what Encrypted Client Hello and MLS
+//! use. Three post-quantum and hybrid KEMs in [`pq`]: MLKEM1024-P384,
+//! ML-KEM-1024 and X-Wing, with HKDF-SHA256 or HKDF-SHA384. The other modes
+//! and KEMs are not implemented rather than half-implemented. The export
+//! interface is here.
 //!
 //! # A recipient key held elsewhere
 //!
@@ -104,6 +108,7 @@ pub mod mlkem1024_p384;
 pub mod opaque;
 pub mod p256;
 pub mod p384;
+pub mod pq;
 pub mod xwing;
 
 /// `DHKEM(X25519, HKDF-SHA256)`, RFC 9180 section 7.1.
@@ -123,9 +128,14 @@ pub const NONCE_LEN: usize = 12;
 /// The longest export: `255 * Nh`.
 pub const MAX_EXPORT_LEN: usize = 255 * 32;
 
-/// The HKDF hash: the KEM's own, and the key schedule's.
+/// The KDFs this crate implements, RFC 9180 section 7.2: the key schedule's
+/// HKDF and, for a DHKEM, the KEM's own.
+///
+/// A DHKEM suite fixes its KDF, so the DHKEM functions take none; the KEMs
+/// of [`pq`] leave it to the caller, who names it in a [`pq::Suite`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kdf {
+#[non_exhaustive]
+pub enum Kdf {
     /// HKDF-SHA256, identifier `0x0001`.
     Sha256,
     /// HKDF-SHA384, identifier `0x0002`.
@@ -136,15 +146,28 @@ pub(crate) enum Kdf {
 pub(crate) const MAX_NH: usize = 48;
 
 impl Kdf {
-    pub(crate) const fn id(self) -> u16 {
+    /// The KDF's HPKE identifier.
+    pub const fn id(self) -> u16 {
         match self {
             Self::Sha256 => 0x0001,
             Self::Sha384 => 0x0002,
         }
     }
 
+    /// The KDF an HPKE identifier names, if this crate implements it.
+    ///
+    /// `None` for anything else, the SHAKE and TurboSHAKE KDFs of
+    /// draft-ietf-hpke-hpke-06 (`0x0010` to `0x0013`) included.
+    pub const fn from_id(id: u16) -> Option<Self> {
+        match id {
+            0x0001 => Some(Self::Sha256),
+            0x0002 => Some(Self::Sha384),
+            _ => None,
+        }
+    }
+
     /// The hash length, `Nh`.
-    pub(crate) const fn nh(self) -> usize {
+    pub const fn nh(self) -> usize {
         match self {
             Self::Sha256 => 32,
             Self::Sha384 => 48,
