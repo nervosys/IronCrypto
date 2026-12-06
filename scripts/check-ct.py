@@ -112,6 +112,15 @@ SYMBOLS += NIST_64
 # the harness compiles it where pointers are 64 bits.
 FE51 = ("ct_fe51_add",)
 SYMBOLS += FE51
+# P-256's portable field (`p256_field`'s module functions in ic-ec, not its
+# `active` dispatch, which is the assembly on x86-64): addition,
+# subtraction, and the schoolbook multiplication and squaring with the
+# reduction specialised to the prime, on words below p. What P-256 runs on
+# aarch64, and what IronProof reads in LLVM IR. Required on the 64-bit
+# targets only: the harness compiles them where pointers are 64 bits, and
+# the 32-bit targets run the generic word loop the P-256 probes above read.
+P256_FIELD = tuple(f"ct_p256_field_{op}" for op in ("add", "sub", "mul", "square"))
+SYMBOLS += P256_FIELD
 # The x86-64 Curve25519 backends: the MULX/ADX field, X25519's ladder step and
 # signing's group operations on it, and the AVX-512 IFMA four-lane forms.
 # They compile for x86-64 only, so they are required there and nowhere else.
@@ -352,7 +361,8 @@ def symbols_for(target):
         return tuple(s for s in SYMBOLS if s not in X86_ONLY)
     return tuple(s for s in SYMBOLS
                  if s not in X86_ONLY and s not in AARCH64_ONLY and s not in ED448
-                 and s not in P521_58 and s not in NIST_64 and s not in FE51)
+                 and s not in P521_58 and s not in NIST_64 and s not in FE51
+                 and s not in P256_FIELD)
 
 # Runtime-library routines a probe may call on a target, because their bodies
 # are disassembled from that target's compiler_builtins and held to the same

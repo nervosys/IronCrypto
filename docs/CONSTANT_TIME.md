@@ -5598,3 +5598,33 @@ the `.s` does, by name, declares nothing but LLVM intrinsics and
 `rust_eh_personality` (every crate's code is in it), and its `ct_fe51_add`
 is two `add <2 x i64>` and one `add i64`, which are the two `paddq` and the
 `addq` of the assembly.
+
+### P-256's portable field for IronProof
+
+`ct_p256_field_add`, `ct_p256_field_sub`, `ct_p256_field_mul` and
+`ct_p256_field_square` (`P256_FIELD`, required on the 64-bit targets) are the
+module functions of `ic-ec/src/nist/p256_field.rs`, words below p in and out:
+not `p256_field::active`, which on x86-64 is the assembly in `p256_x86.rs`
+(read by `ct_p256_fp_add_words` and its neighbours), and without the
+Montgomery conversions of the byte-level `ct_p256_fp_*` probes. They are what
+P-256's field runs on aarch64, compiled on x86-64 as well so that IronProof
+can read them in the x86-64 build's `.ll`, as it reads `ct_fe51_add`. Not
+required on the 32-bit targets, which run the generic word loop and whose
+128-bit products would be runtime-library calls; the harness compiles them
+where pointers are 64 bits.
+
+All four pass the rules unexcused on every 64-bit target: no branch, no call
+on x86-64. On aarch64 LLVM keeps `p256_field::mul` out of line, since the
+curve code calls it too, and `ct_p256_field_mul` is a tail call to it, which
+the audit follows and reads.
+
+Each carries one inline-assembly statement, the register barrier
+(`ic_core::ct::value_barrier`) on the mask that chooses whether to subtract
+p (`select_ct`, in `add` and in the reduction `mul` and `square` end with) or
+add it back (`sub`). In the fat-LTO `.ll` of x86_64-unknown-linux-gnu, rustc
+1.100.0, 2026-12-06, it is
+`call i64 asm sideeffect inteldialect "/* ${0:q} */", "=&r,0"(i64 %mask)`,
+with the attributes `nounwind memory(inaccessiblemem: readwrite)`, and an
+empty `#APP` block in the `.s`. It is not `pure`, by design (`barrier.rs`), so
+it stays `sideeffect`; a reader of the IR has to model it as the identity on
+its operand. Nothing else is called but LLVM intrinsics.

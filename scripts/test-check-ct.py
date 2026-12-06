@@ -191,6 +191,25 @@ class Fe51SymbolTests(unittest.TestCase):
         self.assertEqual(audit.inspect(asm, "riscv32imac-unknown-none-elf"), [])
 
 
+class P256FieldSymbolTests(unittest.TestCase):
+    """P-256's portable field operations are required on every 64-bit target
+    and on no 32-bit one, each on its own."""
+
+    def test_required_on_64_bit_targets_only(self):
+        for target in audit.TARGETS:
+            with self.subTest(target):
+                wide = target.startswith(("x86_64", "aarch64"))
+                self.assertEqual(set(audit.P256_FIELD) <= set(audit.symbols_for(target)), wide)
+                self.assertFalse(not wide and set(audit.P256_FIELD) & set(audit.symbols_for(target)))
+        self.assertFalse(set(audit.P256_FIELD) & (set(audit.X86_ONLY) | set(audit.AARCH64_ONLY)))
+        self.assertEqual(len(audit.P256_FIELD), 4)
+        for name in audit.P256_FIELD:
+            asm = assembly().replace(f"{name}:", "unrelated:")
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "missing probe"):
+                audit.inspect(asm, "x86_64-unknown-linux-gnu")
+            self.assertEqual(audit.inspect(asm, "riscv32imac-unknown-none-elf"), [])
+
+
 class CpuDispatchTests(unittest.TestCase):
     """The cpu-feature dispatch rule: a conditional branch in a body that
     takes no input is excused, in the probes listed under it, and nothing
@@ -332,7 +351,8 @@ class Aarch64SymbolTests(unittest.TestCase):
         common = set(audit.symbols_for("thumbv7em-none-eabihf"))
         self.assertEqual(set(audit.symbols_for(a64)),
                          common | set(audit.AARCH64_ONLY) | set(audit.ED448)
-                         | set(audit.P521_58) | set(audit.NIST_64) | set(audit.FE51))
+                         | set(audit.P521_58) | set(audit.NIST_64) | set(audit.FE51)
+                         | set(audit.P256_FIELD))
         self.assertFalse(set(audit.AARCH64_ONLY) & set(audit.symbols_for("x86_64-unknown-linux-gnu")))
         self.assertIn(a64, audit.TARGETS)
 

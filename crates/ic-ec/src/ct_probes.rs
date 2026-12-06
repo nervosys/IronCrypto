@@ -122,6 +122,42 @@ pub fn fe51_add(a: &[u64; 5], b: &[u64; 5]) -> [u64; 5] {
     crate::field::Fe(*a).add(&crate::field::Fe(*b)).0
 }
 
+/// P-256's portable field: `nist::p256_field`'s module functions on words
+/// below p, without the Montgomery conversions the byte-level probes add, and
+/// not `p256_field::active`, which is the assembly on x86-64. What the field
+/// runs on the 64-bit targets other than x86-64, compiled on x86-64 too, for
+/// IronProof to read in LLVM IR. On the 64-bit targets only, where its
+/// `u64 * u64 -> u128` products are one or two instructions; the 32-bit
+/// targets run the generic word loop instead.
+#[cfg(target_pointer_width = "64")]
+pub mod p256_field {
+    use crate::nist::p256_field as f;
+
+    /// `a + b mod p`.
+    #[inline(always)]
+    pub fn add(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        f::add(*a, *b)
+    }
+
+    /// `a - b mod p`.
+    #[inline(always)]
+    pub fn sub(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        f::sub(*a, *b)
+    }
+
+    /// `a * b * 2^-256 mod p`: the schoolbook product, reduced.
+    #[inline(always)]
+    pub fn mul(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        f::mul(*a, *b)
+    }
+
+    /// `a^2 * 2^-256 mod p`.
+    #[inline(always)]
+    pub fn square(a: &[u64; 4]) -> [u64; 4] {
+        f::square(*a)
+    }
+}
+
 /// `(a * b + c) mod L`, which is `S = k * s + r` in Ed25519 signing.
 #[cfg(not(ic_approved_only))]
 #[inline(always)]
