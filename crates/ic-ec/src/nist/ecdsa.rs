@@ -168,20 +168,23 @@ fn rfc6979_nonce<C: EcdsaCurve>(
     // one keyed state; each clone, and each new key's setup (`rekey`), is
     // in a frame of its own that is popped when it returns.
     let mut keyed = C::Hmac::new(k)?;
+    // Each V is a MAC of the last, so its tag goes here first; wiped with
+    // the rest on the way out. Every K and V is enough, with the message, to
+    // derive the nonce and so the key.
+    let mut tag_buf = [0u8; MAX_SCALAR];
+    let tag = &mut tag_buf[..tag_len];
 
     // K = HMAC_K(V || 0x00 || int2octets(x) || bits2octets(h1))
-    let tag = hmac(&keyed, &[v, &[0x00], private_key, e_octets]);
-    k.copy_from_slice(tag.as_ref());
+    hmac(&keyed, &[v, &[0x00], private_key, e_octets], k);
     rekey(&mut keyed, k)?;
-    let tag = hmac(&keyed, &[v]);
-    v.copy_from_slice(tag.as_ref());
+    hmac(&keyed, &[v], tag);
+    v.copy_from_slice(tag);
 
     // K = HMAC_K(V || 0x01 || int2octets(x) || bits2octets(h1))
-    let tag = hmac(&keyed, &[v, &[0x01], private_key, e_octets]);
-    k.copy_from_slice(tag.as_ref());
+    hmac(&keyed, &[v, &[0x01], private_key, e_octets], k);
     rekey(&mut keyed, k)?;
-    let tag = hmac(&keyed, &[v]);
-    v.copy_from_slice(tag.as_ref());
+    hmac(&keyed, &[v], tag);
+    v.copy_from_slice(tag);
 
     let mut found = 0usize;
     let mut t_buf = [0u8; MAX_T];
@@ -195,8 +198,8 @@ fn rfc6979_nonce<C: EcdsaCurve>(
         // SHA-512 gives 512 bits against a 521-bit order.
         let mut tlen = 0usize;
         while tlen * 8 < C::ORDER_BITS {
-            let tag = hmac(&keyed, &[v]);
-            v.copy_from_slice(tag.as_ref());
+            hmac(&keyed, &[v], tag);
+            v.copy_from_slice(tag);
             let take = core::cmp::min(tag_len, MAX_T - tlen);
             t_buf[tlen..tlen + take].copy_from_slice(&v[..take]);
             tlen += take;
@@ -211,6 +214,7 @@ fn rfc6979_nonce<C: EcdsaCurve>(
                 if found == attempt {
                     k_buf.zeroize();
                     v_buf.zeroize();
+                    tag_buf.zeroize();
                     t_buf.zeroize();
                     candidate_buf.zeroize();
                     return Ok(*candidate);
@@ -220,15 +224,15 @@ fn rfc6979_nonce<C: EcdsaCurve>(
         }
 
         // K = HMAC_K(V || 0x00); V = HMAC_K(V)
-        let tag = hmac(&keyed, &[v, &[0x00]]);
-        k.copy_from_slice(tag.as_ref());
+        hmac(&keyed, &[v, &[0x00]], k);
         rekey(&mut keyed, k)?;
-        let tag = hmac(&keyed, &[v]);
-        v.copy_from_slice(tag.as_ref());
+        hmac(&keyed, &[v], tag);
+        v.copy_from_slice(tag);
     }
 
     k_buf.zeroize();
     v_buf.zeroize();
+    tag_buf.zeroize();
     t_buf.zeroize();
     candidate_buf.zeroize();
     Err(ic_core::err!(
@@ -237,16 +241,22 @@ fn rfc6979_nonce<C: EcdsaCurve>(
     ))
 }
 
-/// `HMAC_K(parts...)`, from `keyed`, the state with `K` already set up.
-/// Never inlined, so that the clone it works on is in this frame and popped
-/// on return, not one more state in `rfc6979_nonce`'s.
+/// `HMAC_K(parts...)` into `out`, `TAG_LEN` bytes, from `keyed`, the state
+/// with `K` already set up. Never inlined, so that the clone it works on is
+/// in this frame and popped on return, not one more state in
+/// `rfc6979_nonce`'s. Into the caller's buffer, and this frame's tag wiped:
+/// returned by value, each tag (a K or a V) was a local of
+/// `rfc6979_nonce`'s frame, four of them side by side, which nothing wiped
+/// (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without `std`").
 #[inline(never)]
-fn hmac<H: Mac>(keyed: &H, parts: &[&[u8]]) -> H::Tag {
+fn hmac<H: Mac>(keyed: &H, parts: &[&[u8]], out: &mut [u8]) {
     let mut mac = keyed.clone();
     for part in parts {
         mac.update(part);
     }
-    mac.finalize()
+    let mut tag = mac.finalize();
+    out.copy_from_slice(tag.as_ref());
+    tag.as_mut().zeroize();
 }
 
 /// Replace `keyed` with a state set up for `key`, the old one wiped as it

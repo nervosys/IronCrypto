@@ -1039,19 +1039,23 @@ fn l_words() -> [u32; 15] {
     l
 }
 
-/// Fifteen 32-bit words of a 57-byte little-endian value.
-fn words(x: &[u8; LEN]) -> [u32; 15] {
-    let mut w = [0u32; 15];
+/// Fifteen 32-bit words of a 57-byte little-endian value, into `w`, which
+/// is zero. Into the caller's array rather than returned: a returned array
+/// is built in this frame and copied, and the copy left here (of the private
+/// scalar, for `mul_add`) is not the caller's to wipe.
+fn words(x: &[u8; LEN], w: &mut [u32; 15]) {
     for (i, b) in x.iter().enumerate() {
         w[i / 4] |= u32::from(*b) << (8 * (i % 4));
     }
-    w
 }
 
 /// `(k * s + r) mod L`, in constant time, for `k` and `r` below L and `s`
 /// below 2^448.
 fn mul_add(k: &[u8; LEN], s: &[u8; LEN], r: &[u8; LEN]) -> [u8; LEN] {
-    let (a, b, c) = (words(k), words(s), words(r));
+    let (mut a, mut b, mut c) = ([0u32; 15], [0u32; 15], [0u32; 15]);
+    words(k, &mut a);
+    words(s, &mut b);
+    words(r, &mut c);
     // Below 2^446 * 2^448 + 2^446, inside the 960 bits of `w`.
     let mut w = [0u32; 30];
     for i in 0..15 {
@@ -1081,6 +1085,11 @@ fn mul_add(k: &[u8; LEN], s: &[u8; LEN], r: &[u8; LEN]) -> [u8; LEN] {
     let out = reduce(&bytes);
     w.zeroize();
     bytes.zeroize();
+    // The private scalar's words and the nonce's; the challenge's are public,
+    // but cost nothing beside them.
+    a.zeroize();
+    b.zeroize();
+    c.zeroize();
     out
 }
 
@@ -1101,28 +1110,33 @@ fn hash_to_scalar(context: &[u8], parts: &[&[u8]]) -> [u8; LEN] {
         h.update(p);
     }
     let mut digest = [0u8; 2 * LEN];
-    h.finalize_xof(&mut digest);
+    // `finalize_xof` takes the state by value, and a move can compile to a
+    // copy that leaves the state in this frame, with no drop to wipe it:
+    // for r, a state that has absorbed the nonce prefix. `take` leaves the
+    // default state in its place, which drops; the one taken is consumed
+    // and wiped by `finalize_xof`. Measured without `std`, signing left 107
+    // more key-dependent bytes without it (docs/CONSTANT_TIME.md, "Ed448,
+    // RSA and FFDH residue without `std`").
+    core::mem::take(&mut h).finalize_xof(&mut digest);
     let out = reduce(&digest);
     digest.zeroize();
     out
 }
 
 /// Expand a 57-byte seed into the pruned scalar and the nonce prefix, as
-/// RFC 8032 section 5.2.5 does.
-fn expand_seed(seed: &[u8]) -> ([u8; LEN], [u8; LEN]) {
+/// RFC 8032 section 5.2.5 does, written into `scalar` and `prefix` where
+/// the caller keeps them.
+fn expand_seed(seed: &[u8], scalar: &mut [u8; LEN], prefix: &mut [u8; LEN]) {
     let mut h = [0u8; 2 * LEN];
     let mut x = Shake256::default();
     x.update(seed);
     x.finalize_xof(&mut h);
-    let mut s = [0u8; LEN];
-    let mut prefix = [0u8; LEN];
-    s.copy_from_slice(&h[..LEN]);
+    scalar.copy_from_slice(&h[..LEN]);
     prefix.copy_from_slice(&h[LEN..]);
-    s[0] &= 0xfc;
-    s[55] |= 0x80;
-    s[56] = 0;
+    scalar[0] &= 0xfc;
+    scalar[55] |= 0x80;
+    scalar[56] = 0;
     h.zeroize();
-    (s, prefix)
 }
 
 /// RFC 8032 Ed448 (PureEdDSA over edwards448 with SHAKE256).
@@ -1160,23 +1174,36 @@ impl Ed448Key {
     pub fn from_seed(seed: &[u8]) -> Result<Self> {
         ic_core::module::operational()?;
         ensure!(seed.len() == LEN, InvalidLength, "ed448 seed");
-        let key = Self::from_seed_unscrubbed(seed);
+        // Derived where it is returned: a key built in a local and then
+        // moved out leaves the local's bytes, the scalar and the prefix, in
+        // this frame, above what `scrub_stack` reaches and with no drop to
+        // wipe them (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue
+        // without `std`").
+        let mut key = Ok(Self::empty());
+        if let Ok(k) = &mut key {
+            k.derive(seed);
+        }
         scrub_stack();
-        Ok(key)
+        key
     }
 
-    /// `from_seed` after its checks: the expansion and the multiplication
-    /// live in this frame and below it, where `scrub_stack` reaches once it
-    /// returns. `seed` is `LEN` bytes.
-    #[inline(never)]
-    fn from_seed_unscrubbed(seed: &[u8]) -> Self {
-        let (scalar, prefix) = expand_seed(seed);
-        let public = mul_basepoint(&scalar).compress();
+    /// A key of zeros, for [`Self::derive`] to fill in place.
+    fn empty() -> Self {
         Self {
-            scalar,
-            prefix,
-            public,
+            scalar: [0; LEN],
+            prefix: [0; LEN],
+            public: [0; LEN],
         }
+    }
+
+    /// `from_seed` after its checks, into `self`: the expansion and the
+    /// multiplication live in this frame and below it, where `scrub_stack`
+    /// reaches once it returns, and the scalar and prefix are written where
+    /// the key keeps them, not built here and copied. `seed` is `LEN` bytes.
+    #[inline(never)]
+    fn derive(&mut self, seed: &[u8]) {
+        expand_seed(seed, &mut self.scalar, &mut self.prefix);
+        self.public = mul_basepoint(&self.scalar).compress();
     }
 
     /// The public key.
@@ -1272,11 +1299,13 @@ fn scrub_stack() {
 }
 
 /// `Ed448::public_key` after its checks, in its own frame as
-/// [`Ed448Key::from_seed_unscrubbed`] is: the seed is `LEN` bytes and `out`
+/// [`Ed448Key::derive`] is: the seed is `LEN` bytes and `out`
 /// `LEN`. The key is wiped when it drops, here.
 #[inline(never)]
 fn public_key_unscrubbed(seed: &[u8], out: &mut [u8]) {
-    out.copy_from_slice(&Ed448Key::from_seed_unscrubbed(seed).public);
+    let mut key = Ed448Key::empty();
+    key.derive(seed);
+    out.copy_from_slice(&key.public);
 }
 
 /// `Ed448::sign` after the module check: the expanded key, the nonce and
@@ -1290,7 +1319,9 @@ fn sign_unscrubbed(seed: &[u8], message: &[u8], signature: &mut [u8]) -> Result<
         InvalidLength,
         "ed448 signature buffer"
     );
-    Ed448Key::from_seed_unscrubbed(seed).sign_unscrubbed(b"", message, signature);
+    let mut key = Ed448Key::empty();
+    key.derive(seed);
+    key.sign_unscrubbed(b"", message, signature);
     Ok(())
 }
 
@@ -2027,7 +2058,8 @@ mod tests {
     fn mul_add_agrees_with_reference() {
         let l_be = le_to_be(&L_BYTES);
         let k = reduce(&[0x77u8; 114]);
-        let (s, _) = expand_seed(&[9u8; LEN]);
+        let (mut s, mut prefix) = ([0u8; LEN], [0u8; LEN]);
+        expand_seed(&[9u8; LEN], &mut s, &mut prefix);
         let r = reduce(&[0x13u8; 114]);
         let got = mul_add(&k, &s, &r);
         let want = big_mod_by(

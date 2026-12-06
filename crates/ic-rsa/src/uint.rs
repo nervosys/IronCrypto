@@ -103,11 +103,13 @@ impl<const L: usize> FixedUint<L> {
         if bytes.len() > 8 * L {
             return None;
         }
-        let mut out = Self::ZERO;
-        for (i, byte) in bytes.iter().rev().enumerate() {
-            out.0[i / 8] |= (*byte as u64) << (8 * (i % 8));
+        let mut out = Some(Self::ZERO);
+        if let Some(value) = &mut out {
+            for (i, byte) in bytes.iter().rev().enumerate() {
+                value.0[i / 8] |= (*byte as u64) << (8 * (i % 8));
+            }
         }
-        Some(out)
+        out
     }
 
     /// Encode big-endian into `out`, zero-padded on the left.
@@ -1295,13 +1297,29 @@ where
     /// Runs on AVX-512 IFMA where [`backend_for`] says so, and on the 64-bit
     /// Montgomery multiplication otherwise.
     pub fn pow(&self, base: &FixedUint<L>, exp: &FixedUint<L>, exp_bits: usize) -> FixedUint<L> {
+        let mut out = FixedUint::ZERO;
+        self.pow_into(base, exp, exp_bits, &mut out);
+        out
+    }
+
+    /// [`FixedModulus::pow`] into `out`, for a caller that wipes its result:
+    /// a value returned is built in one slot and copied to another, and only
+    /// the second is the caller's to wipe.
+    pub fn pow_into(
+        &self,
+        base: &FixedUint<L>,
+        exp: &FixedUint<L>,
+        exp_bits: usize,
+        out: &mut FixedUint<L>,
+    ) {
         #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
         if !force_portable() {
-            if let Some(out) = <Cap as Capacity<L>>::ifma_pow(self, base, exp, exp_bits) {
-                return out;
+            if let Some(value) = <Cap as Capacity<L>>::ifma_pow(self, base, exp, exp_bits) {
+                *out = value;
+                return;
             }
         }
-        self.pow_mont(base, exp, exp_bits)
+        self.pow_mont(base, exp, exp_bits, out);
     }
 
     /// [`FixedModulus::pow`] on the 64-bit Montgomery multiplication.
@@ -1311,7 +1329,13 @@ where
     /// [`FixedModulus::pow`], the two did not share their space, and a
     /// signature on IFMA paid for both.
     #[inline(never)]
-    fn pow_mont(&self, base: &FixedUint<L>, exp: &FixedUint<L>, exp_bits: usize) -> FixedUint<L> {
+    fn pow_mont(
+        &self,
+        base: &FixedUint<L>,
+        exp: &FixedUint<L>,
+        exp_bits: usize,
+        out: &mut FixedUint<L>,
+    ) {
         let mut engine = Mont64 {
             m: self,
             scratch: Scratch::new(),
@@ -1320,11 +1344,16 @@ where
         let mut base_mont = self.to_mont(base);
         let mut acc = FixedUint::ZERO;
         pow_windowed(&mut engine, &one.0, &base_mont.0, exp, exp_bits, &mut acc.0);
-        let out = self.from_mont(&acc);
+        // Out of Montgomery form into the caller's `out`. Returned by value,
+        // the result was built in a local of this frame and copied out, and
+        // the local -- the result of an exponentiation by a private key, an
+        // FFDH shared secret -- stayed in dead stack (docs/CONSTANT_TIME.md,
+        // "Ed448, RSA and FFDH residue without `std`").
+        let one_plain = FixedUint::<L>::one();
+        self.mul_into(&acc.0, &one_plain.0, &mut out.0, &mut engine.scratch);
         one.zeroize();
         base_mont.zeroize();
         acc.zeroize();
-        out
     }
 
     /// Reduce a double-width value modulo `n`, without general division.

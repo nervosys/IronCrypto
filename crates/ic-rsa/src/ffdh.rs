@@ -249,7 +249,8 @@ fn pow(group: &Group, base: &[u8], exp: &[u8], out: &mut [u8]) -> Result<()> {
                 .ok_or(ic_core::err!(InvalidLength, "ffdh base too large"))?;
             let mut e = Uint::from_be_bytes(exp)
                 .ok_or(ic_core::err!(InvalidLength, "ffdh exponent too large"))?;
-            let mut result = m.pow(&base, &e, exp.len() * 8);
+            let mut result = Uint::ZERO;
+            m.pow_into(&base, &e, exp.len() * 8, &mut result);
             result.to_be_bytes(out);
             result.zeroize();
             e.zeroize();
