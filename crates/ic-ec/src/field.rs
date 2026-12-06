@@ -50,7 +50,15 @@ impl Fe {
         Fe([v & MASK, v >> 51, 0, 0, 0])
     }
 
-    /// Field addition.
+    /// Field addition, limb by limb, without carrying.
+    ///
+    /// Precondition: every `self.0[i] + other.0[i]` is below 2^64. The sum is
+    /// not reduced, so the bound is the caller's: debug builds panic on an
+    /// overflow, release builds would wrap. Callers here add a few elements
+    /// whose limbs are just above 2^51 at most (the output of `weak_reduce`
+    /// or `carry_reduce`), so the sums stay far below it. IronProof proves this
+    /// function, as the probe `ct_fe51_add`, against exactly this
+    /// precondition: `out[i] = a[i] + b[i]` where each `a[i] + b[i] < 2^64`.
     #[inline]
     pub fn add(&self, other: &Fe) -> Fe {
         let mut r = [0u64; 5];
