@@ -1704,4 +1704,38 @@ mod tests {
         check::<P384>();
         check::<P521>();
     }
+
+    /// Decoding a scalar holds its plain limbs in a [`Secret`] and wipes
+    /// them on both ways out: one drop, clear, for an encoding in range and
+    /// for one that is not, on every curve `mont_field!` builds. Fails with
+    /// the guard removed from `from_bytes` (the first count) or with the wipe
+    /// removed from the limbs' `Wipe` (the second).
+    #[cfg(feature = "std")]
+    #[test]
+    fn decoding_a_scalar_wipes_its_limbs() {
+        use crate::nist::arith::secret_probe;
+        fn check<C: Curve>() {
+            for k in scalars::<C>() {
+                let bytes = k.to_bytes();
+                secret_probe::reset();
+                let got = C::scalar_from_slice(bytes.as_ref());
+                assert_eq!(secret_probe::snapshot(), (1, 0), "{} in range", C::NAME);
+                assert!(got == Some(k), "{}", C::NAME);
+            }
+            let mut high = C::Scalar::zero_bytes();
+            high.as_mut().fill(0xff);
+            secret_probe::reset();
+            assert!(C::scalar_from_slice(high.as_ref()).is_none(), "{}", C::NAME);
+            assert_eq!(secret_probe::snapshot(), (1, 0), "{} out of range", C::NAME);
+        }
+        check::<P256>();
+        check::<P384>();
+        check::<P521>();
+        // Outside the approved set, so absent from `ic_approved_only` builds.
+        #[cfg(not(ic_approved_only))]
+        {
+            check::<crate::secp256k1::Secp256k1>();
+            check::<crate::brainpool::p256r1::BrainpoolP256r1>();
+        }
+    }
 }

@@ -5584,6 +5584,22 @@ IFMA / portable: P-256 `public_key` 1036 / 1046, `agree` 1234 / 1245, sign
   the harness did not find them afterwards, overwritten by later work, so
   this is a wipe of a store the compiled code makes, not of a measured
   residue.
+- `from_bytes`, on every ring `mont_field!` builds, holds the plain limbs it
+  decodes in a `Secret` (`Wipe` for `[u64; N]` is `ic_core::Zeroize`),
+  wiped on both ways out. Without it, the byte copy's wipe above left the
+  same key as limbs: in the residue build, P-384's `scalar_from_slice`, out
+  of line, kept six byte-swapped words at `40(%rsp)` to `87(%rsp)` (the
+  array handed to `to_mont`), and P-256's, inlined into `load_scalar`, four
+  at `40(%rsp)` to `71(%rsp)`; only the first, reused as the byte wipe's
+  temporary, was overwritten. After, six (P-384) and four (P-256) `movq $0`
+  and a `#MEMBARRIER` clear the array where the in-range and out-of-range
+  paths meet; no branch or indexed load was added. A field element's
+  decoding, a public coordinate's, pays the same few stores: ECDSA verify
+  measured at parity against 078a00b (P-256 23.6 / 23.6 µs, P-384 71.8 /
+  73.4 µs, medians of ten alternating rounds, spreads overlapping).
+  `decoding_a_scalar_wipes_its_limbs` counts one clear drop per decoding,
+  in range or not, on P-256, P-384, P-521, secp256k1 and brainpoolP256r1;
+  it fails with the guard removed or its wipe emptied.
 
 After, the same harness finds no run of the key or its digits on either
 path, for any of the six operations. Key-dependent bytes, IFMA / portable:
@@ -5613,13 +5629,6 @@ wipes are once per multiplication, after its last addition.
   `std` they stay.
 - P-521's `p521_58` multiplication, which recodes the scalar itself
   (`digits5`), was not read here.
-- `Fn::from_bytes`'s limbs. `scalar_from_slice` wipes its byte copy of the
-  key, but not the conversion's own word array: in the residue build, where
-  P-384's `scalar_from_slice` is out of line, the key's six byte-swapped
-  limbs stay at `48(%rsp)` to `87(%rsp)` of its frame (the array handed to
-  `to_mont`); only `40(%rsp)`, reused as the wipe's temporary, is
-  overwritten. The harness did not find them afterwards, overwritten by a
-  deeper frame, which is not a guarantee.
 - The IFMA selects (`ct_p256_ifma_select`, `ct_p384_ifma_select`) pass the
   masks' address to the out-of-line kernel, which `STACK_CLEAN` refuses on
   principle; read by hand, the masks are at `8(%rsp)` to `135(%rsp)`,

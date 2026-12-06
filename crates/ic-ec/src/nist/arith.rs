@@ -816,6 +816,19 @@ impl<const N: usize> Wipe for [i8; N] {
     }
 }
 
+/// Plain limbs, as [`Field::from_bytes`] decodes them: wiped by
+/// [`ic_core::Zeroize`], volatile stores and a fence.
+impl<const N: usize> Wipe for [u64; N] {
+    #[inline]
+    fn wipe(&mut self) {
+        ic_core::Zeroize::zeroize(self);
+    }
+    #[cfg(all(test, feature = "std"))]
+    fn is_clear(&self) -> bool {
+        self.iter().all(|&w| w == 0)
+    }
+}
+
 /// Test-only record of every [`Secret`] drop on this thread.
 #[cfg(all(test, feature = "std"))]
 pub(crate) mod secret_probe {
@@ -1110,12 +1123,19 @@ macro_rules! mont_field {
             }
 
             fn from_bytes(bytes: &Self::Bytes) -> Option<Self> {
-                let limbs: [u64; $limbs] = $crate::nist::arith::from_be_bytes(bytes.as_ref());
-                let (_, borrow) = $crate::nist::arith::sbb(limbs, Self::MODULUS);
+                // The plain limbs are the encoding's value: a private key's,
+                // from `scalar_from_slice`. Without `std` nothing scrubs the
+                // stack afterwards, so they are held in a `Secret` and wiped
+                // on both ways out (docs/CONSTANT_TIME.md, "The scalar and
+                // the entry in the multiplications' frames").
+                let limbs = $crate::nist::arith::Secret::new(
+                    $crate::nist::arith::from_be_bytes::<$limbs>(bytes.as_ref()),
+                );
+                let (_, borrow) = $crate::nist::arith::sbb(*limbs, Self::MODULUS);
                 if borrow == 0 {
                     return None;
                 }
-                Some(Self::to_mont(limbs))
+                Some(Self::to_mont(*limbs))
             }
 
             fn from_bytes_reduced(bytes: &Self::Bytes) -> Self {

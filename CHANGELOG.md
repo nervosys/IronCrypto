@@ -69,7 +69,8 @@ all of them.
   multiplications now hold the scalar's bytes and digits and the selected
   entry in wiped slots, as the MULX/ADX ones did; `AffineWindow::add_to`
   reads its entry into the caller's slot; `scalar_from_slice` wipes its
-  copy of the key on every curve. A paint-and-diff harness finds no run of the key or
+  copy of the key, and `from_bytes` the limbs it decodes the key into, on
+  every curve. A paint-and-diff harness finds no run of the key or
   its digits afterwards; the accumulator and the formulas' temporaries
   remain, cleared only by the `std` scrub. `check-ct.py`'s `STACK_CLEAN`
   now also holds the vector scans the masks go to by address
