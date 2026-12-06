@@ -159,6 +159,40 @@ all of them.
   kernel file is not classified; the probe wrappers are allowlisted, each
   with its reason (docs/CONSTANT_TIME.md, "Which calls hold the guard").
 
+### Fixed
+
+- **AVX-512 registers written undeclared can no longer be inlined into a
+  caller compiled with AVX-512.** A correctness fix, not a secrecy one:
+  where the build does not enable AVX-512F, the workspace's minimum Rust
+  cannot declare `zmm16`..`zmm31` or the mask registers clobbered, so the
+  vector-register clear (`ic_core::vregs::clear`, run by `Wipe`'s drop), the
+  eight- and four-state Keccak kernels (`ic-hash`'s `sha3/zmm.rs`) and the
+  register probe behind the tests (`vregs::residue_after`) wrote them
+  undeclared. That holds only in a function compiled without AVX-512F. `clear`
+  is `#[inline(always)]` and `Wipe::drop` `#[inline]`, both public, and LLVM
+  inlines a callee into a caller whose target features are a superset, so a
+  downstream `#[target_feature(enable = "avx512f")]` function (Rust 1.89 and
+  later), or any caller under LTO, could get the undeclared writes inlined
+  over registers its allocator was using: undefined behaviour that could
+  miscompile it. Each undeclared block is now in a function that is
+  `#[inline(never)]` (`vregs::clear_avx512_undeclared`, `residue_after`,
+  `permute_x8`, `permute_x4`; ML-KEM's AVX-512 rejection sampler already
+  was), and every caller treats a call as destroying those registers, which
+  both x86-64 calling conventions make caller-saved. The xmm0-15 clear stays
+  inline, as the Windows argument needs, and a build with AVX-512F declares
+  the registers and inlines the whole clear as before. A new source-reading
+  test, `ic-core/tests/avx512_clobbers.rs`, fails if a function whose
+  `asm!` writes an AVX-512 register undeclared is not `#[inline(never)]`, is
+  generic, or is not on its list. `check-ct.py`'s `X86_WIPED_ALL` rule now
+  follows a direct call into a body in the same file, path by path, so it
+  still proves `ct_vregs_wipe` zeroes every register on every path; the
+  "cpu-feature dispatch" rule accepts the stack-alignment push and pop and a
+  call into a body that itself takes no input. Found by IronProof's review of
+  the probe IR. No measurable cost: Keccak's eight- and four-way
+  permutations, ML-KEM-768 key generation and the clear itself measured at
+  parity (docs/CONSTANT_TIME.md, "AVX-512 writes the compiler was not told
+  about").
+
 ## 0.7.0
 
 Four post-quantum schemes this library does not implement now have ontology

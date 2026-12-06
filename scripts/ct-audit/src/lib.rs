@@ -1801,7 +1801,10 @@ mod x86_rsa {
 // (`mcdt_and_wipe`), constructed and dropped and nothing else. Its paths are
 // chosen at run time from the cached CPUID answers: with AVX-512F, the
 // `zmm16`..`zmm31` and `k1`..`k7` clear and then `vzeroall`; with AVX alone,
-// `vzeroall`; without AVX, an `xorps` of each of `xmm0`..`xmm15`.
+// `vzeroall`; without AVX, an `xorps` of each of `xmm0`..`xmm15`. Where the
+// build lacks AVX-512F the first is a call to
+// `ic_core::vregs::clear_avx512_undeclared`, never inlined, which
+// `check-ct.py` follows (X86_WIPED_ALL); with it, the clear is all inline.
 #[cfg(target_arch = "x86_64")]
 #[no_mangle]
 pub fn ct_vregs_wipe() {

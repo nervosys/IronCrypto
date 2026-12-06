@@ -267,6 +267,68 @@ class CpuDispatchTests(unittest.TestCase):
                                          "je elsewhere", "retq"])
         self.assertEqual(failures, [f"{self.PROBE}: je elsewhere"])
 
+    def run_with_helper(self, lines, helper):
+        """`run_on` with a function `helper` defined in the file."""
+        body = "".join(line + "\n" if line.endswith(":") else f"\t{line}\n" for line in lines)
+        extra = "".join(f"\t{line}\n" for line in helper)
+        asm = (assembly("retq").replace(f"{self.PROBE}:\n\tretq\n", f"{self.PROBE}:\n{body}")
+               + f"\n\t.type\thelper,@function\nhelper:\n{extra}\t.size helper, .-helper\n")
+        excused = collections.Counter()
+        failures = audit.inspect(asm, self.X86, excused)
+        return failures + audit.over_ceiling(self.X86, excused), excused
+
+    def framed(self, call="callq helper"):
+        """The shape with the alignment push and pops and a call, as the
+        clear compiles where the AVX-512 part is a function of its own."""
+        lines = ["pushq %rax"] + self.shape()
+        lines.insert(lines.index(".LBB0_1:") + 1, call)
+        lines.insert(lines.index("retq"), "popq %rax")
+        return lines
+
+    def test_a_call_into_a_body_that_takes_no_input_is_followed(self):
+        helper = FullClearTests.WIDE + ["retq"]
+        failures, excused = self.run_with_helper(self.framed(), helper)
+        self.assertEqual(failures, [])
+        self.assertEqual(excused, collections.Counter({(self.PROBE, "cpu-feature dispatch"): 2}))
+
+    def test_a_call_into_a_body_that_reads_an_input_is_not(self):
+        for first in ("movq (%rdi), %rax", "movl %esi, %eax", "vmovdqa %xmm1, %xmm9",
+                      "callq elsewhere"):
+            with self.subTest(first):
+                failures, excused = self.run_with_helper(self.framed(), [first, "retq"])
+                self.assertIn(f"{self.PROBE}: je .LBB0_1", failures)
+                self.assertFalse(excused)
+
+    def test_a_call_that_cannot_be_read_is_not(self):
+        for call in ("callq elsewhere", "callq *%rax", "callq *helper(%rip)"):
+            with self.subTest(call):
+                failures, _ = self.run_with_helper(self.framed(call), ["retq"])
+                self.assertIn(f"{self.PROBE}: je .LBB0_1", failures)
+        # A body that calls itself is not taken to be input-free.
+        failures, _ = self.run_with_helper(self.framed(), ["callq helper", "retq"])
+        self.assertIn(f"{self.PROBE}: je .LBB0_1", failures)
+
+    def test_only_the_alignment_push_and_pop(self):
+        helper = ["retq"]
+        moved = self.framed()
+        moved.insert(1, moved.pop(0))
+        broken = {
+            "push not first": moved,
+            "push of another register": ["pushq %rbx"] + self.framed()[1:],
+            "push of an argument": ["pushq %rdi"] + self.framed()[1:],
+            "pop into a callee-saved register": [
+                "popq %rbx" if line == "popq %rax" else line for line in self.framed()],
+            "pop not before the return": [
+                line for line in self.framed() if line != "popq %rax"][:-1]
+                + ["popq %rax", "nop", "retq"],
+        }
+        failures, _ = self.run_with_helper(self.framed(), helper)
+        self.assertEqual(failures, [])
+        for name, lines in broken.items():
+            with self.subTest(name):
+                failures, _ = self.run_with_helper(lines, helper)
+                self.assertIn(f"{self.PROBE}: je .LBB0_1", failures)
+
     def test_more_than_the_ceiling_fails(self):
         ceiling = audit.X86_EXCUSE_CEILINGS[self.PROBE]["cpu-feature dispatch"]
         lines = [f"movzbl {self.CACHE}, %r8d"]
@@ -335,6 +397,60 @@ class FullClearTests(unittest.TestCase):
 
     def test_a_call_fails(self):
         self.assertTrue(self.clear(["callq helper"] + self.paths()))
+
+    def clear_with_helper(self, lines, helper):
+        body = "".join(line + "\n" if line.endswith(":") else f"\t{line}\n" for line in lines)
+        extra = "".join(line + "\n" if line.endswith(":") else f"\t{line}\n" for line in helper)
+        asm = (assembly("retq").replace(f"{self.PROBE}:\n\tretq\n", f"{self.PROBE}:\n{body}")
+               + f"\n\t.type\thelper,@function\nhelper:\n{extra}\t.size helper, .-helper\n")
+        return audit.full_clear_failures(asm, self.X86)
+
+    def outlined(self, after_call=()):
+        """The clear where the AVX-512 part is a function of its own (a build
+        without AVX-512F): the call, then the same two paths."""
+        return (["pushq %rax", "testb $8, %r8b", "je .LBB0_1", "callq helper", *after_call,
+                 ".LBB0_1:", "testb $2, %r8b", "je .LBB0_2", "vzeroall", "popq %rax", "retq",
+                 ".LBB0_2:"] + self.SSE + ["popq %rax", "retq"])
+
+    def test_a_call_into_the_clear_is_followed(self):
+        self.assertEqual(self.clear_with_helper(self.outlined(), self.WIDE + ["retq"]), [])
+
+    def test_a_register_left_out_of_the_called_clear_fails(self):
+        for n in range(16, 32):
+            with self.subTest(f"zmm{n}"):
+                wide = [l for l in self.WIDE if f"%zmm{n}," not in l]
+                self.assertEqual(self.clear_with_helper(self.outlined(), wide + ["retq"]),
+                                 [f"{self.PROBE}: a path to a return leaves zmm{n} not zeroed"
+                                  " (AVX-512 path)"])
+        for n in range(1, 8):
+            with self.subTest(f"k{n}"):
+                wide = [l for l in self.WIDE if f"%k{n}," not in l]
+                self.assertEqual(self.clear_with_helper(self.outlined(), wide + ["retq"]),
+                                 [f"{self.PROBE}: a path to a return leaves k{n} not zeroed"
+                                  " (AVX-512 path)"])
+
+    def test_a_callee_path_that_skips_part_of_the_clear_fails(self):
+        # Read per path inside the callee too: the path through the branch
+        # has named zmm16, so it owes all of them.
+        helper = (self.WIDE[:1] + ["testb $1, %al", "je .LBB1_1"] + self.WIDE[1:]
+                  + [".LBB1_1:", "retq"])
+        found = self.clear_with_helper(self.outlined(), helper)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("zmm17", found[0])
+
+    def test_a_write_after_the_call_fails(self):
+        for write in ("vmovdqa64 %zmm0, %zmm20", "kmovw %eax, %k3"):
+            with self.subTest(write):
+                self.assertTrue(self.clear_with_helper(self.outlined([write]),
+                                                       self.WIDE + ["retq"]))
+
+    def test_a_callee_that_cannot_be_followed_fails(self):
+        for helper in (["callq helper"] + self.WIDE + ["retq"],
+                       ["callq elsewhere"] + self.WIDE + ["retq"],
+                       self.WIDE + ["jmp elsewhere"],
+                       self.WIDE + ["ud2"]):
+            with self.subTest(helper[0] + " " + helper[-1]):
+                self.assertTrue(self.clear_with_helper(self.outlined(), helper))
 
 
 class Aarch64SymbolTests(unittest.TestCase):

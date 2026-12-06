@@ -112,6 +112,9 @@ def fn(name, v, lanes, doc, feats):
     o.append("///")
     o.append(f"/// The CPU must support {feats}.")
     o.append("#[allow(unsafe_code)]")
+    # Never inlined: the block writes registers 16 to 30 undeclared where the
+    # build lacks AVX-512F (module header).
+    o.append("#[inline(never)]")
     if lanes == 4:
         # Its caller, `x86::permute_avx512vl`, is not built under `ic_approved_only`
         # without `std`; nothing then calls this.
@@ -172,8 +175,15 @@ HEADER = '''//! Keccak-f[1600] over eight interleaved states, in assembly on thi
 //!
 //! The AVX-512 target features cannot be named at this workspace's minimum
 //! Rust version, so the registers above 15 are used without being declared
-//! clobbered: the compiler cannot hold a value in one unless the build enables
-//! AVX-512F, and then they are declared.
+//! clobbered unless the build enables AVX-512F, and then they are declared.
+//! Undeclared, they are sound only in a function compiled without AVX-512F,
+//! where the compiler holds no value in them, and never inlined into one that
+//! has it (as a caller on a newer Rust may, with `#[target_feature]`, or any
+//! caller under LTO): so both functions are `#[inline(never)]`, and every
+//! caller treats a call as destroying `zmm16`..`zmm31`, which are
+//! caller-saved in both x86-64 calling conventions (`ic_core::vregs`, whose
+//! module documentation cites them). `crates/ic-core/tests/avx512_clobbers.rs`
+//! fails if either loses the attribute.
 //!
 //! Constant time: shifts, rotates and bitwise operations at fixed registers
 //! and fixed offsets, and one loop of fixed length. The registers are zeroed
