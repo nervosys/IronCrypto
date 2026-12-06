@@ -67,6 +67,14 @@ all of them.
   version, so the assembly it reads, and IronProof records, can be rebuilt
   with the compiler it came from. Install it with `rustup toolchain install`
   in that directory (docs/CONSTANT_TIME.md, "The pinned compiler").
+- **AES key setup on the ARMv8 backend runs under `PSTATE.DIT`**, as its
+  encryption and decryption already did: `expand` loaded the round keys and
+  put them through `AESIMC` without the guard. A new source-reading test,
+  `ironcrypto/tests/dit_coverage.rs`, fails when a production call into an
+  aarch64 AES, `PMULL` or SHA-2 kernel has no `ic_core::dit::Guard` earlier
+  in its function, when a listed kernel no longer exists, or when an aarch64
+  kernel file is not classified; the probe wrappers are allowlisted, each
+  with its reason (docs/CONSTANT_TIME.md, "Which calls hold the guard").
 
 ## 0.7.0
 

@@ -341,6 +341,9 @@ fn expand(key: &[u8]) -> Result<Keys> {
 
     #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
     if armv8_aes_available() {
+        // PSTATE.DIT for the kernel, which loads the round keys and derives
+        // the decryption keys through `AESIMC`; see ic_core::dit.
+        let _dit = ic_core::dit::Guard::enter();
         // SAFETY: `armv8_aes_available()` established the `aes` feature.
         let keys = unsafe { aarch64::Keys::load(&sched) };
         return Ok(Keys::Armv8(keys));
