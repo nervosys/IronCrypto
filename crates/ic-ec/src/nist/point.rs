@@ -16,7 +16,7 @@
 //! constant-time moves. The cost is one extra doubling per addition; the
 //! benefit is a group law with no input that misbehaves and no timing signal.
 
-use super::arith::Field;
+use super::arith::{Encoded, Field, Secret, Wipe};
 use ic_core::ct::Choice;
 
 /// How a curve's coefficient `a` enters the doubling formula.
@@ -253,6 +253,36 @@ impl<C: Curve> Clone for AffinePoint<C> {
     }
 }
 impl<C: Curve> Copy for AffinePoint<C> {}
+
+/// A selected entry in a [`Secret`] slot: each coordinate by
+/// [`Field::wipe`].
+impl<C: Curve> Wipe for Point<C> {
+    #[inline]
+    fn wipe(&mut self) {
+        self.x.wipe();
+        self.y.wipe();
+        self.z.wipe();
+    }
+    #[cfg(all(test, feature = "std"))]
+    fn is_clear(&self) -> bool {
+        [self.x, self.y, self.z]
+            .iter()
+            .all(|c| *c == C::Field::ZERO)
+    }
+}
+
+/// An affine entry in a [`Secret`] slot, as [`Point`]'s.
+impl<C: Curve> Wipe for AffinePoint<C> {
+    #[inline]
+    fn wipe(&mut self) {
+        self.x.wipe();
+        self.y.wipe();
+    }
+    #[cfg(all(test, feature = "std"))]
+    fn is_clear(&self) -> bool {
+        self.x == C::Field::ZERO && self.y == C::Field::ZERO
+    }
+}
 
 impl<C: Curve> Point<C> {
     /// The point at infinity, the group identity.
@@ -655,18 +685,30 @@ impl<C: Curve> Point<C> {
     }
 
     /// [`Self::mul_scalar`] on the `Fp` form.
+    ///
+    /// The scalar's bytes, its digits and the selected entry are each held
+    /// in one guarded slot ([`Secret`]) and wiped as this returns: without
+    /// `std`, where nothing scrubs the stack afterwards, the whole scalar
+    /// stayed here, as bytes and as digits, and the last digit's entry. The
+    /// entry is assigned through its guard, not rebound, so that the one
+    /// copy kept is the one wiped. The accumulator is not guarded: each
+    /// doubling's result reaches it through a temporary the compiler places
+    /// in this frame (`*acc = acc.double()` reads what it writes), which a
+    /// guard on the slot would not reach, and the formulas' own frames hold
+    /// as much (docs/CONSTANT_TIME.md, "The scalar and the entry in the
+    /// multiplications' frames").
     pub(crate) fn mul_scalar_generic(&self, scalar: &C::Scalar) -> Self {
         use super::gentable::{digit_count, signed_digits_w, Window, WIDTH};
 
-        let bytes = scalar.to_bytes();
-        let bytes = bytes.as_ref();
-        let digits = signed_digits_w(bytes, WIDTH);
+        let secret_bytes = Secret::new(Encoded(scalar.to_bytes()));
+        let bytes = secret_bytes.as_ref();
+        let digits = Secret::new(signed_digits_w(bytes, WIDTH));
         let n = digit_count(bytes.len(), WIDTH);
         let window = Window::new(self);
 
         let mut acc = Self::zero();
         window.select_into(digits[n - 1], &mut acc);
-        let mut entry = Self::zero();
+        let mut entry = Secret::new(Self::zero());
         for i in (1..n - 1).rev() {
             for _ in 0..WIDTH {
                 acc = acc.double();
@@ -1624,5 +1666,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The portable multiplication and the prepared key's hold the scalar's
+    /// bytes, its digits and the selected entry in [`Secret`] slots, wiped as
+    /// each returns: three drops each, every one clear, on every curve. Fails with the wipe removed from `Secret`'s
+    /// `Drop` (the second count), or with a guard removed (the first).
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_portable_multiplications_wipe_their_temporaries() {
+        use crate::nist::arith::secret_probe;
+        use crate::nist::gentable::Comb;
+        fn check<C: Curve>() {
+            let p = some_point::<C>();
+            let comb = Comb::new(&p);
+            for k in scalars::<C>() {
+                secret_probe::reset();
+                let got = p.mul_scalar_generic(&k);
+                assert_eq!(
+                    secret_probe::snapshot(),
+                    (3, 0),
+                    "{} mul_scalar_generic",
+                    C::NAME
+                );
+                secret_probe::reset();
+                let comb_got = comb.mul_generic(&k);
+                assert_eq!(
+                    secret_probe::snapshot(),
+                    (3, 0),
+                    "{} Comb::mul_generic",
+                    C::NAME
+                );
+                assert!(bool::from(got.ct_eq(&comb_got)), "{}", C::NAME);
+            }
+        }
+        check::<P256>();
+        check::<P384>();
+        check::<P521>();
     }
 }

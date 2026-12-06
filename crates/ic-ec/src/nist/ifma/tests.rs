@@ -713,6 +713,39 @@ fn each_multiplication_clears_the_vector_registers() {
     clears::<P384>();
 }
 
+/// Each multiplication holds the scalar's bytes and digits in `Secret`
+/// slots, and `mul_scalar` its last entry in the `Fp` form too, each wiped
+/// as it returns: three drops for `mul_scalar`, two for
+/// `comb_mul` and `table_mul`, every one clear. Fails with the wipe removed
+/// from `Secret`'s `Drop` (the second count), or a guard removed (the
+/// first). The entries the scans write are wiped by their own calls, as
+/// before.
+#[cfg(feature = "std")]
+fn wipes<C: TestCurve>() {
+    use crate::nist::arith::secret_probe;
+    let Some(t) = token() else { return };
+    let g = Point::<C>::generator();
+    let k = C::Scalar::ONE.add(&C::Scalar::ONE).add(&C::Scalar::ONE);
+    let comb = Comb::new(&g);
+    C::prepare_generator_table();
+    secret_probe::reset();
+    mul_scalar(t, &g, &k);
+    assert_eq!(secret_probe::snapshot(), (3, 0), "{} mul_scalar", C::NAME);
+    secret_probe::reset();
+    comb_mul(t, comb.windows(), &k);
+    assert_eq!(secret_probe::snapshot(), (2, 0), "{} comb_mul", C::NAME);
+    secret_probe::reset();
+    Point::<C>::mul_generator(&k);
+    assert_eq!(secret_probe::snapshot(), (2, 0), "{} table_mul", C::NAME);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn each_multiplication_wipes_the_scalar() {
+    wipes::<P256>();
+    wipes::<P384>();
+}
+
 /// The three IFMA multiplications leave nothing in the vector and mask
 /// registers but their output (`ic_core::vregs`), read by one asm block
 /// straight after each returns. `residue_after` is compiled only with

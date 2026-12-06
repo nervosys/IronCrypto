@@ -299,10 +299,10 @@ X86_ONLY = (
     # the conversion of a secret-derived result back to the Fp form.
     "ct_p256_ifma_double", "ct_p256_ifma_add", "ct_p256_ifma_madd", "ct_p256_ifma_madd4",
     "ct_p256_ifma_from_fp", "ct_p256_ifma_to_fp", "ct_p256_ifma_to_fp4",
-    "ct_p256_ifma_select", "ct_p256_ifma_from_limbs",
+    "ct_p256_ifma_select", "ct_p256_ifma_scan", "ct_p256_ifma_from_limbs",
     "ct_p384_ifma_double", "ct_p384_ifma_add", "ct_p384_ifma_madd", "ct_p384_ifma_madd4",
     "ct_p384_ifma_from_fp", "ct_p384_ifma_to_fp", "ct_p384_ifma_to_fp4",
-    "ct_p384_ifma_select", "ct_p384_ifma_from_limbs",
+    "ct_p384_ifma_select", "ct_p384_ifma_scan", "ct_p384_ifma_from_limbs",
     # X448's ladder on MULX/ADCX/ADOX (scripts/gen_adx_521_448.py): the step,
     # one straight-line block over the workspace, the ladder of 448 of them
     # around it, and the field's product and square that the step is made of.
@@ -628,6 +628,9 @@ X86_EXCUSE_CEILINGS = {
     # digit decides only the masks.
     "ct_p256_ifma_select": {"counter loop": 1},
     "ct_p384_ifma_select": {"counter loop": 1},
+    # The same loop read alone, the kernel called with the masks' address.
+    "ct_p256_ifma_scan": {"counter loop": 1},
+    "ct_p384_ifma_scan": {"counter loop": 1},
 }
 
 # On aarch64 one rule (A64Body, below) excuses loops over a public count, and
@@ -1859,6 +1862,15 @@ def wipe_failures(assembly, target):
 STACK_CLEAN = (
     "ct_p384_comb_select", "ct_p256_table_select",
     "ct_p256_window_select", "ct_p384_window_select",
+    # The vector scans the selects hand the one-hot masks to by address, on
+    # x86-64 only (docs/CONSTANT_TIME.md, "The scalar and the entry in the
+    # multiplications' frames"): P-256's generator-table scan on AVX2 and the
+    # IFMA multiplications' window scan, at P-256's and P-384's widths. Each
+    # caller wipes the masks right after the call; these hold the kernels
+    # themselves to storing nothing in their own frames. (The IFMA selects,
+    # `ct_p256_ifma_select` and `ct_p384_ifma_select`, pass the masks' address
+    # to the out-of-line kernel, which this rule refuses on principle.)
+    "ct_p256_scan_avx2", "ct_p256_ifma_scan", "ct_p384_ifma_scan",
 )
 
 _X86_CALLEE_SAVED = frozenset({"b", "bp", "r12", "r13", "r14", "r15"})
@@ -2168,9 +2180,12 @@ def stack_failures(assembly, target):
     leaves a nonzero store in its frame."""
     if not target.startswith(("x86_64", "aarch64")):
         return []
-    functions = bodies(assembly, symbols_for(target))
+    symbols = symbols_for(target)
+    functions = bodies(assembly, symbols)
     failures = []
-    for probe in STACK_CLEAN:
+    # A probe this target does not build (the x86-64-only scans on aarch64)
+    # is skipped here; a required one that is missing fails elsewhere.
+    for probe in (p for p in STACK_CLEAN if p in symbols):
         seen = {probe}
         todo = [probe]
         while todo:

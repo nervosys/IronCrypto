@@ -68,7 +68,7 @@
 use ic_core::ct::Choice;
 use ic_core::Zeroize;
 
-use super::arith::{select_ct, Field, ScanMasks};
+use super::arith::{select_ct, Encoded, Field, ScanMasks, Secret};
 use super::gentable::{
     comb_span, digit_count, signed_digits_w, AffineWindow, ENTRIES, TEETH, WIDTH,
 };
@@ -514,8 +514,9 @@ pub(crate) fn mul_scalar<C: LaneCurve>(t: Ifma, p: &Point<C>, scalar: &C::Scalar
     // Intel's MCDT mitigation: the kernels' `vpmadd52luq`, `vpmadd52huq`
     // and `vpmullq` are on its list. Dropped before `_cleared`.
     let _mcdt = ic_core::mcdt::Guard::enter();
-    let bytes = scalar.to_bytes();
-    let digits = signed_digits_w(bytes.as_ref(), WIDTH);
+    // The scalar, as bytes and as digits, wiped as this returns (`Secret`).
+    let bytes = Secret::new(Encoded(scalar.to_bytes()));
+    let digits = Secret::new(signed_digits_w(bytes.as_ref(), WIDTH));
     let n = digit_count(bytes.as_ref().len(), WIDTH);
     let mut s = C::S::zero();
     let base = load(t, p, &mut s);
@@ -587,7 +588,9 @@ pub(crate) fn mul_scalar<C: LaneCurve>(t: Ifma, p: &Point<C>, scalar: &C::Scalar
     }
     doublings::<C>(t, &mut acc, &mut s);
 
-    // The last addition is the complete one, in the `Fp` form.
+    // The last addition is the complete one, in the `Fp` form. The last
+    // entry in a guarded slot, wiped as this returns (`Secret`): it is the
+    // last digit's multiple of the base.
     let mut sum = store(t, &acc.cur()[0], &mut s);
     Point::cmov(
         &mut sum,
@@ -596,7 +599,7 @@ pub(crate) fn mul_scalar<C: LaneCurve>(t: Ifma, p: &Point<C>, scalar: &C::Scalar
     );
     // SAFETY: `t` proves AVX2.
     let (neg, _) = unsafe { select(&w, digits[0], &mut e) };
-    let mut entry = store(t, &e, &mut s);
+    let mut entry = Secret::new(store(t, &e, &mut s));
     // The sign behind a register barrier before it is widened, and the mask
     // after, as `Field::cmov` builds one from a `Choice`.
     let sign = ic_core::ct::value_barrier((neg & 1) as u8);
@@ -640,8 +643,9 @@ pub(crate) fn comb_mul<C: LaneCurve>(
     // Intel's MCDT mitigation: the kernels' `vpmadd52luq`, `vpmadd52huq`
     // and `vpmullq` are on its list. Dropped before `_cleared`.
     let _mcdt = ic_core::mcdt::Guard::enter();
-    let bytes = scalar.to_bytes();
-    let digits = signed_digits_w(bytes.as_ref(), WIDTH);
+    // The scalar, as bytes and as digits, wiped as this returns (`Secret`).
+    let bytes = Secret::new(Encoded(scalar.to_bytes()));
+    let digits = Secret::new(signed_digits_w(bytes.as_ref(), WIDTH));
     let n = digit_count(C::SCALAR_BYTES, WIDTH);
     let m = comb_span::<C>();
     // Steps `j` at or below this one add completely: `5 (n - j)` reaches the
@@ -698,7 +702,7 @@ pub(crate) fn comb_mul<C: LaneCurve>(
         for (c, window) in windows.iter().enumerate() {
             let i = c * m + j;
             if i < n {
-                p = window.add_to(&p, digits[i], true);
+                p = window.add_to(&p, digits[i], true, &mut entry);
             }
         }
     }
@@ -740,8 +744,9 @@ pub(crate) fn table_mul<C: LaneCurve, const E: usize>(
     let _mcdt = ic_core::mcdt::Guard::enter();
     let window = |i| super::gentable::window(windows, i);
     let width = super::gentable::width::<E>();
-    let bytes = scalar.to_bytes();
-    let digits = signed_digits_w(bytes.as_ref(), width);
+    // The scalar, as bytes and as digits, wiped as this returns (`Secret`).
+    let bytes = Secret::new(Encoded(scalar.to_bytes()));
+    let digits = Secret::new(signed_digits_w(bytes.as_ref(), width));
     let n = digit_count(bytes.as_ref().len(), width);
     // The first window whose addition must be complete. Public, from the
     // curve and the width.
@@ -822,7 +827,7 @@ pub(crate) fn table_mul<C: LaneCurve, const E: usize>(
         .add_unequal(&parts[1])
         .add_unequal(&parts[2].add_unequal(&parts[3]));
     for (i, digit) in digits.iter().enumerate().take(n).skip(first_complete) {
-        sum = window(i).add_to(&sum, *digit, true);
+        sum = window(i).add_to(&sum, *digit, true, &mut entry);
     }
     for v in q.iter_mut().chain(f.iter_mut()) {
         v.words_mut().zeroize();
@@ -1211,6 +1216,29 @@ pub mod probes {
         // SAFETY: the caller guarantees AVX2.
         let (neg, zero) = unsafe { select(w, digit, out) };
         [neg, zero]
+    }
+
+    /// The scan [`p256_select`] hands the one-hot masks to by address, alone:
+    /// `out` the OR of the entries under their masks.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AVX2.
+    #[inline(always)]
+    pub unsafe fn p256_scan(w: &[P256; ENTRIES], masks: &[u64; ENTRIES], out: &mut P256) {
+        // SAFETY: the caller guarantees AVX2.
+        unsafe { <P256 as Vector>::scan(w, masks, out) }
+    }
+
+    /// See [`p256_scan`].
+    ///
+    /// # Safety
+    ///
+    /// As [`p256_scan`].
+    #[inline(always)]
+    pub unsafe fn p384_scan(w: &[P384; ENTRIES], masks: &[u64; ENTRIES], out: &mut P384) {
+        // SAFETY: the caller guarantees AVX2.
+        unsafe { <P384 as Vector>::scan(w, masks, out) }
     }
 
     /// A `to_fp` result's limbs, a secret-derived coordinate, reduced to
