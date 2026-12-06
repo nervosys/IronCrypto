@@ -3,6 +3,16 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+- The compiled-code probe build is pinned to rustc 1.100.0, in
+  `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
+  stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where
+  rustup reads the pin, prints the compiler first, and refuses any other
+  version, so the assembly it reads, and IronProof records, can be rebuilt
+  with the compiler it came from. Install it with `rustup toolchain install`
+  in that directory (docs/CONSTANT_TIME.md, "The pinned compiler").
+
 ## 0.7.0
 
 Four post-quantum schemes this library does not implement now have ontology

@@ -1,0 +1,29 @@
+# The compiler for the probe build, and only for it: the workspace builds with
+# stable. scripts/check-ct.py audits what this compiler emits, and IronProof
+# records that assembly and proves things about it, so the recordings are
+# reproducible only with the compiler pinned. rustup reads this file from the
+# current directory, not from a --manifest-path, which is why check-ct.py runs
+# cargo and rustc with this directory as their working directory, and refuses
+# a compiler whose version is not `channel`.
+#
+# To move it: change `channel`, run `python scripts/check-ct.py`, re-read
+# anything that changed (docs/CONSTANT_TIME.md, "The pinned compiler"), and tell
+# IronProof, whose recordings were taken with the old one.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+# llvm-objdump, which check-ct.py uses to read runtime routines out of
+# compiler_builtins.
+components = ["llvm-tools"]
+# The nine targets check-ct.py reads (TARGETS there).
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "thumbv6m-none-eabi",
+    "thumbv7em-none-eabihf",
+    "riscv32imac-unknown-none-elf",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-linux-android",
+    "x86_64-linux-android",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+]

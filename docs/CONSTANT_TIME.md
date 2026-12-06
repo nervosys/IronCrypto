@@ -1,11 +1,12 @@
 # Compiled-code regression checks
 
-Run `python scripts/check-ct.py` from any directory. Install the nine targets
-with `rustup target add x86_64-unknown-linux-gnu thumbv6m-none-eabi
-thumbv7em-none-eabihf riscv32imac-unknown-none-elf aarch64-unknown-linux-gnu
-aarch64-linux-android x86_64-linux-android aarch64-apple-ios
-aarch64-apple-ios-sim` first; the last four are the phones (see "The phones",
-below). A missing target is an
+Run `python scripts/check-ct.py` from any directory. It builds with a pinned
+compiler (see "The pinned compiler", below): install it first with
+`rustup toolchain install` run in `scripts/ct-audit`, which adds the nine
+targets, x86_64-unknown-linux-gnu, thumbv6m-none-eabi, thumbv7em-none-eabihf,
+riscv32imac-unknown-none-elf, aarch64-unknown-linux-gnu, aarch64-linux-android,
+x86_64-linux-android, aarch64-apple-ios and aarch64-apple-ios-sim; the last
+four are the phones (see "The phones", below). A missing target is an
 error. `--target <target>` checks one target. Python uses only its standard
 library; the isolated harness depends only on this repository's crates.
 
@@ -20,6 +21,53 @@ branching output, and require the branch to be detected. They also reject a
 missing current output despite a previous passing result, and propagate
 compiler failure. Deliberately replacing the fresh output name with the
 previous result's name failed two tests; restoring it passed all eight.
+
+## The pinned compiler
+
+The probe build uses one exact compiler, pinned in
+`scripts/ct-audit/rust-toolchain.toml`: rustc 1.100.0 (0ef1bc386 2026-11-09,
+LLVM 23.1.5), with the nine targets and `llvm-tools`. The pin is the one the
+recordings since 2026-12-03 were read with ("rustc 1.100.0" throughout this
+file). The workspace is not pinned and builds with stable; only this harness
+is.
+
+What `check-ct.py` reads is what IronProof records, as `.s` and `.ll`, and
+proves things about. With a floating toolchain those recordings could not be
+reproduced once stable moved: the same commit of this repository would emit
+different code. That was the probe-build gap, and the pin closes it for the
+compiler; the source is the commit's.
+
+rustup takes a `rust-toolchain.toml` from the current directory, never from a
+`--manifest-path`, so `check-ct.py` runs every `cargo` and `rustc` it starts
+with `scripts/ct-audit` as the working directory, whichever directory it was
+run from. It prints the compiler's `rustc -V` first, so that a recording of
+its output names the compiler, and it fails if that is not the pinned release:
+`RUSTUP_TOOLCHAIN`, `cargo +toolchain` and a rustc not managed by rustup all
+bypass the file, and the check catches them. Install the toolchain with
+`rustup toolchain install` run inside `scripts/ct-audit`, which reads the file
+and adds its targets and components. Without it, rustup either installs it on
+first use or, with `RUSTUP_AUTO_INSTALL=0`, fails naming it.
+
+Checked on 2026-12-05: with `channel` set to 1.97.3, which is not installed,
+`check-ct.py` run from the repository root and from outside the repository
+both stopped with rustup's "toolchain '1.97.3-x86_64-pc-windows-msvc' is not
+installed", and `RUSTUP_TOOLCHAIN=1.98.1` was refused with the pinned version
+named. `scripts/test-check-ct.py` holds `check-ct.py` to running its compilers
+in `scripts/ct-audit` and to accepting only the pinned version; moving the
+build's working directory back to the root, or the sysroot query's, failed
+it.
+
+To move the pin:
+
+1. Change `channel` in `scripts/ct-audit/rust-toolchain.toml` and run
+   `rustup toolchain install` in `scripts/ct-audit`.
+2. Run `python scripts/check-ct.py` on all nine targets. A new compiler can
+   change the code, and so the findings, the excused counts and the ceilings.
+3. Re-read what changed and record it here with the new version, as the
+   sections below record theirs.
+4. Tell IronProof: its recordings were taken with the old compiler, and each
+   target it proves has to be re-recorded and re-checked against the new
+   assembly.
 
 ## What it checks
 
@@ -953,9 +1001,9 @@ AES (`ic-cipher::aes::aarch64`), GHASH on `PMULL` (`ic-cipher::pmull`),
 SHA-256 and SHA-512 (`ic-hash::sha2::aarch64`), the AArch64 backends behind
 the off-by-default `aarch64-crypto` feature, are in the gate:
 `aarch64-unknown-linux-gnu` is its fifth target. The harness is a static
-library, so the target needs no linker and no C toolchain, only
-`rustup target add aarch64-unknown-linux-gnu`; like every other target, a
-missing one is an error.
+library, so the target needs no linker and no C toolchain, only the standard
+library for `aarch64-unknown-linux-gnu`, which the pinned toolchain's file
+lists; like every other target, a missing one is an error.
 
 `scripts/ct-audit` turns on `aarch64-crypto` and `ct-probes` for `ic-cipher`
 and `ic-hash`. Under `ct-probes` the backends compile without `std`, so

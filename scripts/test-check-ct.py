@@ -937,5 +937,46 @@ class BuildTests(unittest.TestCase):
                     audit.build_probe(audit.TARGETS[0])
 
 
+class ToolchainPinTests(unittest.TestCase):
+    """The probe build's compiler is pinned in scripts/ct-audit, and rustup
+    reads that pin only from the working directory."""
+
+    def test_the_pin_is_an_exact_release_covering_every_target(self):
+        channel = audit.pinned_channel()
+        self.assertRegex(channel, r"^\d+\.\d+\.\d+$")
+        text = (audit.HARNESS / "rust-toolchain.toml").read_text(encoding="utf-8")
+        for target in audit.TARGETS:
+            self.assertIn(f'"{target}"', text)
+        self.assertIn('"llvm-tools"', text)
+
+    def test_only_the_pinned_compiler_is_accepted(self):
+        audit.check_compiler("rustc 1.100.0 (0ef1bc386 2026-11-09)", "1.100.0")
+        for version in ("rustc 1.100.1 (0ef1bc386 2026-11-09)",
+                        "rustc 1.101.0-nightly (0ef1bc386 2026-11-09)",
+                        "rustc 1.100.00 (0ef1bc386 2026-11-09)", ""):
+            with self.assertRaisesRegex(ValueError, "pinned to rustc 1.100.0"):
+                audit.check_compiler(version, "1.100.0")
+        for channel in ("stable", "1.100", "nightly-2026-11-09"):
+            with self.assertRaisesRegex(ValueError, "not an exact release"):
+                audit.check_compiler("rustc 1.100.0 (0ef1bc386 2026-11-09)", channel)
+
+    def test_every_compiler_runs_where_the_pin_is_read(self):
+        directories = []
+
+        def run(args, cwd=None, **_):
+            directories.append(cwd)
+            out = next((a for a in args if a.startswith("--emit=asm=")), None)
+            if out:
+                Path(out.removeprefix("--emit=asm=")).write_text(assembly(), encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0, stdout="")
+
+        with tempfile.TemporaryDirectory() as directory,                 mock.patch.object(audit, "build_root", return_value=Path(directory)),                 mock.patch.object(audit.subprocess, "run", side_effect=run):
+            audit.build_probe(audit.TARGETS[0])
+            with self.assertRaises(ValueError):
+                audit.external_body("thumbv6m-none-eabi", "__aeabi_lmul")
+        self.assertEqual(directories, [audit.HARNESS, audit.HARNESS])
+        self.assertTrue((audit.HARNESS / "rust-toolchain.toml").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

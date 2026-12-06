@@ -111,6 +111,9 @@ jobs:
           done
           # llvm-objdump, for check-ct.py's reading of Cortex-M0's multiply.
           rustup component add llvm-tools
+          # check-ct.py's own compiler, pinned with its targets and llvm-tools
+          # in scripts/ct-audit/rust-toolchain.toml.
+          (cd scripts/ct-audit && rustup toolchain install)
 
       - name: scripts/check.sh
         shell: bash

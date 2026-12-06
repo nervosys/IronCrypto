@@ -128,13 +128,14 @@ jobs:
           - aarch64-apple-ios-sim
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
-          # llvm-objdump, which check-ct.py uses to read Cortex-M0's runtime
-          # multiply out of compiler_builtins. Without it that check fails.
-          components: llvm-tools
+      # Not stable: the probe build's compiler is pinned in
+      # scripts/ct-audit/rust-toolchain.toml (docs/CONSTANT_TIME.md, "The
+      # pinned compiler"), and this installs it from that file, with its nine
+      # targets and llvm-tools -- llvm-objdump, which check-ct.py uses to read
+      # Cortex-M0's runtime multiply out of compiler_builtins.
+      - name: Install the pinned toolchain
+        working-directory: scripts/ct-audit
+        run: rustup toolchain install
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.x'

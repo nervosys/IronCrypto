@@ -16,6 +16,11 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
+# The harness, and the working directory of every cargo and rustc this file
+# starts: rustup takes the toolchain from a rust-toolchain.toml in the current
+# directory, not from --manifest-path, and the probe build's compiler is pinned
+# in this directory's (docs/CONSTANT_TIME.md, "The pinned compiler").
+HARNESS = ROOT / "scripts/ct-audit"
 TARGETS = (
     "x86_64-unknown-linux-gnu",
     "thumbv6m-none-eabi",
@@ -1616,7 +1621,8 @@ def external_body(target, symbol):
     key = (target, symbol)
     if key in _external_cache:
         return _external_cache[key]
-    sysroot = Path(subprocess.run(["rustc", "--print", "sysroot"], check=True,
+    # The pinned toolchain's sysroot, the one the probes were linked against.
+    sysroot = Path(subprocess.run(["rustc", "--print", "sysroot"], check=True, cwd=HARNESS,
                                   capture_output=True, text=True).stdout.strip())
     libs = sorted((sysroot / "lib/rustlib" / target / "lib").glob("libcompiler_builtins-*.rlib"))
     tools = sorted((sysroot / "lib/rustlib").glob("*/bin/llvm-objdump*"))
@@ -1938,10 +1944,10 @@ def build_probe(target):
     # the code generated is the same.
     syntax = ["-C", "llvm-args=-aarch64-neon-syntax=generic"] if apple else []
     subprocess.run([
-        "cargo", "rustc", "--manifest-path", str(ROOT / "scripts/ct-audit/Cargo.toml"),
+        "cargo", "rustc", "--manifest-path", str(HARNESS / "Cargo.toml"),
         "--release", "--target", target, "--target-dir", str(build_root()),
         "--", f"--emit=asm={output}", *syntax,
-    ], cwd=ROOT, check=True)
+    ], cwd=HARNESS, check=True)
     if not output.is_file():
         raise ValueError(f"{target}: compiler did not produce the requested assembly")
     assembly = output.read_text(encoding="utf-8")
@@ -1954,11 +1960,38 @@ def build_probe(target):
     return assembly
 
 
+def pinned_channel():
+    """The `channel` of the harness's rust-toolchain.toml."""
+    text = (HARNESS / "rust-toolchain.toml").read_text(encoding="utf-8")
+    found = re.findall(r'^channel\s*=\s*"([^"]+)"\s*$', text, re.MULTILINE)
+    if len(found) != 1:
+        raise ValueError("scripts/ct-audit/rust-toolchain.toml: expected one `channel`")
+    return found[0]
+
+
+def check_compiler(version, channel):
+    """Refuse a compiler other than the pinned one. `version` is `rustc -V`'s
+    line. rustup reads the pin only from the working directory, and
+    RUSTUP_TOOLCHAIN or a rustc not managed by rustup ignores it, so the
+    compiler that actually answers is checked rather than assumed."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", channel):
+        raise ValueError(f"scripts/ct-audit/rust-toolchain.toml: channel {channel!r} "
+                         "is not an exact release")
+    if version.split()[:2] != ["rustc", channel]:
+        raise ValueError(f"the probe build is pinned to rustc {channel} "
+                         f"(scripts/ct-audit/rust-toolchain.toml), but got: {version}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGETS, action="append")
     args = parser.parse_args()
-    subprocess.run(["rustc", "--version"], check=True)
+    # First, so that a recording of this output says which compiler it read.
+    # rustup's own message, such as a toolchain not installed, goes to stderr.
+    version = subprocess.run(["rustc", "--version"], check=True, cwd=HARNESS,
+                             stdout=subprocess.PIPE, text=True).stdout.strip()
+    print(f"probe build: {version} (scripts/ct-audit/rust-toolchain.toml)", flush=True)
+    check_compiler(version, pinned_channel())
     failures = []
     for target in args.target or TARGETS:
         excused = collections.Counter()
