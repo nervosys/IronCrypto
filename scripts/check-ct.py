@@ -351,6 +351,16 @@ AARCH64_ONLY = (
     "ct_sha256_armv8_compress", "ct_sha512_armv8_compress",
 )
 SYMBOLS += AARCH64_ONLY
+# Probes compiled only where BMI2 and ADX are on for the whole build
+# (FEATURE_BUILDS), and read only there; not in SYMBOLS, so the default builds
+# neither have nor require them. The whole of P-384's multiplication on
+# MULX/ADX (`p384_x86::mul_scalar_unchecked`), scalar to result: the
+# recoding, the public point's window and its inversion, every digit's read,
+# doublings and addition, the complete addition at the end, and the wipes. In
+# a build without `std` the CPU check folds to the generic arithmetic unless
+# the features are on, so only this build compiles what an ADX CPU runs: the
+# field's product and the point formulas as MULX/ADX blocks, everywhere in it.
+X86_ADX_BUILD = ("ct_p384_mul_scalar",)
 
 
 def symbols_for(target):
@@ -578,6 +588,23 @@ X86_EXCUSE_CEILINGS = {
     # the `top_zero` selects, which are straight-line. Read on 2026-12-05,
     # rustc 1.100.0.
     "ct_p384_mul_scalar_start": {"counter loop": 1},
+    # The whole multiplication, in the BMI2+ADX build (X86_ADX_BUILD). Eight
+    # loops, each over a count fixed in the source: the scalar's 48 bytes into
+    # words (`cmpq $48`) and the recoding's 77 windows (`cmpq $385` on the bit
+    # offset); the window's multiples, a doubling and an addition a pass
+    # (`addq $2; cmpq $13; jb`, the counter in rax, spilled across the two
+    # calls and reloaded: "spilled counters"); the window's normalisation,
+    # forward over the sixteen Z (`addq $48; cmpq $768`) and back
+    # (`addq $-48; cmpq $-48`); the digits (`decq %rbx; cmpq $2; ja`, around
+    # the scan, the five doublings and the addition); the buffer's wipe
+    # (`addq $56; cmpq $1008`); and the window read's sixteen entries, in
+    # `AffineWindow::select_into` out of line. Twenty copies ("stack copy"),
+    # each a constant length between frame addresses: the 133 digit bytes
+    # into their wiped slot; sixteen of 144 bytes, the identity into each of
+    # the window's Jacobian multiples; 2304 bytes, those multiples; two
+    # memsets of 1536 bytes and a memcpy of 1536, the affine window's zeros
+    # and the window. Read on 2026-12-06, rustc 1.100.0.
+    "ct_p384_mul_scalar": {"counter loop": 8, "stack copy": 20},
     "ct_p256_ladder_add": {"counter loop": 1},
     "ct_p256_table_add": {"counter loop": 1},
     # AES-GCM: each loop's `decq; jne` back edge, the counter the fixed group
@@ -992,6 +1019,40 @@ def excuse(target, ins, i):
 # has AVX and AVX-512F and, where the build lacks AVX-512F, calls the
 # AVX-512 part as a function of its own; and only in the probes listed under
 # it.
+#
+# "stack copy": a call to `memcpy` or `memset` -- by name, through its GOT
+# entry, or `callq *%r` where on every path to the call `r` holds what `movq
+# memcpy@GOTPCREL(%rip), %r` (or memset's) loaded -- whose length is a constant
+# moved into rdx in the call's own basic block, whose destination rdi (and, for
+# memcpy, source rsi) holds on every path the stack pointer plus an offset
+# that only constants were added to (`leaq imm(%rsp)`, `movq` of such a
+# register, `addq`/`subq $imm` to one), and, for memset, whose value rsi is
+# zeroed in the block. Found by a forward dataflow over the control-flow
+# graph, in which a call to a Rust function in the file, or to memcpy or
+# memset, keeps the callee-saved registers and loses the rest, and any other
+# call or instruction whose writes this cannot list loses everything. The
+# length and the addresses are then public: an offset is a sum of constants
+# along the path taken, and the path is decided by the branches, which the
+# other rules read. The bytes copied may be secret; what memcpy and memset do
+# with them is taken, as for "constant memset", not to depend on them. Such a
+# call also counts, inside a loop, as writing the caller-saved registers and
+# nothing else, as a Rust function's does. Only in the probes listed under it.
+#
+# "spilled counters", part of "counter loop": where register pressure across
+# the calls in a loop makes the compiler keep its counter in a stack slot and
+# use the register for other values in between, a write to the register other
+# than a constant step does not disqualify it, provided a forward dataflow
+# over the loop shows that the register holds the counter at the instruction
+# whose flags the branch reads and on every edge back to the header. The
+# register holds it on entry to the header; a constant step keeps that, a
+# reload `movq off(%rsp), %r64` from the slot gives it what the slot holds,
+# and anything else loses it; the slot holds the counter after a store of the
+# whole register while the register holds it, and loses it at any other
+# store that names those bytes by `%rsp` and an offset. A store that reaches
+# the slot by an index or through another register is not seen: compiled
+# code does not address its own spill slots that way. The loop may not move
+# the stack pointer. A counter whose only writes are constant steps needs
+# none of this, and the rule reads it as before.
 
 _X86_FAMILIES = {}
 for _fam, _names in {
@@ -1116,6 +1177,40 @@ def _step(op, operands):
     return None
 
 
+_RSP_SLOT = re.compile(r"(-?\d+)?\(%rsp\)")
+# The 64-bit name of each general-purpose register family.
+_QWORD = {"a": "%rax", "b": "%rbx", "c": "%rcx", "d": "%rdx", "si": "%rsi", "di": "%rdi",
+          "bp": "%rbp", "sp": "%rsp", **{f"r{k}": f"%r{k}" for k in range(8, 16)}}
+
+
+def _spill_reload(op, operands, family):
+    """The offset of the stack slot an instruction reloads `family` from,
+    whole: `movq off(%rsp), %r64`. None for anything else."""
+    if op == "movq" and len(operands) == 2 and operands[1] == _QWORD.get(family):
+        m = _RSP_SLOT.fullmatch(operands[0])
+        if m:
+            return int(m[1] or 0)
+    return None
+
+
+def _writes_slot(op, operands, slot):
+    """Whether an instruction stores into any of the eight bytes at
+    `slot(%rsp)`, by naming the stack pointer and an offset. A store that
+    reaches them some other way -- indexed, or through another register -- is
+    not seen: see "spilled counters"."""
+    if not operands or _READ_ONLY.fullmatch(op):
+        return False
+    m = _RSP_SLOT.fullmatch(operands[-1])
+    if not m:
+        return False
+    at = int(m[1] or 0)
+    # A move's size from its source or suffix; anything else is taken to be
+    # as wide as a vector store can be.
+    store = _x86_store(op, operands)
+    size = store[0] if store else 64
+    return at < slot + 8 and slot < at + size
+
+
 # The cache of CPUID answers, read RIP-relative: the one memory operand the
 # "cpu-feature dispatch" rule lets a body have.
 _CPUID_CACHE = re.compile(r"[\w.$]*x86_state[\w.$]*CACHED[\w.$]*(?:[+-]\d+)?\(%rip\)")
@@ -1178,6 +1273,7 @@ class X86Body:
     def __init__(self, lines, defined=()):
         self.rules = {}
         self.defined = defined
+        self.copies = set()
         self.ins, labels = [], {}
         for line in lines:
             text = line.strip()
@@ -1223,6 +1319,7 @@ class X86Body:
         self.succ = succ
         self.loops = self._natural_loops()
         self._input_free_cache = None
+        self.copies = self._stack_copies()
         for i, (op, operands) in enumerate(self.ins):
             rule = self._excuse(i, op, operands)
             if (rule is None and _JCC.fullmatch(op) and self._target(operands) is not None
@@ -1362,38 +1459,103 @@ class X86Body:
                     loops.setdefault(h, set()).update(body)
         return loops
 
-    def _counter(self, body, family):
+    def _counter(self, body, family, at=None):
         """Whether `family` is a counter of the loop `body`: written there only
         by constant steps, and stepped at least once. None of the loop may be
         a call, other than one `_loop_writes` allows, or otherwise write
-        registers this cannot see."""
+        registers this cannot see. With `at`, `(header, index)` of the loop
+        and of the instruction whose flags the branch reads, a counter the
+        compiler spills and reloads also counts (`_spilled_counter`)."""
         stepped = False
         for b in body:
             for i in self.blocks[b]:
                 op, operands = self.ins[i]
-                written = self._loop_writes(op, operands)
+                written = self._loop_writes(op, operands, i)
                 if written is None:
                     return False
                 if family in written:
                     if _step(op, operands) != family:
-                        return False
+                        return at is not None and self._spilled_counter(body, family, *at)
                     stepped = True
         return stepped
+
+    def _spilled_counter(self, body, family, header, at):
+        """Whether `family` is a counter of the loop `body`, whose header is
+        `header`, that the compiler keeps in a stack slot across the calls in
+        it, using the register for other values in between: see "spilled
+        counters" under the counter-loop rule. `at` is the instruction whose
+        flags the branch reads, where the register must hold the counter."""
+        slots, stepped = set(), False
+        for b in body:
+            for i in self.blocks[b]:
+                op, operands = self.ins[i]
+                written = self._loop_writes(op, operands, i)
+                if written is None or "sp" in written:
+                    return False
+                stepped |= family in written and _step(op, operands) == family
+                if op == "movq" and len(operands) == 2 and operands[0] == _QWORD.get(family):
+                    m = _RSP_SLOT.fullmatch(operands[1])
+                    if m:
+                        slots.add(int(m[1] or 0))
+        return stepped and any(self._holds_counter(body, family, header, at, slot)
+                               for slot in sorted(slots))
+
+    def _holds_counter(self, body, family, header, at, slot):
+        """The dataflow of `_spilled_counter` for one slot: forward over the
+        loop, must, (the register holds the counter, the slot does). On entry
+        to the header the register holds it and the slot is unknown. A
+        constant step keeps what the register holds; a reload from the slot
+        gives it what the slot holds; any other write loses it. A store of
+        the whole register into the slot gives the slot what the register
+        holds; any other store that names those bytes loses it. The register
+        must hold the counter at `at` and on every edge back to the header."""
+        state = {header: (True, False)}
+        work = [header]
+        while work:
+            b = work.pop()
+            reg, held = state[b]
+            for i in self.blocks[b]:
+                op, operands = self.ins[i]
+                if i == at and not reg:
+                    return False
+                if _writes_slot(op, operands, slot):
+                    held = reg and op == "movq" and operands[0] == _QWORD.get(family)
+                if family in self._loop_writes(op, operands, i):
+                    if _spill_reload(op, operands, family) == slot:
+                        reg = held
+                    elif _step(op, operands) != family:
+                        reg = False
+            for t in self.succ[b]:
+                if t not in body:
+                    continue
+                if t == header:
+                    if not reg:
+                        return False
+                    continue
+                new = (reg, held) if t not in state else (state[t][0] and reg,
+                                                          state[t][1] and held)
+                if state.get(t) != new:
+                    state[t] = new
+                    work.append(t)
+        return True
 
     def _invariant(self, body, family):
         for b in body:
             for i in self.blocks[b]:
-                written = self._loop_writes(*self.ins[i])
+                written = self._loop_writes(*self.ins[i], i)
                 if written is None or family in written:
                     return False
         return True
 
-    def _loop_writes(self, op, operands):
+    def _loop_writes(self, op, operands, i=None):
         """What an instruction in a loop may write, for the counter rule: as
-        `_writes`, except that a direct call to a function in the same file
-        writes the caller-saved registers."""
+        `_writes`, except that a direct call to a function in the same file,
+        and a call the "stack copy" rule reads as `memcpy` or `memset`, write
+        the caller-saved registers."""
         name = operands[0].removesuffix("@PLT") if len(operands) == 1 else ""
         if op in {"call", "callq"} and name in self.defined and name.startswith(_RUST_MANGLED):
+            return _X86_CALL_WRITES
+        if i is not None and i in self.copies:
             return _X86_CALL_WRITES
         return _writes(op, operands)
 
@@ -1401,7 +1563,10 @@ class X86Body:
         if op in {"jmp", "jmpq"}:
             return "unconditional jump" if self._target(operands) is not None else None
         if op.startswith("call") and operands and operands[0].lstrip("*").split("@")[0] == "memset":
-            return "constant memset" if self._constant_memset(i) else None
+            if self._constant_memset(i):
+                return "constant memset"
+        if op.startswith("call"):
+            return "stack copy" if i in self.copies else None
         if op in {"je", "jne"} and self._round_dispatch(i):
             return "round-count dispatch"
         if op in {"je", "jne"} and self._loop_guard(i):
@@ -1415,13 +1580,13 @@ class X86Body:
         # The counters the branch's condition reads, and the registers that
         # must stay fixed in the loop.
         if op in {"jrcxz", "jecxz"}:
-            counters, fixed = ["c"], []
+            counters, fixed, at = ["c"], [], i
         else:
             source = None
             for j in range(i - 1, self.blocks[b][0] - 1, -1):
                 prev_op, prev = self.ins[j]
                 if not _NO_FLAGS.fullmatch(prev_op):
-                    source = (prev_op, prev)
+                    source, at = (prev_op, prev), j
                     break
             if source is None:
                 return None
@@ -1448,14 +1613,137 @@ class X86Body:
             exits = [s for s in successors if s not in body]
             if not (target == header or exits):
                 continue
+            where = (header, at)
             if counters is None:
                 r1, r2 = fixed
-                if ((self._counter(body, r1) and self._invariant(body, r2))
-                        or (self._counter(body, r2) and self._invariant(body, r1))):
+                if ((self._counter(body, r1, where) and self._invariant(body, r2))
+                        or (self._counter(body, r2, where) and self._invariant(body, r1))):
                     return "counter loop"
-            elif all(self._counter(body, c) for c in counters):
+            elif all(self._counter(body, c, where) for c in counters):
                 return "counter loop"
         return None
+
+    def _stack_copies(self):
+        """Indices of the calls the "stack copy" rule reads as a `memcpy` or
+        `memset` of a constant length at stack addresses. Forward over the
+        control-flow graph to a fixed point, must, then each call read once
+        against what holds on every path into it."""
+        state = {0: {"sp": "stack"}}
+        work = [0]
+        while work:
+            b = work.pop()
+            regs = dict(state[b])
+            for i in self.blocks[b]:
+                self._copy_transfer(regs, i)
+            for t in self.succ[b]:
+                merged = (dict(regs) if t not in state
+                          else {f: v for f, v in state[t].items() if regs.get(f) == v})
+                if t not in state or merged != state[t]:
+                    state[t] = merged
+                    work.append(t)
+        found = set()
+        for b, regs in state.items():
+            regs = dict(regs)
+            for i in self.blocks[b]:
+                op, operands = self.ins[i]
+                if op.startswith("call"):
+                    callee = self._copy_callee(operands, regs)
+                    if callee and self._copy_arguments(i, callee, regs):
+                        found.add(i)
+                self._copy_transfer(regs, i)
+        return found
+
+    def _copy_transfer(self, regs, i):
+        """`regs` after instruction `i`: for each general-purpose register,
+        "stack" where it holds the stack pointer plus an offset that only
+        constants were added to, or ("got", symbol) where it holds what `movq
+        symbol@GOTPCREL(%rip)` loaded. A register not in `regs` is unknown;
+        the stack pointer is always "stack"."""
+        op, operands = self.ins[i]
+        if op.startswith("call"):
+            # Rust functions in the file, memcpy and memset keep the System V
+            # ABI, and so the callee-saved registers; anything else may not.
+            name = operands[0].removesuffix("@PLT") if len(operands) == 1 else ""
+            if self._copy_callee(operands, regs) or (
+                    name in self.defined and name.startswith(_RUST_MANGLED)):
+                for f in _X86_CALL_WRITES:
+                    regs.pop(f, None)
+            else:
+                regs.clear()
+            regs["sp"] = "stack"
+            return
+        written = _writes(op, operands)
+        if written is None:
+            regs.clear()
+            regs["sp"] = "stack"
+            return
+        value = None
+        dest = _family(operands[-1]) if operands else None
+        if len(operands) == 2 and dest and operands[1] == _QWORD[dest]:
+            src = operands[0]
+            got = re.fullmatch(r"([\w.$]+)@GOTPCREL\(%rip\)", src)
+            base = re.fullmatch(r"-?(?:0x[0-9a-f]+|\d+)?\((%\w+)\)", src)
+            if op == "movq" and got:
+                value = ("got", got[1])
+            elif op == "leaq" and base and regs.get(_family(base[1])) == "stack":
+                value = "stack"
+            elif op == "movq" and _family(src) and src == _QWORD[_family(src)]:
+                value = regs.get(_family(src))
+            elif (re.fullmatch(r"(?:add|sub)q", op) and _IMM.fullmatch(src)
+                  and regs.get(dest) == "stack"):
+                value = "stack"
+        for f in written:
+            regs.pop(f, None)
+        if value is not None:
+            regs[dest] = value
+        # The stack pointer moves only by constants in compiled Rust (its
+        # pushes, pops and frame adjustments), and stays a stack address.
+        regs["sp"] = "stack"
+
+    @staticmethod
+    def _copy_callee(operands, regs):
+        """"memcpy" or "memset" if a call's operand is one of them: by name,
+        through the GOT, or through a register holding its GOT entry."""
+        if len(operands) != 1:
+            return None
+        target = operands[0]
+        m = re.fullmatch(r"(memcpy|memset)(?:@PLT)?|\*(memcpy|memset)@GOTPCREL\(%rip\)", target)
+        if m:
+            return m[1] or m[2]
+        family = _family(target[1:]) if target.startswith("*%") else None
+        if family and target[1:] == _QWORD[family]:
+            value = regs.get(family)
+            if isinstance(value, tuple) and value[1] in {"memcpy", "memset"}:
+                return value[1]
+        return None
+
+    def _copy_arguments(self, i, callee, regs):
+        """Whether the call at `i` passes a constant length, set in its own
+        basic block, and stack addresses, as `regs` holds them before it:
+        rdi, and rsi for memcpy; for memset, rsi zeroed in the block."""
+        last = {}
+        for j in range(self.blocks[self.block_of[i]][0], i):
+            op, operands = self.ins[j]
+            if op.startswith("call"):
+                # An earlier call in the block leaves both unknown.
+                last = {}
+                continue
+            written = _writes(op, operands)
+            if written is None:
+                return False
+            for f in written & {"d", "si"}:
+                last[f] = (op, operands)
+        length = last.get("d")
+        if not (length and re.fullmatch(r"mov[lq]", length[0]) and _IMM.fullmatch(length[1][0])
+                and length[1][1] in {"%edx", "%rdx"}):
+            return False
+        if regs.get("di") != "stack":
+            return False
+        if callee == "memcpy":
+            return regs.get("si") == "stack"
+        value = last.get("si")
+        return bool(value and re.fullmatch(r"xor[lq]", value[0])
+                    and _family(value[1][0]) == "si" and _family(value[1][1]) == "si")
 
     def _round_dispatch(self, i):
         """Whether the instruction before `i` is `cmp $10` or `cmp $12` on a
@@ -1871,7 +2159,10 @@ def inspect(assembly, target, excused=None, only=None):
     the file); FEATURE_BUILDS reads a few.
     """
     failures = []
-    functions = bodies(assembly, symbols_for(target))
+    # Every probe of the target, and any `only` names besides (X86_ADX_BUILD).
+    required = symbols_for(target)
+    required += tuple(s for s in only or () if s not in required)
+    functions = bodies(assembly, required)
     externals = VERIFIED_EXTERNAL.get(target, ())
     excusable = target in EXCUSE_CEILINGS
     x86 = target.startswith("x86_64")
@@ -2640,15 +2931,20 @@ def build_root():
 # sets of flags do not rebuild each other's dependencies, and written to
 # probes/<target>+<feature>.s.
 FEATURE_BUILDS = {
-    ("x86_64-unknown-linux-gnu", "avx512f"): ("ct_vregs_wipe",),
+    ("x86_64-unknown-linux-gnu", ("avx512f",)): ("ct_vregs_wipe",),
+    # BMI2 and ADX on, so that `has_adx` is a constant `true` and the field,
+    # the point formulas and P-384's multiplication compile as an ADX CPU runs
+    # them; X86_ADX_BUILD is read here and nowhere else.
+    ("x86_64-unknown-linux-gnu", ("bmi2", "adx")): X86_ADX_BUILD,
 }
 
 
-def build_probe(target, feature=None):
+def build_probe(target, features=None):
     # A fresh explicit output forces Cargo to rebuild the harness and avoids
     # selecting a stale assembly file left by a prior dependency version.
     output_dir = build_root() / "probes"
     output_dir.mkdir(parents=True, exist_ok=True)
+    feature = None if features is None else "+".join(features)
     name = target if feature is None else f"{target}+{feature}"
     output = output_dir / f"{name}-{uuid.uuid4().hex}.s"
     target_dir = build_root() if feature is None else build_root() / feature
@@ -2658,7 +2954,8 @@ def build_probe(target, feature=None):
         # decided where each crate is compiled. CARGO_ENCODED_RUSTFLAGS takes
         # precedence over RUSTFLAGS and every configured rustflags, so the
         # build's flags are exactly these.
-        extra["env"] = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": f"-Ctarget-feature=+{feature}"}
+        flags = "-Ctarget-feature=" + ",".join(f"+{f}" for f in features)
+        extra["env"] = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": flags}
     apple = "-apple-" in target
     # On Apple targets LLVM prints NEON in Apple's syntax (`add.2d v0, v1,
     # v0`) unless asked for the generic one this file reads. Printing only:
@@ -2728,11 +3025,12 @@ def main():
                   f"{' '.join(rule) if isinstance(rule, tuple) else rule} {count}"
                   for rule, count in sorted(excused.items()))
                  if excused else ""), flush=True)
-        for (build_target, feature), probes in FEATURE_BUILDS.items():
+        for (build_target, features), probes in FEATURE_BUILDS.items():
             if build_target != target:
                 continue
+            feature = "+".join(features)
             excused = collections.Counter()
-            assembly = build_probe(target, feature)
+            assembly = build_probe(target, features)
             found = (inspect(assembly, target, excused, only=probes)
                      + over_ceiling(target, excused)
                      + full_clear_failures(assembly, target, only=probes))

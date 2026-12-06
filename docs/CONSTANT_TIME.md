@@ -5373,7 +5373,8 @@ change would have had to widen. The secret part that only it held, the
 start under `top_zero`, is now `p384_x86::start`, `#[inline(always)]`, which
 `mul_scalar` calls and the probe reads with the same window read as
 `ct_p384_ladder_add` (ceiling: that read's one counter loop). The doublings
-and the additions after it were already probed.
+and the additions after it were already probed. (Now a probe, in a build
+with BMI2 and ADX on: "P-384's whole multiplication on MULX/ADX, probed".)
 
 `check-ct.py` passes on all nine targets: x86-64 253 probes, aarch64 76,
 no ceiling raised. Break-checks, each restored: an early return on the
@@ -6235,3 +6236,221 @@ after (medians of the eight; runs 202 to 253 and 206 to 257), four-way on
 AVX-512VL 202 against 200, ML-KEM-768 key generation 6.9 against 6.6 us, and
 a `Wipe` constructed and dropped 2.5 against 2.4 ns. Parity on every one: the
 spreads overlap and the differences go both ways.
+
+## P-384's whole multiplication on MULX/ADX, probed, 2026-12-06
+
+The follow-ups logged on 2026-12-05 named five functions without a probe:
+`Point::add_unequal`, `Point::add_affine_unequal_or_keep`,
+`p384_x86::mul_scalar`, and the portable divsteps of P-256 and P-384. At
+76f40ed four were already read: the two additions as `ct_p256_add_unequal`
+and `ct_p256_add_affine_or_keep`, and the divsteps on aarch64 as
+`ct_p256_fp_invert`, `ct_p256_fn_invert` and `ct_p384_fp_invert`
+(`NIST_64`, "NIST probe gaps and the scan masks"). P-384's ring inversion by
+divsteps is verification's, on a public `s`. Of `p384_x86::mul_scalar`,
+only its start was a probe (`ct_p384_mul_scalar_start`). This adds the
+whole of it.
+
+### The probe, and the build it is read in
+
+`ct_p384_mul_scalar` is `p384_x86::mul_scalar_unchecked`, the multiplication
+with the CPU check split off as `ct_p521_adx_mul_scalar` splits it: scalar
+(Montgomery words) and point in, Jacobian point out; the recoding, the
+public point's affine window and its one inversion, every digit's read,
+doublings and addition, the complete addition of the last digit, the
+identity for a base at infinity, and the wipes of the bytes, the digits, the
+entry and the buffer. `mul_scalar` is now that check and a call.
+
+Built as the other probes are, without `std` and without BMI2 and ADX in
+the build, every `has_adx()` inside it is a constant `false`: the point
+formulas run as MULX/ADX blocks, but the field's product, the window's
+formulas and the final addition fall back to the generic Montgomery word
+loop. No CPU runs that mixture -- with `std` an ADX CPU takes the blocks
+everywhere, and without ADX `mul_scalar` is never called -- so reading it
+would audit code that does not run, and its generic loops keep their
+counters on the stack. The probe is therefore compiled in a second
+`FEATURE_BUILDS` entry, x86_64-unknown-linux-gnu with `-Ctarget-feature=
++bmi2,+adx` for the whole build (`probes/x86_64-unknown-linux-gnu+bmi2+adx.s`),
+where `has_adx()` is a constant `true` as it is at run time on such a CPU,
+and read only there: the harness function is behind
+`cfg(all(target_feature = "bmi2", target_feature = "adx"))`, and the new
+`X86_ADX_BUILD` set is outside `SYMBOLS`, so the default builds neither
+have nor require it. `FEATURE_BUILDS` now takes a tuple of features; the
+AVX-512F build's flags, directory and file name are unchanged.
+
+### What it found, and what changed in the library
+
+Read in that build over 76f40ed's code, the probe found these, every one
+on public data or a constant:
+
+- `cmpq $59, %r10; jbe` inside `signed_digits_w`'s loop: whether the
+  window at the bit offset reaches the next word. The offset is the loop's
+  (`addq $5`), but a branch on a value derived from a counter is not a
+  shape the rules read, and it is not obviously one from the code.
+- `testb $1, %bl; je` inside `multiples`' loop: the parity of the counter,
+  choosing a doubling or an addition for each multiple of the public point.
+- `jne` closing the generic CIOS loop of `Fn::to_bytes` on the secret
+  scalar (`from_mont`, a product with one), its counter kept in
+  `144(%rsp)` and reloaded.
+- `jb` closing `multiples`' loop once the parity branch was gone (below),
+  its counter in rax spilled across the two calls and reloaded.
+- Twenty calls to `memcpy` and `memset`, through a register loaded from the
+  GOT (`movq memcpy@GOTPCREL(%rip), %rbx; ... callq *%rbx`) or the GOT
+  itself, each of a constant length between stack addresses.
+
+The three branches on public values were removed in the source rather than
+excused by a new rule, since each has a branch-free form at no cost:
+
+- `signed_digits_w` reads the next word always, shifted in two steps,
+  `(limbs[word + 1] << 1) << (63 - shift)`, which leaves only bits the mask
+  clears where the window does not reach it. LLVM compiles the pair of
+  reads to `shrdq %cl, %rdi, %r8`; the loop has no branch but its back edge
+  (`cmpq $385`).
+- `multiples` runs in pairs, a doubling and the addition after it, and the
+  last doubling after the loop (sixteen entries: seven pairs and one); the
+  same operations in the same order.
+- `mul_scalar_unchecked` takes the scalar out of Montgomery form by the
+  ring's own product with one, `Fn::mul`, which is `mont_x86::mul_p384_n`
+  here, one block of assembly, where `to_bytes` ran the generic loop. The
+  bytes are the same: the product with one is `from_mont`, and `canonical`
+  makes it below n as `mont_mul_raw` does.
+
+The first two are `gentable`'s, shared by every NIST curve's windowed
+multiplication, window and generator table, generic and assembly alike.
+`ic-ec`'s tests, the published vectors and the cross-checks against the
+generic multiplication among them, pass unchanged.
+
+### Two rules, for reviewers
+
+What is left is a loop whose counter the compiler spills, and the copies.
+Each is excused by a rule added for it, taken only in probes that list it,
+up to a ceiling:
+
+- **"stack copy"** (new): a call to `memcpy` or `memset` -- by name,
+  through its GOT entry, or `callq *%r` where on every path `r` holds that
+  GOT entry -- whose length is a constant moved into rdx in the call's own
+  basic block, whose destination rdi, and for memcpy whose source rsi, holds
+  on every path the stack pointer plus an offset only constants were added
+  to, and, for memset, whose value rsi is zeroed in the block. A forward
+  dataflow over the control-flow graph decides "on every path"; a call to a
+  Rust function in the file, or to memcpy or memset, keeps the callee-saved
+  registers, and any other call keeps nothing. What it allows is a copy whose
+  length and addresses are public; the bytes copied may be secret, and what
+  memcpy does with them is taken, as for the existing "constant memset", not
+  to depend on them. What it refuses is the copy a secret could steer: a
+  source indexed or offset by a loaded value (`leaq 1584(%rsp,%rax)`,
+  `addq (%rcx), %rsi`), a pointer argument, a length not constant, and a
+  register that may not hold the GOT entry on every path. Such a call also
+  counts, inside a loop, as writing the caller-saved registers, as a Rust
+  function's call does.
+- **Spilled counters** (a widening of "counter loop"): a counter written by
+  something other than a constant step no longer fails outright. The
+  register may be used for other values in a loop, provided a forward
+  dataflow over the loop shows it holds the counter where the branch's flags
+  are set and on every edge back to the header: a constant step keeps that,
+  a whole-register reload from one stack slot gives it what the slot holds,
+  anything else loses it; the slot holds the counter after a store of the
+  whole register while the register does, and loses it at any other store
+  naming those bytes by `%rsp` and an offset. The loop may not move the
+  stack pointer. It assumes, and says so in `check-ct.py`, that compiled
+  code does not reach its own spill slot by an index or another register.
+  A counter whose writes are all steps is read as before; on the 264
+  default-build probes the excused counts are the same with and without the
+  widening (277).
+
+`scripts/test-check-ct.py` tests both ways. `AdxBuildProbeTests`: the
+probe set is outside every target's required probes and inside the
+BMI2+ADX build, a probe named for reading is required, and the build turns
+on every feature named. `StackCopyTests`: the multiplication's own shape
+passes (six copies and the counter loop around one); seventeen variants
+fail on the copy itself: a source indexed or offset by a loaded value, a
+pointer argument as source, a destination loaded from memory or offset from
+a pointer argument, a length in a
+register, set in another block or before another call, a memset of a
+value, the register reloaded, another function's GOT entry or another
+function called as memset is, the address in a caller-saved register
+across a call, a call it cannot read between, the address loaded on one
+path only (in both orders of the dataflow's visit), and a stack address on
+one path only. `SpilledCounterTests`: the multiples' loop
+passes; thirteen variants fail -- a reload from another slot or none, no
+step, the slot overwritten whole or in part, a loaded value spilled in the
+counter's place, a value moved in after the reload or after the compare
+(carried round the back edge), a reload of half the register, the register
+compared while it held a value and reloaded before the branch, a reload on
+one path only, the stack pointer moved, a call not followed. The copy
+variants also include a destination offset from a pointer argument.
+
+The checks themselves were broken one at a time in a copy of
+`check-ct.py`, 21 mutations, and these tests run against each: the joins
+of both dataflows, the length's reset at a call, its immediate and its
+block, each argument's stack check, the memset's zero, the GOT symbol's
+name, a `leaq` from any base, what a call keeps, the counter's check at the
+flags and at the back edge, the reload's slot and width, the store into
+the slot, the stack pointer, the step, and the size of a store that
+overlaps the slot. Each fails a test; three survived the first run (a
+`leaq` from any base, the back-edge check, the step), and the three
+variants that kill them were added.
+
+### Ceilings
+
+`ct_p384_mul_scalar`: eight counter loops and twenty copies, each read in
+the assembly (rustc 1.100.0):
+
+- the scalar's 48 bytes into words (`cmpq $48`), the recoding's 77 windows
+  (`addq $5; cmpq $385`), the multiples (`addq $2; cmpq $13; jb`, rax
+  spilled to `8(%rsp)`), the window's normalisation forward over the
+  sixteen `Z` (`addq $48; cmpq $768`) and back (`addq $-48; cmpq $-48`), the
+  digits (`decq %rbx; cmpq $2; ja`, around the scan, five doublings and the
+  addition), the buffer's wipe (`addq $56; cmpq $1008`), and the window
+  read's sixteen entries (`AffineWindow::select_into`, out of line);
+- memcpy of the 133 digit bytes into their `Secret`; sixteen of 144 bytes,
+  the identity into each Jacobian multiple; 2304 bytes, the sixteen
+  multiples into the normalisation; memset of 1536 bytes twice and memcpy of
+  1536, the affine window's zeros and the window.
+
+No branch on a secret, no secret-indexed copy, no division: the audit found
+no security bug in this multiplication.
+
+### Break-checks
+
+Each injected into `mul_scalar_unchecked`'s digit loop, built and read in
+the BMI2+ADX build by `check-ct.py`'s own `build_probe` and `inspect`, then
+the file restored byte for byte and the audit clean again:
+
+- a branch on the digit, `if digits[i] != 0 { ladder_add(..) }`: fails at
+  `testb %bl, %bl; je .LBB196_13`, the digit's test;
+- a copy indexed by the digit, a 1 KiB row of a local `[[u64; 128]; 16]`
+  through `black_box`: fails at `callq *memcpy@GOTPCREL(%rip)`, whose source
+  is `andl $15, %eax; shll $10, %eax; leaq (%rsp,%rax), %rsi` ("stack copy"
+  refuses it), and the copies excused rise past the ceiling;
+- a copy of a length set by the digit, `dst[..len].copy_from_slice(..)`:
+  fails at `callq *%r13`, the length `andl $15, %edx; shll $6, %edx`.
+
+In the last two the digits' loop also fails (`ja .LBB196_11`): the
+injected call is not one the rule follows, and the loop's counter is no
+longer read as one. The three branches removed from the library were each
+found by this probe at 76f40ed, as listed above.
+
+### Speed
+
+`EcdhP384::agree` and `EcdhP256::agree` against 76f40ed in a second
+worktree, fat LTO, ten rounds alternating which ran first, each the best of
+five batches, on the Zen 5 used throughout, which other builds shared:
+with `--cfg ic_no_avx512` (the MULX/ADX path this probe reads), P-384
+median 109.7 us before and 104.9 after, minimum 101.0 and 102.4; P-256
+32.9 and 32.8. With AVX-512 IFMA (default), P-384 75.4 and 78.1, minimum
+72.5 and 72.0; P-256 25.8 and 27.6, minimum 25.0 and 24.4. The spread in
+each is wider than any difference: parity.
+
+### Left
+
+- The check of the CPU in `mul_scalar` itself: with `std`, a load of the
+  cached answer and a branch on it, the same for every call; it folds away
+  in the probe build.
+- `STACK_CLEAN` is not applied to the whole multiplication: its frame holds
+  the accumulator and the formulas' temporaries, which the `std` scrub
+  clears ("The scalar and the entry in the multiplications' frames").
+- The other whole multiplications -- P-256's on MULX/ADX
+  (`p256_x86::mul_scalar`), the IFMA ones, and `gentable`'s generic
+  windowed one, which P-256 and P-384 run without either -- are not
+  probes yet. The two rules here are what they would need for the same
+  copies and spilled counters; each would need its loops read.

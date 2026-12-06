@@ -1000,6 +1000,28 @@ mod x86_p256 {
     ) {
         ic_ec::ct_probes::p384_mul_scalar_start(comb, digit, buf)
     }
+
+    /// The whole of P-384's multiplication on MULX/ADX, `k * p`, the scalar
+    /// secret: the recoding, the public point's window, every digit's read,
+    /// doublings and addition, the complete addition at the end, and the
+    /// wipes. `k` is Montgomery-form words, `p` and the result Jacobian.
+    /// Its loops over public counts and its copies between frame addresses
+    /// are excused by rule in check-ct.py, up to a ceiling.
+    ///
+    /// Only where BMI2 and ADX are on for the whole build (check-ct.py's
+    /// FEATURE_BUILDS): without them, a build without `std` has the field
+    /// and the point formulas fall back to the generic arithmetic, which an
+    /// ADX CPU never runs inside this multiplication.
+    ///
+    /// # Safety
+    /// Requires BMI2 and ADX.
+    #[cfg(all(target_feature = "bmi2", target_feature = "adx"))]
+    #[no_mangle]
+    pub unsafe fn ct_p384_mul_scalar(p: &[[u64; 6]; 3], k: &[u64; 6]) -> [[u64; 6]; 3] {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires BMI2 and ADX.
+        unsafe { ic_ec::ct_probes::p384_mul_scalar(p, k) }
+    }
 }
 
 // x86-64: P-256's and P-384's point formulas on AVX-512 IFMA, each one

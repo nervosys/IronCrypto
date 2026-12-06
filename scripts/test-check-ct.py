@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import collections
+import re
 import unittest
 from unittest import mock
 import subprocess
@@ -881,7 +882,7 @@ class X86LoopTests(unittest.TestCase):
         self.assertNotIn("ct_reduce_q", audit.X86_EXCUSE_CEILINGS)
         self.assertTrue(set(audit.X86_EXCUSE_CEILINGS)
                         <= set(audit.X86_ONLY) | set(audit.ED448) | set(audit.P521_58)
-                        | set(audit.NIST_64))
+                        | set(audit.NIST_64) | set(audit.X86_ADX_BUILD))
         self.assertEqual(len(audit.over_ceiling(
             self.X86, collections.Counter({("ct_reduce_q", "counter loop"): 1}))), 1)
 
@@ -990,6 +991,260 @@ class LoopCountGuardTests(unittest.TestCase):
 
     def test_the_listed_ceiling_is_one(self):
         self.assertEqual(audit.X86_EXCUSE_CEILINGS[self.PROBE]["loop-count guard"], 1)
+
+
+class AdxBuildProbeTests(unittest.TestCase):
+    """X86_ADX_BUILD: probes compiled and read only in the BMI2+ADX build."""
+
+    X86 = "x86_64-unknown-linux-gnu"
+
+    def test_read_in_the_adx_build_only(self):
+        self.assertIn(("x86_64-unknown-linux-gnu", ("bmi2", "adx")), audit.FEATURE_BUILDS)
+        self.assertEqual(audit.FEATURE_BUILDS[("x86_64-unknown-linux-gnu", ("bmi2", "adx"))],
+                         audit.X86_ADX_BUILD)
+        for probe in audit.X86_ADX_BUILD:
+            self.assertNotIn(probe, audit.SYMBOLS)
+            for target in audit.TARGETS:
+                self.assertNotIn(probe, audit.symbols_for(target))
+
+    def test_a_probe_named_for_reading_is_required(self):
+        with self.assertRaisesRegex(ValueError, "missing probe bodies: ct_p384_mul_scalar"):
+            audit.inspect(assembly(), self.X86, only=audit.X86_ADX_BUILD)
+
+    def test_the_build_turns_every_feature_on(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.dict(audit.os.environ, {"CARGO_TARGET_DIR": directory}):
+            seen = {}
+
+            def compiler(command, **kwargs):
+                seen["flags"] = kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"]
+                seen["dir"] = command[command.index("--target-dir") + 1]
+                Path(command[-1].removeprefix("--emit=asm=")).write_text(
+                    assembly(), encoding="utf-8")
+
+            with mock.patch.object(audit.subprocess, "run", side_effect=compiler):
+                audit.build_probe(self.X86, ("bmi2", "adx"))
+            self.assertEqual(seen["flags"], "-Ctarget-feature=+bmi2,+adx")
+            self.assertTrue(seen["dir"].endswith("bmi2+adx"))
+            self.assertTrue((Path(directory) / "ct-audit/probes"
+                             / f"{self.X86}+bmi2+adx.s").is_file())
+            with mock.patch.object(audit.subprocess, "run", side_effect=compiler):
+                audit.build_probe(self.X86, ("avx512f",))
+            self.assertEqual(seen["flags"], "-Ctarget-feature=+avx512f")
+            self.assertTrue(seen["dir"].endswith("avx512f"))
+
+
+class StackCopyTests(unittest.TestCase):
+    """The stack copy rule: memcpy and memset of a constant length at stack
+    addresses are excused, in the probes listed under it; a copy whose length
+    or address could come from anything else is not."""
+
+    X86 = "x86_64-unknown-linux-gnu"
+    PROBE = "ct_p384_mul_scalar"
+    HELPER = ("\t.type _RNv4test6helper,@function\n_RNv4test6helper:\n\tretq\n"
+              "\t.size _RNv4test6helper, .-_RNv4test6helper\n")
+
+    def run_on(self, lines, probe=PROBE):
+        body = "".join(line + "\n" if line.endswith(":") else f"\t{line}\n" for line in lines)
+        if probe in audit.SYMBOLS:
+            asm = assembly("retq").replace(f"{probe}:\n\tretq\n", f"{probe}:\n{body}")
+        else:
+            asm = assembly("retq") + f"\n{probe}:\n{body}\t.size {probe}, .-{probe}\n"
+        asm += "\n" + self.HELPER
+        excused = collections.Counter()
+        failures = audit.inspect(asm, self.X86, excused, only=[probe])
+        return failures + audit.over_ceiling(self.X86, excused), excused
+
+    # As the multiplication compiles: the GOT entry loaded once into a
+    # callee-saved register, the destinations computed into others before the
+    # first call, a call to a Rust function between, the length set before
+    # each call, and a loop that steps the destination by a constant.
+    SHAPE = ["movq memcpy@GOTPCREL(%rip), %rbx", "leaq 3888(%rsp), %rdi",
+             "leaq 1584(%rsp), %rsi", "movl $133, %edx", "callq *%rbx",
+             "leaq 1728(%rsp), %rdi", "leaq 1872(%rsp), %r14", "leaq 4032(%rsp), %r15",
+             "movl $144, %edx", "movq %r15, %rsi", "callq *%rbx",
+             "movl $144, %edx", "movq %r14, %rdi", "movq %r15, %rsi", "callq *%rbx",
+             "callq _RNv4test6helper",
+             "leaq 3600(%rsp), %r13", "movl $1, %r12d", ".LBB0_1:", "addq $144, %r13",
+             "movl $144, %edx", "movq %r13, %rdi", "movq %r15, %rsi", "callq *%rbx",
+             "incq %r12", "cmpq $16, %r12", "jne .LBB0_1",
+             "leaq 4032(%rsp), %rdi", "leaq 1584(%rsp), %r14", "movl $2304, %edx",
+             "movq %r14, %rsi", "callq *memcpy@GOTPCREL(%rip)",
+             "leaq 1584(%rsp), %rdi", "movq memset@GOTPCREL(%rip), %rbx", "movl $1536, %edx",
+             "xorl %esi, %esi", "callq *%rbx", "retq"]
+
+    def test_the_real_shape_passes(self):
+        failures, excused = self.run_on(self.SHAPE)
+        self.assertEqual(failures, [])
+        self.assertEqual(excused, collections.Counter(
+            {(self.PROBE, "stack copy"): 6, (self.PROBE, "counter loop"): 1}))
+
+    def variant(self, old, new):
+        k = self.SHAPE.index(old)
+        return self.SHAPE[:k] + new + self.SHAPE[k + 1:]
+
+    def test_a_secret_dependent_copy_is_not(self):
+        cases = {
+            # The entry a secret digit selects, copied out by its address.
+            "source indexed by a loaded value": self.variant(
+                "leaq 1584(%rsp), %rsi",
+                ["movzbl (%rdx), %eax", "imulq $96, %rax, %rax", "leaq 1584(%rsp,%rax), %rsi"]),
+            "source offset by a loaded value": self.variant(
+                "leaq 1584(%rsp), %rsi", ["leaq 1584(%rsp), %rsi", "addq (%rcx), %rsi"]),
+            "source a pointer argument": self.variant(
+                "leaq 1584(%rsp), %rsi", ["movq %r8, %rsi"]),
+            "destination from memory": self.variant(
+                "leaq 3888(%rsp), %rdi", ["movq 8(%rsp), %rdi"]),
+            "destination offset from a pointer argument": self.variant(
+                "leaq 3888(%rsp), %rdi", ["leaq 16(%r8), %rdi"]),
+            "a length not constant": self.variant("movl $133, %edx", ["movq %rcx, %rdx"]),
+            "a length set in another block": self.variant(
+                "movl $133, %edx", ["movl $133, %edx", "jmp .LBB0_9", ".LBB0_9:"]),
+            "a memset of a value": self.variant("xorl %esi, %esi", ["movl $1, %esi"]),
+            "the register reloaded": self.variant(
+                "callq _RNv4test6helper", ["callq _RNv4test6helper", "movq 8(%rsp), %rbx"]),
+            "the GOT entry of another function": self.variant(
+                "movq memcpy@GOTPCREL(%rip), %rbx", ["movq memmove@GOTPCREL(%rip), %rbx"]),
+            "the address in a caller-saved register across a call": [
+                "movq memcpy@GOTPCREL(%rip), %rax", "leaq 16(%rsp), %rdi",
+                "leaq 160(%rsp), %rsi", "movl $144, %edx", "callq _RNv4test6helper",
+                "leaq 16(%rsp), %rdi", "leaq 160(%rsp), %rsi", "movl $144, %edx",
+                "callq *%rax", "retq"],
+            # The callee-saved register is kept across a Rust function's call,
+            # and not across one this cannot read.
+            "a call not followed between": self.variant(
+                "callq _RNv4test6helper", ["callq elsewhere"]),
+            "the address loaded on one path only": [
+                "testq %rcx, %rcx", "je .LBB0_2", "movq memcpy@GOTPCREL(%rip), %rbx",
+                ".LBB0_2:", "leaq 16(%rsp), %rdi", "leaq 160(%rsp), %rsi",
+                "movl $144, %edx", "callq *%rbx", "retq"],
+            # The same, the path that loads it read first by the dataflow.
+            "the address loaded on the path read first only": [
+                "testq %rcx, %rcx", "je .LBB0_1", "movq memcpy@GOTPCREL(%rip), %rbx",
+                "jmp .LBB0_2", ".LBB0_1:", "movq %r8, %rbx", ".LBB0_2:",
+                "leaq 16(%rsp), %rdi", "leaq 160(%rsp), %rsi", "movl $144, %edx",
+                "callq *%rbx", "retq"],
+            "another function, called as memset is": [
+                "movq strlen@GOTPCREL(%rip), %rbx", "leaq 16(%rsp), %rdi",
+                "xorl %esi, %esi", "movl $8, %edx", "callq *%rbx", "retq"],
+            "a length set before another call": [
+                "leaq 16(%rsp), %r14", "movl $144, %edx", "callq _RNv4test6helper",
+                "movq %r14, %rdi", "leaq 160(%rsp), %rsi", "callq *memcpy@GOTPCREL(%rip)",
+                "retq"],
+            "a stack address on one path only": [
+                "movq %r8, %rdi", "testq %rcx, %rcx", "je .LBB0_2", "leaq 16(%rsp), %rdi",
+                ".LBB0_2:", "leaq 160(%rsp), %rsi", "movl $144, %edx",
+                "callq *memcpy@GOTPCREL(%rip)", "retq"],
+        }
+        copies = re.compile(r"callq\s\*(?:%r[a-z0-9]+|memcpy@GOTPCREL\(%rip\))$")
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines)
+                # A copy itself is refused, not only something near it.
+                self.assertTrue(any(copies.search(f) for f in failures), (name, failures))
+                # Fewer than the real shape's six, or than the one copy of
+                # the short cases.
+                expected = 6 if len(lines) > 20 else 1
+                self.assertLess(excused[(self.PROBE, "stack copy")], expected, name)
+
+    def test_a_probe_not_listed_excuses_nothing(self):
+        failures, excused = self.run_on(self.SHAPE, "ct_reduce_q")
+        self.assertEqual(sum(1 for f in failures if "call" in f), 6)
+        self.assertFalse(excused.get(("ct_reduce_q", "stack copy")))
+
+    def test_more_than_the_ceiling_fails(self):
+        ceiling = audit.X86_EXCUSE_CEILINGS[self.PROBE]["stack copy"]
+        lines = ["leaq 16(%rsp), %rdi", "leaq 160(%rsp), %rsi"]
+        for _ in range(ceiling + 1):
+            lines += ["movl $144, %edx", "callq *memcpy@GOTPCREL(%rip)",
+                      "leaq 16(%rsp), %rdi", "leaq 160(%rsp), %rsi"]
+        failures, excused = self.run_on(lines + ["retq"])
+        self.assertEqual(excused[(self.PROBE, "stack copy")], ceiling + 1)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("more than the", failures[0])
+
+
+class SpilledCounterTests(unittest.TestCase):
+    """The counter-loop rule's spilled counters: a counter kept in a stack
+    slot across calls, its register used for other values in between, is a
+    counter where the register holds it at the branch's flags and at the back
+    edge; nothing that lets a loaded value decide the count is."""
+
+    X86 = "x86_64-unknown-linux-gnu"
+    PROBE = "ct_p384_mul_scalar"
+
+    def run_on(self, lines, probe=PROBE):
+        return StackCopyTests.run_on(self, lines, probe)
+
+    HELPER = StackCopyTests.HELPER
+    # As the window's multiples compile: the counter spilled at the top of
+    # the loop, the register used as scratch after the call, reloaded,
+    # stepped and compared.
+    SHAPE = ["movq $-1, %rax", ".LBB0_1:", "movq %rax, 8(%rsp)", "callq _RNv4test6helper",
+             "movq 4176(%rsp), %rax", "movq %rax, 1472(%rsp,%r14,2)", "movq 128(%rsp), %rax",
+             "movq %rax, 4128(%rsp)", "movq 8(%rsp), %rax", "addq $2, %rax",
+             "addq $144, %r14", "cmpq $13, %rax", "jb .LBB0_1", "retq"]
+
+    def test_the_real_shape_passes(self):
+        failures, excused = self.run_on(self.SHAPE)
+        self.assertEqual(failures, [])
+        self.assertEqual(excused, collections.Counter({(self.PROBE, "counter loop"): 1}))
+
+    def variant(self, old, new):
+        k = self.SHAPE.index(old)
+        return self.SHAPE[:k] + new + self.SHAPE[k + 1:]
+
+    def test_a_count_from_a_value_is_not(self):
+        cases = {
+            "reloaded from another slot": self.variant(
+                "movq 8(%rsp), %rax", ["movq 16(%rsp), %rax"]),
+            "not reloaded": self.variant("movq 8(%rsp), %rax", []),
+            "never stepped": self.variant("addq $2, %rax", []),
+            # The flags read while it held the counter, but a value carried
+            # round the back edge into the next iteration's spill.
+            "a value moved in after the compare": self.variant(
+                "jb .LBB0_1", ["movq (%rsi), %rax", "jb .LBB0_1"]),
+            "the slot overwritten": self.variant(
+                "movq 8(%rsp), %rax", ["movq %rcx, 8(%rsp)", "movq 8(%rsp), %rax"]),
+            "the slot partly overwritten": self.variant(
+                "movq 8(%rsp), %rax", ["movb %cl, 12(%rsp)", "movq 8(%rsp), %rax"]),
+            "a value spilled in its place": self.variant(
+                "movq %rax, 8(%rsp)", ["movq (%rsi), %rax", "movq %rax, 8(%rsp)"]),
+            "a value moved in after the reload": self.variant(
+                "addq $2, %rax", ["cmovneq (%rsi), %rax", "addq $2, %rax"]),
+            "the reload of half the register": self.variant(
+                "movq 8(%rsp), %rax", ["movl 8(%rsp), %eax"]),
+            # Right at the back edge, but not where the flags were set.
+            "compared while it held a value": self.variant(
+                "cmpq $13, %rax", ["movq %rax, 8(%rsp)", "movq (%rsi), %rax", "cmpq $13, %rax",
+                                   "movq 8(%rsp), %rax"]),
+            "reloaded on one path only": self.variant(
+                "movq 8(%rsp), %rax",
+                ["testq %rcx, %rcx", "je .LBB0_2", "movq 8(%rsp), %rax", ".LBB0_2:"]),
+            "the stack pointer moved": self.variant(
+                "callq _RNv4test6helper", ["pushq %rbx", "callq _RNv4test6helper",
+                                           "popq %rbx"]),
+            "a call not followed": self.variant(
+                "callq _RNv4test6helper", ["callq *%r12"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines)
+                self.assertIn(f"{self.PROBE}: jb .LBB0_1", failures, name)
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (name, excused))
+
+    def test_a_probe_not_listed_excuses_nothing(self):
+        failures, excused = self.run_on(self.SHAPE, "ct_reduce_q")
+        self.assertIn("ct_reduce_q: jb .LBB0_1", failures)
+        self.assertFalse(excused)
+
+    def test_a_counter_without_a_spill_is_read_as_before(self):
+        # Every write a step: no slot needed, and none looked for.
+        failures, excused = self.run_on(["movl $16, %ebx", ".LBB0_1:",
+                                         "callq _RNv4test6helper", "decq %rbx",
+                                         "jne .LBB0_1", "retq"])
+        self.assertEqual(failures, [])
+        self.assertEqual(excused[(self.PROBE, "counter loop")], 1)
 
 
 class Aarch64LoopTests(unittest.TestCase):
