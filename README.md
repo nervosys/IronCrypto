@@ -1306,7 +1306,9 @@ cross-target builds. Install its targets first:
 $ rustup target add x86_64-unknown-linux-gnu thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imac-unknown-none-elf wasm32-unknown-unknown x86_64-unknown-none aarch64-apple-darwin aarch64-unknown-linux-gnu
 ```
 
-The compiled-code checker requires Python 3. `bash scripts/check.sh --quick`
+The compiled-code checker requires Python 3 and builds with its own pinned
+compiler: run `rustup toolchain install` in `scripts/ct-audit` for it and its
+targets (docs/CONSTANT_TIME.md). `bash scripts/check.sh --quick`
 skips cross-target checks. Cross-compilation does not run code on an embedded
 board.
 

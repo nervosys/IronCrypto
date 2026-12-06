@@ -120,10 +120,9 @@ step "approved-only build"
 
 step "compiled-code constant-time probes"
 # Fail if a required target is absent: a skipped probe is not verification.
-# Its nine: rustup target add x86_64-unknown-linux-gnu thumbv6m-none-eabi
-# thumbv7em-none-eabihf riscv32imac-unknown-none-elf aarch64-unknown-linux-gnu
-# aarch64-linux-android x86_64-linux-android aarch64-apple-ios
-# aarch64-apple-ios-sim
+# Its compiler is pinned, with its nine targets, in
+# scripts/ct-audit/rust-toolchain.toml; `rustup toolchain install` run in that
+# directory installs all of it.
 # The last four are the phones, each read on its own rather than taken to
 # match linux-gnu: their baselines differ, and so does the code
 # (docs/PLATFORMS.md).

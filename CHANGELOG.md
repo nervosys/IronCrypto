@@ -60,6 +60,13 @@ all of them.
   `ct_p384_window_select`); the old code fails it. ECDSA and ECDH on
   P-256, P-384 and P-521 measured at parity (docs/CONSTANT_TIME.md, "The
   selects' entry and sign, into the caller's memory").
+- The compiled-code probe build is pinned to rustc 1.100.0, in
+  `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
+  stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where
+  rustup reads the pin, prints the compiler first, and refuses any other
+  version, so the assembly it reads, and IronProof records, can be rebuilt
+  with the compiler it came from. Install it with `rustup toolchain install`
+  in that directory (docs/CONSTANT_TIME.md, "The pinned compiler").
 
 ## 0.7.0
 
