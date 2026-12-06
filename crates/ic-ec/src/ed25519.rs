@@ -1883,6 +1883,10 @@ impl SelfTest for Ed25519 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::format;
+    use std::println;
+    use std::vec;
+    use std::vec::Vec;
 
     /// A basepoint multiplication, on whichever field this CPU selects,
     /// leaves nothing in the vector registers but its own output; see
@@ -2082,7 +2086,7 @@ mod tests {
         let r = mul_basepoint(&s).compress();
         let k = hash_to_scalar(&[&r, &identity, b"any message"]);
         let neg_a = P::IDENTITY.negate();
-        let lhs = double_scalar_mul_vartime(&neg_a, &k, &s);
+        let lhs = left_side(&neg_a, &k, &s);
         assert!(
             lhs.eq_projective(&P::decompress(&r).unwrap()),
             "the forgery satisfies the equation"
@@ -2111,7 +2115,7 @@ mod tests {
         sig[32..].copy_from_slice(&s);
 
         let vk = Ed25519VerifyKey::from_bytes(&key.public).unwrap();
-        let lhs = double_scalar_mul_vartime(&neg_a(&vk), &k, &s);
+        let lhs = left_side(&neg_a(&vk), &k, &s);
         assert!(
             lhs.eq_projective(&P::IDENTITY),
             "the signature satisfies the equation"
@@ -2613,8 +2617,9 @@ mod tests {
         assert!(checked >= 20, "only {checked} comparisons ran");
     }
 
-    /// The `no_std` verification path against the tabled one and against two
-    /// separate ladders, which share no code with either.
+    /// The `no_std` verification path against the tabled one, where `std`
+    /// builds it, and against two separate ladders, which share no code with
+    /// either.
     #[test]
     fn the_untabled_double_multiplication_agrees() {
         let b = basepoint();
@@ -2625,11 +2630,12 @@ mod tests {
             let a = b.mul_scalar(&seed);
             for s in [k, [0xffu8; 32], [0x9du8; 32]] {
                 let untabled = double_scalar_mul_vartime_no_table(&a, &k, &s);
-                let tabled = double_scalar_mul_vartime(&a, &k, &s);
                 let ladders = a.mul_scalar(&k).add(&b.mul_scalar(&s));
+                // The tabled form exists only with `std`.
+                #[cfg(feature = "std")]
                 assert_eq!(
                     untabled.compress(),
-                    tabled.compress(),
+                    double_scalar_mul_vartime(&a, &k, &s).compress(),
                     "k={k:02x?} s={s:02x?}"
                 );
                 assert_eq!(
@@ -2762,7 +2768,9 @@ mod tests {
     /// `Z = 1`, which `to_affine_niels` arranges by inverting. If that
     /// inversion or the `2d·x·y` were wrong the result would still be a point
     /// on the curve, just the wrong one, so it is checked against the addition
-    /// the published vectors validate.
+    /// the published vectors validate. Only the stored tables, under `std`,
+    /// use the affine form.
+    #[cfg(feature = "std")]
     #[test]
     fn affine_niels_addition_agrees_with_the_general_one() {
         let pts = sample_points(20);
@@ -2788,6 +2796,7 @@ mod tests {
     /// `cargo test -p ic-ec --release -- --ignored --nocapture where_verify_spends`
     /// before changing anything here, because the answer decided what was
     /// worth doing and a guess would not have.
+    #[cfg(feature = "std")]
     #[test]
     #[ignore = "diagnostic, not a test"]
     fn where_verify_spends_its_time() {

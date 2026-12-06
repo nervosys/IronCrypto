@@ -700,6 +700,8 @@ mod tests {
     /// The multiplication wipes its buffer when it returns: one `Ladder`
     /// drop, the buffer clear at it. Fails with the wipe deleted from
     /// `Ladder`'s `Drop`.
+    // Its probes are compiled only with `std`.
+    #[cfg(feature = "std")]
     #[test]
     fn the_buffer_multiplication_wipes_its_buffer() {
         use crate::nist::arith::Field;
@@ -794,7 +796,12 @@ mod tests {
     /// top word, on the edges and a million random pairs.
     #[test]
     fn the_scalar_assembly_agrees_with_the_generic_loop() {
+        #[cfg(feature = "std")]
         let adx = std::is_x86_feature_detected!("bmi2") && std::is_x86_feature_detected!("adx");
+        // Without `std` there is no run-time detection: the build's target
+        // features decide, and `mul_n` follows them.
+        #[cfg(not(feature = "std"))]
+        let adx = cfg!(all(target_feature = "bmi2", target_feature = "adx"));
         assert_eq!(has_adx(), adx);
         std::println!(
             "P-384 mulx/adx: {}",

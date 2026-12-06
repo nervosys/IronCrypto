@@ -211,6 +211,8 @@ pub mod probes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec;
+    use std::vec::Vec;
 
     /// p = 2^448 - 2^224 - 1 as words.
     const P: [u64; 7] = [

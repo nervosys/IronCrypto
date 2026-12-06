@@ -359,13 +359,13 @@ struct Cleared(Ifma);
 impl Drop for Cleared {
     fn drop(&mut self) {
         clear_vectors(self.0);
-        #[cfg(all(test, feature = "std"))]
+        #[cfg(test)]
         cleared_probe::record();
     }
 }
 
 /// Test-only count of [`Cleared`] drops on this thread.
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 pub(crate) mod cleared_probe {
     use core::cell::Cell;
 

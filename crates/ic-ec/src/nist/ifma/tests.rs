@@ -507,7 +507,8 @@ fn point_kernels<C: TestCurve>(iters: usize, seed: u64) -> usize {
 }
 
 /// The four-lane mixed addition against four of the `Fp` formula, a random
-/// mask per lane.
+/// mask per lane. Its kernels serve verification, which only `std` builds.
+#[cfg(feature = "std")]
 fn madd4_kernel<C: TestCurve>(iters: usize, seed: u64) -> usize {
     let Some(t) = token() else { return 0 };
     let mut rng = Rng(seed);
@@ -584,15 +585,17 @@ fn madd4_kernel<C: TestCurve>(iters: usize, seed: u64) -> usize {
 
 #[test]
 fn p256_point_kernels_agree_with_the_formulas() {
-    let n = point_kernels::<P256>(count(50_000, 2_000), 3)
-        + madd4_kernel::<P256>(count(12_500, 500), 4);
+    let n = point_kernels::<P256>(count(50_000, 2_000), 3);
+    #[cfg(feature = "std")]
+    let n = n + madd4_kernel::<P256>(count(12_500, 500), 4);
     std::println!("P-256: {n} point operations compared");
 }
 
 #[test]
 fn p384_point_kernels_agree_with_the_formulas() {
-    let n =
-        point_kernels::<P384>(count(20_000, 1_000), 5) + madd4_kernel::<P384>(count(5_000, 250), 6);
+    let n = point_kernels::<P384>(count(20_000, 1_000), 5);
+    #[cfg(feature = "std")]
+    let n = n + madd4_kernel::<P384>(count(5_000, 250), 6);
     std::println!("P-384: {n} point operations compared");
 }
 
@@ -658,6 +661,8 @@ fn multiplications<C: TestCurve>(random: usize, seed: u64) -> usize {
             bool::from(comb_mul(t, comb.windows(), &k).ct_eq(&comb.mul_generic(&k))),
             "comb"
         );
+        // The generic table multiplication is compiled only with `std`.
+        #[cfg(feature = "std")]
         assert!(
             bool::from(Point::<C>::mul_generator(&k).ct_eq(&C::table_mul_generic_for_tests(&k))),
             "table"
@@ -692,10 +697,11 @@ fn clears<C: TestCurve>() {
 }
 
 /// That one more MCDT guard (`ic_core::mcdt`) was taken since `before`, in a
-/// build that counts them (debug assertions); the count now.
+/// build that counts them (debug assertions and ic-core's `std`); the count
+/// now.
 fn mcdt_taken(before: usize, what: &str) -> usize {
     let now = ic_core::mcdt::taken();
-    if cfg!(debug_assertions) {
+    if cfg!(all(debug_assertions, feature = "std")) {
         assert_eq!(now, before + 1, "{what}: MCDT guards taken");
     }
     now
@@ -709,15 +715,16 @@ fn each_multiplication_clears_the_vector_registers() {
 
 /// The three IFMA multiplications leave nothing in the vector and mask
 /// registers but their output (`ic_core::vregs`), read by one asm block
-/// straight after each returns.
-#[cfg(target_arch = "x86_64")]
+/// straight after each returns. `residue_after` is compiled only with
+/// ic-core's `std`.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 #[test]
 fn the_multiplications_leave_no_vector_residue() {
     residue::<P256>();
     residue::<P384>();
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 fn residue<C: TestCurve>() {
     struct Io<C: TestCurve> {
         which: u8,
@@ -816,6 +823,7 @@ fn the_report_names_the_path_that_runs() {
 }
 
 /// Rounds of each pair: `IC_ROUNDS`, or 25.
+#[cfg(feature = "std")]
 fn rounds() -> usize {
     std::env::var("IC_ROUNDS")
         .ok()
@@ -825,6 +833,7 @@ fn rounds() -> usize {
 
 /// The two closures alternately, `rounds` times, `iters` calls each time;
 /// the least time per call of each, which a loaded machine disturbs least.
+#[cfg(feature = "std")]
 fn pair(label: &str, iters: u32, a: &mut dyn FnMut(), b: &mut dyn FnMut()) {
     use std::time::Instant;
     let (mut ta, mut tb) = (f64::INFINITY, f64::INFINITY);
@@ -846,6 +855,9 @@ fn pair(label: &str, iters: u32, a: &mut dyn FnMut(), b: &mut dyn FnMut()) {
     );
 }
 
+// It times the four-lane kernels and the tabled verification, which exist
+// only with `std`.
+#[cfg(feature = "std")]
 fn time<C: TestCurve>(name: &str) {
     use std::hint::black_box;
     let Some(t) = token() else { return };
@@ -991,6 +1003,7 @@ fn time<C: TestCurve>(name: &str) {
     );
 }
 
+#[cfg(feature = "std")]
 #[test]
 #[ignore = "timing; run with --release --ignored --nocapture"]
 fn where_the_time_goes() {

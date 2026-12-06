@@ -2425,6 +2425,8 @@ mod tests {
 #[cfg(test)]
 mod exclusion_tests {
     use super::*;
+    use std::vec;
+    use std::vec::Vec;
 
     fn rests_on_any(id: &str, excluded: Assumptions) -> bool {
         rests_on(id).is_some_and(|r| r.intersects(excluded))

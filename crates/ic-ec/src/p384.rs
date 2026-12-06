@@ -559,6 +559,7 @@ mod proofs;
 mod tests {
     use super::*;
     use ic_core::codec::{hex, unhex};
+    use std::vec::Vec;
 
     fn scalar(v: u64) -> Fn {
         Fn::to_mont([v, 0, 0, 0, 0, 0])

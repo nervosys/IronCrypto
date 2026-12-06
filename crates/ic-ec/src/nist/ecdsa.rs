@@ -712,6 +712,8 @@ mod tests {
     /// with `cargo test --release -p ic-ec -- --ignored --nocapture
     /// where_verification_spends_its_time`, and with `RUSTFLAGS="--cfg
     /// ic_no_avx512"` for the MULX/ADX path on a CPU with AVX-512.
+    // It times the tabled verification, which exists only with `std`.
+    #[cfg(feature = "std")]
     #[test]
     #[ignore = "timing; run manually with --release"]
     fn where_verification_spends_its_time() {

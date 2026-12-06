@@ -2185,7 +2185,9 @@ mod tests {
     use super::*;
     use crate::types::ImplStatus;
     use std::collections::BTreeSet;
+    use std::format;
     use std::path::PathBuf;
+    use std::vec::Vec;
 
     /// The workspace root, found by walking up from this crate.
     fn workspace_root() -> PathBuf {

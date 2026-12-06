@@ -1534,6 +1534,8 @@ pub mod probes {
 mod tests {
     use super::*;
     use ic_core::ErrorKind;
+    use std::vec;
+    use std::vec::Vec;
 
     fn hex(s: &str) -> Vec<u8> {
         let mut v = vec![0u8; s.len() / 2];

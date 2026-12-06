@@ -866,6 +866,9 @@ mod tests {
         ]
     }
 
+    // Without `std` the field is selected by the build's target features, not
+    // the CPU's, so a default build never runs it.
+    #[cfg(feature = "std")]
     #[test]
     fn this_machine_runs_the_four_limb_field() {
         // Every x86-64 CPU since Broadwell and Zen has BMI2 and ADX. A

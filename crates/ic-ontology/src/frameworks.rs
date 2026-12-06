@@ -684,6 +684,7 @@ mod tests {
     use crate::standards::standard;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
+    use std::vec::Vec;
 
     fn workspace_root() -> PathBuf {
         let mut here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
