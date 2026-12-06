@@ -22,6 +22,28 @@ all of them.
   `nist::p256_field`'s module functions on words below p, not its `active`
   dispatch (the assembly on x86-64), required on the 64-bit targets
   (docs/CONSTANT_TIME.md, "P-256's portable field for IronProof").
+- **Allocation-free ML-DSA entry points.** Each of `ic_mldsa::sign44`,
+  `sign` and `sign87` gains `keygen_streamed`, `sign_streamed`,
+  `sign_deterministic_streamed`, `sign_prehash_streamed`,
+  `sign_mu_streamed`, `verify_streamed`, `verify_prehash_streamed` and
+  `verify_mu_streamed`. They take the path a build without `std` takes --
+  `A` sampled where it is used, `s1`, `s2` and `y` decoded or drawn per
+  use -- in every build, and allocate nothing; with `std` the default
+  functions hold `A` and the secrets on the heap, which is faster. The
+  bytes are the same: the ACVP keygen, siggen and external-mu vectors and
+  every Wycheproof ML-DSA case run through both, a differential test
+  compares every entry point over 12 keys per set, and
+  `crates/ic-mldsa/tests/no_alloc.rs` counts allocations with a counting
+  global allocator. A per-call choice rather than a cargo feature, which
+  would be unified across a build and move every caller onto the slower
+  path. With `std`, measured on x86-64 against the default functions:
+  signing 3.1x (ML-DSA-44), 4.5x (-65) and 5.4x (-87) slower, verification
+  1.3x, 1.9x and 2.3x, key generation 2.3x, 3.1x and 4.1x. The default
+  functions are unchanged in output and, within noise, in time. The stack
+  the streamed functions reach (ML-DSA-87 signing 26 KiB, key generation
+  34 KiB, in a release test build) is inside the 64 KiB `STACK_SCRUB`
+  their signing and key generation run under (docs/CONSTANT_TIME.md, "Where
+  it is called").
 
 ### Changed
 

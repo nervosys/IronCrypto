@@ -37,6 +37,42 @@
 //! other — and the packing the part most likely to be self-consistently wrong,
 //! where a round trip passes and nothing interoperates. All three are settled
 //! before anything is built on top of them.
+//!
+//! # Allocation-free entry points
+//!
+//! With `std`, key generation, signing and verification hold the matrix `A`
+//! (and, signing, the decoded secrets and the mask) on the heap: one
+//! allocation per call, wiped on drop where it holds secrets, which lets `A`
+//! be sampled once per signature rather than once per rejected attempt, and
+//! four or eight SHAKE streams at a time. Without `std` nothing is held:
+//! each entry of `A` and each row of the secrets is produced where it is
+//! used.
+//!
+//! Each parameter set also has `_streamed` forms of its entry points --
+//! `keygen_streamed`, `sign_streamed`, `sign_deterministic_streamed`,
+//! `sign_prehash_streamed`, `sign_mu_streamed`, `verify_streamed`,
+//! `verify_prehash_streamed` and `verify_mu_streamed` -- which take the
+//! no-`std` path in every build, and so allocate nothing, with `std` or
+//! without (`mu` never allocates). Use them where a heap allocation is not
+//! allowed, such as a TLS engine that promises none during a handshake;
+//! otherwise use the default functions, which are faster. The output is the same, byte for
+//! byte: the ACVP and Wycheproof vectors run through both, and
+//! `tests/no_alloc.rs` counts allocations.
+//!
+//! With `std`, on an AMD Ryzen 9 9900X (`bench/src/stack.rs`, medians of four
+//! runs), the streamed forms against the default ones:
+//!
+//! | | ML-DSA-44 | ML-DSA-65 | ML-DSA-87 |
+//! | --- | --- | --- | --- |
+//! | sign | 3.1x slower | 4.5x | 5.4x |
+//! | verify | 1.3x | 1.9x | 2.3x |
+//! | keygen | 2.3x | 3.1x | 4.1x |
+//!
+//! Signing pays most because it samples `A` again on every rejected
+//! attempt, and draws each polynomial of `y` three times an attempt. Their
+//! stack is a few kilobytes deeper than the default functions' (ML-DSA-87
+//! signing about 26 KiB against 18, key generation 34 against 31) and stays
+//! inside the region signing and key generation scrub on return.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // `deny` rather than `forbid`: the AVX2 modules are allowed unsafe, for the

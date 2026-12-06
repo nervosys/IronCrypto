@@ -43,6 +43,9 @@ pub(crate) const MAX_ATTEMPTS: usize = 1000;
 /// 19575 (sign) and 31735 (keygen, which signs) in `bench/src/stack.rs`'s
 /// build, and 18239 and 40063 in a release test build. The depth reached
 /// varies by build by several kilobytes, which is why the margin is wide.
+/// The `_streamed` entry points, which hold nothing on the heap, reach
+/// 26863 (sign) and 34543 (keygen) for ML-DSA-87 in the benchmark build
+/// (2026-12-06), and are scrubbed by the same calls.
 #[cfg(feature = "std")]
 pub(crate) const STACK_SCRUB: usize = 65536;
 
@@ -275,6 +278,17 @@ macro_rules! ml_dsa {
         // nothing, as before: key generation and verification use each entry
         // once and lose nothing by it, and signing pays the sampling again on
         // each attempt. `bench/src/stack.rs` measures both stack use and time.
+        //
+        // The `_streamed` entry points ([`sign_streamed`], [`verify_streamed`],
+        // [`keygen_streamed`] and the rest) take the path a build without
+        // `std` takes, in every build, so a caller that must not allocate can
+        // have it without giving up `std` for the whole build: a cargo feature
+        // would be unified across the build and move every other caller onto
+        // the slower path too. Each private function below that differs takes
+        // a `const STREAMED: bool`; `false` is the build's default (held with
+        // `std`, streamed without) and `true` streams in either build. The
+        // two give the same bytes: the ACVP vectors run through both, and
+        // `tests/no_alloc.rs` counts the allocations.
 
         /// `A[r][s]`, generated on demand, in the index order FIPS 204 specifies.
         ///
@@ -487,11 +501,14 @@ macro_rules! ml_dsa {
                         for rnd in [[0u8; 32], rnd] {
                             let mut a = [0u8; SIGNATURE_LEN];
                             let mut b = [0u8; SIGNATURE_LEN];
-                            let ok_a = sign_framed(&sk, DOMAIN_PURE, &[&msg], b"ctx", &rnd, &mut a);
+                            let mut c = [0u8; SIGNATURE_LEN];
+                            let ok_a = sign_framed::<false>(&sk, DOMAIN_PURE, &[&msg], b"ctx", &rnd, &mut a);
                             let ok_b =
                                 sign_framed_held(&sk, DOMAIN_PURE, &[&msg], b"ctx", &rnd, &mut b);
-                            assert!(ok_a && ok_b);
+                            let ok_c = sign_framed::<true>(&sk, DOMAIN_PURE, &[&msg], b"ctx", &rnd, &mut c);
+                            assert!(ok_a && ok_b && ok_c);
                             assert_eq!(a[..], b[..], "key {key_seed}, message {msg_seed}");
+                            assert_eq!(c[..], b[..], "streamed, key {key_seed}, message {msg_seed}");
 
                             let hint_at = SIGNATURE_LEN - OMEGA - K;
                             let damage = [None, Some(0), Some(C_TILDE_LEN + 5), Some(hint_at), Some(SIGNATURE_LEN - 1)];
@@ -501,19 +518,111 @@ macro_rules! ml_dsa {
                                     s[at] ^= 1;
                                 }
                                 for m in [&msg[..], b"another message"] {
+                                    let reference = verify_framed_held(&pk, DOMAIN_PURE, &[m], b"ctx", &s);
                                     assert_eq!(
-                                        verify_framed(&pk, DOMAIN_PURE, &[m], b"ctx", &s),
-                                        verify_framed_held(&pk, DOMAIN_PURE, &[m], b"ctx", &s),
+                                        verify_framed::<false>(&pk, DOMAIN_PURE, &[m], b"ctx", &s),
+                                        reference,
                                         "key {key_seed}, message {msg_seed}, damage {at:?}"
+                                    );
+                                    assert_eq!(
+                                        verify_framed::<true>(&pk, DOMAIN_PURE, &[m], b"ctx", &s),
+                                        reference,
+                                        "streamed, key {key_seed}, message {msg_seed}, damage {at:?}"
                                     );
                                 }
                             }
-                            assert!(verify_framed(&pk, DOMAIN_PURE, &[&msg], b"ctx", &a));
+                            assert!(verify_framed::<false>(&pk, DOMAIN_PURE, &[&msg], b"ctx", &a));
+                            assert!(verify_framed::<true>(&pk, DOMAIN_PURE, &[&msg], b"ctx", &a));
                             checked += 1;
                         }
                     }
                 }
                 assert_eq!(checked, 48, "the comparison did not run");
+            }
+
+            /// Every `_streamed` entry point gives what its default
+            /// counterpart gives, byte for byte and verdict for verdict, over
+            /// many keys, messages, contexts and hedging values: key
+            /// generation, the pure, deterministic, pre-hash (all three
+            /// hashes) and external-mu signers, and the three verifiers on
+            /// good signatures, on damaged ones and on the wrong message. In
+            /// a build without `std` both sides are the same path, and this
+            /// only checks that the wrappers pass their arguments through.
+            #[test]
+            fn the_streamed_entry_points_match_the_defaults() {
+                let mut checked = 0;
+                for key_seed in 0..12u8 {
+                    let xi = [key_seed.wrapping_mul(97) ^ 0x1f; 32];
+                    let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                    let (mut pk_s, mut sk_s) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                    assert!(keygen(&xi, &mut pk, &mut sk));
+                    assert!(keygen_streamed(&xi, &mut pk_s, &mut sk_s));
+                    assert_eq!(pk[..], pk_s[..], "pk, key {key_seed}");
+                    assert_eq!(sk[..], sk_s[..], "sk, key {key_seed}");
+                    for msg_seed in 0..4u8 {
+                        let msg: std::vec::Vec<u8> =
+                            (0..(msg_seed as usize * 37)).map(|i| (i as u8) ^ key_seed).collect();
+                        let ctx = [msg_seed; 3];
+                        let ctx = &ctx[..msg_seed as usize % 4];
+                        let rnd = [msg_seed.wrapping_mul(7) ^ key_seed; 32];
+                        let mut m = [0u8; MU_LEN];
+                        assert!(mu(&pk, &msg, ctx, &mut m));
+
+                        let mut sigs = std::vec::Vec::new();
+                        let (mut a, mut b) = ([0u8; SIGNATURE_LEN], [0u8; SIGNATURE_LEN]);
+                        assert!(sign(&sk, &msg, ctx, &rnd, &mut a));
+                        assert!(sign_streamed(&sk, &msg, ctx, &rnd, &mut b));
+                        assert_eq!(a[..], b[..], "sign, key {key_seed}, message {msg_seed}");
+                        sigs.push((a, None));
+                        assert!(sign_deterministic(&sk, &msg, ctx, &mut a));
+                        assert!(sign_deterministic_streamed(&sk, &msg, ctx, &mut b));
+                        assert_eq!(a[..], b[..], "deterministic, key {key_seed}, message {msg_seed}");
+                        sigs.push((a, None));
+                        assert!(sign_mu(&sk, &m, &rnd, &mut a));
+                        assert!(sign_mu_streamed(&sk, &m, &rnd, &mut b));
+                        assert_eq!(a[..], b[..], "sign_mu, key {key_seed}, message {msg_seed}");
+                        sigs.push((a, None));
+                        for ph in [PreHash::Sha256, PreHash::Sha384, PreHash::Sha512] {
+                            assert!(sign_prehash(&sk, &msg, ctx, ph, &rnd, &mut a));
+                            assert!(sign_prehash_streamed(&sk, &msg, ctx, ph, &rnd, &mut b));
+                            assert_eq!(a[..], b[..], "{ph:?}, key {key_seed}, message {msg_seed}");
+                            sigs.push((a, Some(ph)));
+                        }
+
+                        let hint_at = SIGNATURE_LEN - OMEGA - K;
+                        for (sig, ph) in &sigs {
+                            for at in [None, Some(1), Some(C_TILDE_LEN + 9), Some(hint_at), Some(SIGNATURE_LEN - 1)] {
+                                let mut s = *sig;
+                                if let Some(at) = at {
+                                    s[at] ^= 0x10;
+                                }
+                                for message in [&msg[..], b"not the message"] {
+                                    let (want, got) = match ph {
+                                        None => (
+                                            verify(&pk, message, ctx, &s),
+                                            verify_streamed(&pk, message, ctx, &s),
+                                        ),
+                                        Some(ph) => (
+                                            verify_prehash(&pk, message, ctx, *ph, &s),
+                                            verify_prehash_streamed(&pk, message, ctx, *ph, &s),
+                                        ),
+                                    };
+                                    assert_eq!(want, got, "key {key_seed}, message {msg_seed}, {ph:?}, {at:?}");
+                                    if at.is_none() && message == &msg[..] {
+                                        assert!(want, "a good signature, key {key_seed}, {ph:?}");
+                                    }
+                                }
+                                assert_eq!(
+                                    verify_mu(&pk, &m, &s),
+                                    verify_mu_streamed(&pk, &m, &s),
+                                    "verify_mu, key {key_seed}, message {msg_seed}, {at:?}"
+                                );
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(checked, 12 * 4 * 6 * 5, "the comparison did not run");
             }
 
             /// What `SignHeap`'s drop runs wipes every secret it holds after a
@@ -648,6 +757,34 @@ macro_rules! ml_dsa {
             pk: &mut [u8; PUBLIC_KEY_LEN],
             sk: &mut [u8; SECRET_KEY_LEN],
         ) -> bool {
+            keygen_with::<false>(xi, pk, sk)
+        }
+
+        /// [`keygen`], allocating nothing, in every build.
+        ///
+        /// The same key pair, byte for byte, by the path a build without
+        /// `std` takes: `A` and `s2` are sampled row by row where they are
+        /// used, and the consistency check signs and verifies with
+        /// [`sign_streamed`] and [`verify_streamed`]. With `std` it is
+        /// slower than [`keygen`] (see
+        /// [Allocation-free entry points](crate#allocation-free-entry-points));
+        /// without `std` the two are the same function. Use it where a heap
+        /// allocation is not allowed, not as a default.
+        #[must_use = "a false return means the key pair failed its consistency test"]
+        pub fn keygen_streamed(
+            xi: &[u8; SEED_LEN],
+            pk: &mut [u8; PUBLIC_KEY_LEN],
+            sk: &mut [u8; SECRET_KEY_LEN],
+        ) -> bool {
+            keygen_with::<true>(xi, pk, sk)
+        }
+
+        /// [`keygen`] and [`keygen_streamed`]: see "Where `A` is held".
+        fn keygen_with<const STREAMED: bool>(
+            xi: &[u8; SEED_LEN],
+            pk: &mut [u8; PUBLIC_KEY_LEN],
+            sk: &mut [u8; SECRET_KEY_LEN],
+        ) -> bool {
             if ic_core::module::in_error_state() {
                 return false;
             }
@@ -655,7 +792,7 @@ macro_rules! ml_dsa {
             // outside `keygen_inner`'s guards, on values derived from the new
             // secret key: the vector registers are cleared after them too.
             let _wipe = ic_core::vregs::Wipe::new();
-            keygen_inner(xi, pk, sk);
+            keygen_inner::<STREAMED>(xi, pk, sk);
 
             // Sign a fixed message and verify it. For a signature scheme that is the
             // whole meaning of "these two halves belong together", and it is the check
@@ -664,7 +801,9 @@ macro_rules! ml_dsa {
             // that never verify.
             const PROBE: &[u8] = b"ic-mldsa/pairwise-consistency";
             let mut sig = [0u8; SIGNATURE_LEN];
-            let ok = sign_deterministic(sk, PROBE, b"", &mut sig) && verify(pk, PROBE, b"", &sig);
+            // `sign_deterministic` and `verify`, or their streamed forms.
+            let ok = sign_framed::<STREAMED>(sk, DOMAIN_PURE, &[PROBE], b"", &[0u8; 32], &mut sig)
+                && verify_framed::<STREAMED>(pk, DOMAIN_PURE, &[PROBE], b"", &sig);
             if !ok {
                 pk.fill(0);
                 sk.fill(0);
@@ -682,7 +821,14 @@ macro_rules! ml_dsa {
         /// Kept out of line so that its frame is gone before `keygen` signs its
         /// consistency probe, rather than sitting under the signing frame.
         #[inline(never)]
-        fn keygen_inner(xi: &[u8; SEED_LEN], pk: &mut [u8; PUBLIC_KEY_LEN], sk: &mut [u8; SECRET_KEY_LEN]) {
+        fn keygen_inner<const STREAMED: bool>(
+            xi: &[u8; SEED_LEN],
+            pk: &mut [u8; PUBLIC_KEY_LEN],
+            sk: &mut [u8; SECRET_KEY_LEN],
+        ) {
+            // Whether `s1`, `s2` and `A` are held on the heap: with `std`,
+            // unless the caller asked to stream.
+            let held = cfg!(feature = "std") && !STREAMED;
             // Intel's MCDT mitigation and a vector-register clear, for the
             // whole operation: see `crate::scheme::mcdt_and_wipe`.
             let _guards = crate::scheme::mcdt_and_wipe();
@@ -707,36 +853,41 @@ macro_rules! ml_dsa {
             key.zeroize();
 
             // ExpandS: s1, then s2, with nonces 0..l+k. s1 is kept only in the
-            // transform domain, the form every row of A*s1 needs. With `std`
-            // both are drawn together, four or eight streams at a time, onto
-            // the heap, wiped when `held` drops. Without, s1 is held on the
-            // stack and each row of s2 drawn where it is used.
+            // transform domain, the form every row of A*s1 needs. Held, both
+            // are drawn together, four or eight streams at a time, onto the
+            // heap, wiped when `heap` drops. Streamed, s1 is held on the stack
+            // and each row of s2 drawn where it is used.
             #[cfg(feature = "std")]
-            let mut held = WipedPolys(std::vec![Poly::ZERO; L + K]);
-            #[cfg(feature = "std")]
-            expand_s(&rho_prime, &mut held.0);
-            #[cfg(feature = "std")]
-            let (s1_hat, s2_drawn) = held.0.split_at_mut(L);
-            #[cfg(not(feature = "std"))]
+            let mut heap = WipedPolys(std::vec::Vec::new());
             let mut s1_store = [Poly::ZERO; L];
-            #[cfg(not(feature = "std"))]
-            for (i, p) in s1_store.iter_mut().enumerate() {
-                *p = rej_bounded_poly(&rho_prime, i as u16, ETA);
-            }
-            #[cfg(not(feature = "std"))]
-            let s1_hat = &mut s1_store[..];
+            // Without `std` there is no held path to break out of.
+            #[cfg_attr(not(feature = "std"), allow(unused_labels))]
+            let (s1_hat, s2_drawn): (&mut [Poly], &[Poly]) = 'drawn: {
+                #[cfg(feature = "std")]
+                if held {
+                    heap.0 = std::vec![Poly::ZERO; L + K];
+                    expand_s(&rho_prime, &mut heap.0);
+                    let (s1, s2) = heap.0.split_at_mut(L);
+                    break 'drawn (s1, s2);
+                }
+                for (i, p) in s1_store.iter_mut().enumerate() {
+                    *p = rej_bounded_poly(&rho_prime, i as u16, ETA);
+                }
+                (&mut s1_store[..], &[])
+            };
             for (p, chunk) in s1_hat.iter_mut().zip(sk[SK_S1_AT..SK_S2_AT].chunks_mut(S_LEN)) {
                 bit_pack(p, ETA, ETA_BITS, chunk);
                 p.ntt();
             }
 
             // t = A*s1 + s2, a row at a time, each row split and encoded at once.
-            let a = matrix(&rho);
+            let a = matrix::<STREAMED>(&rho);
             for r in 0..K {
-                #[cfg(feature = "std")]
-                let mut s2 = s2_drawn[r];
-                #[cfg(not(feature = "std"))]
-                let mut s2 = rej_bounded_poly(&rho_prime, (L + r) as u16, ETA);
+                let mut s2 = if held {
+                    s2_drawn[r]
+                } else {
+                    rej_bounded_poly(&rho_prime, (L + r) as u16, ETA)
+                };
                 bit_pack(&s2, ETA, ETA_BITS, &mut sk[SK_S2_AT + r * S_LEN..][..S_LEN]);
 
                 let mut t = a.row_times(r, s1_hat).add(&s2);
@@ -749,9 +900,10 @@ macro_rules! ml_dsa {
                 t.zeroize();
                 t0.zeroize();
             }
-            #[cfg(not(feature = "std"))]
-            for p in s1_store.iter_mut() {
-                p.zeroize();
+            if !held {
+                for p in s1_store.iter_mut() {
+                    p.zeroize();
+                }
             }
             rho_prime.zeroize();
 
@@ -771,12 +923,17 @@ macro_rules! ml_dsa {
         // signing from 22.8 to 51 KiB, past the depth `STACK_SCRUB` could be
         // trusted to cover; on the heap the stack is back near where it was.
         //
-        // Without `std` nothing is held: each row of `A` is sampled, and each
+        // Without `std`, and through the `_streamed` entry points in any
+        // build, nothing is held: each row of `A` is sampled, and each
         // row of `s1` and `s2` decoded and transformed, where it is used, then
         // wiped ([`StreamedMatrix`], [`StreamedSecrets`]), and `y` is drawn
         // from ExpandMask where it is needed, three times an attempt (for `w`,
         // for the bound check, and to encode `z`; [`StreamedMask`]). Stack is
         // what a small part lacks, and this keeps it to `w` and a few rows.
+        // With `std` that path reaches 26 KiB for ML-DSA-87 signing and 34
+        // KiB for its key generation (`bench/src/stack.rs`, scrub off), inside
+        // `STACK_SCRUB`, which the streamed signers and key generation run
+        // under as the default ones do.
         //
         // `t0` is used only by an attempt that has passed both bound checks,
         // almost always the last one, so it stays encoded in `sk` in every
@@ -877,26 +1034,49 @@ macro_rules! ml_dsa {
         }
 
         /// `A`, each entry sampled from `rho` where it is used.
-        #[cfg(any(test, not(feature = "std")))]
         struct StreamedMatrix<'a>(&'a [u8; 32]);
 
-        #[cfg(any(test, not(feature = "std")))]
         impl MatrixSource for StreamedMatrix<'_> {
             fn mul_acc(&self, acc: &mut Poly, r: usize, s: usize, v: &Poly) {
                 acc.pointwise_acc(&a_entry(self.0, r, s), v);
             }
         }
 
-        /// `A` as this build keeps it, for key generation and verification:
-        /// [`HeldMatrix`] with `std`, [`StreamedMatrix`] without.
-        #[cfg(feature = "std")]
-        fn matrix(rho: &[u8; 32]) -> HeldMatrix {
-            HeldMatrix::new(rho)
+        /// `A` for key generation and verification, as [`matrix`] chose it.
+        enum Matrix<'a> {
+            #[cfg(feature = "std")]
+            Held(HeldMatrix),
+            Streamed(StreamedMatrix<'a>),
         }
 
-        #[cfg(not(feature = "std"))]
-        fn matrix(rho: &[u8; 32]) -> StreamedMatrix<'_> {
-            StreamedMatrix(rho)
+        impl MatrixSource for Matrix<'_> {
+            fn mul_acc(&self, acc: &mut Poly, r: usize, s: usize, v: &Poly) {
+                match self {
+                    #[cfg(feature = "std")]
+                    Matrix::Held(m) => m.mul_acc(acc, r, s, v),
+                    Matrix::Streamed(m) => m.mul_acc(acc, r, s, v),
+                }
+            }
+
+            // Once per row rather than per entry, so each arm runs its own
+            // row's loop.
+            fn row_times(&self, r: usize, v_hat: &[Poly]) -> Poly {
+                match self {
+                    #[cfg(feature = "std")]
+                    Matrix::Held(m) => m.row_times(r, v_hat),
+                    Matrix::Streamed(m) => m.row_times(r, v_hat),
+                }
+            }
+        }
+
+        /// `A` for key generation and verification: [`HeldMatrix`] with
+        /// `std` unless `STREAMED`, [`StreamedMatrix`] otherwise.
+        fn matrix<const STREAMED: bool>(rho: &[u8; 32]) -> Matrix<'_> {
+            #[cfg(feature = "std")]
+            if !STREAMED {
+                return Matrix::Held(HeldMatrix::new(rho));
+            }
+            Matrix::Streamed(StreamedMatrix(rho))
         }
 
         /// The `l` polynomials of `ExpandMask(rho', kappa)` into `y`, four or
@@ -1083,10 +1263,8 @@ macro_rules! ml_dsa {
         }
 
         /// Nothing held: each `y[i]` drawn from ExpandMask where it is used.
-        #[cfg(any(test, not(feature = "std")))]
         struct StreamedMask;
 
-        #[cfg(any(test, not(feature = "std")))]
         impl Mask for StreamedMask {
             fn draw(&mut self, _: &[u8; 64], _: u16) {}
             fn y_hat(&self, rho_prime: &[u8; 64], kappa: u16, s: usize) -> Poly {
@@ -1112,10 +1290,8 @@ macro_rules! ml_dsa {
 
         /// `s1` and `s2` left encoded in `sk`, each row decoded and
         /// transformed at each use and wiped after it.
-        #[cfg(any(test, not(feature = "std")))]
         struct StreamedSecrets<'a>(&'a [u8; SECRET_KEY_LEN]);
 
-        #[cfg(any(test, not(feature = "std")))]
         impl SecretSource for StreamedSecrets<'_> {
             fn c_s1(&self, c_hat: &Poly, i: usize) -> Poly {
                 scale_secret(c_hat, s1_hat(self.0, i))
@@ -1172,7 +1348,6 @@ macro_rules! ml_dsa {
         /// No branch depends on a coefficient: the sign bits of
         /// `2 * eta - x` are collected and only the total is tested, and a
         /// refusal says only that the key is malformed.
-        #[cfg(not(feature = "std"))]
         fn secrets_in_range(sk: &[u8; SECRET_KEY_LEN]) -> bool {
             let mut over = 0i32;
             let mut p = Poly::ZERO;
@@ -1187,7 +1362,6 @@ macro_rules! ml_dsa {
         }
 
         /// `NTT(s1[i])`, decoded from `sk` where it is used.
-        #[cfg(any(test, not(feature = "std")))]
         fn s1_hat(sk: &[u8; SECRET_KEY_LEN], i: usize) -> Poly {
             let mut p = Poly::ZERO;
             bit_unpack(&sk[SK_S1_AT + i * S_LEN..][..S_LEN], ETA, ETA_BITS, &mut p);
@@ -1196,7 +1370,6 @@ macro_rules! ml_dsa {
         }
 
         /// `NTT(s2[i])`, decoded from `sk` where it is used.
-        #[cfg(any(test, not(feature = "std")))]
         fn s2_hat(sk: &[u8; SECRET_KEY_LEN], i: usize) -> Poly {
             let mut p = Poly::ZERO;
             bit_unpack(&sk[SK_S2_AT + i * S_LEN..][..S_LEN], ETA, ETA_BITS, &mut p);
@@ -1270,7 +1443,25 @@ macro_rules! ml_dsa {
             rnd: &[u8; 32],
             sig: &mut [u8; SIGNATURE_LEN],
         ) -> bool {
-            sign_framed(sk, DOMAIN_PURE, &[message], ctx, rnd, sig)
+            sign_framed::<false>(sk, DOMAIN_PURE, &[message], ctx, rnd, sig)
+        }
+
+        /// [`sign`], allocating nothing, in every build.
+        ///
+        /// The same signature, byte for byte, by the path a build without
+        /// `std` takes. With `std` it is slower than [`sign`] (see
+        /// [Allocation-free entry points](crate#allocation-free-entry-points));
+        /// without `std` the two are the same function. Use it where a heap
+        /// allocation is not allowed, not as a default.
+        #[must_use = "a false return means no signature was produced"]
+        pub fn sign_streamed(
+            sk: &[u8; SECRET_KEY_LEN],
+            message: &[u8],
+            ctx: &[u8],
+            rnd: &[u8; 32],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
+            sign_framed::<true>(sk, DOMAIN_PURE, &[message], ctx, rnd, sig)
         }
 
         /// Sign under HashML-DSA, which signs a digest rather than the message.
@@ -1291,8 +1482,34 @@ macro_rules! ml_dsa {
             rnd: &[u8; 32],
             sig: &mut [u8; SIGNATURE_LEN],
         ) -> bool {
+            sign_prehash_with::<false>(sk, message, ctx, ph, rnd, sig)
+        }
+
+        /// [`sign_prehash`], allocating nothing, in every build: as
+        /// [`sign_streamed`] is to [`sign`].
+        #[must_use = "a false return means no signature was produced"]
+        pub fn sign_prehash_streamed(
+            sk: &[u8; SECRET_KEY_LEN],
+            message: &[u8],
+            ctx: &[u8],
+            ph: PreHash,
+            rnd: &[u8; 32],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
+            sign_prehash_with::<true>(sk, message, ctx, ph, rnd, sig)
+        }
+
+        /// [`sign_prehash`] and [`sign_prehash_streamed`].
+        fn sign_prehash_with<const STREAMED: bool>(
+            sk: &[u8; SECRET_KEY_LEN],
+            message: &[u8],
+            ctx: &[u8],
+            ph: PreHash,
+            rnd: &[u8; 32],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
             let (digest, len) = ph.digest(message);
-            sign_framed(
+            sign_framed::<STREAMED>(
                 sk,
                 DOMAIN_PREHASH,
                 &[ph.oid_der(), &digest[..len]],
@@ -1312,7 +1529,7 @@ macro_rules! ml_dsa {
         /// The signing body runs out of line and the stack below this frame is
         /// scrubbed after it returns: the body's SHAKE and its secret-key
         /// expansion leave the deepest dead frames of a signature.
-        fn sign_framed(
+        fn sign_framed<const STREAMED: bool>(
             sk: &[u8; SECRET_KEY_LEN],
             domain: u8,
             parts: &[&[u8]],
@@ -1320,7 +1537,7 @@ macro_rules! ml_dsa {
             rnd: &[u8; 32],
             sig: &mut [u8; SIGNATURE_LEN],
         ) -> bool {
-            let ok = sign_framed_inner(sk, domain, parts, ctx, rnd, sig);
+            let ok = sign_framed_inner::<STREAMED>(sk, domain, parts, ctx, rnd, sig);
             #[cfg(feature = "std")]
             ic_core::stack_scrub::<{ crate::scheme::STACK_SCRUB }>();
             ok
@@ -1329,7 +1546,7 @@ macro_rules! ml_dsa {
         /// [`sign_framed`] without the scrub. `inline(never)`, so that the scrub
         /// in `sign_framed` reaches its frame.
         #[inline(never)]
-        fn sign_framed_inner(
+        fn sign_framed_inner<const STREAMED: bool>(
             sk: &[u8; SECRET_KEY_LEN],
             domain: u8,
             parts: &[&[u8]],
@@ -1351,7 +1568,7 @@ macro_rules! ml_dsa {
             let mut mu = [0u8; MU_LEN];
             let framed = Framed::new(&k.tr, &prefix, ctx, parts);
             h(framed.as_slice(), &mut mu);
-            sign_mu_core(sk, &k, &mu, rnd, sig)
+            sign_mu_core::<STREAMED>(sk, &k, &mu, rnd, sig)
         }
 
         /// Sign a precomputed message representative `mu` (external mu).
@@ -1376,7 +1593,30 @@ macro_rules! ml_dsa {
             rnd: &[u8; 32],
             sig: &mut [u8; SIGNATURE_LEN],
         ) -> bool {
-            let ok = sign_mu_inner(sk, mu, rnd, sig);
+            sign_mu_with::<false>(sk, mu, rnd, sig)
+        }
+
+        /// [`sign_mu`], allocating nothing, in every build: as
+        /// [`sign_streamed`] is to [`sign`].
+        #[must_use = "a false return means no signature was produced"]
+        pub fn sign_mu_streamed(
+            sk: &[u8; SECRET_KEY_LEN],
+            mu: &[u8; MU_LEN],
+            rnd: &[u8; 32],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
+            sign_mu_with::<true>(sk, mu, rnd, sig)
+        }
+
+        /// [`sign_mu`] and [`sign_mu_streamed`], scrubbing below this frame
+        /// as [`sign_framed`] does.
+        fn sign_mu_with<const STREAMED: bool>(
+            sk: &[u8; SECRET_KEY_LEN],
+            mu: &[u8; MU_LEN],
+            rnd: &[u8; 32],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
+            let ok = sign_mu_inner::<STREAMED>(sk, mu, rnd, sig);
             #[cfg(feature = "std")]
             ic_core::stack_scrub::<{ crate::scheme::STACK_SCRUB }>();
             ok
@@ -1385,7 +1625,7 @@ macro_rules! ml_dsa {
         /// [`sign_mu`] without the scrub, out of line for the same reason
         /// as [`sign_framed_inner`].
         #[inline(never)]
-        fn sign_mu_inner(
+        fn sign_mu_inner<const STREAMED: bool>(
             sk: &[u8; SECRET_KEY_LEN],
             mu: &[u8; MU_LEN],
             rnd: &[u8; 32],
@@ -1396,13 +1636,14 @@ macro_rules! ml_dsa {
             }
             let mut k = SigningKey::EMPTY;
             sk_decode_into(sk, &mut k);
-            sign_mu_core(sk, &k, mu, rnd, sig)
+            sign_mu_core::<STREAMED>(sk, &k, mu, rnd, sig)
         }
 
         /// Algorithm 7 from line 7: everything after `mu`. Shared by the
         /// framed signers and [`sign_mu`], so that they cannot differ in
-        /// anything but how `mu` was formed.
-        fn sign_mu_core(
+        /// anything but how `mu` was formed. `STREAMED` as in "Where `A` is
+        /// held".
+        fn sign_mu_core<const STREAMED: bool>(
             sk: &[u8; SECRET_KEY_LEN],
             k: &SigningKey,
             mu: &[u8; MU_LEN],
@@ -1412,29 +1653,32 @@ macro_rules! ml_dsa {
             // Intel's MCDT mitigation and a vector-register clear, for the
             // whole operation: see `crate::scheme::mcdt_and_wipe`.
             let _guards = crate::scheme::mcdt_and_wipe();
-            // With `std` the range is checked as the heap is built, on the
+            let held = cfg!(feature = "std") && !STREAMED;
+            // Held, the range is checked as the heap is built, on the
             // secrets it decodes anyway (`SignHeap::new`).
-            #[cfg(not(feature = "std"))]
-            if !secrets_in_range(sk) {
+            if !held && !secrets_in_range(sk) {
                 return false;
             }
             let mut rho_prime = [0u8; 64];
             h(&[&k.key, rnd, mu], &mut rho_prime);
-            // With `std`, once per signature rather than once per attempt:
-            // `A` sampled, and `s1` and `s2` decoded and transformed, on the
-            // heap and wiped when `heap` drops. See "Where `A` is held" and
-            // "What signing holds" above.
-            #[cfg(feature = "std")]
-            let signed = {
-                let Some(mut heap) = SignHeap::new(&k.rho, sk) else {
-                    rho_prime.zeroize();
-                    return false;
-                };
-                let (a, secrets, z, w) = heap.parts();
-                sign_attempts(&a, &secrets, &mut HeldMask(z), w, sk, mu, &rho_prime, sig)
-            };
-            #[cfg(not(feature = "std"))]
-            let signed = {
+            // Without `std` there is no held path to break out of.
+            #[cfg_attr(not(feature = "std"), allow(unused_labels))]
+            let signed = 'signed: {
+                // Held, once per signature rather than once per attempt:
+                // `A` sampled, and `s1` and `s2` decoded and transformed, on
+                // the heap and wiped when `heap` drops. See "Where `A` is
+                // held" and "What signing holds" above. A key refused by
+                // `SignHeap::new` signs nothing.
+                #[cfg(feature = "std")]
+                if held {
+                    break 'signed match SignHeap::new(&k.rho, sk) {
+                        Some(mut heap) => {
+                            let (a, secrets, z, w) = heap.parts();
+                            sign_attempts(&a, &secrets, &mut HeldMask(z), w, sk, mu, &rho_prime, sig)
+                        }
+                        None => false,
+                    };
+                }
                 let mut w = [Poly::ZERO; K];
                 sign_attempts(
                     &StreamedMatrix(&k.rho),
@@ -1688,7 +1932,24 @@ macro_rules! ml_dsa {
             ctx: &[u8],
             sig: &[u8; SIGNATURE_LEN],
         ) -> bool {
-            verify_framed(pk, DOMAIN_PURE, &[message], ctx, sig)
+            verify_framed::<false>(pk, DOMAIN_PURE, &[message], ctx, sig)
+        }
+
+        /// [`verify`], allocating nothing, in every build.
+        ///
+        /// The same verdict, by the path a build without `std` takes: each
+        /// entry of `A` is sampled where it is used. With `std` it is slower
+        /// than [`verify`] (see
+        /// [Allocation-free entry points](crate#allocation-free-entry-points));
+        /// without `std` the two are the same function.
+        #[must_use = "this is the result of a cryptographic verification; discarding it accepts everything"]
+        pub fn verify_streamed(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            message: &[u8],
+            ctx: &[u8],
+            sig: &[u8; SIGNATURE_LEN],
+        ) -> bool {
+            verify_framed::<true>(pk, DOMAIN_PURE, &[message], ctx, sig)
         }
 
         /// Verify a HashML-DSA signature.
@@ -1706,8 +1967,32 @@ macro_rules! ml_dsa {
             ph: PreHash,
             sig: &[u8; SIGNATURE_LEN],
         ) -> bool {
+            verify_prehash_with::<false>(pk, message, ctx, ph, sig)
+        }
+
+        /// [`verify_prehash`], allocating nothing, in every build: as
+        /// [`verify_streamed`] is to [`verify`].
+        #[must_use = "this is the result of a cryptographic verification; discarding it accepts everything"]
+        pub fn verify_prehash_streamed(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            message: &[u8],
+            ctx: &[u8],
+            ph: PreHash,
+            sig: &[u8; SIGNATURE_LEN],
+        ) -> bool {
+            verify_prehash_with::<true>(pk, message, ctx, ph, sig)
+        }
+
+        /// [`verify_prehash`] and [`verify_prehash_streamed`].
+        fn verify_prehash_with<const STREAMED: bool>(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            message: &[u8],
+            ctx: &[u8],
+            ph: PreHash,
+            sig: &[u8; SIGNATURE_LEN],
+        ) -> bool {
             let (digest, len) = ph.digest(message);
-            verify_framed(
+            verify_framed::<STREAMED>(
                 pk,
                 DOMAIN_PREHASH,
                 &[ph.oid_der(), &digest[..len]],
@@ -1717,7 +2002,7 @@ macro_rules! ml_dsa {
         }
 
         /// The verification core, shared by both variants.
-        fn verify_framed(
+        fn verify_framed<const STREAMED: bool>(
             pk: &[u8; PUBLIC_KEY_LEN],
             domain: u8,
             parts: &[&[u8]],
@@ -1736,7 +2021,7 @@ macro_rules! ml_dsa {
             let mut mu = [0u8; MU_LEN];
             let framed = Framed::new(&tr, &prefix, ctx, parts);
             h(framed.as_slice(), &mut mu);
-            verify_mu_core(pk, &mu, sig)
+            verify_mu_core::<STREAMED>(pk, &mu, sig)
         }
 
         /// Verify `sig` over a precomputed message representative `mu`
@@ -1752,7 +2037,21 @@ macro_rules! ml_dsa {
             if ic_core::module::in_error_state() {
                 return false;
             }
-            verify_mu_core(pk, mu, sig)
+            verify_mu_core::<false>(pk, mu, sig)
+        }
+
+        /// [`verify_mu`], allocating nothing, in every build: as
+        /// [`verify_streamed`] is to [`verify`].
+        #[must_use = "this is the result of a cryptographic verification; discarding it accepts everything"]
+        pub fn verify_mu_streamed(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            mu: &[u8; MU_LEN],
+            sig: &[u8; SIGNATURE_LEN],
+        ) -> bool {
+            if ic_core::module::in_error_state() {
+                return false;
+            }
+            verify_mu_core::<true>(pk, mu, sig)
         }
 
         /// The message representative of a pure signature, FIPS 204
@@ -1785,8 +2084,8 @@ macro_rules! ml_dsa {
         }
 
         /// Algorithm 8 from line 1 with `mu` given: the framed verifiers and
-        /// [`verify_mu`] share it.
-        fn verify_mu_core(
+        /// [`verify_mu`] share it. `STREAMED` as in "Where `A` is held".
+        fn verify_mu_core<const STREAMED: bool>(
             pk: &[u8; PUBLIC_KEY_LEN],
             mu: &[u8; MU_LEN],
             sig: &[u8; SIGNATURE_LEN],
@@ -1819,7 +2118,7 @@ macro_rules! ml_dsa {
 
             let mut c = sample_in_ball(&c_tilde, TAU);
             c.ntt();
-            let a = matrix(&rho);
+            let a = matrix::<STREAMED>(&rho);
 
             // w' = A*z - c*t1*2^d, then w1 = UseHint(h, w'), a row at a time:
             // row r needs only row r of A, t1[r] and h[r], so each is decoded,
@@ -1937,6 +2236,18 @@ macro_rules! ml_dsa {
             sig: &mut [u8; SIGNATURE_LEN],
         ) -> bool {
             sign(sk, message, ctx, &[0u8; 32], sig)
+        }
+
+        /// [`sign_deterministic`], allocating nothing, in every build: as
+        /// [`sign_streamed`] is to [`sign`].
+        #[must_use = "a false return means no signature was produced"]
+        pub fn sign_deterministic_streamed(
+            sk: &[u8; SECRET_KEY_LEN],
+            message: &[u8],
+            ctx: &[u8],
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
+            sign_streamed(sk, message, ctx, &[0u8; 32], sig)
         }
     };
 }
