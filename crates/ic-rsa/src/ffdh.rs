@@ -328,8 +328,41 @@ fn validate_public(group: &Group, y: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Bytes of stack below [`public_key_of`] and [`agree_with`] scrubbed on
+/// return, in hosted builds (`ic_core::stack_scrub`), for every group. The
+/// deepest secret-dependent byte either left below its caller on x86-64 was
+/// 55823 bytes for ffdhe2048 to ffdhe4096, which run `Modulus::pow`, on the
+/// IFMA, MULX/ADX and portable backends, and 34487 for ffdhe6144 and
+/// ffdhe8192, which run `wide_pow`; 64 KiB is the next power of two above
+/// both (docs/CONSTANT_TIME.md, "Stack scrubbing after RSA key generation and
+/// finite-field Diffie-Hellman").
+#[cfg(feature = "std")]
+const STACK_SCRUB: usize = 65536;
+
+/// Overwrite the dead frames an exponentiation by the private key left, in
+/// hosted builds; nothing without `std`, where a 64 KiB frame does not belong
+/// on a constrained stack.
+#[inline(always)]
+fn scrub_stack() {
+    #[cfg(feature = "std")]
+    ic_core::stack_scrub::<STACK_SCRUB>();
+}
+
 /// `2^x mod p`, into `out` (`|p|` bytes).
+///
+/// With `std`, the stack below this function is overwritten on return: the
+/// exponentiation's dead frames hold its accumulator and the selected table
+/// entries, which are secret.
 fn public_key_of(group: &Group, private_key: &[u8], out: &mut [u8]) -> Result<()> {
+    let outcome = public_key_unscrubbed(group, private_key, out);
+    scrub_stack();
+    outcome
+}
+
+/// [`public_key_of`] in its own frame, so that the exponentiation lives in
+/// this frame and below it, where `scrub_stack` reaches once it returns.
+#[inline(never)]
+fn public_key_unscrubbed(group: &Group, private_key: &[u8], out: &mut [u8]) -> Result<()> {
     ic_core::module::operational()?;
     let k = group.size();
     ensure!(out.len() == k, InvalidLength, "ffdh public key buffer");
@@ -343,7 +376,18 @@ fn public_key_of(group: &Group, private_key: &[u8], out: &mut [u8]) -> Result<()
 }
 
 /// `y^x mod p`, after validating `y`, into `out` (`|p|` bytes).
+///
+/// With `std`, the stack below this function is overwritten on return, as
+/// for [`public_key_of`].
 fn agree_with(group: &Group, private_key: &[u8], peer: &[u8], out: &mut [u8]) -> Result<()> {
+    let outcome = agree_unscrubbed(group, private_key, peer, out);
+    scrub_stack();
+    outcome
+}
+
+/// [`agree_with`] in its own frame, as [`public_key_unscrubbed`] is.
+#[inline(never)]
+fn agree_unscrubbed(group: &Group, private_key: &[u8], peer: &[u8], out: &mut [u8]) -> Result<()> {
     ic_core::module::operational()?;
     let k = group.size();
     ensure!(out.len() == k, InvalidLength, "ffdh shared secret buffer");

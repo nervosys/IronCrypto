@@ -380,12 +380,28 @@ impl RsaPrivateKey {
     /// length must be a whole number of 64-bit words: a modulus of 2048 to
     /// 8192 bits in steps of 128. Primality is *not* rechecked: that is the
     /// caller's guarantee, and it is what [`generate`] provides.
+    ///
+    /// With `std`, the stack below this function is overwritten on return
+    /// (`ic_core::stack_scrub`): deriving `d` and the CRT parameters leaves
+    /// values of the primes in dead frames.
     pub fn from_primes(p: &[u8], q: &[u8], e: u64) -> Result<Self> {
+        let outcome = Self::from_primes_unscrubbed(p, q, e);
+        scrub_stack_keygen();
+        outcome
+    }
+
+    /// [`Self::from_primes`] without the scrub, in its own frame, so that
+    /// every value of the primes lives in this frame and below it, where the
+    /// caller's scrub reaches. [`generate`] calls this and scrubs once itself.
+    #[inline(never)]
+    fn from_primes_unscrubbed(p: &[u8], q: &[u8], e: u64) -> Result<Self> {
         ensure!(e >= 3 && e % 2 == 1, InvalidParameter, "rsa exponent");
-        let p_uint =
-            Uint::from_be_bytes(p).ok_or(ic_core::err!(InvalidLength, "rsa prime too large"))?;
-        let q_uint =
-            Uint::from_be_bytes(q).ok_or(ic_core::err!(InvalidLength, "rsa prime too large"))?;
+        let p_uint = Zeroizing::new(
+            Uint::from_be_bytes(p).ok_or(ic_core::err!(InvalidLength, "rsa prime too large"))?,
+        );
+        let q_uint = Zeroizing::new(
+            Uint::from_be_bytes(q).ok_or(ic_core::err!(InvalidLength, "rsa prime too large"))?,
+        );
         ensure!(
             p_uint.bits() == q_uint.bits(),
             InvalidParameter,
@@ -597,9 +613,9 @@ where
     let public = RsaPublicKey::from_components(&n_bytes[..size], e)?;
 
     let one = Uint::one();
-    let mut p1 = *p_uint;
+    let mut p1 = Zeroizing::new(*p_uint);
     p1.sub_assign(&one, half_limbs);
-    let mut q1 = *q_uint;
+    let mut q1 = Zeroizing::new(*q_uint);
     q1.sub_assign(&one, half_limbs);
 
     let full_limbs = public.bits().div_ceil(64);
@@ -616,22 +632,36 @@ where
     // than as d mod (p-1) avoids needing a general big-integer division,
     // and gives the same answer: both satisfy e * dp = 1 mod (p-1).
     let e_uint = Uint::from_u64(e);
-    let dp = modinv_even_modulus(&e_uint, &p1, half_limbs).ok_or(ic_core::err!(
-        InvalidParameter,
-        "rsa exponent is not coprime to p-1"
-    ))?;
-    let dq = modinv_even_modulus(&e_uint, &q1, half_limbs).ok_or(ic_core::err!(
-        InvalidParameter,
-        "rsa exponent is not coprime to q-1"
-    ))?;
+    let dp = Zeroizing::new(
+        modinv_even_modulus(&e_uint, &p1, half_limbs).ok_or(ic_core::err!(
+            InvalidParameter,
+            "rsa exponent is not coprime to p-1"
+        ))?,
+    );
+    let dq = Zeroizing::new(
+        modinv_even_modulus(&e_uint, &q1, half_limbs).ok_or(ic_core::err!(
+            InvalidParameter,
+            "rsa exponent is not coprime to q-1"
+        ))?,
+    );
 
-    let p_mod = Modulus::new(*p_uint).ok_or(ic_core::err!(InvalidParameter, "p must be odd"))?;
-    let q_mod = Modulus::new(*q_uint).ok_or(ic_core::err!(InvalidParameter, "q must be odd"))?;
-    let qinv = p_mod
-        .invert_vartime(q_uint)
-        .ok_or(ic_core::err!(InvalidParameter, "q has no inverse modulo p"))?;
+    // These, like `p - 1`, `q - 1`, `dp` and `dq` above, are secret, and are
+    // wiped when they go out of scope, on the error paths too; the key holds
+    // its own copies.
+    let p_mod = Zeroizing::new(
+        Modulus::new(*p_uint).ok_or(ic_core::err!(InvalidParameter, "p must be odd"))?,
+    );
+    let q_mod = Zeroizing::new(
+        Modulus::new(*q_uint).ok_or(ic_core::err!(InvalidParameter, "q must be odd"))?,
+    );
+    let qinv = Zeroizing::new(
+        p_mod
+            .invert_vartime(q_uint)
+            .ok_or(ic_core::err!(InvalidParameter, "q has no inverse modulo p"))?,
+    );
 
-    let secret = match crt_params_if_usable(p_mod, q_mod, dp, dq, qinv, half_bits, full_limbs) {
+    let secret = match crt_params_if_usable(*p_mod, *q_mod, *dp, *dq, *qinv, half_bits, full_limbs)
+    {
         Some(crt) => Secret::Crt(crt),
         // Not reachable from the checks above -- whole-word primes of one
         // length always fill their top limb and make a modulus of twice their
@@ -696,6 +726,27 @@ fn scrub_stack(wide: bool) {
     }
     #[cfg(not(feature = "std"))]
     let _ = wide;
+}
+
+/// Bytes of stack below [`generate`] and [`RsaPrivateKey::from_primes`]
+/// scrubbed on return, in hosted builds, at every key size. The deepest
+/// secret-dependent byte key generation left below its caller on x86-64 was
+/// 34911 bytes at 2048 to 4096 bits on the IFMA, MULX/ADX and portable
+/// backends, and 48911 at 6144 and 8192 bits; `from_primes` alone, 38231 at
+/// any size. 64 KiB is the next power of two above all of them, and 32 KiB
+/// left some of each (docs/CONSTANT_TIME.md,
+/// "Stack scrubbing after RSA key generation and finite-field
+/// Diffie-Hellman"). Key generation takes milliseconds to minutes, and the
+/// scrub some 1.4 microseconds.
+#[cfg(feature = "std")]
+const STACK_SCRUB_KEYGEN: usize = 65536;
+
+/// Overwrite the dead frames key generation left, in hosted builds; nothing
+/// without `std`, as for [`scrub_stack`].
+#[inline(always)]
+fn scrub_stack_keygen() {
+    #[cfg(feature = "std")]
+    ic_core::stack_scrub::<STACK_SCRUB_KEYGEN>();
 }
 
 /// [`private_op`] for a modulus of the 128-word capacity, prepared here; out
@@ -889,7 +940,8 @@ fn mul_vartime<const A: usize, const O: usize>(
 /// prime, every round continues. Trial division ([`SMALL_PRIMES`]) also branches
 /// on the candidate, as it always has.
 ///
-/// `b` and the intermediate values are wiped on the way out.
+/// `b`, the prepared modulus and the intermediate values are wiped on the way
+/// out.
 fn is_probable_prime<R: RandomSource + ?Sized>(
     candidate: &Uint,
     limbs: usize,
@@ -908,8 +960,9 @@ fn is_probable_prime<R: RandomSource + ?Sized>(
         }
     }
 
+    // The candidate's Montgomery form, wiped on every return below.
     let modulus = match Modulus::new(*candidate) {
-        Some(m) => m,
+        Some(m) => Zeroizing::new(m),
         None => return Ok(false),
     };
     let one = Uint::one();
@@ -938,8 +991,8 @@ fn is_probable_prime<R: RandomSource + ?Sized>(
 
         let mut witnessed = false;
         for _ in 1..s {
-            let next = modulus.pow_public(&x, 2);
-            *x = next;
+            let next = Zeroizing::new(modulus.pow_public(&x, 2));
+            *x = *next;
             if x.cmp_vartime(&n_minus_1) == core::cmp::Ordering::Equal {
                 witnessed = true;
                 break;
@@ -1048,13 +1101,18 @@ pub fn probable_prime_be<R: RandomSource + ?Sized>(
 /// The top two bits are set, which is what guarantees that a product of two
 /// such primes has exactly `2 * bits` bits — otherwise the modulus could come
 /// out a bit short.
-fn random_candidate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Uint> {
+///
+/// The candidate is secret, rejected or not, so it is returned wiped on drop
+/// and the bytes it was drawn into are wiped here.
+fn random_candidate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Zeroizing<Uint>> {
     let byte_len = bits / 8;
-    let mut buf = [0u8; MAX_BYTES];
+    let mut buf = Zeroizing::new([0u8; MAX_BYTES]);
     rng.fill(&mut buf[..byte_len])?;
     buf[0] |= 0xC0;
     buf[byte_len - 1] |= 0x01;
-    Uint::from_be_bytes(&buf[..byte_len]).ok_or(ic_core::err!(Internal, "candidate did not fit"))
+    Uint::from_be_bytes(&buf[..byte_len])
+        .map(Zeroizing::new)
+        .ok_or(ic_core::err!(Internal, "candidate did not fit"))
 }
 
 /// Generate an RSA key pair of `bits` bits.
@@ -1074,6 +1132,12 @@ fn random_candidate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Resul
 /// B.3 specifies `lambda(n) = lcm(p-1, q-1)`, which yields a smaller `d`. Both
 /// satisfy `m^(ed) = m mod n`, so signatures and ciphertexts interoperate
 /// either way, but a validator would want the `lambda` form.
+///
+/// # Stack
+///
+/// With `std`, the stack below this function is overwritten on return
+/// (`ic_core::stack_scrub`): the prime search leaves the candidates, the
+/// Miller-Rabin powers and the CRT parameters in dead frames.
 pub fn generate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<RsaPrivateKey> {
     ic_core::module::operational()?;
     ensure!(
@@ -1081,12 +1145,15 @@ pub fn generate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Rs
         InvalidParameter,
         "rsa key size must be a multiple of 128 bits from 2048 to 8192"
     );
-    // The modulus's capacity, from its size, which is public.
-    if bits <= STD_MODULUS_BITS {
+    // The modulus's capacity, from its size, which is public. `generate_in`
+    // is out of line, so all of the search is below this frame.
+    let outcome = if bits <= STD_MODULUS_BITS {
         generate_in::<MAX_LIMBS, R>(bits, rng)
     } else {
         generate_in::<WIDE_LIMBS, R>(bits, rng)
-    }
+    };
+    scrub_stack_keygen();
+    outcome
 }
 
 /// [`generate`] once `bits` is checked, with the modulus at `O` words. Not
@@ -1128,9 +1195,9 @@ where
             }
 
             // phi = (p-1)(q-1)
-            let mut p1 = p;
+            let mut p1 = Zeroizing::new(*p);
             p1.sub_assign(&one, half_limbs);
-            let mut q1 = q;
+            let mut q1 = Zeroizing::new(*q);
             q1.sub_assign(&one, half_limbs);
             let phi = Zeroizing::new(mul_vartime::<MAX_LIMBS, O>(
                 &p1, &q1, half_limbs, half_limbs,
@@ -1157,7 +1224,8 @@ where
             let mut q_bytes = [0u8; MAX_BYTES];
             q.to_be_bytes(&mut q_bytes[..half_bytes]);
 
-            let key = RsaPrivateKey::from_primes(
+            // Unscrubbed: `generate`, the caller, scrubs once on return.
+            let key = RsaPrivateKey::from_primes_unscrubbed(
                 &p_bytes[..half_bytes],
                 &q_bytes[..half_bytes],
                 PUBLIC_EXPONENT,
@@ -1637,7 +1705,7 @@ mod tests {
             if c.rem_u64(PUBLIC_EXPONENT) != 1
                 && is_probable_prime(&c, 33, KEYGEN_ROUNDS, &mut rng).unwrap()
             {
-                break c;
+                break *c;
             }
         };
         let (p, q) = (prime(), prime());

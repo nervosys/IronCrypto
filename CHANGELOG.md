@@ -282,6 +282,24 @@ CMVP validated.
   Outputs are unchanged and the cost measured at parity
   (docs/CONSTANT_TIME.md, "Stack scrubbing after the RSA private
   operation").
+- **RSA key generation and finite-field Diffie-Hellman scrub the stack they
+  used**, in `std` builds: `ic_rsa::generate` and
+  `RsaPrivateKey::from_primes` overwrite 64 KiB below themselves on return,
+  and so do FFDH `public_key`, `agree` and `generate_key_pair` on every
+  group. Measured with two secrets on a painted stack on the IFMA, MULX/ADX
+  and portable x86-64 builds, they left 300 to 33 000 secret-dependent
+  bytes: key generation as deep as 35 KiB (48 KiB above 4096 bits),
+  `from_primes` 38 KiB, FFDH 55 KiB; with the scrubs, none below the
+  caller's frame, which holds the returned key. Key generation also wipes,
+  in every build, the buffer each candidate prime was drawn into (it was
+  not wiped, and held both primes), the candidates, `p - 1` and `q - 1`,
+  the Miller-Rabin test's prepared modulus and squarings, and the CRT
+  parameters' intermediates on the error paths. The private operation on
+  the portable backend, not measured before, reaches 28 KiB (47 KiB at
+  8192 bits), inside its existing 32 and 64 KiB scrubs. New test
+  `ic-rsa/tests/stack_scrub.rs`. Keys, shared secrets and test vectors are
+  unchanged, and key generation and FFDH measured at parity (docs/CONSTANT_TIME.md, "Stack scrubbing after RSA key
+  generation and finite-field Diffie-Hellman").
 - **RSA, ML-KEM and FrodoKEM barriers no longer store secrets to the
   stack.** RSA's exponent window digit (the private exponent's bits, also
   FFDH's), its Montgomery final-subtraction bit, ML-KEM's `compress` and
