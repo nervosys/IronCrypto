@@ -327,6 +327,27 @@ fn ml_dsa_keygen_vectors_from_file() {
 
         assert_eq!(hex(&pk), hex(&want_pk), "verification key, case {index}");
         assert_eq!(hex(&sk), hex(&want_sk), "signing key, case {index}");
+
+        // The allocation-free path, to the same bytes.
+        let (mut pk, mut sk) = (
+            [0u8; mldsa::sign::PUBLIC_KEY_LEN],
+            [0u8; mldsa::sign::SECRET_KEY_LEN],
+        );
+        assert!(mldsa::sign::keygen_streamed(
+            seed[..].try_into().unwrap(),
+            &mut pk,
+            &mut sk
+        ));
+        assert_eq!(
+            hex(&pk),
+            hex(&want_pk),
+            "streamed verification key, case {index}"
+        );
+        assert_eq!(
+            hex(&sk),
+            hex(&want_sk),
+            "streamed signing key, case {index}"
+        );
     }
 }
 
@@ -357,6 +378,13 @@ fn ml_dsa_siggen_vectors_from_file() {
             "case {index}: signing failed"
         );
         assert_eq!(hex(&sig), hex(&want), "signature, case {index}");
+
+        let mut sig = [0u8; mldsa::sign::SIGNATURE_LEN];
+        assert!(
+            mldsa::sign::sign_streamed(sk, &message, &ctx, rnd[..].try_into().unwrap(), &mut sig),
+            "case {index}: streamed signing failed"
+        );
+        assert_eq!(hex(&sig), hex(&want), "streamed signature, case {index}");
     }
 }
 
@@ -383,6 +411,23 @@ macro_rules! ml_dsa_acvp {
                 );
                 assert_eq!(hex(&pk), hex(&hex_field(case, "pk")), "pk, case {index}");
                 assert_eq!(hex(&sk), hex(&hex_field(case, "sk")), "sk, case {index}");
+                let mut pk = [0u8; mldsa::$module::PUBLIC_KEY_LEN];
+                let mut sk = [0u8; mldsa::$module::SECRET_KEY_LEN];
+                assert!(mldsa::$module::keygen_streamed(
+                    seed[..].try_into().unwrap(),
+                    &mut pk,
+                    &mut sk
+                ));
+                assert_eq!(
+                    hex(&pk),
+                    hex(&hex_field(case, "pk")),
+                    "streamed pk, case {index}"
+                );
+                assert_eq!(
+                    hex(&sk),
+                    hex(&hex_field(case, "sk")),
+                    "streamed sk, case {index}"
+                );
             }
         }
 
@@ -419,6 +464,22 @@ macro_rules! ml_dsa_acvp {
                     hex(&sig),
                     hex(&hex_field(case, "signature")),
                     "signature, case {index}"
+                );
+                let mut sig = [0u8; mldsa::$module::SIGNATURE_LEN];
+                assert!(
+                    mldsa::$module::sign_streamed(
+                        sk,
+                        &message,
+                        &ctx,
+                        rnd[..].try_into().unwrap(),
+                        &mut sig
+                    ),
+                    "case {index}: streamed signing failed"
+                );
+                assert_eq!(
+                    hex(&sig),
+                    hex(&hex_field(case, "signature")),
+                    "streamed signature, case {index}"
                 );
             }
         }
@@ -497,10 +558,32 @@ fn ml_dsa_internal_interface_and_external_mu_vectors() {
                     );
                     assert_eq!(hex(&sig), hex(&signature), "{at}");
                     assert!(mldsa::$m::verify_mu(pk, &mu, &sig), "{at}: does not verify");
+                    let mut sig = [0u8; mldsa::$m::SIGNATURE_LEN];
+                    assert!(
+                        mldsa::$m::sign_mu_streamed(
+                            sk[..].try_into().unwrap(),
+                            &mu,
+                            rnd[..].try_into().unwrap(),
+                            &mut sig
+                        ),
+                        "{at}: streamed signing failed"
+                    );
+                    assert_eq!(hex(&sig), hex(&signature), "{at}: streamed");
+                    assert!(
+                        mldsa::$m::verify_mu_streamed(pk, &mu, &sig),
+                        "{at}: streamed, does not verify"
+                    );
                     true
                 } else {
-                    let got = mldsa::$m::verify_mu(pk, &mu, signature[..].try_into().unwrap());
+                    let signature: &[u8; mldsa::$m::SIGNATURE_LEN] =
+                        signature[..].try_into().unwrap();
+                    let got = mldsa::$m::verify_mu(pk, &mu, signature);
                     assert_eq!(got, case["valid"] == "01", "{at}");
+                    assert_eq!(
+                        mldsa::$m::verify_mu_streamed(pk, &mu, signature),
+                        got,
+                        "{at}: streamed"
+                    );
                     got
                 }
             }};

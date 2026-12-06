@@ -2411,6 +2411,34 @@ cases.
   31735 (keygen) in the benchmark build and 18239 and 40063 in a release
   test build. Without `std` nothing is held across attempts and `y` is
   drawn three times an attempt, as before 2026-12-02.
+  Since 2026-12-06 the `_streamed` entry points (`sign_streamed`,
+  `sign_deterministic_streamed`, `sign_prehash_streamed`,
+  `sign_mu_streamed`, `keygen_streamed`, and the three `verify` forms) take
+  that no-`std` path with `std` too, and allocate nothing; their signing and
+  key generation go through the same `sign_framed`, `sign_mu` and `keygen`
+  bodies and the same scrubs. Measured with the scrub set to 0, deepest byte
+  written below the caller, default against streamed, in bytes:
+
+  | Operation | `bench/src/stack.rs` | release test build |
+  | --- | --- | --- |
+  | ML-DSA-44 sign | 15783 / 20175 | 14991 / 19567 |
+  | ML-DSA-44 keygen | 22631 / 24239 | 22351 / 23631 |
+  | ML-DSA-65 sign | 16679 / 23183 | 15855 / 22575 |
+  | ML-DSA-65 keygen | 26727 / 29359 | 26463 / 28751 |
+  | ML-DSA-87 sign | 18215 / 26863 | 17487 / 26223 |
+  | ML-DSA-87 keygen | 31911 / 34543 | 31663 / 33903 |
+  | ML-DSA-87 verify | 19479 / 18831 | 19263 / 18879 |
+
+  The deepest, 34543, is 30 KiB inside 65536. With the scrub at 65536 the
+  release test build finds no nonzero byte below the probe's own buffers
+  for either form (deepest nonzero 4735 for ML-DSA-87 signing, the
+  signature buffer, and 12479 for key generation, the key buffers), the
+  same figures for both. No new code reads a secret: the streamed path is
+  the one a build without `std` already compiled, with its range check
+  (`secrets_in_range`, branch-free until the total) and per-row decoding;
+  which path a call takes is a compile-time constant. The compiled-code
+  probes cover ML-DSA's leaf routines (rounding, the AVX2 kernels), which
+  both paths share; there is no probe of signing as a whole for either.
 - KMAC, `ic-mac/src/kmac.rs` (`STACK_SCRUB = 2048`), every build: `finalize`
   and `finalize_xof`. Its deepest dead frame measured 1.7 KiB.
 - X25519, `ic-ec/src/x25519.rs` (`STACK_SCRUB = 8192`), `std` builds:

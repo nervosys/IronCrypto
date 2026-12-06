@@ -24,6 +24,11 @@
 //! 7 line 6, for a pure signature. A case that gives only `mu`, flagged
 //! `Internal`, is signed through `sign_mu`, reproduced byte for byte, and
 //! verified through `verify_mu`.
+//!
+//! Every file is run twice: through the default entry points, and through the
+//! allocation-free `_streamed` ones (`keygen_streamed`, `sign_streamed`,
+//! `verify_streamed`, `sign_mu_streamed`, `verify_mu_streamed`), which with
+//! `std` take a different path to the same bytes.
 
 use std::collections::BTreeMap;
 
@@ -92,20 +97,23 @@ struct Set {
 
 macro_rules! set {
     ($name:literal, $m:ident) => {
+        set!($name, $m, keygen, sign, verify, sign_mu, verify_mu)
+    };
+    ($name:literal, $m:ident, $keygen:ident, $sign:ident, $verify:ident, $sign_mu:ident, $verify_mu:ident) => {
         Set {
             name: $name,
             pk_len: $m::PUBLIC_KEY_LEN,
             sk_len: $m::SECRET_KEY_LEN,
             sig_len: $m::SIGNATURE_LEN,
             keygen: |seed, pk, sk| {
-                $m::keygen(
+                $m::$keygen(
                     seed.try_into().unwrap(),
                     pk.try_into().unwrap(),
                     sk.try_into().unwrap(),
                 )
             },
             sign: |sk, msg, ctx, rnd, sig| {
-                $m::sign(
+                $m::$sign(
                     sk.try_into().unwrap(),
                     msg,
                     ctx,
@@ -114,10 +122,10 @@ macro_rules! set {
                 )
             },
             verify: |pk, msg, ctx, sig| {
-                $m::verify(pk.try_into().unwrap(), msg, ctx, sig.try_into().unwrap())
+                $m::$verify(pk.try_into().unwrap(), msg, ctx, sig.try_into().unwrap())
             },
             sign_mu: |sk, mu, rnd, sig| {
-                $m::sign_mu(
+                $m::$sign_mu(
                     sk.try_into().unwrap(),
                     mu.try_into().unwrap(),
                     rnd,
@@ -125,7 +133,7 @@ macro_rules! set {
                 )
             },
             verify_mu: |pk, mu, sig| {
-                $m::verify_mu(
+                $m::$verify_mu(
                     pk.try_into().unwrap(),
                     mu.try_into().unwrap(),
                     sig.try_into().unwrap(),
@@ -140,6 +148,28 @@ fn sets() -> [Set; 3] {
     [set!("44", sign44), set!("65", sign), set!("87", sign87)]
 }
 
+/// The `_streamed` entry points, which allocate nothing.
+fn streamed_sets() -> [Set; 3] {
+    macro_rules! streamed {
+        ($name:literal, $m:ident) => {
+            set!(
+                $name,
+                $m,
+                keygen_streamed,
+                sign_streamed,
+                verify_streamed,
+                sign_mu_streamed,
+                verify_mu_streamed
+            )
+        };
+    }
+    [
+        streamed!("44", sign44),
+        streamed!("65", sign),
+        streamed!("87", sign87),
+    ]
+}
+
 fn groups(f: &ic_json::Json) -> &[ic_json::Json] {
     f.get("testGroups").and_then(|g| g.as_array()).unwrap()
 }
@@ -150,8 +180,19 @@ fn tests(g: &ic_json::Json) -> &[ic_json::Json] {
 
 #[test]
 fn wycheproof_mldsa_verify() {
+    verify_files(&sets());
+}
+
+/// The same cases through `verify_streamed`.
+#[test]
+fn wycheproof_mldsa_verify_streamed() {
+    verify_files(&streamed_sets());
+}
+
+/// Every case in the three verify files, judged.
+fn verify_files(sets: &[Set; 3]) {
     let mut tally = Tally::new();
-    for set in &sets() {
+    for set in sets {
         let f = file(&format!("mldsa_{}_verify_test.json", set.name));
         for g in groups(&f) {
             let pk = unhex(str_field(g, "publicKey").unwrap());
@@ -197,7 +238,16 @@ const VERIFY_CASES: usize = 180 + 210 + 241;
 /// signature verified, until it checked the range before signing.
 #[test]
 fn wycheproof_mldsa_sign() {
-    let tally = sign_files();
+    check_sign_tally(&sign_files(&sets()));
+}
+
+/// The same cases through the `_streamed` signers, the refusals included.
+#[test]
+fn wycheproof_mldsa_sign_streamed() {
+    check_sign_tally(&sign_files(&streamed_sets()));
+}
+
+fn check_sign_tally(tally: &Tally) {
     // Cases in the six sign files, and the groups that carry a 32-byte seed.
     let cases = tally.values().sum::<usize>() - tally["key pair generated from the seed"];
     assert_eq!(cases, 86 + 73 + 105 + 78 + 96 + 69);
@@ -205,9 +255,9 @@ fn wycheproof_mldsa_sign() {
 }
 
 /// Every case in the six sign files, judged.
-fn sign_files() -> Tally {
+fn sign_files(sets: &[Set; 3]) -> Tally {
     let mut tally = Tally::new();
-    for set in &sets() {
+    for set in sets {
         for kind in ["seed", "noseed"] {
             let f = file(&format!("mldsa_{}_sign_{kind}_test.json", set.name));
             for g in groups(&f) {

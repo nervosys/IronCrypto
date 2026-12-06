@@ -142,6 +142,50 @@ macro_rules! mldsa_rows {
             },
             128,
         );
+
+        // The allocation-free entry points, on the same inputs: with `std`
+        // they take the path a build without `std` takes.
+        row(
+            concat!($name, " keygen streamed"),
+            &mut || {
+                n = n.wrapping_add(1) % 64;
+                let mut pk = [0u8; m::PUBLIC_KEY_LEN];
+                let mut sk = [0u8; m::SECRET_KEY_LEN];
+                let mut seed = xi;
+                seed[0] = n;
+                assert!(m::keygen_streamed(black_box(&seed), &mut pk, &mut sk));
+                black_box((&pk, &sk));
+            },
+            64,
+        );
+        row(
+            concat!($name, " sign streamed"),
+            &mut || {
+                n = n.wrapping_add(1) % 64;
+                let mut out = [0u8; m::SIGNATURE_LEN];
+                assert!(m::sign_streamed(
+                    black_box(&sk),
+                    &[n],
+                    b"",
+                    &[7u8; 32],
+                    &mut out
+                ));
+                black_box(&out);
+            },
+            64,
+        );
+        row(
+            concat!($name, " verify streamed"),
+            &mut || {
+                assert!(m::verify_streamed(
+                    black_box(&pk),
+                    b"stack",
+                    b"",
+                    black_box(&sig)
+                ));
+            },
+            128,
+        );
     }};
 }
 
