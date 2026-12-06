@@ -1081,6 +1081,11 @@ mod tests {
             ),
             ("agree-key", "mlkem1024-p384", "mlkem1024-p384"),
             (
+                "encrypt-to-public-key",
+                "hpke-mlkem1024-p384",
+                "hpke-mlkem1024-p384",
+            ),
+            (
                 "sign-data",
                 "mldsa87-ecdsa-p384-sha512",
                 "mldsa87-ecdsa-p384-sha512",
@@ -1106,6 +1111,85 @@ mod tests {
         }
         let out = run(&["recommend", "agree-key", "--compat"]).unwrap();
         assert!(out.contains("use: x25519"), "{out}");
+    }
+
+    /// `ic recommend encrypt-to-public-key` under each flag: HPKE with
+    /// MLKEM1024-P384 by default and with --post-quantum or --aes-hardware;
+    /// the DHKEM suite on X25519 with --compat, flagged; nothing under
+    /// --fips, with what to build instead; nothing with either half of the
+    /// hybrid excluded, never HPKE with ML-KEM-1024 alone. The profile
+    /// chooses it too.
+    #[test]
+    fn recommend_encrypt_to_public_key_under_each_flag() {
+        let json = |flags: &[&str]| {
+            let mut args = vec!["recommend", "encrypt-to-public-key"];
+            args.extend_from_slice(flags);
+            args.push("--json");
+            ic_json::parse(&run(&args).unwrap()).unwrap()
+        };
+        let s = |j: &Json, k: &str| j.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        for flags in [
+            &[][..],
+            &["--post-quantum"],
+            &["--aes-hardware"],
+            &["--compat", "--post-quantum"],
+        ] {
+            let j = json(flags);
+            assert_eq!(s(&j, "status").as_deref(), Some("ok"), "{flags:?}");
+            assert_eq!(
+                s(&j, "recommended").as_deref(),
+                Some("hpke-mlkem1024-p384"),
+                "{flags:?}"
+            );
+            assert_eq!(s(&j, "alternative").as_deref(), Some("hpke-x-wing"));
+            assert_eq!(j.get("quantumSafe"), Some(&Json::Bool(true)));
+            assert!(s(&j, "rustPath").is_some_and(|p| p.contains("ic_hpke::pq")));
+        }
+        // The constraints, and the alternatives passed over.
+        let out = run(&["recommend", "encrypt-to-public-key", "--json"]).unwrap();
+        for id in [
+            "sha3-combiner-under-cnsa-2.0",
+            "hpke-fresh-encapsulation",
+            "hpke-x25519-sha256",
+            "hpke-ml-kem-1024",
+            "mlkem1024-p384",
+        ] {
+            assert!(out.contains(&format!("\"{id}\"")), "{id}: {out}");
+        }
+
+        let j = json(&["--compat"]);
+        assert_eq!(s(&j, "recommended").as_deref(), Some("hpke-x25519-sha256"));
+        assert_eq!(j.get("quantumSafe"), Some(&Json::Bool(false)));
+        assert!(s(&j, "rationale").is_some_and(|r| r.starts_with("Not quantum-safe.")));
+
+        for flags in [
+            &["--fips"][..],
+            &["--fips", "--post-quantum"],
+            &["--fips", "--compat"],
+        ] {
+            let j = json(flags);
+            assert_eq!(s(&j, "status").as_deref(), Some("impossible"), "{flags:?}");
+            let why = s(&j, "explanation").unwrap();
+            assert!(
+                why.starts_with("No HPKE suite is approved-mode")
+                    && why.contains("agree-key --fips"),
+                "{flags:?}: {why}"
+            );
+        }
+        let out = run(&["recommend", "encrypt-to-public-key", "--fips"]).unwrap();
+        assert!(out.contains("no recommendation"), "{out}");
+        assert!(!out.contains("use:"), "{out}");
+
+        for without in ["module-lwe", "ec-discrete-log"] {
+            let j = json(&["--without", without]);
+            assert_eq!(s(&j, "status").as_deref(), Some("impossible"), "{without}");
+        }
+
+        let out = run(&["profile", "cnsa-2.0"]).unwrap();
+        assert!(
+            out.contains("encrypt-to-public-key  hpke-mlkem1024-p384"),
+            "{out}"
+        );
     }
 
     #[test]

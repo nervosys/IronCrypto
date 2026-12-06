@@ -132,3 +132,17 @@ a e2ee-messaging 1 112 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
 a e2ee-messaging 1 128 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
 a e2ee-messaging 1 192 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
 a e2ee-messaging 1 256 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+# encrypt-to-public-key: added with the intent, after 975fc80, not recorded from it
+o 38 ok hpke-mlkem1024-p384 hpke-x-wing
+o 39 ok hpke-x25519-sha256 hpke-p256-sha256
+o 40 ok hpke-mlkem1024-p384 -
+a encrypt-to-public-key 0 0 38 38 39 39 38 38 38 38 38 38 38 38 40 40 40 40
+a encrypt-to-public-key 0 112 38 38 39 39 38 38 38 38 38 38 38 38 40 40 40 40
+a encrypt-to-public-key 0 128 38 38 39 39 38 38 38 38 38 38 38 38 40 40 40 40
+a encrypt-to-public-key 0 192 38 38 38 38 38 38 38 38 38 38 38 38 40 40 40 40
+a encrypt-to-public-key 0 256 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40
+a encrypt-to-public-key 1 0 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+a encrypt-to-public-key 1 112 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+a encrypt-to-public-key 1 128 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+a encrypt-to-public-key 1 192 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
+a encrypt-to-public-key 1 256 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2
