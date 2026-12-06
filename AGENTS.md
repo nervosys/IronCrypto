@@ -127,9 +127,13 @@ from the workspace, so their crates never enter the dependency graph.
 Compare a change against itself, under the same conditions, minutes apart. Two
 runs taken an hour apart on a machine that is also compiling are not a
 comparison: a SHA-512 change here once scored as 1.24x faster across runs and
-was a regression under a controlled A/B. Prefer `git stash`, measure, restore,
-measure. Trust only effects large enough to clear the noise you can see in the
-spread, and report a figure that lands either side of parity as parity.
+was a regression under a controlled A/B. Build the base in a second worktree
+(`git worktree add <dir> <base-commit>`, its own `CARGO_TARGET_DIR`) and
+alternate the two builds. Do not use `git stash`: the stash is one list shared
+by every worktree of the repository, so where agents work in parallel one can
+pop another's changes. Trust only effects large enough to clear the noise you
+can see in the spread, and report a figure that lands either side of parity as
+parity.
 
 Before reaching for intrinsics, find out where the time goes. ECDH is one
 scalar multiplication, so it separates that cost from the rest of a signature;

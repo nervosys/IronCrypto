@@ -100,17 +100,14 @@ jobs:
       - name: Install the cross-compilation targets
         shell: bash
         run: |
-          # aarch64-unknown-linux-gnu and the four phone targets are
-          # check-ct.py's; check.sh also builds the library for the phones.
+          # The four phone targets: check.sh builds the library for them on
+          # stable (check-ct.py's own come with the pinned toolchain below).
           for target in thumbv7em-none-eabihf thumbv6m-none-eabi \
                         riscv32imac-unknown-none-elf wasm32-unknown-unknown \
-                        aarch64-unknown-linux-gnu \
                         aarch64-linux-android x86_64-linux-android \
                         aarch64-apple-ios aarch64-apple-ios-sim; do
             rustup target add "$target"
           done
-          # llvm-objdump, for check-ct.py's reading of Cortex-M0's multiply.
-          rustup component add llvm-tools
           # check-ct.py's own compiler, pinned with its targets and llvm-tools
           # in scripts/ct-audit/rust-toolchain.toml.
           (cd scripts/ct-audit && rustup toolchain install)
