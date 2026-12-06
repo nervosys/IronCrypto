@@ -528,6 +528,16 @@ pub fn ct_ed25519_mul_add(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] 
     ic_ec::ct_probes::ed25519_mul_add(a, b, c)
 }
 
+// The portable radix-2^51 field's addition (`Fe::add` in ic-ec's field.rs),
+// on the 64-bit targets: the field X25519 and Ed25519 run on without
+// MULX/ADX, and the reference IronProof proves `ct_fe64_add` against, from
+// this build's LLVM IR and assembly. Limbs in, limbs out.
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_fe51_add(a: &[u64; 5], b: &[u64; 5]) -> [u64; 5] {
+    ic_ec::ct_probes::fe51_add(a, b)
+}
+
 // The x86-64 Curve25519 backends. x86-64 only, which is the only target they
 // compile for; scripts/check-ct.py requires these there and nowhere else.
 #[cfg(target_arch = "x86_64")]
@@ -1733,6 +1743,18 @@ mod x86_rsa {
 // groups, one group alone, and the twist of a power of H. Compiled to be
 // read, never run. The loops' back edges are excused by the counter-loop
 // rule, one per probe that loops.
+// x86-64: the vector-register clear (`ic_core::vregs::Wipe`) that ML-KEM
+// holds across each whole key generation, encapsulation and decapsulation
+// (`mcdt_and_wipe`), constructed and dropped and nothing else. Its paths are
+// chosen at run time from the cached CPUID answers: with AVX-512F, the
+// `zmm16`..`zmm31` and `k1`..`k7` clear and then `vzeroall`; with AVX alone,
+// `vzeroall`; without AVX, an `xorps` of each of `xmm0`..`xmm15`.
+#[cfg(target_arch = "x86_64")]
+#[no_mangle]
+pub fn ct_vregs_wipe() {
+    drop(ic_core::vregs::Wipe::new());
+}
+
 // x86-64: ML-KEM's AVX2 routines that see secrets. Compiled to be read, never
 // run.
 #[cfg(target_arch = "x86_64")]

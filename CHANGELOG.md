@@ -5,6 +5,19 @@ all of them.
 
 ## Unreleased
 
+### Added
+
+- **Two compiled-code probes for IronProof.** `ct_vregs_wipe` constructs and
+  drops `ic_core::vregs::Wipe`, the vector-register clear ML-KEM holds across
+  each operation; `check-ct.py` requires every path through it to leave
+  xmm0-15 zero, and every AVX-512 path zmm0-31 and k1-k7 too
+  (`X86_WIPED_ALL`), excuses its branches only because it reads no input
+  but the CPUID cache ("cpu-feature dispatch"), and also builds it with
+  AVX-512F on for the whole build, the clear's other compiled form
+  (`FEATURE_BUILDS`). `ct_fe51_add` is the portable radix-2^51 field's
+  `Fe::add`, on the 64-bit targets, beside `ct_fe64_add`
+  (docs/CONSTANT_TIME.md, "Two probes for IronProof").
+
 ### Changed
 
 - **The prepared ML-KEM keys scrub the stack they used**, in `std` builds,

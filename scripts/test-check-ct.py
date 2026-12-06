@@ -174,6 +174,150 @@ class Nist64SymbolTests(unittest.TestCase):
         self.assertEqual(audit.inspect(asm, "thumbv7em-none-eabihf"), [])
 
 
+class Fe51SymbolTests(unittest.TestCase):
+    """The portable radix-2^51 field's addition is required on every 64-bit
+    target and on no 32-bit one."""
+
+    def test_required_on_64_bit_targets_only(self):
+        for target in audit.TARGETS:
+            with self.subTest(target):
+                wide = target.startswith(("x86_64", "aarch64"))
+                self.assertEqual(set(audit.FE51) <= set(audit.symbols_for(target)), wide)
+                self.assertFalse(not wide and set(audit.FE51) & set(audit.symbols_for(target)))
+        self.assertFalse(set(audit.FE51) & (set(audit.X86_ONLY) | set(audit.AARCH64_ONLY)))
+        asm = assembly().replace("ct_fe51_add:", "unrelated:")
+        with self.assertRaisesRegex(ValueError, "missing probe"):
+            audit.inspect(asm, "aarch64-unknown-linux-gnu")
+        self.assertEqual(audit.inspect(asm, "riscv32imac-unknown-none-elf"), [])
+
+
+class CpuDispatchTests(unittest.TestCase):
+    """The cpu-feature dispatch rule: a conditional branch in a body that
+    takes no input is excused, in the probes listed under it, and nothing
+    that reads an input is."""
+
+    X86 = "x86_64-unknown-linux-gnu"
+    PROBE = "ct_vregs_wipe"
+    CACHE = "_RNvNtCs1_7ic_core9x86_state6CACHED.0(%rip)"
+
+    def run_on(self, lines, probe=PROBE):
+        return X86LoopTests.run_on(self, lines, probe)
+
+    def shape(self, first=None):
+        return [first or f"movzbl {self.CACHE}, %r8d", "testb $1, %r8b", "je .LBB0_1",
+                "xorl %ecx, %ecx", "xorl %eax, %eax", "movq %rbx, %rsi", "cpuid",
+                "xchgq %rbx, %rsi", "testl %eax, %eax", "je .LBB0_1",
+                f"movb %r8b, {self.CACHE}", ".LBB0_1:", "vzeroall", "retq"]
+
+    def test_branches_on_the_cache_and_cpuid_are_excused(self):
+        failures, excused = self.run_on(self.shape())
+        self.assertEqual(failures, [])
+        self.assertEqual(excused, collections.Counter({(self.PROBE, "cpu-feature dispatch"): 2}))
+
+    def test_a_branch_on_an_argument_is_not(self):
+        for first in ("movzbl (%rdi), %r8d", "movl %edi, %r8d", "movzbl 8(%rsp), %r8d",
+                      "movzbl other(%rip), %r8d", "movq %xmm0, %r8"):
+            with self.subTest(first):
+                failures, excused = self.run_on(self.shape(first))
+                self.assertIn(f"{self.PROBE}: je .LBB0_1", failures)
+                self.assertFalse(excused)
+
+    def test_an_argument_read_on_one_path_only_is_not(self):
+        # rcx is written on the fall-through path only, and read after the join.
+        lines = [f"movzbl {self.CACHE}, %r8d", "testb $1, %r8b", "je .LBB0_1",
+                 "xorl %ecx, %ecx", ".LBB0_1:", "testl %ecx, %ecx", "jne .LBB0_2",
+                 ".LBB0_2:", "retq"]
+        failures, excused = self.run_on(lines)
+        self.assertEqual(len(failures), 2)
+        self.assertFalse(excused)
+
+    def test_a_byte_write_does_not_hide_the_rest_of_an_argument(self):
+        lines = ["movb $1, %dl", "testq %rdx, %rdx", "je .LBB0_1", ".LBB0_1:", "retq"]
+        failures, excused = self.run_on(lines)
+        self.assertEqual(failures, [f"{self.PROBE}: je .LBB0_1"])
+        lines[0] = "movl $1, %edx"
+        failures, excused = self.run_on(lines)
+        self.assertEqual(failures, [])
+
+    def test_a_call_or_a_jump_out_is_not(self):
+        for extra in ("callq helper", "pushq %rbx"):
+            with self.subTest(extra):
+                failures, _ = self.run_on([extra] + self.shape())
+                self.assertIn(f"{self.PROBE}: je .LBB0_1", failures)
+        failures, excused = self.run_on([f"movzbl {self.CACHE}, %r8d", "testb $1, %r8b",
+                                         "je elsewhere", "retq"])
+        self.assertEqual(failures, [f"{self.PROBE}: je elsewhere"])
+
+    def test_more_than_the_ceiling_fails(self):
+        ceiling = audit.X86_EXCUSE_CEILINGS[self.PROBE]["cpu-feature dispatch"]
+        lines = [f"movzbl {self.CACHE}, %r8d"]
+        for k in range(ceiling + 1):
+            lines += ["testb $1, %r8b", f"je .LBB0_{k}", f".LBB0_{k}:"]
+        failures, _ = self.run_on(lines + ["retq"])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("more than the", failures[0])
+
+    def test_a_probe_not_listed_excuses_nothing(self):
+        failures, excused = self.run_on(self.shape(), "ct_reduce_q")
+        self.assertEqual(failures, ["ct_reduce_q: je .LBB0_1"] * 2)
+        self.assertFalse(excused)
+        self.assertNotIn("ct_reduce_q", audit.X86_EXCUSE_CEILINGS)
+
+
+class FullClearTests(unittest.TestCase):
+    """X86_WIPED_ALL: every path to a return zeroes xmm0-15, and a path that
+    names an AVX-512 register zeroes zmm0-31 and k1-k7 too."""
+
+    X86 = "x86_64-unknown-linux-gnu"
+    PROBE = "ct_vregs_wipe"
+    WIDE = ([f"vpxord %zmm{n}, %zmm{n}, %zmm{n}" for n in range(16, 32)]
+            + [f"kxorw %k{n}, %k{n}, %k{n}" for n in range(1, 8)])
+    SSE = [f"xorps %xmm{n}, %xmm{n}" for n in range(16)]
+
+    def clear(self, lines):
+        body = "".join(line + "\n" if line.endswith(":") else f"\t{line}\n" for line in lines)
+        asm = assembly("retq").replace(f"{self.PROBE}:\n\tretq\n", f"{self.PROBE}:\n{body}")
+        return audit.full_clear_failures(asm, self.X86)
+
+    def paths(self, wide=None, sse=None, zeroall="vzeroall"):
+        return (["testb $8, %r8b", "je .LBB0_1"] + (wide or self.WIDE) + [".LBB0_1:",
+                "testb $2, %r8b", "je .LBB0_2", zeroall, "retq", ".LBB0_2:"]
+                + (sse or self.SSE) + ["retq"])
+
+    def test_the_real_shape_passes(self):
+        self.assertEqual(self.clear(self.paths()), [])
+
+    def test_a_register_left_out_of_any_clear_fails(self):
+        for n in range(16, 32):
+            with self.subTest(f"zmm{n}"):
+                wide = [l for l in self.WIDE if f"%zmm{n}," not in l]
+                self.assertTrue(self.clear(self.paths(wide=wide)))
+        for n in range(1, 8):
+            with self.subTest(f"k{n}"):
+                wide = [l for l in self.WIDE if f"%k{n}," not in l]
+                self.assertTrue(self.clear(self.paths(wide=wide)))
+        for n in range(16):
+            with self.subTest(f"xmm{n}"):
+                sse = [l for l in self.SSE if f"%xmm{n}," not in l]
+                self.assertTrue(self.clear(self.paths(sse=sse)))
+        self.assertTrue(self.clear(self.paths(zeroall="vzeroupper")))
+
+    def test_a_write_after_the_clear_fails(self):
+        lines = self.paths()
+        lines.insert(lines.index("vzeroall") + 1, "vmovdqa %ymm3, %ymm3")
+        self.assertTrue(self.clear(lines))
+        lines = self.paths()
+        lines.insert(lines.index("vzeroall") + 1, "kmovw %eax, %k2")
+        self.assertTrue(self.clear(lines))
+
+    def test_dropping_the_avx512_clear_whole_fails(self):
+        lines = ["testb $2, %r8b", "je .LBB0_2", "vzeroall", "retq", ".LBB0_2:"] + self.SSE + ["retq"]
+        self.assertEqual(self.clear(lines), [f"{self.PROBE}: no path clears the AVX-512 registers"])
+
+    def test_a_call_fails(self):
+        self.assertTrue(self.clear(["callq helper"] + self.paths()))
+
+
 class Aarch64SymbolTests(unittest.TestCase):
     """The aarch64-only probes are required there and nowhere else, and
     aarch64 runs every probe that is not x86-64-only."""
@@ -188,7 +332,7 @@ class Aarch64SymbolTests(unittest.TestCase):
         common = set(audit.symbols_for("thumbv7em-none-eabihf"))
         self.assertEqual(set(audit.symbols_for(a64)),
                          common | set(audit.AARCH64_ONLY) | set(audit.ED448)
-                         | set(audit.P521_58) | set(audit.NIST_64))
+                         | set(audit.P521_58) | set(audit.NIST_64) | set(audit.FE51))
         self.assertFalse(set(audit.AARCH64_ONLY) & set(audit.symbols_for("x86_64-unknown-linux-gnu")))
         self.assertIn(a64, audit.TARGETS)
 

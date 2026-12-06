@@ -105,6 +105,13 @@ NIST_64 = (
     "ct_p256_window_select", "ct_p384_window_select",
 )
 SYMBOLS += NIST_64
+# The portable radix-2^51 field's addition (`Fe::add`, ic-ec's field.rs), the
+# field X25519 and Ed25519 run on without MULX/ADX, limbs in and limbs out:
+# the reference IronProof proves `ct_fe64_add` against. Required on the
+# 64-bit targets only: 32-bit RISC-V takes the ten-limb field instead, and
+# the harness compiles it where pointers are 64 bits.
+FE51 = ("ct_fe51_add",)
+SYMBOLS += FE51
 # The x86-64 Curve25519 backends: the MULX/ADX field, X25519's ladder step and
 # signing's group operations on it, and the AVX-512 IFMA four-lane forms.
 # They compile for x86-64 only, so they are required there and nowhere else.
@@ -315,6 +322,11 @@ X86_ONLY = (
     # and rbp; and the ECDH multiplication that runs the blocks.
     "ct_p521_adx_double", "ct_p521_adx_add_affine", "ct_p521_adx_mul",
     "ct_p521_adx_sqr", "ct_p521_adx_mul_scalar",
+    # The vector-register clear (`ic_core::vregs::Wipe`) that ML-KEM holds
+    # across each whole operation, constructed and dropped and nothing else.
+    # Its paths are chosen from the cached CPUID answers; it is read by the
+    # "cpu-feature dispatch" rule below and by X86_WIPED_ALL.
+    "ct_vregs_wipe",
 )
 SYMBOLS += X86_ONLY
 # The ARMv8 backends behind ic-cipher's and ic-hash's `aarch64-crypto`
@@ -340,7 +352,7 @@ def symbols_for(target):
         return tuple(s for s in SYMBOLS if s not in X86_ONLY)
     return tuple(s for s in SYMBOLS
                  if s not in X86_ONLY and s not in AARCH64_ONLY and s not in ED448
-                 and s not in P521_58 and s not in NIST_64)
+                 and s not in P521_58 and s not in NIST_64 and s not in FE51)
 
 # Runtime-library routines a probe may call on a target, because their bodies
 # are disassembled from that target's compiler_builtins and held to the same
@@ -628,6 +640,12 @@ X86_EXCUSE_CEILINGS = {
     # digit decides only the masks.
     "ct_p256_ifma_select": {"counter loop": 1},
     "ct_p384_ifma_select": {"counter loop": 1},
+    # The vector-register clear: every conditional branch reads the cached
+    # CPUID answers (`x86_state::CACHED`) or CPUID and XGETBV themselves, the
+    # probe taking no input (the "cpu-feature dispatch" rule); the jumps
+    # rejoin the paths of the detection, which is inlined twice, once for
+    # each question asked. Read on 2026-12-05, rustc 1.100.0.
+    "ct_vregs_wipe": {"cpu-feature dispatch": 21, "unconditional jump": 4},
 }
 
 # On aarch64 one rule (A64Body, below) excuses loops over a public count, and
@@ -944,6 +962,17 @@ def excuse(target, ins, i):
 # listed under this rule in X86_EXCUSE_CEILINGS get it. It is not taken for a branch into the loop, nor
 # for a branch within a loop (its block and target share one), nor for one
 # whose register is not the loop's counter.
+#
+# "cpu-feature dispatch": a conditional branch to a label in the same body, in
+# a body that takes no input (`X86Body._input_free`): it makes no call, its only memory operand
+# is the cache of CPUID answers (`ic_core::x86_state::CACHED`, RIP-relative),
+# it neither pushes nor pops, and on no path does it read an argument
+# register (rdi, rsi, rdx, rcx, r8, r9, xmm0 to xmm7) before writing all of
+# it (a write of 8 or 16 bits leaves the rest of the register unwritten). What
+# such a body branches on is a constant, CPUID's or XGETBV's output, or the
+# cache of them, all of which describe the CPU and none of which a caller
+# supplies. Taken for the vector-register clear (`ct_vregs_wipe`), which asks
+# whether the CPU has AVX and AVX-512F, and only in the probes listed under it.
 
 _X86_FAMILIES = {}
 for _fam, _names in {
@@ -1068,6 +1097,57 @@ def _step(op, operands):
     return None
 
 
+# The cache of CPUID answers, read RIP-relative: the one memory operand the
+# "cpu-feature dispatch" rule lets a body have.
+_CPUID_CACHE = re.compile(r"[\w.$]*x86_state[\w.$]*CACHED[\w.$]*(?:[+-]\d+)?\(%rip\)")
+# Registers an instruction reads beyond its operands.
+_IMPLICIT_READS = {"cpuid": {"a", "c"}, "xgetbv": {"c"}}
+_ZERO_IDIOM = re.compile(r"(?:xor|sub)[bwlq]?|v?p?xor\w*|kxor[bwdq]")
+# An 8- or 16-bit general-purpose register, a write to which leaves the rest.
+_PARTIAL = re.compile(r"%(?:[abcd][lhx]|[sd]il?|[sb]pl?|r\d+[bw])")
+
+
+def _x86_reads(op, operands):
+    """The general-purpose register families, and `v<n>` for xmm0 to xmm7, an
+    AT&T instruction reads; None if this cannot say (an instruction without
+    operands that it does not know). A move reads its sources and the
+    registers addressing its destination; a zeroing idiom (`xor r, r`,
+    `pxor x, x`, `kxorw k, k, k` and the like) reads nothing; anything else is
+    taken to read every operand, its destination included."""
+    reads = set(_IMPLICIT_READS.get(op, ()))
+    if not operands:
+        return reads if op in _NULLARY or op in _IMPLICIT or op.startswith("ret") else None
+    if _ZERO_IDIOM.fullmatch(op) and len(set(operands)) == 1:
+        return reads
+    if re.fullmatch(r"(?:mov|lea|set|cvt|vmov)\w*", op):
+        sources = operands[:-1]
+        dest = operands[-1]
+        sources = sources + ([dest] if "(" in dest else [])
+    elif op.startswith("j"):
+        return reads
+    else:
+        sources = operands
+    for o in sources:
+        for name in re.findall(r"%(\w+)", o):
+            family = _X86_FAMILIES.get(name.lower())
+            if family:
+                reads.add(family)
+            m = re.fullmatch(r"[xyz]mm(\d+)", name)
+            if m and int(m[1]) < 8:
+                reads.add(f"v{m[1]}")
+    return reads
+
+
+def _x86_vector_dest(op, operands):
+    """The vector register number an AT&T instruction writes, if its last
+    operand names one; empty otherwise."""
+    if operands:
+        m = re.fullmatch(r"%[xyz]mm(\d+)", operands[-1])
+        if m:
+            return {int(m[1])}
+    return set()
+
+
 class X86Body:
     """One function body's control-flow graph, its natural loops, and the
     findings in it that the x86-64 rules excuse, by index into
@@ -1120,10 +1200,58 @@ class X86Body:
                 succ.append(nxt)
         self.succ = succ
         self.loops = self._natural_loops()
+        self._input_free_cache = None
         for i, (op, operands) in enumerate(self.ins):
             rule = self._excuse(i, op, operands)
+            if (rule is None and _JCC.fullmatch(op) and self._target(operands) is not None
+                    and self._input_free()):
+                rule = "cpu-feature dispatch"
             if rule:
                 self.rules[i] = rule
+
+    def _input_free(self):
+        """Whether the body takes no input: see the "cpu-feature dispatch"
+        rule. Computed once."""
+        if self._input_free_cache is None:
+            self._input_free_cache = self._reads_no_input()
+        return self._input_free_cache
+
+    def _reads_no_input(self):
+        # Every memory operand is the CPUID cache; no call, push or pop.
+        for op, operands in self.ins:
+            if op.startswith(("call", "push", "pop", "leave", "enter")) or any(
+                    o.startswith("*") for o in operands):
+                return False
+            for o in operands:
+                if "(" in o and not _CPUID_CACHE.fullmatch(o):
+                    return False
+        # Forward over the control-flow graph: the argument registers that
+        # may not have been written yet on some path, and no read of one.
+        arguments = frozenset(_X86_ARGS | {f"v{k}" for k in range(8)})
+        unwritten = {0: arguments}
+        work = [0]
+        while work:
+            b = work.pop()
+            live = set(unwritten[b])
+            for i in self.blocks[b]:
+                op, operands = self.ins[i]
+                read = _x86_reads(op, operands)
+                if read is None or read & live:
+                    return False
+                written = _writes(op, operands)
+                if written is None:
+                    return False
+                # An 8- or 16-bit destination keeps the rest of the register.
+                if operands and _PARTIAL.fullmatch(operands[-1]):
+                    written = written - {_family(operands[-1])}
+                live -= written
+                live -= {f"v{n}" for n in _x86_vector_dest(op, operands)}
+            for t in self.succ[b]:
+                merged = frozenset(live) | unwritten.get(t, frozenset())
+                if t not in unwritten or merged != unwritten[t]:
+                    unwritten[t] = merged
+                    work.append(t)
+        return True
 
     def _target(self, operands):
         if len(operands) == 1 and operands[0] in self.labels and self.labels[operands[0]] < len(self.ins):
@@ -1666,11 +1794,13 @@ def external_body(target, symbol):
     return body
 
 
-def inspect(assembly, target, excused=None):
+def inspect(assembly, target, excused=None, only=None):
     """Forbidden instructions in the probes, as findings.
 
     `excused`, a Counter if given, receives a count per rule of the findings
     `excuse` allowed; whether those exceed EXCUSE_CEILINGS is for the caller.
+    `only`, if given, names the probes to read (every probe must still be in
+    the file); FEATURE_BUILDS reads a few.
     """
     failures = []
     functions = bodies(assembly, symbols_for(target))
@@ -1722,7 +1852,7 @@ def inspect(assembly, target, excused=None):
             where = probe if name == probe else f"{probe} -> {name}"
             failures.append(f"{where}: {line.strip()}")
 
-    for name in symbols_for(target):
+    for name in symbols_for(target) if only is None else only:
         if not instructions_of(functions[name]):
             failures.append(f"{name}: empty body")
         walk(name, name, functions[name], {name})
@@ -1843,6 +1973,104 @@ def wipe_failures(assembly, target):
         if missing:
             failures.append(f"{probe}: vector registers not zeroed after its last kernel: "
                             + ", ".join(f"{n}" for n in sorted(missing)))
+    return failures
+
+
+# Probes that are a whole clear of the vector registers, chosen at run time by
+# what the CPU has: every path through the probe to a return must leave zero
+# every vector register the CPU on that path has. That is xmm0-15 (with their
+# ymm and zmm extensions, by `vzeroall`, or by a zeroing idiom per register)
+# on every path, and on a path that names any AVX-512 register (zmm16-31 or
+# a mask register), which runs only on a CPU with AVX-512F, all of zmm0-31
+# and k1-k7 too (`kxor[bwdq] k, k, k` zeroes a mask register). At least one
+# path must be such an AVX-512 path, so that the AVX-512 clear cannot be
+# dropped whole. Read per path through the control-flow graph, not by the
+# last block as X86_WIPED is, because the clears on the different paths are
+# different blocks. No call is followed: a probe here that calls anything
+# fails. A legacy-SSE `xorps` counts as zeroing its register, which on the
+# path that runs it (no AVX) is all there is of it. k0 is not required:
+# nothing can clear it (ic-core's vregs.rs). docs/CONSTANT_TIME.md, "Two
+# probes for IronProof".
+X86_WIPED_ALL = ("ct_vregs_wipe",)
+
+_MASK_REGISTER = re.compile(r"%k([0-7])\b")
+
+
+def full_clear_failures(assembly, target, only=None):
+    """A finding for each X86_WIPED_ALL probe (or each of `only` that is in
+    it) with a path to a return on which a vector register its CPU has is
+    not zero."""
+    if not target.startswith("x86_64"):
+        return []
+    functions = bodies(assembly, symbols_for(target))
+    low = frozenset(range(16))
+    avx512 = frozenset(range(32)) | frozenset(100 + k for k in range(1, 8))
+    failures = []
+    for probe in X86_WIPED_ALL:
+        if only is not None and probe not in only:
+            continue
+        body = X86Body(functions[probe], functions)
+        if not body.ins:
+            failures.append(f"{probe}: empty body")
+            continue
+        found = set()
+        wide_paths = 0
+        returns = 0
+        # (block, registers zero so far, whether the path named AVX-512)
+        seen = set()
+        work = [(0, frozenset(), False)]
+        while work:
+            state = work.pop()
+            if state in seen:
+                continue
+            seen.add(state)
+            b, zeroed, wide = state
+            zeroed = set(zeroed)
+            ended = False
+            for i in body.blocks[b]:
+                op, operands = body.ins[i]
+                if op.startswith("call") or (op in {"jmp", "jmpq"} and body._target(operands) is None):
+                    found.add(f"{probe}: a call or a jump out of the body, not followed")
+                    ended = True
+                    break
+                vectors = [int(n) for o in operands for n in _VECTOR_REGISTER.findall(o)]
+                masks = [100 + int(n) for o in operands for n in _MASK_REGISTER.findall(o)]
+                if any(n >= 16 for n in vectors) or masks:
+                    wide = True
+                if op == "vzeroall":
+                    zeroed |= low
+                elif (op in _ZEROING and operands and len(set(operands)) == 1
+                      and len(vectors) == len(operands)):
+                    zeroed.add(vectors[0])
+                elif (re.fullmatch(r"kxor[bwdq]", op) and operands and len(set(operands)) == 1
+                      and len(masks) == len(operands)):
+                    zeroed.add(masks[0])
+                elif operands:
+                    last = operands[-1]
+                    zeroed -= {int(n) for n in _VECTOR_REGISTER.findall(last)
+                               if _VECTOR_REGISTER.fullmatch(last)}
+                    zeroed -= {100 + int(n) for n in _MASK_REGISTER.findall(last)
+                               if _MASK_REGISTER.fullmatch(last)}
+                if op.startswith("ret"):
+                    returns += 1
+                    wide_paths += wide
+                    missing = (avx512 if wide else low) - zeroed
+                    if missing:
+                        found.add(f"{probe}: a path to a return leaves "
+                                  + ", ".join(f"k{n - 100}" if n >= 100
+                                              else f"zmm{n}" if n >= 16 else f"xmm{n}"
+                                              for n in sorted(missing))
+                                  + " not zeroed" + (" (AVX-512 path)" if wide else ""))
+                    ended = True
+                    break
+            if not ended:
+                for t in body.succ[b]:
+                    work.append((t, frozenset(zeroed), wide))
+        if not returns:
+            found.add(f"{probe}: no path reaches a return")
+        elif not wide_paths:
+            found.add(f"{probe}: no path clears the AVX-512 registers")
+        failures.extend(sorted(found))
     return failures
 
 
@@ -2287,12 +2515,35 @@ def build_root():
     return Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target").resolve() / "ct-audit"
 
 
-def build_probe(target):
+# Further builds of a target with a target feature on for the whole build, so
+# that code behind `cfg(target_feature = ...)` is compiled; each is read only
+# for the probes named, by the branch rules and X86_WIPED_ALL. ic-core's
+# vector-register clear declares zmm16-31 and k1-k7 clobbered only where
+# AVX-512F is on for the build (`cfg(target_feature = "avx512f")`), and
+# writes them undeclared otherwise; the default build compiles the second
+# form, this one the first. Built in their own directory, so that the two
+# sets of flags do not rebuild each other's dependencies, and written to
+# probes/<target>+<feature>.s.
+FEATURE_BUILDS = {
+    ("x86_64-unknown-linux-gnu", "avx512f"): ("ct_vregs_wipe",),
+}
+
+
+def build_probe(target, feature=None):
     # A fresh explicit output forces Cargo to rebuild the harness and avoids
     # selecting a stale assembly file left by a prior dependency version.
     output_dir = build_root() / "probes"
     output_dir.mkdir(parents=True, exist_ok=True)
-    output = output_dir / f"{target}-{uuid.uuid4().hex}.s"
+    name = target if feature is None else f"{target}+{feature}"
+    output = output_dir / f"{name}-{uuid.uuid4().hex}.s"
+    target_dir = build_root() if feature is None else build_root() / feature
+    extra = {}
+    if feature is not None:
+        # The flag must reach every crate, not only the harness: `cfg` is
+        # decided where each crate is compiled. CARGO_ENCODED_RUSTFLAGS takes
+        # precedence over RUSTFLAGS and every configured rustflags, so the
+        # build's flags are exactly these.
+        extra["env"] = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": f"-Ctarget-feature=+{feature}"}
     apple = "-apple-" in target
     # On Apple targets LLVM prints NEON in Apple's syntax (`add.2d v0, v1,
     # v0`) unless asked for the generic one this file reads. Printing only:
@@ -2300,13 +2551,13 @@ def build_probe(target):
     syntax = ["-C", "llvm-args=-aarch64-neon-syntax=generic"] if apple else []
     subprocess.run([
         "cargo", "rustc", "--manifest-path", str(HARNESS / "Cargo.toml"),
-        "--release", "--target", target, "--target-dir", str(build_root()),
+        "--release", "--target", target, "--target-dir", str(target_dir),
         "--", f"--emit=asm={output}", *syntax,
-    ], cwd=HARNESS, check=True)
+    ], cwd=HARNESS, check=True, **extra)
     if not output.is_file():
         raise ValueError(f"{target}: compiler did not produce the requested assembly")
     assembly = output.read_text(encoding="utf-8")
-    output.replace(output_dir / f"{target}.s")
+    output.replace(output_dir / f"{name}.s")
     if apple:
         # The compiler's own text stays in <target>.s, for reading findings
         # against; this is what is inspected.
@@ -2352,15 +2603,30 @@ def main():
         excused = collections.Counter()
         assembly = build_probe(target)
         found = (inspect(assembly, target, excused) + over_ceiling(target, excused)
-                 + wipe_failures(assembly, target) + stack_failures(assembly, target))
+                 + wipe_failures(assembly, target) + full_clear_failures(assembly, target)
+                 + stack_failures(assembly, target))
         failures.extend(f"{target}: {finding}" for finding in found)
-        wiped = (f", {len(X86_WIPED)} checked for cleared vector registers"
+        wiped = (f", {len(X86_WIPED) + len(X86_WIPED_ALL)} checked for cleared vector registers"
                  if target.startswith("x86_64") else "")
         print(f"{target}: {len(symbols_for(target))} probes{wiped}, {len(found)} failures"
               + ("; excused by rule: " + ", ".join(
                   f"{' '.join(rule) if isinstance(rule, tuple) else rule} {count}"
                   for rule, count in sorted(excused.items()))
                  if excused else ""), flush=True)
+        for (build_target, feature), probes in FEATURE_BUILDS.items():
+            if build_target != target:
+                continue
+            excused = collections.Counter()
+            assembly = build_probe(target, feature)
+            found = (inspect(assembly, target, excused, only=probes)
+                     + over_ceiling(target, excused)
+                     + full_clear_failures(assembly, target, only=probes))
+            failures.extend(f"{target}+{feature}: {finding}" for finding in found)
+            print(f"{target}+{feature}: {len(probes)} probes, {len(found)} failures"
+                  + ("; excused by rule: " + ", ".join(
+                      f"{' '.join(rule) if isinstance(rule, tuple) else rule} {count}"
+                      for rule, count in sorted(excused.items()))
+                     if excused else ""), flush=True)
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1

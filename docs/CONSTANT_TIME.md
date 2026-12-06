@@ -5581,3 +5581,81 @@ multiplication, `AffineWindow::add_to` and the IFMA paths in a local of
 their own frame, as they held the returned value before (the IFMA ones now
 wipe theirs). Those frames, and everything else the formulas leave, are what
 the `std` scrub at each operation's entry clears.
+
+## Two probes for IronProof, 2026-12-05
+
+IronProof was owed two targets: the vector-register clear, to prove that it
+zeroes every vector register the CPU has, and the portable field's addition,
+as the reference for `ct_fe64_add`.
+
+### The vector-register clear's probe
+
+`ct_vregs_wipe` (x86-64 only, `X86_ONLY`) constructs an
+`ic_core::vregs::Wipe` and drops it, and does nothing else: the guard ML-KEM
+holds across each whole key generation, encapsulation and decapsulation
+(`mcdt_and_wipe`). Its path is chosen at run time from the cached CPUID
+answers (`x86_state::CACHED`), and on a first call CPUID and XGETBV
+themselves: with AVX-512F, `vpxord` of `zmm16`..`zmm31` and `kxorw` of
+`k1`..`k7`, then `vzeroall`; with AVX alone, `vzeroall`; without AVX,
+`xorps` of `xmm0`..`xmm15`. All three are in the one symbol.
+
+The clear has two compiled forms on x86-64: where AVX-512F is on for the
+whole build (`cfg(target_feature = "avx512f")`) it declares the upper
+registers and masks clobbered, and otherwise writes them undeclared. The
+probe build compiles the second, so `check-ct.py` also builds the harness
+for x86_64-unknown-linux-gnu with `-Ctarget-feature=+avx512f`
+(`FEATURE_BUILDS`, in its own target directory, written to
+`probes/x86_64-unknown-linux-gnu+avx512f.s`) and reads only this probe in
+it. The two bodies are the same instructions; the detection orders two
+moves differently.
+
+Two rules read it:
+
+- "cpu-feature dispatch" (X86Body): a conditional branch to a label in the
+  same body is excused where the body takes no input -- no call, push or
+  pop, no memory operand but the CPUID cache, and on no path a read of an
+  argument register (rdi, rsi, rdx, rcx, r8, r9, xmm0 to xmm7) before it is
+  written (a write of 8 or 16 bits leaves the rest unwritten). Such a branch reads a constant, CPUID, XGETBV or their cache,
+  which describe the CPU, not anything a caller passed. Only for
+  `ct_vregs_wipe`, up to 21 conditional branches and 4 jumps (the detection
+  is inlined twice, once per question), read on 2026-12-05, rustc 1.100.0,
+  the same on both builds and on x86_64-linux-android.
+- `X86_WIPED_ALL`: on every path to a return, xmm0-15 must be zero, and on
+  every path that names an AVX-512 register, zmm0-31 and k1-k7 too; at least
+  one path must be such a path. Read path by path through the control-flow
+  graph, because the clears are different blocks on different paths, which
+  `X86_WIPED`'s last-block rule cannot read. A legacy `xorps` counts as
+  zeroing its register: it runs only where there is no AVX, so no upper half.
+  k0 is not required, since nothing can clear it (`vregs.rs`).
+
+Break-checked against the compiled code: with `vpxord zmm31` taken out of
+`clear_avx512`, both builds failed with "a path to a return leaves zmm31 not
+zeroed (AVX-512 path)" (reported then as xmm31; the finding now names zmm);
+with `xorps xmm7` taken out of the no-AVX clear, both failed on xmm7. The
+rules' own tests are in `scripts/test-check-ct.py` (`CpuDispatchTests`,
+`FullClearTests`), and fail with the input check, the argument-read check,
+the AVX-512 requirement or the at-least-one-path requirement removed.
+
+Not added: a decapsulation-shaped probe ending in the drop. ML-KEM
+decapsulation compiled whole is SHAKE, the NTTs, the AVX2 dispatch and the
+re-encryption, with their loops and CPU-feature branches; the branch rules
+would need a ceiling per loop and a reading of each, which is a review of its
+own, not a probe added beside this one.
+
+### The portable field's addition
+
+`ct_fe51_add` (`FE51`, required on the 64-bit targets) is `Fe::add` from
+`ic-ec/src/field.rs`, the radix-2^51 field X25519 and Ed25519 run on without
+MULX/ADX, limbs in and limbs out, beside `ct_fe64_add`. IronProof states the
+four-limb addition against it, from this build's `.ll` and `.s`. Not
+required on the 32-bit targets: 32-bit RISC-V takes the ten-limb
+`field32.rs`, and the harness compiles it where pointers are 64 bits. On
+x86-64 LLVM writes it as two `paddq` of two limbs each and one `addq`.
+
+The `.ll` that `--emit=llvm-ir` writes alongside `--emit=asm` in the same
+fat-LTO build is the module the `.s` was generated from: on 2026-12-05,
+rustc 1.100.0, x86_64-unknown-linux-gnu, it defines the same 480 functions
+the `.s` does, by name, declares nothing but LLVM intrinsics and
+`rust_eh_personality` (every crate's code is in it), and its `ct_fe51_add`
+is two `add <2 x i64>` and one `add i64`, which are the two `paddq` and the
+`addq` of the assembly.
