@@ -7,6 +7,23 @@ all of them.
 
 ### Added
 
+- **HPKE with post-quantum and hybrid KEMs** (`ic_hpke::pq`), from
+  draft-ietf-hpke-pq-05, an Internet-Draft, not an RFC: base mode with KEM
+  0x0051 MLKEM1024-P384, 0x0042 ML-KEM-1024 and 0x647A X-Wing, over RFC
+  9180's key schedule with HKDF-SHA256 or HKDF-SHA384 and the existing AEADs.
+  `Suite::CNSA` is MLKEM1024-P384, HKDF-SHA384 and AES-256-GCM. `KeyPair`
+  generates from a random source, derives (`DeriveKeyPair`, SHAKE256
+  LabeledDerive of draft-ietf-hpke-hpke-06 section 4.4) or loads from its
+  seed (32 bytes; ML-KEM-1024's 64-byte `d || z`); `setup_sender`,
+  `setup_sender_derand` and `setup_receiver` return the crate's `Context`;
+  single-shot `seal_in_place`/`open_in_place`, and `seal`/`open` with `std`,
+  where every failure of a message is the same `AuthenticationFailed`.
+  `ic_hpke::Kdf` is now public, with `id`, `from_id` and `nh`. Checked end to
+  end against the draft's appendix A.6, A.3 and A.5, every encryption and
+  export on both sides, and A.13's KEM half (docs/FIPS.md). Three CASTs
+  (`hpke-mlkem1024-p384`, `hpke-ml-kem-1024`, `hpke-x-wing`) and three
+  ontology entries; `ic recommend` is unchanged, since no intent asks for
+  encryption to a public key. The DHKEM suites are unchanged.
 - **Two compiled-code probes for IronProof.** `ct_vregs_wipe` constructs and
   drops `ic_core::vregs::Wipe`, the vector-register clear ML-KEM holds across
   each operation; `check-ct.py` requires every path through it to leave

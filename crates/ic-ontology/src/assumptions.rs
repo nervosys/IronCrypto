@@ -1540,7 +1540,11 @@ mod tests {
             [
                 // ic-ratchet keys every message from ML-KEM-1024 and a curve
                 // (P-384 or X25519) together; a lattice break leaves the
-                // curve half standing.
+                // curve half standing. HPKE with the post-quantum KEMs is
+                // modelled the same way, and with ML-KEM-1024 alone.
+                "hpke-ml-kem-1024",
+                "hpke-mlkem1024-p384",
+                "hpke-x-wing",
                 "ic-ratchet-cnsa2",
                 "ic-ratchet-pqxdh-triple",
                 "ml-dsa-44",

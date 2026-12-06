@@ -1097,6 +1097,9 @@ fn hammered_here() -> Vec<&'static str> {
         "hpke-x25519-sha256",
         "hpke-p256-sha256",
         "hpke-p384-sha384",
+        "hpke-mlkem1024-p384",
+        "hpke-ml-kem-1024",
+        "hpke-x-wing",
         "x-wing",
         "mlkem1024-p384",
         "frodokem-1344-shake",
@@ -1806,6 +1809,93 @@ fn hpke_p384_is_total_on_its_encapsulation() {
     let mut rx = p384::setup_receiver(&enc, &recipient, b"info", aead).unwrap();
     rx.open_in_place(b"aad", &mut body, &tag).unwrap();
     assert_eq!(&body, b"a genuine message");
+}
+
+/// HPKE with the post-quantum KEMs (`hpke::pq`) is total on what an attacker
+/// sends: hostile encapsulations of every length, and hostile public keys
+/// handed to the sender, end in an error and never a panic; the single-shot
+/// open answers each with the same `AuthenticationFailed`. Bits of a genuine
+/// encapsulation, across both halves of the hybrids, are flipped one at a
+/// time (a stride, since each costs a decapsulation): every one is refused or
+/// fails to open, and the genuine message still opens. The context is the
+/// crate's `Context`, whose soundness `hpke_is_total_and_sound` hammers.
+#[test]
+fn hpke_pq_is_total_on_its_encapsulation() {
+    use hpke::pq::{self, KeyPair, PqKem, Suite};
+    let mut rng = Rng::new(0x0051);
+    let mut drbg = drbg::Rng::from_entropy(&[0x51u8; 32], b"hostile-input hpke-pq").unwrap();
+    for suite in [
+        Suite::CNSA,
+        Suite::new(PqKem::MlKem1024, hpke::Kdf::Sha384, hpke::Aead::Aes256Gcm),
+        Suite::new(
+            PqKem::XWing,
+            hpke::Kdf::Sha256,
+            hpke::Aead::ChaCha20Poly1305,
+        ),
+    ] {
+        let kem = suite.kem;
+        let recipient = KeyPair::generate(kem, &mut drbg).unwrap();
+        let mut body = *b"a genuine message";
+        let mut tag = [0u8; hpke::TAG_LEN];
+        let enc = pq::seal_in_place(
+            suite,
+            recipient.public(),
+            b"info",
+            b"aad",
+            &mut body,
+            &mut tag,
+            &mut drbg,
+        )
+        .unwrap();
+        let enc = enc.as_bytes().to_vec();
+
+        for len in [kem.enc_len(), kem.enc_len() - 1, 97, 32, 0] {
+            for e in hostile_inputs(&mut rng, len, 4) {
+                let mut b = body;
+                let err = pq::open_in_place(suite, &recipient, &e, b"info", b"aad", &mut b, &tag)
+                    .unwrap_err();
+                assert_eq!(
+                    err.kind(),
+                    ic_core::ErrorKind::AuthenticationFailed,
+                    "{kem:?} {len}"
+                );
+            }
+        }
+        // A key of the right length may be valid: ML-KEM's modulus check
+        // passes any key whose coefficients are below q, the all-zero one
+        // included, and X25519's half is any 32 bytes not of small order. Each
+        // must still end in a context or an error, never a panic; a wrong
+        // length, and a P-384 half off the curve, are refused.
+        for len in [kem.public_key_len(), kem.public_key_len() + 1, 0] {
+            for pk in hostile_inputs(&mut rng, len, 2) {
+                let result = pq::setup_sender(suite, &pk, b"info", &mut drbg);
+                if pk.len() != kem.public_key_len() || kem == PqKem::MlKem1024P384 {
+                    assert!(
+                        result.is_err(),
+                        "{kem:?}: a hostile {}-byte public key was accepted",
+                        pk.len()
+                    );
+                }
+            }
+        }
+        for bit in (0..enc.len() * 8).step_by(97) {
+            let mut e = enc.clone();
+            e[bit / 8] ^= 1 << (bit % 8);
+            let mut b = body;
+            assert!(
+                pq::open_in_place(suite, &recipient, &e, b"info", b"aad", &mut b, &tag).is_err(),
+                "{kem:?}: bit {bit} of enc flipped and the message still opened"
+            );
+        }
+        // The last byte, in the hybrids the curve half's.
+        let mut e = enc.clone();
+        *e.last_mut().unwrap() ^= 1;
+        let mut b = body;
+        assert!(pq::open_in_place(suite, &recipient, &e, b"info", b"aad", &mut b, &tag).is_err());
+
+        pq::open_in_place(suite, &recipient, &enc, b"info", b"aad", &mut body, &tag).unwrap();
+        assert_eq!(&body, b"a genuine message");
+    }
 }
 
 /// HPKE over P-256 is total on its encapsulation, through the in-memory

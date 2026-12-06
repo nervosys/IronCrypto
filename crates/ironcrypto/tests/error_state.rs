@@ -368,6 +368,45 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     hpke256_sender
         .seal_in_place(b"", &mut hpke256_sealed, &mut hpke256_tag)
         .unwrap();
+    // HPKE with the post-quantum KEMs: a recipient of each, and an
+    // encapsulation and a sealed message to it, made before the error state.
+    let hpke_pq: Vec<_> = [
+        ("hpke-mlkem1024-p384", hpke::pq::Suite::CNSA),
+        (
+            "hpke-ml-kem-1024",
+            hpke::pq::Suite::new(
+                hpke::pq::PqKem::MlKem1024,
+                hpke::Kdf::Sha384,
+                hpke::Aead::Aes256Gcm,
+            ),
+        ),
+        (
+            "hpke-x-wing",
+            hpke::pq::Suite::new(
+                hpke::pq::PqKem::XWing,
+                hpke::Kdf::Sha256,
+                hpke::Aead::ChaCha20Poly1305,
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(id, suite)| {
+        let recipient = hpke::pq::KeyPair::generate(suite.kem, &mut rng).unwrap();
+        let mut body = [0x44u8; 16];
+        let mut tag = [0u8; 16];
+        let enc = hpke::pq::seal_in_place(
+            suite,
+            recipient.public(),
+            b"info",
+            b"",
+            &mut body,
+            &mut tag,
+            &mut rng,
+        )
+        .unwrap();
+        (id, suite, recipient, enc, body, tag)
+    })
+    .collect();
     let hpke384_recipient = hpke::p384::KeyPair::generate(&mut rng).unwrap();
     let (hpke384_enc, mut hpke384_sender) = hpke::p384::setup_sender(
         hpke384_recipient.public(),
@@ -1689,6 +1728,45 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         hpke384_sender.seal_in_place(b"", &mut data, &mut tag),
     );
     assert_eq!(data, [0u8; 16], "hpke: nothing was sealed");
+    for (id, suite, recipient, enc, body, tag) in &hpke_pq {
+        seen.refused(
+            id,
+            "generate",
+            hpke::pq::KeyPair::generate(suite.kem, &mut rng),
+        );
+        seen.refused(
+            id,
+            "from_private",
+            hpke::pq::KeyPair::from_private(suite.kem, recipient.private_key()),
+        );
+        seen.refused(
+            id,
+            "setup_sender",
+            hpke::pq::setup_sender(*suite, recipient.public(), b"info", &mut rng),
+        );
+        seen.refused(
+            id,
+            "setup_receiver",
+            hpke::pq::setup_receiver(*suite, enc.as_bytes(), recipient, b"info"),
+        );
+        // The single-shot open reports the module's state, not a failed
+        // message, and leaves the ciphertext as it was.
+        let mut opened = *body;
+        seen.refused(
+            id,
+            "open_in_place",
+            hpke::pq::open_in_place(
+                *suite,
+                recipient,
+                enc.as_bytes(),
+                b"info",
+                b"",
+                &mut opened,
+                tag,
+            ),
+        );
+        assert_eq!(&opened, body, "{id}: nothing was opened");
+    }
 
     // Shamir.
     seen.refused(
