@@ -20,13 +20,42 @@
 //! (`-C target-cpu=x86-64-v4`), can be given any of the 32. The asm blocks are
 //! neither `pure` nor `nomem`, so the compiler can neither delete them nor
 //! move memory accesses across them, and they declare the registers they
-//! zero clobbered, so nothing the compiler keeps survives them there. The
-//! exception is the AVX-512 registers in a build without AVX-512F enabled:
-//! this workspace's minimum Rust cannot name that target feature, so they are
-//! written undeclared, as in `ic-hash`'s eight-state Keccak; the compiler
-//! cannot keep a value in them in such a build. `k0` is not cleared: Rust
-//! does not accept it as an `asm!` operand, so it cannot be declared, and in
-//! an AVX-512 build the compiler may hold a value in it.
+//! zero clobbered, so nothing the compiler keeps survives them there. `k0` is
+//! not cleared: Rust does not accept it as an `asm!` operand, so it cannot be
+//! declared, and in an AVX-512 build the compiler may hold a value in it.
+//!
+//! The exception is the AVX-512 registers in a build without AVX-512F
+//! enabled. This workspace's minimum Rust (1.87) can name neither the
+//! registers as operands (`out("xmm16")`, `out("k1")`) nor the feature on a
+//! function (`#[target_feature(enable = "avx512f")]`, stable from 1.89), so
+//! there they are written undeclared. That is sound only inside a function
+//! compiled without AVX-512F, where the register allocator has no value in
+//! them to lose. It is not sound in code inlined into a caller that has the
+//! feature: LLVM inlines a callee into a caller whose target features are a
+//! superset of its own, and a downstream crate on a newer Rust can write such
+//! a caller and call [`clear`] or drop a [`Wipe`] in it, or call any
+//! `#[inline]` or generic function of this library that holds one. There
+//! the undeclared writes could destroy a value the caller keeps in `zmm16`
+//! or `k1`: undefined behaviour, which could miscompile the caller. So that
+//! block is its own function, `clear_avx512_undeclared`, which is never
+//! inlined, and [`clear`] calls it. Every caller, whatever its features,
+//! treats a call as destroying `zmm16`..`zmm31` and `k0`..`k7`: both x86-64
+//! calling conventions make them caller-saved (System V psABI, figure 3.4
+//! "Register Usage": `%xmm16`-`%xmm31` and `%k0`-`%k7` "temporary
+//! registers", not preserved across calls; Microsoft's "x64 calling
+//! convention", "Caller/callee saved registers": registers 16-31 volatile;
+//! it names no mask register, and LLVM's callee-saved list for it,
+//! `CSR_Win64` in `X86CallingConv.td`, holds none, as `CSR_64` holds none for
+//! System V). That rests on one more assumption: no interprocedural register
+//! allocation, which would let a caller keep values across a call in
+//! registers the callee's compiled code does not visibly write, and cannot
+//! see writes inside an `asm!` string. LLVM's `-enable-ipra` is off by
+//! default on x86 and rustc does not turn it on (checked with rustc 1.100.0:
+//! a caller compiled with no flag and with `-C llvm-args=-enable-ipra=false`
+//! is identical, and with `=true` keeps values in caller-saved registers
+//! across a call; docs/CONSTANT_TIME.md, "AVX-512 writes the compiler was not
+//! told about"). Where the build enables AVX-512F the registers are declared
+//! and the clear is inlined like the rest.
 //!
 //! What it does not reach: copies the compiler made on the stack (spills),
 //! values it moves through a vector register after the clear (a result
@@ -46,13 +75,19 @@
 /// reload them on return, clearing nothing in those ten. Inlined, it clears
 /// them in the caller's frame (and the caller's own epilogue, where it is a
 /// Windows-convention function, then reloads its caller's values: either way
-/// no value a kernel left survives the return).
+/// no value a kernel left survives the return). The AVX-512 part is the
+/// exception where the build lacks AVX-512F: it is a call, to a function
+/// never inlined (module documentation). Those registers are caller-saved in
+/// both conventions, so clearing them in a frame of their own clears them.
 #[inline(always)]
 pub fn clear() {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
     {
         if crate::x86_state::has_avx512f() {
+            #[cfg(target_feature = "avx512f")]
             clear_avx512();
+            #[cfg(not(target_feature = "avx512f"))]
+            clear_avx512_undeclared();
         }
         if crate::x86_state::has_avx() {
             // SAFETY: AVX is present and enabled by the OS, so VZEROALL
@@ -89,48 +124,96 @@ pub fn clear() {
     }
 }
 
-/// `zmm16`..`zmm31` and `k1`..`k7`; only where [`crate::x86_state::has_avx512f`].
-#[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
+/// `zmm16`..`zmm31` and `k1`..`k7`, where the build enables AVX-512F and so
+/// can declare them; only where [`crate::x86_state::has_avx512f`].
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse",
+    target_feature = "avx512f"
+))]
 #[inline(always)]
 fn clear_avx512() {
-    macro_rules! run {
-        ($($clobbers:tt)*) => {
-            core::arch::asm!(
-                "vpxord zmm16, zmm16, zmm16", "vpxord zmm17, zmm17, zmm17",
-                "vpxord zmm18, zmm18, zmm18", "vpxord zmm19, zmm19, zmm19",
-                "vpxord zmm20, zmm20, zmm20", "vpxord zmm21, zmm21, zmm21",
-                "vpxord zmm22, zmm22, zmm22", "vpxord zmm23, zmm23, zmm23",
-                "vpxord zmm24, zmm24, zmm24", "vpxord zmm25, zmm25, zmm25",
-                "vpxord zmm26, zmm26, zmm26", "vpxord zmm27, zmm27, zmm27",
-                "vpxord zmm28, zmm28, zmm28", "vpxord zmm29, zmm29, zmm29",
-                "vpxord zmm30, zmm30, zmm30", "vpxord zmm31, zmm31, zmm31",
-                "kxorw k1, k1, k1", "kxorw k2, k2, k2",
-                "kxorw k3, k3, k3", "kxorw k4, k4, k4", "kxorw k5, k5, k5",
-                "kxorw k6, k6, k6", "kxorw k7, k7, k7",
-                $($clobbers)*
-                options(nostack, preserves_flags),
-            )
-        };
-    }
     // SAFETY: the caller checked AVX-512F and that the OS saves the state of
     // these registers, so the instructions cannot fault. Each writes only the
-    // register it names. Without AVX-512F enabled in the build they cannot be
-    // declared, and the compiler cannot have a value in them (module
-    // documentation); with it they are declared.
-    #[cfg(not(target_feature = "avx512f"))]
+    // register it names, and every one is declared clobbered, so this may be
+    // inlined anywhere.
     unsafe {
-        run!()
-    }
-    #[cfg(target_feature = "avx512f")]
-    // SAFETY: as above, with every register written declared clobbered.
-    unsafe {
-        run!(
+        core::arch::asm!(
+            "vpxord zmm16, zmm16, zmm16", "vpxord zmm17, zmm17, zmm17",
+            "vpxord zmm18, zmm18, zmm18", "vpxord zmm19, zmm19, zmm19",
+            "vpxord zmm20, zmm20, zmm20", "vpxord zmm21, zmm21, zmm21",
+            "vpxord zmm22, zmm22, zmm22", "vpxord zmm23, zmm23, zmm23",
+            "vpxord zmm24, zmm24, zmm24", "vpxord zmm25, zmm25, zmm25",
+            "vpxord zmm26, zmm26, zmm26", "vpxord zmm27, zmm27, zmm27",
+            "vpxord zmm28, zmm28, zmm28", "vpxord zmm29, zmm29, zmm29",
+            "vpxord zmm30, zmm30, zmm30", "vpxord zmm31, zmm31, zmm31",
+            "kxorw k1, k1, k1", "kxorw k2, k2, k2",
+            "kxorw k3, k3, k3", "kxorw k4, k4, k4", "kxorw k5, k5, k5",
+            "kxorw k6, k6, k6", "kxorw k7, k7, k7",
             out("xmm16") _, out("xmm17") _, out("xmm18") _, out("xmm19") _,
             out("xmm20") _, out("xmm21") _, out("xmm22") _, out("xmm23") _,
             out("xmm24") _, out("xmm25") _, out("xmm26") _, out("xmm27") _,
             out("xmm28") _, out("xmm29") _, out("xmm30") _, out("xmm31") _,
             out("k1") _, out("k2") _, out("k3") _, out("k4") _,
             out("k5") _, out("k6") _, out("k7") _,
+            options(nostack, preserves_flags),
+        )
+    }
+}
+
+/// `zmm16`..`zmm31` and `k1`..`k7`, where the build does not enable
+/// AVX-512F and so cannot declare them; only where
+/// [`crate::x86_state::has_avx512f`].
+///
+/// Never inlined, and that is what makes it sound (module documentation):
+/// compiled on its own, without AVX-512F, it runs in a frame where the
+/// compiler holds nothing in these registers, and every caller, with
+/// AVX-512F or without, treats the call as destroying them, the calling
+/// conventions making them all caller-saved. Inlined into a caller that has
+/// the feature it would write registers that caller's allocator may be
+/// using. `crates/ic-core/tests/avx512_clobbers.rs` fails if this, or any
+/// other function whose `asm!` writes an AVX-512 register undeclared, loses
+/// `#[inline(never)]`. Its symbol is also an IronProof target, reached
+/// through the `ct_vregs_wipe` probe.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse",
+    not(target_feature = "avx512f")
+))]
+#[inline(never)]
+fn clear_avx512_undeclared() {
+    // SAFETY: the caller checked AVX-512F and that the OS saves the state of
+    // these registers, so the instructions cannot fault. Each writes only the
+    // register it names. They cannot be declared at this Rust version; this
+    // function is compiled without AVX-512F, so the compiler has no value in
+    // them here, and it is never inlined, so no caller's value is in them at
+    // the call either: they are caller-saved in both x86-64 conventions.
+    unsafe {
+        core::arch::asm!(
+            "vpxord zmm16, zmm16, zmm16",
+            "vpxord zmm17, zmm17, zmm17",
+            "vpxord zmm18, zmm18, zmm18",
+            "vpxord zmm19, zmm19, zmm19",
+            "vpxord zmm20, zmm20, zmm20",
+            "vpxord zmm21, zmm21, zmm21",
+            "vpxord zmm22, zmm22, zmm22",
+            "vpxord zmm23, zmm23, zmm23",
+            "vpxord zmm24, zmm24, zmm24",
+            "vpxord zmm25, zmm25, zmm25",
+            "vpxord zmm26, zmm26, zmm26",
+            "vpxord zmm27, zmm27, zmm27",
+            "vpxord zmm28, zmm28, zmm28",
+            "vpxord zmm29, zmm29, zmm29",
+            "vpxord zmm30, zmm30, zmm30",
+            "vpxord zmm31, zmm31, zmm31",
+            "kxorw k1, k1, k1",
+            "kxorw k2, k2, k2",
+            "kxorw k3, k3, k3",
+            "kxorw k4, k4, k4",
+            "kxorw k5, k5, k5",
+            "kxorw k6, k6, k6",
+            "kxorw k7, k7, k7",
+            options(nostack, preserves_flags),
         )
     }
 }
@@ -205,6 +288,7 @@ pub struct Residue {
     target_feature = "sse"
 ))]
 #[doc(hidden)]
+#[inline(never)]
 pub fn residue_after(f: extern "sysv64" fn(*mut ()), ctx: *mut ()) -> Option<Residue> {
     use crate::x86_state::{has_avx, has_avx512bw, has_avx512f};
     if !has_avx() {
@@ -327,8 +411,10 @@ pub fn residue_after(f: extern "sysv64" fn(*mut ()), ctx: *mut ()) -> Option<Res
     // `zmm` through r13 and the 56 bytes of `k` through r14 (`kmovw` writes
     // two of each eight), both callee-saved. In a build without AVX-512F the
     // upper registers and masks are not in `clobber_abi` and are written
-    // undeclared, which is sound because the compiler cannot hold a value in
-    // them there (module documentation); with it, `clobber_abi` declares them.
+    // undeclared, which is sound because this function is compiled without
+    // AVX-512F, so the compiler holds no value in them here, and is never
+    // inlined into a caller that might (the module documentation, on
+    // `clear_avx512_undeclared`); with it, `clobber_abi` declares them.
     unsafe {
         if has_avx512bw() {
             probe!(
@@ -469,7 +555,9 @@ mod tests {
     }
 
     /// The pattern in `zmm16`..`zmm31`, all 512 bits, and in `k1`..`k7`, all
-    /// 64 bits with AVX-512BW.
+    /// 64 bits with AVX-512BW. Never inlined, as `clear_avx512_undeclared`
+    /// is not: it writes them undeclared in every build.
+    #[inline(never)]
     fn dirty_avx512(w: u64) {
         macro_rules! run {
             ($kmov:literal, $op:literal) => {
@@ -494,9 +582,12 @@ mod tests {
         // SAFETY: called only where AVX-512F is present and enabled; `kmovq`
         // only with AVX-512BW, and `kmovw` takes the low 32 bits of the
         // operand register. The registers are written undeclared, as in
-        // `clear_avx512`: this test build does not enable AVX-512F, so the
-        // compiler holds nothing in them, and `dirty` runs only inside
-        // `residue_after`, whose block declares them where it can.
+        // `clear_avx512_undeclared`, and for the same reason: this function
+        // is never inlined, so its callers treat the call as destroying
+        // them (caller-saved in both conventions), and where the test build
+        // does not enable AVX-512F the compiler holds nothing in them here.
+        // `dirty` runs only inside `residue_after`, whose block declares them
+        // where it can.
         unsafe {
             if crate::x86_state::has_avx512bw() {
                 run!("kmovq", "{w}");

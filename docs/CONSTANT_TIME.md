@@ -764,7 +764,9 @@ The block ends by zeroing `zmm0`-30 and `vzeroupper`, and the probe is in
 names to be zeroed: it names registers 16-30, which the other kernels do not
 use (they use 0-15). Those registers are not declared clobbered in the
 `asm!` unless the build enables AVX-512F (Rust 1.87 cannot name them): the
-compiler cannot hold a value in `zmm16`-31 otherwise. The kernel has no stack
+compiler cannot hold a value in `zmm16`-31 otherwise, within a function
+compiled without the feature, which is why the kernel is never inlined (see
+"AVX-512 writes the compiler was not told about", 2026-12-06). The kernel has no stack
 frame, which the intrinsics form it sits beside (`permute_avx512vl`, 968
 bytes of spill slots) does; the eight-way path therefore leaves nothing of
 the state on the stack. The scheduler around it (`ic-mlkem/src/lanes.rs`)
@@ -3832,9 +3834,11 @@ compiled code in a build for an AVX-512 CPU, and an `asm!` operand of a
 vector register class in such a build, can be given any of the 32 (see
 below for what that build left there). The workspace's minimum Rust cannot
 name the AVX-512 target features, so in a build without them those
-registers are written undeclared, as `ic-hash`'s eight-state Keccak does;
-the compiler cannot hold a value in them there, and with AVX-512F enabled
-they are declared. `k0` is not cleared: Rust does not accept it as an
+registers are written undeclared, as `ic-hash`'s eight-state Keccak does,
+in a function of their own that is never inlined (so that a caller compiled
+with AVX-512F cannot have the block inlined into it; "AVX-512 writes the
+compiler was not told about", 2026-12-06), and with AVX-512F enabled they are
+declared. `k0` is not cleared: Rust does not accept it as an
 operand, so it cannot be declared, and an AVX-512 build may keep a value in
 it. `ic_core::vregs::Wipe` runs `clear` on drop, so it runs on every way out
 of the scope it guards.
@@ -5597,7 +5601,9 @@ holds across each whole key generation, encapsulation and decapsulation
 answers (`x86_state::CACHED`), and on a first call CPUID and XGETBV
 themselves: with AVX-512F, `vpxord` of `zmm16`..`zmm31` and `kxorw` of
 `k1`..`k7`, then `vzeroall`; with AVX alone, `vzeroall`; without AVX,
-`xorps` of `xmm0`..`xmm15`. All three are in the one symbol.
+`xorps` of `xmm0`..`xmm15`. All three are in the one symbol (since
+2026-12-06 the AVX-512 part is a call where the build lacks AVX-512F, which
+the rules follow: "AVX-512 writes the compiler was not told about").
 
 The clear has two compiled forms on x86-64: where AVX-512F is on for the
 whole build (`cfg(target_feature = "avx512f")`) it declares the upper
@@ -5864,3 +5870,157 @@ microseconds, median (lowest to third highest):
 
 Every spread overlaps: parity throughout, the largest median moves (+3.6
 percent on prepared P-384 ECDH, +2.9 on portable P-384 ECDH) inside them.
+
+## AVX-512 writes the compiler was not told about, 2026-12-06
+
+A correctness fix, not a secrecy one. IronProof, reading the 76f40ed probe
+IR, found that the vector-register clear wrote `zmm16`..`zmm31` and `k1`..`k7`
+without declaring them, in a function that could be inlined into a caller
+compiled with AVX-512.
+
+The workspace's minimum Rust is 1.87. There an `asm!` block can name the
+AVX-512 registers as operands (`out("xmm16")`, `out("k1")`) only where the
+build enables AVX-512F, and `#[target_feature(enable = "avx512f")]` on a
+function is stable only from 1.89. So in an ordinary build the blocks that
+use those registers write them undeclared. The argument that this is sound
+(the compiler cannot keep a value in a register its target lacks) holds for
+a function compiled without AVX-512F. It does not hold for code inlined into
+a caller that has the feature: LLVM inlines a callee whose target features are
+a subset of its caller's. `ic_core::vregs::clear` is `#[inline(always)]` and
+`Wipe::drop` `#[inline]`, both public, and so are functions in the library
+that hold a `Wipe`; a downstream crate on 1.89 or later can call them from an
+`avx512f` function, and under LTO any function is inlinable. There the
+undeclared writes destroy registers the caller's allocator may be using:
+undefined behaviour, a possible miscompile of the caller, nothing more. No
+secret is exposed by it.
+
+### The fix
+
+Each undeclared block is now in a function that is `#[inline(never)]` and not
+generic, compiled without AVX-512F (the workspace never enables it on a
+function). Every caller, whatever its features, treats a call as destroying
+`zmm16`..`zmm31` and `k0`..`k7`, because both x86-64 calling conventions make
+them caller-saved:
+
+- System V psABI (x86-64-ABI, `low-level-sys-info.tex`, figure "Register
+  Usage"): `%xmm16`-`%xmm31` and `%k0`-`%k7`, "temporary registers", callee
+  saved "No".
+- Microsoft, "x64 calling convention", "Caller/callee saved registers": "On
+  AVX512VL, the ZMM, YMM, and XMM registers 16-31 are also volatile." The
+  page names no mask register; the list of nonvolatile registers (RBX, RBP,
+  RDI, RSI, RSP, R12-R15, XMM6-XMM15) does not include them. LLVM's
+  callee-saved lists (`X86CallingConv.td`), which are what the compiler acts
+  on, hold none of them: `CSR_64` is RBX, R12-R15, RBP, and `CSR_Win64` is
+  `CSR_Win64_NoSSE` (RBX, RBP, RDI, RSI, R12-R15) plus XMM6-15.
+
+The one remaining assumption is that no interprocedural register allocation
+runs. With it, a caller may keep values across a call in registers the
+callee's compiled code does not visibly write, and it cannot see writes
+hidden in an `asm!` string. LLVM's `-enable-ipra` is off by default on x86 and
+rustc does not set it. Checked, rustc 1.100.0, x86_64-unknown-linux-gnu,
+`-C opt-level=3`: a caller of an `#[inline(never)]` leaf, compiled with no
+flag and with `-C llvm-args=-enable-ipra=false`, is the same assembly (three
+callee-saved registers pushed to carry two values across the calls); with
+`-enable-ipra=true` it keeps them in rax and rsi across the calls instead. Not
+checked under LTO separately; IPRA is a codegen option, which LTO does not
+set.
+
+The sites, from a scan of every `asm!` in `crates/` for `xmm`/`ymm`/`zmm`
+16-31 and `k0`-`k7`, and a coarser scan of every explicitly named register
+against the declared ones:
+
+| Function | Undeclared | Verdict |
+| --- | --- | --- |
+| `ic_core::vregs::clear_avx512` (was) | zmm16-31, k1-k7 | `#[inline(always)]`, reached from public `clear` and `Wipe::drop`: the bug. Now two functions: `clear_avx512`, declared, inlined, only where the build has AVX-512F; `clear_avx512_undeclared`, `#[inline(never)]`, otherwise. |
+| `ic_core::vregs::residue_after` | zmm16-31, k1-k7 (beyond `clobber_abi("sysv64")`) | `pub`, `doc(hidden)`, std or test only, not `#[inline]` but inlinable under LTO. Now `#[inline(never)]`. |
+| `vregs` tests' `dirty_avx512` | zmm16-31, k1-k7, in every build | Test code, called from `dirty` only. Now `#[inline(never)]`. |
+| `ic_hash::sha3::zmm::permute_x8` | zmm16-30 | No inline attribute; reached from public `KeccakX8::permute` and the ML-KEM lane scheduler, so inlinable under LTO. Now `#[inline(never)]` (in the generator, `scripts/gen_keccak_x86.py`). |
+| `ic_hash::sha3::zmm::permute_x4` | ymm16-30 | Likewise; its caller `x86::permute_avx512vl` is an `avx2` `#[target_feature]` function, a superset caller already (harmless there, since AVX2 has no register 16). Now `#[inline(never)]`. |
+| `ic_mlkem::avx512::rej_uniform` | k1-k4 | Already `#[inline(never)]`, `pub(crate)`, not generic: sound as it was. |
+| `cpuid` in `ic-core/src/x86_state.rs` and `ic-ec/src/avx512.rs`; the P-521 MULX kernels; RSA's `redc_8n`, `redc_block`, `mont_mul_16`, `mont_sqr_16`, `mul_16`, `sqr_16` | rbx, rbp | Saved and restored inside the block (`mov`/`xchg`, or `push`/`pop` in blocks without `nostack`): not clobbers. |
+
+No other block names an AVX-512 register. The coarse scan does not see
+register names produced by a helper macro outside the `asm!` (RSA's
+`kxor8!` and the like name only general-purpose registers, which those
+blocks declare), and was not applied to the AArch64 blocks, which have no
+feature-gated register file.
+
+The xmm0-15 clear (`VZEROALL`, or `XORPS` without AVX) stays inlined in
+`clear`: on Windows xmm6-15 are callee-saved, so it must run in the caller's
+frame. A build with AVX-512F enabled declares every register and inlines the
+whole clear as before. `crates/ic-core/tests/avx512_clobbers.rs` reads every
+crate's `src/` and fails if a function whose `asm!` writes an AVX-512
+register without declaring it is not `#[inline(never)]`, is also marked
+`#[inline]`, is generic, or is missing from its list of six (a listed one
+that has gone fails too). Break-checked: without the attribute on
+`clear_avx512_undeclared` or on `permute_x8`, and with `out("xmm16")` taken
+out of the declared `clear_avx512`, it failed each time, naming the function.
+
+### The probes and the rules
+
+`ct_vregs_wipe`'s default-build body is now the dispatch, a `callq` to
+`_RNvNtCskTmrf3Tiwak_7ic_core5vregs23clear_avx512_undeclared` on the AVX-512F
+path, the dispatch again (the call may write memory, so the cache is read
+again), then `vzeroall` or the `xorps` clear; with a `pushq %rax` on entry and
+a `popq %rax` before each `retq` to align the stack for the call. The callee
+is the 16 `vpxord` and 7 `kxorw` and `retq`. The symbol's hash part is the
+crate's, fixed for a given build of the harness; IronProof can target it by
+its demangled path, `ic_core::vregs::clear_avx512_undeclared`, from
+`ct_vregs_wipe`'s call. The `+avx512f` build is unchanged in shape: no call,
+the clear inline and declared.
+
+Two rules changed, and neither was weakened:
+
+- `X86_WIPED_ALL` refused any call. It now follows a direct call into a body
+  in the same file: the callee is read path by path from the state at the
+  call, and each state it returns with continues after the call. A register
+  counts as zero after the call only if the callee zeroes it, or leaves it
+  zero, on every path; a call to anything not in the file, an indirect call, a
+  recursive call or a jump out still fails.
+- "cpu-feature dispatch" refused any call, push or pop. It now accepts
+  `pushq %rax` as the first instruction and a pop into a caller-saved
+  register immediately before a return (the alignment pair), and a direct call
+  into a body in the file that itself takes no input by the same definition,
+  whose writes are taken as nothing. The ceilings did not move: 21
+  conditional branches and 4 jumps, on both builds.
+
+Tests in `scripts/test-check-ct.py`: `FullClearTests` passes the outlined
+shape, and fails with any one of zmm16-31 or k1-k7 dropped from the callee,
+with a callee path that names AVX-512 and skips part of the clear, with a
+write to `zmm20` or `k3` after the call, and with a callee that calls itself,
+calls out, jumps out or never returns. `CpuDispatchTests` excuses the framed
+shape with an input-free callee, and not with a callee that reads rdi, esi or
+xmm1 or calls out, not with an indirect or unknown call, and not with the
+push moved, a push of rbx or rdi, a pop into rbx, or a pop not followed by the
+return. Each rule change was broken in turn (no call following; a call that
+assumes everything zero; any callee taken as input-free; the push allowed
+anywhere or of any register; the pop allowed anywhere or into any register;
+no recursion guard) and each failed tests. Against the compiled code: with
+`vpxord zmm31` taken out of `clear_avx512_undeclared`, `check-ct.py` failed
+the default build with "a path to a return leaves zmm31 not zeroed (AVX-512
+path)", and the `+avx512f` build, whose clear is the declared one, passed;
+with `vpxord zmm23` or `kxorw k5` deleted from the callee in the recorded
+assembly, the rule named that register.
+
+`check-ct.py`, rustc 1.100.0, run on this change on 2026-12-06: passes on all
+nine targets and the `+avx512f` build, 0 failures (x86_64-unknown-linux-gnu
+and x86_64-linux-android 264 probes each, 54 checked for cleared vector
+registers; the four aarch64 targets 85 each; the three 32-bit targets 47
+each). `ct_vregs_wipe` is excused 21 conditional branches and 4 jumps on
+both x86-64 builds, as before.
+
+The Keccak probes `ct_keccak_x8_permute` and `ct_keccak_x4_permute_avx512vl`
+are now each one `jmp` to the kernel (`zmm::permute_x8`;
+`x86::permute_avx512vl`, which jumps on to `zmm::permute_x4`), which the audit
+follows; their findings, ceilings and wipe checks are unchanged. IronProof's
+recordings of those probes need to follow the jump.
+
+### Cost
+
+A/B against 76f40ed in a second worktree, same session, alternating eight
+times, fat LTO, minimum of fifteen rounds per run, on the shared Zen 5 machine
+(other builds running): Keccak-f[1600] eight-way 216 ns before against 221
+after (medians of the eight; runs 202 to 253 and 206 to 257), four-way on
+AVX-512VL 202 against 200, ML-KEM-768 key generation 6.9 against 6.6 us, and
+a `Wipe` constructed and dropped 2.5 against 2.4 ns. Parity on every one: the
+spreads overlap and the differences go both ways.

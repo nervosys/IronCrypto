@@ -17,8 +17,15 @@
 //!
 //! The AVX-512 target features cannot be named at this workspace's minimum
 //! Rust version, so the registers above 15 are used without being declared
-//! clobbered: the compiler cannot hold a value in one unless the build enables
-//! AVX-512F, and then they are declared.
+//! clobbered unless the build enables AVX-512F, and then they are declared.
+//! Undeclared, they are sound only in a function compiled without AVX-512F,
+//! where the compiler holds no value in them, and never inlined into one that
+//! has it (as a caller on a newer Rust may, with `#[target_feature]`, or any
+//! caller under LTO): so both functions are `#[inline(never)]`, and every
+//! caller treats a call as destroying `zmm16`..`zmm31`, which are
+//! caller-saved in both x86-64 calling conventions (`ic_core::vregs`, whose
+//! module documentation cites them). `crates/ic-core/tests/avx512_clobbers.rs`
+//! fails if either loses the attribute.
 //!
 //! Constant time: shifts, rotates and bitwise operations at fixed registers
 //! and fixed offsets, and one loop of fixed length. The registers are zeroed
@@ -34,6 +41,7 @@ use core::arch::asm;
 ///
 /// The CPU must support AVX-512F.
 #[allow(unsafe_code)]
+#[inline(never)]
 pub(super) unsafe fn permute_x8(state: &mut [[u64; 8]; 25]) {
     let rc = super::RC.as_ptr();
     // SAFETY: the caller guarantees the instructions exist. The block reads and
@@ -424,6 +432,7 @@ pub(super) unsafe fn permute_x8(state: &mut [[u64; 8]; 25]) {
 ///
 /// The CPU must support AVX-512F and AVX-512VL.
 #[allow(unsafe_code)]
+#[inline(never)]
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
 pub(super) unsafe fn permute_x4(state: &mut [[u64; 4]; 25]) {
     let rc = super::RC.as_ptr();

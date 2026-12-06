@@ -977,15 +977,21 @@ def excuse(target, ins, i):
 # whose register is not the loop's counter.
 #
 # "cpu-feature dispatch": a conditional branch to a label in the same body, in
-# a body that takes no input (`X86Body._input_free`): it makes no call, its only memory operand
+# a body that takes no input (`X86Body._input_free`): its only memory operand
 # is the cache of CPUID answers (`ic_core::x86_state::CACHED`, RIP-relative),
-# it neither pushes nor pops, and on no path does it read an argument
-# register (rdi, rsi, rdx, rcx, r8, r9, xmm0 to xmm7) before writing all of
-# it (a write of 8 or 16 bits leaves the rest of the register unwritten). What
-# such a body branches on is a constant, CPUID's or XGETBV's output, or the
-# cache of them, all of which describe the CPU and none of which a caller
-# supplies. Taken for the vector-register clear (`ct_vregs_wipe`), which asks
-# whether the CPU has AVX and AVX-512F, and only in the probes listed under it.
+# it pushes and pops nothing but the stack-alignment pair of a function that
+# makes a call (`pushq %rax` first, a pop into a caller-saved register just
+# before a return), it calls nothing but a body in the same file that itself
+# takes no input, by this same definition, and on no path does it read an
+# argument register (rdi, rsi, rdx, rcx, r8, r9, xmm0 to xmm7) before writing
+# all of it (a write of 8 or 16 bits leaves the rest of the register
+# unwritten; what a callee writes is taken as nothing). What such a body
+# branches on is a constant, CPUID's or XGETBV's output, or the cache of them,
+# all of which describe the CPU and none of which a caller supplies. Taken
+# for the vector-register clear (`ct_vregs_wipe`), which asks whether the CPU
+# has AVX and AVX-512F and, where the build lacks AVX-512F, calls the
+# AVX-512 part as a function of its own; and only in the probes listed under
+# it.
 
 _X86_FAMILIES = {}
 for _fam, _names in {
@@ -1166,6 +1172,9 @@ class X86Body:
     findings in it that the x86-64 rules excuse, by index into
     `instructions_of(lines)`."""
 
+    # Callees whose input-freedom is being decided, against a cycle of calls.
+    _checking = set()
+
     def __init__(self, lines, defined=()):
         self.rules = {}
         self.defined = defined
@@ -1229,9 +1238,51 @@ class X86Body:
             self._input_free_cache = self._reads_no_input()
         return self._input_free_cache
 
+    def _input_free_callee(self, operands):
+        """The function a direct call names, where its body is in this file
+        and itself takes no input; None otherwise. Such a callee reads no
+        register the caller set and no memory but the CPUID cache, so the
+        call reads nothing either."""
+        if len(operands) != 1:
+            return None
+        name = operands[0].removesuffix("@PLT")
+        if name not in self.defined or name in X86Body._checking:
+            return None
+        X86Body._checking.add(name)
+        try:
+            free = X86Body(self.defined[name], self.defined)._input_free()
+        finally:
+            X86Body._checking.discard(name)
+        return name if free else None
+
+    def _alignment_push_pop(self, i):
+        """Whether instruction `i` is the stack-alignment idiom a function
+        that makes a call carries: `pushq %rax` as the very first
+        instruction, or a pop into a caller-saved register immediately before
+        a return. Neither reads anything a caller passed: rax is no argument,
+        and the pop writes a register the convention lets it write, then
+        returns."""
+        op, operands = self.ins[i]
+        if op == "pushq":
+            return i == 0 and operands == ["%rax"]
+        if op == "popq" and len(operands) == 1:
+            nxt = self.ins[i + 1][0] if i + 1 < len(self.ins) else ""
+            return nxt.startswith("ret") and _family(operands[0]) in _X86_CALL_WRITES
+        return False
+
     def _reads_no_input(self):
-        # Every memory operand is the CPUID cache; no call, push or pop.
-        for op, operands in self.ins:
+        # Every memory operand is the CPUID cache. No push or pop but the
+        # stack-alignment pair, and no call but a direct one into a body in
+        # the file that itself takes no input.
+        calls = set()
+        for i, (op, operands) in enumerate(self.ins):
+            if op.startswith("call"):
+                if self._input_free_callee(operands) is None:
+                    return False
+                calls.add(i)
+                continue
+            if op.startswith(("push", "pop")) and self._alignment_push_pop(i):
+                continue
             if op.startswith(("call", "push", "pop", "leave", "enter")) or any(
                     o.startswith("*") for o in operands):
                 return False
@@ -1248,6 +1299,10 @@ class X86Body:
             live = set(unwritten[b])
             for i in self.blocks[b]:
                 op, operands = self.ins[i]
+                if i in calls:
+                    # The callee reads nothing; what it writes is taken as
+                    # nothing, which leaves more unwritten, not less.
+                    continue
                 read = _x86_reads(op, operands)
                 if read is None or read & live:
                     return False
@@ -1999,14 +2054,94 @@ def wipe_failures(assembly, target):
 # path must be such an AVX-512 path, so that the AVX-512 clear cannot be
 # dropped whole. Read per path through the control-flow graph, not by the
 # last block as X86_WIPED is, because the clears on the different paths are
-# different blocks. No call is followed: a probe here that calls anything
-# fails. A legacy-SSE `xorps` counts as zeroing its register, which on the
-# path that runs it (no AVX) is all there is of it. k0 is not required:
-# nothing can clear it (ic-core's vregs.rs). docs/CONSTANT_TIME.md, "Two
-# probes for IronProof".
+# different blocks. A direct call into a body in the same file is followed:
+# the callee is read path by path from the state at the call, and each state
+# it returns with continues after the call, so a register is zero after the
+# call only if the callee zeroes it, or leaves it zero, on every path. That is
+# how the AVX-512 clear is read where the build lacks AVX-512F, since it is a
+# function of its own there (ic-core's vregs.rs, `clear_avx512_undeclared`).
+# Any other call, or a jump out of the body, fails. A legacy-SSE `xorps`
+# counts as zeroing its register, which on the path that runs it (no AVX) is
+# all there is of it. k0 is not required: nothing can clear it (ic-core's
+# vregs.rs). docs/CONSTANT_TIME.md, "Two probes for IronProof" and "AVX-512
+# writes the compiler was not told about".
 X86_WIPED_ALL = ("ct_vregs_wipe",)
 
 _MASK_REGISTER = re.compile(r"%k([0-7])\b")
+
+
+def _clear_paths(label, lines, functions, zeroed, wide, found, stack):
+    """The states, `(registers zero, whether the path named AVX-512)`, with
+    which the body `lines` returns on each path, entered with `zeroed` and
+    `wide`. Calls into bodies in `functions` are followed (not into one
+    already on `stack`); anything that cannot be followed adds a finding to
+    `found` and ends that path."""
+    body = X86Body(lines, functions)
+    returned = set()
+    if not body.ins:
+        found.add(f"{label}: empty body")
+        return returned
+    seen = set()
+    # (block, instruction offset in it, registers zero so far, AVX-512 named)
+    work = [(0, 0, frozenset(zeroed), wide)]
+    while work:
+        state = work.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        b, offset, zeroed, wide = state
+        zeroed = set(zeroed)
+        block = body.blocks[b]
+        ended = False
+        for i in block[offset:]:
+            op, operands = body.ins[i]
+            if op.startswith("call"):
+                callee = operands[0].removesuffix("@PLT") if len(operands) == 1 else None
+                if callee not in functions or callee in stack:
+                    found.add(f"{label}: a call or a jump out of the body, not followed")
+                else:
+                    after = _clear_paths(f"{label} -> {callee}", functions[callee], functions,
+                                         zeroed, wide, found, stack | {callee})
+                    if not after:
+                        found.add(f"{label} -> {callee}: no path reaches a return")
+                    rest = i + 1 - block.start
+                    for z, w in after:
+                        if rest < len(block):
+                            work.append((b, rest, z, w))
+                        else:
+                            work.extend((t, 0, z, w) for t in body.succ[b])
+                ended = True
+                break
+            if op in {"jmp", "jmpq"} and body._target(operands) is None:
+                found.add(f"{label}: a call or a jump out of the body, not followed")
+                ended = True
+                break
+            vectors = [int(n) for o in operands for n in _VECTOR_REGISTER.findall(o)]
+            masks = [100 + int(n) for o in operands for n in _MASK_REGISTER.findall(o)]
+            if any(n >= 16 for n in vectors) or masks:
+                wide = True
+            if op == "vzeroall":
+                zeroed |= frozenset(range(16))
+            elif (op in _ZEROING and operands and len(set(operands)) == 1
+                  and len(vectors) == len(operands)):
+                zeroed.add(vectors[0])
+            elif (re.fullmatch(r"kxor[bwdq]", op) and operands and len(set(operands)) == 1
+                  and len(masks) == len(operands)):
+                zeroed.add(masks[0])
+            elif operands:
+                last = operands[-1]
+                zeroed -= {int(n) for n in _VECTOR_REGISTER.findall(last)
+                           if _VECTOR_REGISTER.fullmatch(last)}
+                zeroed -= {100 + int(n) for n in _MASK_REGISTER.findall(last)
+                           if _MASK_REGISTER.fullmatch(last)}
+            if op.startswith("ret"):
+                returned.add((frozenset(zeroed), wide))
+                ended = True
+                break
+        if not ended:
+            for t in body.succ[b]:
+                work.append((t, 0, frozenset(zeroed), wide))
+    return returned
 
 
 def full_clear_failures(assembly, target, only=None):
@@ -2022,66 +2157,21 @@ def full_clear_failures(assembly, target, only=None):
     for probe in X86_WIPED_ALL:
         if only is not None and probe not in only:
             continue
-        body = X86Body(functions[probe], functions)
-        if not body.ins:
-            failures.append(f"{probe}: empty body")
-            continue
         found = set()
-        wide_paths = 0
-        returns = 0
-        # (block, registers zero so far, whether the path named AVX-512)
-        seen = set()
-        work = [(0, frozenset(), False)]
-        while work:
-            state = work.pop()
-            if state in seen:
-                continue
-            seen.add(state)
-            b, zeroed, wide = state
-            zeroed = set(zeroed)
-            ended = False
-            for i in body.blocks[b]:
-                op, operands = body.ins[i]
-                if op.startswith("call") or (op in {"jmp", "jmpq"} and body._target(operands) is None):
-                    found.add(f"{probe}: a call or a jump out of the body, not followed")
-                    ended = True
-                    break
-                vectors = [int(n) for o in operands for n in _VECTOR_REGISTER.findall(o)]
-                masks = [100 + int(n) for o in operands for n in _MASK_REGISTER.findall(o)]
-                if any(n >= 16 for n in vectors) or masks:
-                    wide = True
-                if op == "vzeroall":
-                    zeroed |= low
-                elif (op in _ZEROING and operands and len(set(operands)) == 1
-                      and len(vectors) == len(operands)):
-                    zeroed.add(vectors[0])
-                elif (re.fullmatch(r"kxor[bwdq]", op) and operands and len(set(operands)) == 1
-                      and len(masks) == len(operands)):
-                    zeroed.add(masks[0])
-                elif operands:
-                    last = operands[-1]
-                    zeroed -= {int(n) for n in _VECTOR_REGISTER.findall(last)
-                               if _VECTOR_REGISTER.fullmatch(last)}
-                    zeroed -= {100 + int(n) for n in _MASK_REGISTER.findall(last)
-                               if _MASK_REGISTER.fullmatch(last)}
-                if op.startswith("ret"):
-                    returns += 1
-                    wide_paths += wide
-                    missing = (avx512 if wide else low) - zeroed
-                    if missing:
-                        found.add(f"{probe}: a path to a return leaves "
-                                  + ", ".join(f"k{n - 100}" if n >= 100
-                                              else f"zmm{n}" if n >= 16 else f"xmm{n}"
-                                              for n in sorted(missing))
-                                  + " not zeroed" + (" (AVX-512 path)" if wide else ""))
-                    ended = True
-                    break
-            if not ended:
-                for t in body.succ[b]:
-                    work.append((t, frozenset(zeroed), wide))
-        if not returns:
-            found.add(f"{probe}: no path reaches a return")
-        elif not wide_paths:
+        returned = _clear_paths(probe, functions[probe], functions, frozenset(), False,
+                                found, frozenset({probe}))
+        for zeroed, wide in returned:
+            missing = (avx512 if wide else low) - zeroed
+            if missing:
+                found.add(f"{probe}: a path to a return leaves "
+                          + ", ".join(f"k{n - 100}" if n >= 100
+                                      else f"zmm{n}" if n >= 16 else f"xmm{n}"
+                                      for n in sorted(missing))
+                          + " not zeroed" + (" (AVX-512 path)" if wide else ""))
+        if not returned:
+            if not any(f.endswith("empty body") for f in found):
+                found.add(f"{probe}: no path reaches a return")
+        elif not any(wide for _, wide in returned):
             found.add(f"{probe}: no path clears the AVX-512 registers")
         failures.extend(sorted(found))
     return failures
