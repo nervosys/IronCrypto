@@ -253,16 +253,26 @@ impl<C: Curve> Comb<C> {
 
 /// `1..=E` times `base`, Jacobian: even multiples by doubling, odd ones by
 /// one incomplete addition; see [`Window::new`].
+///
+/// In pairs, an odd `i` and the even one after it, rather than one loop that
+/// tests the parity of `i`: the base is public, so nothing here is secret,
+/// but that test compiled to a branch on the counter inside the loop, which
+/// `scripts/check-ct.py` cannot tell from a branch on a value, and this is
+/// read whole in the `ct_p384_mul_scalar` probe. The same operations, in the
+/// same order.
 fn multiples<C: Curve, const E: usize>(base: &Point<C>) -> [Point<C>; E] {
     let mut entries = [Point::identity(); E];
     entries[0] = *base;
-    for i in 1..E {
-        // entries[i] = (i + 1) * base
-        entries[i] = if i % 2 == 1 {
-            entries[i / 2].double()
-        } else {
-            entries[i - 1].add_unequal(base)
-        };
+    // entries[i] = (i + 1) * base
+    let mut i = 1;
+    while i + 1 < E {
+        entries[i] = entries[i / 2].double();
+        entries[i + 1] = entries[i].add_unequal(base);
+        i += 2;
+    }
+    // An even E leaves one odd entry, a doubling; E is a constant.
+    if i < E {
+        entries[i] = entries[i / 2].double();
     }
     entries
 }
@@ -556,13 +566,17 @@ pub(crate) fn signed_digits_w(bytes: &[u8], w: usize) -> [i8; MAX_DIGITS_W] {
     for (i, digit) in digits.iter_mut().take(n).enumerate() {
         let bit = w * i;
         let (word, shift) = (bit / 64, bit % 64);
-        // The window's bits, which may straddle two words. `shift` is public.
+        // The window's bits, which may straddle two words. `shift` is public,
+        // but a test of it, whether the window reaches the next word, compiled
+        // to a branch on the bit offset inside the loop, which
+        // `scripts/check-ct.py` cannot tell from a branch on a value. So the
+        // next word is always read, shifted by `64 - shift` in two steps (a
+        // shift by 64 is not defined): where the window does not reach it,
+        // every bit it leaves is at `64 - shift >= w` or above, which the
+        // mask below clears. `word + 1` is at most 9: the top window starts
+        // at bit `w * (n - 1) <= 8 * bytes.len() <= 528`.
         let lo = limbs[word] >> shift;
-        let hi = if shift + w > 64 {
-            limbs[word + 1] << (64 - shift)
-        } else {
-            0
-        };
+        let hi = (limbs[word + 1] << 1) << (63 - shift);
         let v = ((lo | hi) & mask) as i16 + carry;
         if i + 1 == n {
             // The top window holds at most w - 1 of the scalar's bits, so

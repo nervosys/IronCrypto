@@ -690,9 +690,8 @@ mod adx_steps {
     /// secret: the entry's read from an affine window, as in
     /// [`p384_ladder_add`], and the accumulator set from it, or to the
     /// identity for a zero digit, by the `top_zero` mask
-    /// (`nist::p384_x86::start`). The rest of `mul_scalar` is the doublings
-    /// and the additions probed on their own, the window's construction
-    /// from the public point, and the complete addition at the end.
+    /// (`nist::p384_x86::start`). The whole of `mul_scalar` is
+    /// [`p384_mul_scalar`].
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     pub fn p384_mul_scalar_start(
@@ -705,10 +704,36 @@ mod adx_steps {
         let e = &entry.0;
         crate::nist::p384_x86::start(buf, &e.x.0, &e.y.0, digit);
     }
+
+    /// The whole of P-384's multiplication on MULX/ADX, `k * p`, the scalar
+    /// secret (`nist::p384_x86::mul_scalar_unchecked`): the scalar's bytes
+    /// and their recoding into signed digits, the affine window of the
+    /// public point, every digit's read of it, the doublings and additions
+    /// on the one buffer, the complete addition of the last digit, the
+    /// selection of the identity for a base at infinity, and the wipes of
+    /// the scalar, the digits, the entry and the buffer. `k` is the scalar
+    /// ring's element as it holds it, Montgomery-form words; `p` and the
+    /// result are Jacobian `Fp` words. The check of the CPU that
+    /// `mul_scalar` makes first is not here. `scripts/ct-audit` compiles
+    /// this only with BMI2 and ADX on for the whole build, where that check
+    /// and every one inside (the field's, the point formulas') are a
+    /// constant `true`, so the probe is what an ADX CPU runs; without them
+    /// a build without `std` would read the generic field instead.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support BMI2 and ADX.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn p384_mul_scalar(p: &[[u64; 6]; 3], k: &[u64; 6]) -> [[u64; 6]; 3] {
+        // SAFETY: the caller's guarantee is `mul_scalar`'s.
+        unsafe { crate::nist::p384_x86::probes::mul_scalar(p, k) }
+    }
 }
 #[cfg(target_arch = "x86_64")]
 pub use adx_steps::{
-    p256_ladder_add, p256_scan_avx2, p256_table_add, p384_ladder_add, p384_mul_scalar_start,
+    p256_ladder_add, p256_scan_avx2, p256_table_add, p384_ladder_add, p384_mul_scalar,
+    p384_mul_scalar_start,
 };
 
 /// P-256's two inversions by divsteps, the same way: the field's, on ECDH's

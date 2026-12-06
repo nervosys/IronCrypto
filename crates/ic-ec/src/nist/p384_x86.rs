@@ -296,15 +296,43 @@ pub(crate) fn mul_scalar(
     p: &crate::nist::point::Point<crate::p384::P384>,
     scalar: &<crate::p384::P384 as crate::nist::point::Curve>::Scalar,
 ) -> Option<crate::nist::point::Point<crate::p384::P384>> {
+    if !has_adx() {
+        return None;
+    }
+    // SAFETY: the CPU has BMI2 and ADX.
+    Some(unsafe { mul_scalar_unchecked(p, scalar) })
+}
+
+/// [`mul_scalar`] without the check of the CPU, which is the only branch
+/// `mul_scalar` adds: what the `ct_p384_mul_scalar` probe reads, in a probe
+/// build with BMI2 and ADX on, where every check inside this (the field's,
+/// the point formulas') is a constant `true`, as it is at run time here.
+///
+/// # Safety
+///
+/// The CPU must support BMI2 and ADX.
+#[inline(always)]
+pub(crate) unsafe fn mul_scalar_unchecked(
+    p: &crate::nist::point::Point<crate::p384::P384>,
+    scalar: &<crate::p384::P384 as crate::nist::point::Curve>::Scalar,
+) -> crate::nist::point::Point<crate::p384::P384> {
     use super::gentable::{digit_count, signed_digits_w, AffineWindow, ENTRIES, WIDTH};
     use crate::nist::arith::Field;
     use crate::nist::point::{AffinePoint, Point};
     use crate::p384::{Fp, P384};
     use ic_core::ct::Choice;
-    if !has_adx() {
-        return None;
-    }
-    let secret_bytes = Secret::new(Encoded(scalar.to_bytes()));
+    // The scalar's canonical bytes, as `to_bytes` gives them, but out of
+    // Montgomery form by the ring's own product with one, which is the
+    // MULX/ADX block here, where `to_bytes` runs the generic word loop: one
+    // loop fewer over the secret, and one the probe would read with its
+    // counter spilled to the stack.
+    let secret_bytes = Secret::new(Encoded({
+        let mut one = <crate::p384::P384 as crate::nist::point::Curve>::Scalar::ZERO;
+        one.0[0] = 1;
+        let mut out = [0u8; 48];
+        crate::nist::arith::to_be_bytes(&scalar.mul(&one).0, &mut out);
+        out
+    }));
     let bytes = secret_bytes.as_ref();
     let digits = Secret::new(signed_digits_w(bytes, WIDTH));
     let n = digit_count(bytes.len(), WIDTH);
@@ -345,7 +373,7 @@ pub(crate) fn mul_scalar(
     let mut out = window.add_to(&acc, digits[0], true, &mut xy);
     let base_inf = core::hint::black_box(p.z().zero_mask());
     Point::cmov(&mut out, &identity, Choice::from_u8((base_inf & 1) as u8));
-    Some(out)
+    out
 }
 
 /// The accumulator's start in [`mul_scalar`]: the top digit's entry `(x, y)`
@@ -434,6 +462,26 @@ pub(crate) fn mul_n(a: &[u64; 6], b: &[u64; 6]) -> Option<([u64; 6], u64)> {
     }
     // SAFETY: as for `mul_p`; every scalar is below the order.
     Some(unsafe { super::mont_x86::mul_p384_n(a, b) })
+}
+
+/// [`mul_scalar_unchecked`] on words, for `crate::ct_probes`.
+#[cfg(feature = "ct-probes")]
+pub(crate) mod probes {
+    use crate::p384::{Fn, Fp, P384};
+
+    /// `k * p`: `k` the scalar ring's Montgomery-form words, `p` and the
+    /// result Jacobian `Fp` words.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support BMI2 and ADX.
+    #[inline(always)]
+    pub(crate) unsafe fn mul_scalar(p: &[[u64; 6]; 3], k: &[u64; 6]) -> [[u64; 6]; 3] {
+        let p = crate::nist::point::Point::<P384>::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]));
+        // SAFETY: the caller guarantees the instructions exist.
+        let r = unsafe { super::mul_scalar_unchecked(&p, &Fn(*k)) };
+        [r.x().0, r.y().0, r.z().0]
+    }
 }
 
 #[cfg(test)]

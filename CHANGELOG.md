@@ -22,8 +22,38 @@ all of them.
   `nist::p256_field`'s module functions on words below p, not its `active`
   dispatch (the assembly on x86-64), required on the 64-bit targets
   (docs/CONSTANT_TIME.md, "P-256's portable field for IronProof").
+- **A probe of P-384's whole multiplication on MULX/ADX.**
+  `ct_p384_mul_scalar` is `p384_x86::mul_scalar` without its CPU check
+  (`mul_scalar_unchecked`): the recoding, the public point's window, every
+  digit's read, doublings and addition, the last digit's complete addition
+  and the wipes. It is compiled and read only in a new `FEATURE_BUILDS`
+  entry with BMI2 and ADX on for the whole build, where the field and point
+  code inside it is the assembly an ADX CPU runs (`X86_ADX_BUILD`). For
+  reviewers, two rules of `check-ct.py` are wider: **"stack copy"** (new)
+  excuses a call to `memcpy` or `memset`, by name or through its GOT entry,
+  whose length is an immediate in the call's block and whose addresses are
+  the stack pointer plus constants on every path; **"counter loop"** now
+  also reads a counter the compiler spills to one stack slot and reloads,
+  by a dataflow over the loop. Both apply only to probes that list them,
+  under ceilings (eight loops and twenty copies here); the excused counts
+  of the 264 default-build probes are unchanged. `test-check-ct.py` tests
+  each rule both ways (docs/CONSTANT_TIME.md, "P-384's whole multiplication
+  on MULX/ADX, probed").
 
 ### Changed
+
+- **Three branches on public values gone from the NIST curves' windowed
+  multiplications.** `gentable::signed_digits_w`, every windowed
+  recoding's, reads the next scalar word
+  always, shifted so that the mask clears it where the window does not
+  reach it (`shrdq`, where it was `cmpq $59; jbe`); `gentable::multiples`,
+  which builds each window of a point and the generator tables, runs in pairs, a doubling and an addition, where it branched
+  on the counter's parity; and `p384_x86::mul_scalar` takes the scalar out
+  of Montgomery form by the ring's MULX/ADX product with one, where
+  `to_bytes` ran the generic word loop. The same operations, in the same
+  order; outputs are unchanged (the existing vectors and cross-checks).
+  None of the three depended on a secret. ECDH on P-256 and P-384 is at
+  parity, on the MULX/ADX and the IFMA path.
 
 - **The prepared ML-KEM keys scrub the stack they used**, in `std` builds,
   as the one-shot functions do: `PreparedDecapsulationKey::decapsulate` and
