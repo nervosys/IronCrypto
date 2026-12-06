@@ -77,32 +77,46 @@ impl<C: Curve> Window<C> {
         Self(multiples(base))
     }
 
-    /// `digit * base` for `digit` in `[-16, 16]`, without indexing by it.
-    pub(crate) fn select(&self, digit: i8) -> Point<C> {
-        let negative = Choice::from_u8((digit as u8) >> 7);
+    /// `digit * base` for `digit` in `[-16, 16]`, without indexing by it,
+    /// into `out`.
+    ///
+    /// Written where the caller keeps it rather than returned: the scan
+    /// stores the entry into `out`, and the negation works on it there
+    /// ([`negative_mask`]). Returned, P-384's entry was built in this
+    /// function's frame, negated there and copied out with `memcpy`, and
+    /// the copy stayed below the caller's stack pointer.
+    pub(crate) fn select_into(&self, digit: i8, out: &mut Point<C>) {
         let magnitude = ((digit as i16 ^ (digit as i16 >> 7)) - (digit as i16 >> 7)) as u8;
-
-        // From all zeros, which is a point at infinity (Z = 0) and so the
-        // answer for a zero digit, which matches no entry.
         // The masks are wiped where they are as the block ends, before the
         // result is worked on (`ScanMasks`).
-        let mut out = {
+        {
             let mut masks = ScanMasks::<ENTRIES>::zeroed();
             masks.set(magnitude as u32, 1);
-            match C::scan_point(&self.0, masks.get()) {
-                Some([x, y, z]) => Point::from_coordinates(x, y, z),
-                None => {
-                    let mut out = Point::zero();
-                    for (entry, &mask) in self.0.iter().zip(masks.get()) {
-                        Point::or_masked(&mut out, entry, mask);
-                    }
-                    out
+            if !C::scan_point(&self.0, masks.get(), out) {
+                // From all zeros, which is a point at infinity (Z = 0) and
+                // so the answer for a zero digit, which matches no entry.
+                *out = Point::zero();
+                for (entry, &mask) in self.0.iter().zip(masks.get()) {
+                    Point::or_masked(out, entry, mask);
                 }
             }
-        };
-        out.conditional_negate(negative);
-        out
+        }
+        out.negate_y_masked(negative_mask(digit));
     }
+}
+
+/// All ones for a negative digit, zero otherwise: the sign bit behind a
+/// register barrier before it is widened, and the mask behind one after, as
+/// `Field::cmov` builds its mask from a `Choice`. For the selects'
+/// [`Field::negate_masked`], which reads the entry from where the scan
+/// stored it, a limb at a time: the negation and the conditional move that
+/// used to follow the scan held the entry and its negation in registers at
+/// once, and on x86-64 the overflow -- two of P-384's limbs and the sign --
+/// was spilled to the stack and left there.
+#[inline(always)]
+fn negative_mask(digit: i8) -> u64 {
+    let sign = ic_core::ct::value_barrier((digit as u8) >> 7);
+    ic_core::ct::value_barrier(u64::from(sign).wrapping_neg())
 }
 
 /// How many windows a [`Comb`] keeps.
@@ -313,49 +327,50 @@ impl<C: Curve, const E: usize> AffineWindow<C, E> {
     }
 
     /// `|digit| * base`'s coordinates, negated in `y` for a negative digit,
-    /// without indexing by the digit. A zero digit matches no entry and
-    /// selects `(0, 0)`, which the caller discards.
-    pub(crate) fn select(&self, digit: i8) -> (C::Field, C::Field) {
-        let negative = Choice::from_u8((digit as u8) >> 7);
+    /// without indexing by the digit, into `out`. A zero digit matches no
+    /// entry and selects `(0, 0)`, which the caller discards.
+    ///
+    /// Into the caller's `out`, as [`Window::select_into`]: the scan stores
+    /// the entry there and the negation reads it from there. Returned,
+    /// P-384's left two limbs of `y` and the digit's sign spilled below the
+    /// stack pointer, and P-256's AVX2 scan wrote the entry to a buffer in
+    /// the frame and the negation copied `y` to the stack for `sub`.
+    pub(crate) fn select_into(&self, digit: i8, out: &mut AffinePoint<C>) {
         let magnitude = ((digit as i16 ^ (digit as i16 >> 7)) - (digit as i16 >> 7)) as u8;
-        // A zero digit matches no entry and leaves (0, 0), which the caller
-        // discards.
-        let (x, mut y) = {
+        {
             let mut masks = ScanMasks::<E>::zeroed();
             masks.set(magnitude as u32, 1);
-            match C::scan_affine(&self.0, masks.get()) {
-                Some(p) => (p.x, p.y),
-                None => {
-                    let mut x = C::Field::ZERO;
-                    let mut y = C::Field::ZERO;
-                    for (entry, &mask) in self.0.iter().zip(masks.get()) {
-                        C::Field::or_masked(&mut x, &entry.x, mask);
-                        C::Field::or_masked(&mut y, &entry.y, mask);
-                    }
-                    (x, y)
+            if !C::scan_affine(&self.0, masks.get(), out) {
+                out.x = C::Field::ZERO;
+                out.y = C::Field::ZERO;
+                for (entry, &mask) in self.0.iter().zip(masks.get()) {
+                    C::Field::or_masked(&mut out.x, &entry.x, mask);
+                    C::Field::or_masked(&mut out.y, &entry.y, mask);
                 }
             }
-        };
-        let ny = y.neg();
-        C::Field::cmov(&mut y, &ny, negative);
-        (x, y)
+        }
+        out.y.negate_masked(negative_mask(digit));
     }
 
     /// `acc + digit * base`, in constant time. With `complete` false, `acc`
     /// must not equal `digit * base`; see [`mul`].
     pub(super) fn add_to(&self, acc: &Point<C>, digit: i8, complete: bool) -> Point<C> {
-        let (x, y) = self.select(digit);
+        let mut entry = AffinePoint {
+            x: C::Field::ZERO,
+            y: C::Field::ZERO,
+        };
+        self.select_into(digit, &mut entry);
         // A zero digit adds the identity, which has no affine form: the
         // addition is made anyway, of zeros, and discarded. All ones for a
         // zero digit: `digit as u8` is below 256, so subtracting one sets the
         // top bit only from zero.
         let zero = ((digit as u8 as u64).wrapping_sub(1) >> 63).wrapping_neg();
         if complete {
-            let mut out = acc.add(&Point::from_affine(&AffinePoint { x, y }));
+            let mut out = acc.add(&Point::from_affine(&entry));
             Point::cmov(&mut out, acc, equal(digit as u8, 0));
             out
         } else {
-            acc.add_affine_unequal_or_keep(&x, &y, zero)
+            acc.add_affine_unequal_or_keep(&entry.x, &entry.y, zero)
         }
     }
 
@@ -679,7 +694,12 @@ macro_rules! generator_table_for {
             ) {
                 let (windows, built) = generator_table();
                 $crate::nist::gentable::prepare(windows, built);
-                $crate::nist::gentable::window(windows, i).select(digit)
+                let mut entry = $crate::nist::point::AffinePoint {
+                    x: <<Self as $crate::nist::point::Curve>::Field as $crate::nist::arith::Field>::ZERO,
+                    y: <<Self as $crate::nist::point::Curve>::Field as $crate::nist::arith::Field>::ZERO,
+                };
+                $crate::nist::gentable::window(windows, i).select_into(digit, &mut entry);
+                (entry.x, entry.y)
             }
         }
     };

@@ -600,7 +600,8 @@ class X86LoopTests(unittest.TestCase):
                 self.assertFalse(excused)
         self.assertNotIn("ct_reduce_q", audit.X86_EXCUSE_CEILINGS)
         self.assertTrue(set(audit.X86_EXCUSE_CEILINGS)
-                        <= set(audit.X86_ONLY) | set(audit.ED448) | set(audit.P521_58))
+                        <= set(audit.X86_ONLY) | set(audit.ED448) | set(audit.P521_58)
+                        | set(audit.NIST_64))
         self.assertEqual(len(audit.over_ceiling(
             self.X86, collections.Counter({("ct_reduce_q", "counter loop"): 1}))), 1)
 
@@ -866,17 +867,19 @@ class Aarch64LoopTests(unittest.TestCase):
                     self.assertFalse(excused)
             self.assertNotIn(probe, audit.AARCH64_EXCUSE_CEILINGS)
         self.assertTrue(set(audit.AARCH64_EXCUSE_CEILINGS)
-                        <= set(audit.AARCH64_ONLY) | set(audit.ED448) | set(audit.P521_58))
+                        <= set(audit.AARCH64_ONLY) | set(audit.ED448) | set(audit.P521_58)
+                        | set(audit.NIST_64))
 
     def test_x86_ceilings_do_not_apply_on_aarch64(self):
         # A probe with an x86-64 ceiling and no aarch64 one excuses nothing
         # here, and the reverse.
         failures, excused = self.run_on(self.SUBS, "ct_reduce_q")
         self.assertTrue(failures)
-        # Only Ed448's and P-521's 58-bit field's portable probes compile on
-        # both, and each target's ceilings were read from its own assembly.
+        # Only Ed448's, P-521's 58-bit field's and the NIST window reads'
+        # portable probes compile on both, and each target's ceilings were
+        # read from its own assembly.
         self.assertTrue(set(audit.AARCH64_EXCUSE_CEILINGS) & set(audit.X86_EXCUSE_CEILINGS)
-                        <= set(audit.ED448) | set(audit.P521_58))
+                        <= set(audit.ED448) | set(audit.P521_58) | set(audit.NIST_64))
 
     def test_a_counter_branch_inside_the_loop_is_not(self):
         failures, excused = self.run_on([
@@ -935,6 +938,103 @@ class BuildTests(unittest.TestCase):
             with mock.patch.object(audit.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "cargo")):
                 with self.assertRaises(subprocess.CalledProcessError):
                     audit.build_probe(audit.TARGETS[0])
+
+
+class StackResidueTests(unittest.TestCase):
+    """The STACK_CLEAN rule: a store into a function's own frame must be
+    covered by a later store of zeros before it returns."""
+
+    X86 = "x86_64-unknown-linux-gnu"
+    A64 = "aarch64-unknown-linux-gnu"
+
+    def residue(self, lines, target=X86):
+        return audit.stack_residue([f"\t{line}" for line in lines], target)
+
+    def test_a_spilled_register_is_reported_where_it_was_stored(self):
+        found = self.residue(["pushq %rbx", "subq $16, %rsp", "movq %rcx, 8(%rsp)",
+                              "addq $16, %rsp", "popq %rbx", "retq"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("bytes -16 to -9", found[0])
+        self.assertIn("movq %rcx, 8(%rsp)", found[0])
+
+    def test_a_store_wiped_with_zeros_is_not(self):
+        self.assertEqual(self.residue(["subq $16, %rsp", "movq %rcx, 8(%rsp)",
+                                       "movq $0, 8(%rsp)", "addq $16, %rsp", "retq"]), [])
+        self.assertEqual(self.residue(["movdqu %xmm1, -16(%rsp)", "pxor %xmm0, %xmm0",
+                                       "movdqu %xmm0, -16(%rsp)", "retq"]), [])
+        self.assertEqual(self.residue(["movl %esi, -12(%rsp)", "xorl %eax, %eax",
+                                       "movq %rax, -16(%rsp)", "retq"]), [])
+
+    def test_a_partial_wipe_leaves_the_rest(self):
+        found = self.residue(["movdqu %xmm1, -16(%rsp)", "movq $0, -16(%rsp)", "retq"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("bytes -8 to -1", found[0])
+
+    def test_a_vector_register_is_reported_unless_zeroed(self):
+        self.assertEqual(len(self.residue(["movdqa %xmm3, -32(%rsp)", "retq"])), 1)
+        self.assertEqual(self.residue(["pxor %xmm3, %xmm3", "movdqa %xmm3, -32(%rsp)",
+                                       "retq"]), [])
+
+    def test_callee_saved_registers_are_the_callers_until_written(self):
+        self.assertEqual(self.residue(["pushq %rbp", "pushq %r15", "popq %r15",
+                                       "popq %rbp", "retq"]), [])
+        self.assertEqual(len(self.residue(["movq %rdi, %rbx", "pushq %rbx", "popq %rbx",
+                                           "retq"])), 1)
+        self.assertEqual(len(self.residue(["pushq %rax", "popq %rax", "retq"])), 1)
+
+    def test_stack_addresses_and_constants_are_not_secrets(self):
+        self.assertEqual(self.residue(["leaq -96(%rsp), %rax", "movq %rax, -104(%rsp)",
+                                       "movq %rsp, %rcx", "movq %rcx, -112(%rsp)",
+                                       "movq $5, -120(%rsp)", "retq"]), [])
+
+    def test_stores_through_a_stack_address_are_placed(self):
+        found = self.residue(["subq $32, %rsp", "leaq 16(%rsp), %rdi",
+                              "movq %rdx, 8(%rdi)", "addq $32, %rsp", "retq"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("bytes -8 to -1", found[0])
+
+    def test_stores_elsewhere_are_not_the_frames(self):
+        self.assertEqual(self.residue(["movq %rcx, 8(%rdi)", "movdqu %xmm0, (%rdx)",
+                                       "retq"]), [])
+
+    def test_a_stack_address_passed_to_a_call_fails(self):
+        found = self.residue(["subq $24, %rsp", "leaq 8(%rsp), %rdi", "callq f",
+                              "addq $24, %rsp", "retq"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("passed to a call", found[0])
+
+    def test_an_indexed_store_or_an_unfollowed_stack_pointer_fails(self):
+        self.assertIn("indexed", self.residue(["movq %rcx, -96(%rsp,%rax,8)", "retq"])[0])
+        self.assertIn("not followed", self.residue(["andq $-32, %rsp", "retq"])[0])
+
+    def test_aarch64_spills_and_their_wipes(self):
+        found = self.residue(["sub sp, sp, #32", "str x8, [sp, #8]", "add sp, sp, #32",
+                              "ret"], self.A64)
+        self.assertEqual(len(found), 1)
+        self.assertIn("bytes -24 to -17", found[0])
+        self.assertEqual(self.residue(["sub sp, sp, #32", "stp q0, q1, [sp]",
+                                       "stp xzr, xzr, [sp]", "str xzr, [sp, #16]",
+                                       "str xzr, [sp, #24]", "add sp, sp, #32", "ret"],
+                                      self.A64), [])
+        self.assertEqual(len(self.residue(["sub sp, sp, #32", "stp q0, q1, [sp]",
+                                           "str xzr, [sp]", "add sp, sp, #32", "ret"],
+                                          self.A64)), 1)
+
+    def test_aarch64_saves_addresses_and_calls(self):
+        self.assertEqual(self.residue(["stp x29, x30, [sp, #-32]!", "str d8, [sp, #16]",
+                                       "mov x29, sp", "mov x9, sp", "str x9, [sp, #24]",
+                                       "ldr d8, [sp, #16]", "ldp x29, x30, [sp], #32",
+                                       "ret"], self.A64), [])
+        self.assertEqual(len(self.residue(["mov x19, x0", "str x19, [sp, #-8]", "ret"],
+                                          self.A64)), 1)
+        self.assertEqual(len(self.residue(["fmov d8, x1", "str d8, [sp, #-8]", "ret"],
+                                          self.A64)), 1)
+        self.assertIn("passed to a call", self.residue(
+            ["sub sp, sp, #16", "mov x0, sp", "bl f", "add sp, sp, #16", "ret"],
+            self.A64)[0])
+
+    def test_other_targets_are_not_read(self):
+        self.assertEqual(self.residue(["str r0, [sp, #4]"], "thumbv7em-none-eabihf"), [])
 
 
 if __name__ == "__main__":

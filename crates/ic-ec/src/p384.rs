@@ -272,15 +272,21 @@ impl Curve for P384 {
     fn scan_affine(
         entries: &[crate::nist::point::AffinePoint<P384>],
         masks: &[u64],
-    ) -> Option<crate::nist::point::AffinePoint<P384>> {
-        Some(crate::nist::p384_x86::scan_affine(entries, masks))
+        out: &mut crate::nist::point::AffinePoint<P384>,
+    ) -> bool {
+        crate::nist::p384_x86::scan_affine(entries, masks, out);
+        true
     }
 
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    fn scan_point(entries: &[crate::nist::point::Point<P384>], masks: &[u64]) -> Option<[Fp; 3]> {
-        let [x, y, z] = crate::nist::p384_x86::scan_point(entries, masks);
-        Some([Fp(x), Fp(y), Fp(z)])
+    fn scan_point(
+        entries: &[crate::nist::point::Point<P384>],
+        masks: &[u64],
+        out: &mut crate::nist::point::Point<P384>,
+    ) -> bool {
+        crate::nist::p384_x86::scan_point(entries, masks, out);
+        true
     }
 
     #[cfg(target_arch = "x86_64")]

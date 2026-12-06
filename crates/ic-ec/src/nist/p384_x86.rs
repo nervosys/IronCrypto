@@ -105,30 +105,33 @@ pub(crate) fn sub_p(a: &[u64; 6], b: &[u64; 6]) -> Option<[u64; 6]> {
     }
 }
 
-/// The table scan of `p256_x86::scan`, in SSE2, over affine P-384 points as
-/// their twelve words: `OR` over the entries of each masked by its mask, every
-/// entry read, so the selected one is never an address.
+/// The table scan of `p256_x86::scan_into`, in SSE2, over affine P-384
+/// points as their twelve words, into `out`: `OR` over the entries of each
+/// masked by its mask, every entry read, so the selected one is never an
+/// address.
 #[inline]
 pub(crate) fn scan_affine(
     entries: &[crate::nist::point::AffinePoint<crate::p384::P384>],
     masks: &[u64],
-) -> crate::nist::point::AffinePoint<crate::p384::P384> {
+    out: &mut crate::nist::point::AffinePoint<crate::p384::P384>,
+) {
     use crate::nist::point::AffinePoint;
-    use crate::p384::Fp;
     const _: () = assert!(core::mem::size_of::<AffinePoint<crate::p384::P384>>() == 96);
     // SAFETY: `AffinePoint` is `repr(C)` over two `Fp`, each a
     // `repr(transparent)` `[u64; 6]`, so a slice of them is a slice of
-    // `[u64; 12]` of the same length, alignment and lifetime; the assertion
-    // above holds the size to that.
-    let words: &[[u64; 12]] =
-        // SAFETY: `entries` is a live slice of `AffinePoint`, whose layout the comment
-        // above covers; the pointer and element count are the slice's own.
-        unsafe { core::slice::from_raw_parts(entries.as_ptr().cast(), entries.len()) };
-    let w = super::p256_x86::scan(words, masks);
-    AffinePoint {
-        x: Fp([w[0], w[1], w[2], w[3], w[4], w[5]]),
-        y: Fp([w[6], w[7], w[8], w[9], w[10], w[11]]),
-    }
+    // `[u64; 12]` of the same length, alignment and lifetime, and one of them
+    // is one `[u64; 12]`; the assertion above holds the size to that.
+    let (words, out): (&[[u64; 12]], &mut [u64; 12]) =
+        // SAFETY: `entries` is a live slice of `AffinePoint` and `out` a live,
+        // exclusive one, whose layout the comment above covers; the pointers
+        // and element count are their own.
+        unsafe {
+            (
+                core::slice::from_raw_parts(entries.as_ptr().cast(), entries.len()),
+                &mut *(out as *mut AffinePoint<crate::p384::P384>).cast::<[u64; 12]>(),
+            )
+        };
+    super::p256_x86::scan_into(out, words, masks);
 }
 
 /// The same over Jacobian P-384 points, as their eighteen words.
@@ -136,19 +139,19 @@ pub(crate) fn scan_affine(
 pub(crate) fn scan_point(
     entries: &[crate::nist::point::Point<crate::p384::P384>],
     masks: &[u64],
-) -> [[u64; 6]; 3] {
+    out: &mut crate::nist::point::Point<crate::p384::P384>,
+) {
     use crate::nist::point::Point;
     const _: () = assert!(core::mem::size_of::<Point<crate::p384::P384>>() == 144);
     // SAFETY: `Point` is `repr(C)` over three `Fp`, each a
     // `repr(transparent)` `[u64; 6]`; as for `scan_affine`.
-    let words: &[[u64; 18]] =
-        unsafe { core::slice::from_raw_parts(entries.as_ptr().cast(), entries.len()) };
-    let w = super::p256_x86::scan(words, masks);
-    [
-        [w[0], w[1], w[2], w[3], w[4], w[5]],
-        [w[6], w[7], w[8], w[9], w[10], w[11]],
-        [w[12], w[13], w[14], w[15], w[16], w[17]],
-    ]
+    let (words, out): (&[[u64; 18]], &mut [u64; 18]) = unsafe {
+        (
+            core::slice::from_raw_parts(entries.as_ptr().cast(), entries.len()),
+            &mut *(out as *mut Point<crate::p384::P384>).cast::<[u64; 18]>(),
+        )
+    };
+    super::p256_x86::scan_into(out, words, masks);
 }
 
 /// A formula's slots with `values` in the first ones, the rest left
@@ -294,7 +297,7 @@ pub(crate) fn mul_scalar(
 ) -> Option<crate::nist::point::Point<crate::p384::P384>> {
     use super::gentable::{digit_count, signed_digits_w, AffineWindow, ENTRIES, WIDTH};
     use crate::nist::arith::Field;
-    use crate::nist::point::Point;
+    use crate::nist::point::{AffinePoint, Point};
     use crate::p384::{Fp, P384};
     use ic_core::ct::Choice;
     if !has_adx() {
@@ -305,14 +308,17 @@ pub(crate) fn mul_scalar(
     let digits = Secret::new(signed_digits_w(bytes, WIDTH));
     let n = digit_count(bytes.len(), WIDTH);
     let window = AffineWindow::<P384, ENTRIES>::new(p);
-    // The selected entry's coordinates, one guarded slot for every digit.
-    let mut xy = Secret::new((Fp::ZERO, Fp::ZERO));
+    // The selected entry's coordinates, one guarded slot for every digit,
+    // which the scan writes into.
+    let mut xy = Secret::new(AffinePoint::<P384> {
+        x: Fp::ZERO,
+        y: Fp::ZERO,
+    });
 
     let mut buf = Ladder::<LADDER>::new();
     let identity = Point::<P384>::identity();
-    *xy = window.select(digits[n - 1]);
-    let top: &(Fp, Fp) = &xy;
-    start(&mut buf, &top.0 .0, &top.1 .0, digits[n - 1]);
+    window.select_into(digits[n - 1], &mut xy);
+    start(&mut buf, &xy.x.0, &xy.y.0, digits[n - 1]);
     let doublings = |buf: &mut [MaybeUninit<u64>; LADDER]| {
         let ip: &mut [MaybeUninit<u64>; 78] = (&mut buf[..78])
             .try_into()
@@ -325,12 +331,11 @@ pub(crate) fn mul_scalar(
     };
     for i in (1..n - 1).rev() {
         // The scan first: it does not depend on the accumulator.
-        *xy = window.select(digits[i]);
+        window.select_into(digits[i], &mut xy);
         doublings(&mut buf);
         // SAFETY: the CPU has BMI2 and ADX, and slots 0 to 2 hold the
         // accumulator.
-        let cur: &(Fp, Fp) = &xy;
-        unsafe { ladder_add(&mut buf, &cur.0 .0, &cur.1 .0, digits[i]) };
+        unsafe { ladder_add(&mut buf, &xy.x.0, &xy.y.0, digits[i]) };
     }
     doublings(&mut buf);
     // SAFETY: slots 0 to 2 are written.
@@ -778,8 +783,15 @@ mod tests {
             let masks: std::vec::Vec<u64> = (0..16)
                 .map(|i| if i == pick { u64::MAX } else { 0 })
                 .collect();
-            let [x, y, z] = scan_point(&points, &masks);
-            let a = scan_affine(&affine, &masks);
+            // Every word of each is written, whatever it held.
+            let mut j = Point::from_coordinates(Fp([!0; 6]), Fp([!0; 6]), Fp([!0; 6]));
+            scan_point(&points, &masks, &mut j);
+            let [x, y, z] = [j.x().0, j.y().0, j.z().0];
+            let mut a = AffinePoint {
+                x: Fp([!0; 6]),
+                y: Fp([!0; 6]),
+            };
+            scan_affine(&affine, &masks, &mut a);
             if pick == 16 {
                 assert_eq!([x, y, z], [[0u64; 6]; 3]);
                 assert_eq!((a.x.0, a.y.0), ([0u64; 6], [0u64; 6]));

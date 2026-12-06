@@ -73,7 +73,7 @@ use super::gentable::{
     comb_span, digit_count, signed_digits_w, AffineWindow, ENTRIES, TEETH, WIDTH,
 };
 use super::ifma_kernels as k;
-use super::point::{Curve, Point};
+use super::point::{AffinePoint, Curve, Point};
 
 /// Proof that this CPU runs the kernels: AVX2, AVX-512F, -DQ, -VL and IFMA,
 /// with the OS saving their state. Only [`Ifma::get`] makes one.
@@ -597,7 +597,10 @@ pub(crate) fn mul_scalar<C: LaneCurve>(t: Ifma, p: &Point<C>, scalar: &C::Scalar
     // SAFETY: `t` proves AVX2.
     let (neg, _) = unsafe { select(&w, digits[0], &mut e) };
     let mut entry = store(t, &e, &mut s);
-    entry.conditional_negate(Choice::from_u8((neg & 1) as u8));
+    // The sign behind a register barrier before it is widened, and the mask
+    // after, as `Field::cmov` builds one from a `Choice`.
+    let sign = ic_core::ct::value_barrier((neg & 1) as u8);
+    entry.negate_y_masked(ic_core::ct::value_barrier(u64::from(sign).wrapping_neg()));
     let mut out = sum.add(&entry);
     // A base at infinity: every multiple of it is.
     Point::cmov(&mut out, &Point::identity(), p.is_identity());
@@ -650,6 +653,11 @@ pub(crate) fn comb_mul<C: LaneCurve>(
     let mut s = C::S::zero();
     let mut acc = Pair::<C::V, 1>::new();
     let mut q = C::V::zero();
+    // Each digit's entry, which the scan writes into.
+    let mut entry = AffinePoint {
+        x: C::Field::ZERO,
+        y: C::Field::ZERO,
+    };
     let mut acc_inf = u64::MAX;
     for j in (last + 1..m).rev() {
         if j + 1 < m {
@@ -661,8 +669,8 @@ pub(crate) fn comb_mul<C: LaneCurve>(
                 // Past the top digit: a public position.
                 continue;
             }
-            let (x, y) = window.select(digits[i]);
-            operand::<C>(&x, &y, &mut q);
+            window.select_into(digits[i], &mut entry);
+            operand::<C>(&entry.x, &entry.y, &mut q);
             let zero = zero_mask(digits[i]);
             let (a, o) = acc.step();
             // SAFETY: one lane vector of each set, the operand another.
@@ -695,6 +703,8 @@ pub(crate) fn comb_mul<C: LaneCurve>(
         }
     }
     q.words_mut().zeroize();
+    entry.x.wipe();
+    entry.y.wipe();
     acc.wipe();
     s.words_mut().zeroize();
     p
@@ -743,6 +753,11 @@ pub(crate) fn table_mul<C: LaneCurve, const E: usize>(
     let mut q = [C::V::zero(); 2];
     let mut acc_inf = [u64::MAX; 4];
     let mut limbs = [0u64; 8];
+    // Each digit's entry, which the scan writes into.
+    let mut entry = AffinePoint {
+        x: C::Field::ZERO,
+        y: C::Field::ZERO,
+    };
     for start in (0..first_complete).step_by(4) {
         // Masks a lane to a vector: negate (never: the table's scan already
         // negates), keep the accumulator, the accumulator is the identity.
@@ -750,10 +765,10 @@ pub(crate) fn table_mul<C: LaneCurve, const E: usize>(
         for (lane, inf) in acc_inf.iter_mut().enumerate() {
             let i = start + lane;
             let keep = if i < first_complete {
-                let (x, y) = window(i).select(digits[i]);
-                C::to_limbs(&x, &mut limbs);
+                window(i).select_into(digits[i], &mut entry);
+                C::to_limbs(&entry.x, &mut limbs);
                 q[0].set(lane, &limbs[..C::LIMBS]);
-                C::to_limbs(&y, &mut limbs);
+                C::to_limbs(&entry.y, &mut limbs);
                 q[1].set(lane, &limbs[..C::LIMBS]);
                 zero_mask(digits[i])
             } else {
@@ -814,6 +829,8 @@ pub(crate) fn table_mul<C: LaneCurve, const E: usize>(
     }
     acc.wipe();
     limbs.zeroize();
+    entry.x.wipe();
+    entry.y.wipe();
     s.words_mut().zeroize();
     sum
 }
