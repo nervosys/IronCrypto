@@ -2390,6 +2390,13 @@ cases.
   (`STACK_SCRUB = 8192`), `std` builds: OAEP `decrypt`, after decoding.
   Since 2026-12-05; see "Stack scrubbing after the RSA private operation",
   below.
+- RSA key generation, `ic-rsa/src/key.rs` (`STACK_SCRUB_KEYGEN = 65536`),
+  `std` builds: `generate` and `RsaPrivateKey::from_primes`. Finite-field
+  Diffie-Hellman, `ic-rsa/src/ffdh.rs` (`STACK_SCRUB = 65536`), `std`
+  builds: `public_key`, `agree` and `generate_key_pair` on every group.
+  Each with its work in an `#[inline(never)]` inner function. Since
+  2026-12-05; see "Stack scrubbing after RSA key generation and
+  finite-field Diffie-Hellman", below.
 - ML-KEM's prepared keys, `scheme.rs` (`prepared_scrub_bytes`), `std`
   builds: `PreparedDecapsulationKey::decapsulate` and
   `PreparedEncapsulationKey::encapsulate` and `encapsulate_deterministic`
@@ -2397,8 +2404,8 @@ cases.
   in an `#[inline(never)]` inner function. Since 2026-12-05; see "Stack
   scrubbing after the prepared ML-KEM keys", below.
 - Not scrubbed: `PreparedEncapsulationKey::new`, whose input and output are
-  public; the public SHA-3, SHAKE and cSHAKE functions; RSA key generation and finite-field
-  Diffie-Hellman, not measured; and every verification path.
+  public; the public SHA-3, SHAKE and cSHAKE functions; and every
+  verification path, FFDH's `validate_public_key` among them.
 
 ### Residue after the per-operation sizes, 2026-10-16
 
@@ -2998,7 +3005,118 @@ on x86-64 (a CPU with neither IFMA nor MULX/ADX) was not measured; its
 table is the same 5-bit one as MULX/ADX's, but its frames are its own.
 AArch64 and the other targets were not measured. Key generation, whose
 Miller-Rabin exponentiations run on secret candidates, and finite-field
-Diffie-Hellman, are not scrubbed.
+Diffie-Hellman, are not scrubbed. (The portable backend, key generation and
+FFDH were measured the same day: next section.)
+
+### Stack scrubbing after RSA key generation and finite-field Diffie-Hellman, 2026-12-05
+
+The open items of the section above. The harness is the same one, extended:
+256 KiB painted, each operation run twice per secret (a byte that differs
+between two runs with the same secret is not counted; 0 to 30 such bytes,
+at the harness's frame), release, fat LTO, rustc 1.100.0, the Zen 5 part,
+on three builds: the default (IFMA for the 16-, 24- and 32-word moduli),
+`--cfg ic_no_avx512` (MULX/ADX), and portable (a scratch copy in which
+`force_portable` returns true outside tests, with `ic_no_avx512`; the
+harness prints `backend_for` to confirm it). Key generation is diffed over
+two RNG seeds, `from_primes` over two keys' primes, FFDH over two private
+keys with one peer key, and `generate_key_pair` over two RNG seeds.
+
+**The private operation on the portable backend.** With `raw_private`'s
+scrub disabled in the scratch copy: 28631 bytes deep at 2048 to 4096 bits
+(CRT and plain `d`), 260 to 494 of the bytes beyond 16 KiB, all cleared by
+32 KiB; 43127 (CRT) and 46711 (plain `d`) at 8192 bits, cleared by 48 KiB.
+So the 32 and 64 KiB scrubs cover it, with 4.0 and 18.4 KiB of margin. With
+the scrub in place, 4 to 6 bytes at 127 or less, the harness's closure.
+
+**Key generation.** Nothing was scrubbed, and `random_candidate`'s buffer,
+which holds every candidate drawn and so both primes, was not wiped
+either. Deepest secret-dependent byte below the harness's frame and the
+count of such bytes, with no scrub (`raw_private`'s in place, which the
+pairwise consistency test runs):
+
+| Operation | IFMA | MULX/ADX | Portable |
+| --- | --- | --- | --- |
+| `generate(2048)` | 29999 / 7283 | 34911 / 7859 | 33927 / 7794 |
+| `generate(3072)` | 34911 / 11686 | 34911 / 11686 | 34215 / 11654 |
+| `generate(4096)` | 34911 / 15490 | 34911 / 15490 | 34215 / 15459 |
+| `generate(6144)` | 48911 / 23117 | not run | 48215 / 23109 |
+| `generate(8192)` (one run per seed) | 48911 / 30853 | not run | not run |
+| `from_primes`, 2048 | 37855 / 9937 | 37855 / 9937 | 37807 / 10222 |
+| `from_primes`, 4096 | 37847 / 19514 | 37847 / 19514 | 37807 / 19799 |
+| `from_primes`, 8192 | 38231 / 33056 | 38231 / 33056 | 38191 / 33215 |
+
+`from_primes` at 3072 and 6144 bits on IFMA: 37807 and 38191.
+`stack_scrub::<32768>` from the harness after the operation leaves 8 to 65
+bytes of `generate` to 4096 bits, 6159 at 6144 and 1214 to 4376 of
+`from_primes`; 64 KiB clears every row. With `raw_private`'s scrub removed
+too, portable `generate` reached 56263, which 64 KiB also clears. So
+`generate` and `from_primes` scrub 64 KiB at every size
+(`STACK_SCRUB_KEYGEN`), 16.2 KiB over 48911, the deepest byte in a
+build that ships.
+`generate` calls an unscrubbed `from_primes` and scrubs once.
+
+**FFDH.** The same, for `public_key`, `agree` and `generate_key_pair`:
+
+| Group | IFMA | MULX/ADX | Portable |
+| --- | --- | --- | --- |
+| ffdhe2048 | 44319 to 44383 / 694 to 699 | 55759 to 55823 / 330 to 343 | 55759 to 55823 / 314 to 327 |
+| ffdhe3072 | 54767 to 54799 / 425 to 427 | the same | 54767 to 54799 / 421 to 425 |
+| ffdhe4096 | 54767 to 54799 / 550 to 553 | the same | 54767 to 54799 / 549 to 554 |
+| ffdhe6144 | 33143 to 34487 / 772 to 777 | the same | 33143 to 34487 / 773 to 779 |
+| ffdhe8192 | 33143 to 34487 / 1029 to 1036 | the same | 33143 to 34487 / 1030 to 1033 |
+
+Up to 4096 bits the bulk of it lies 52 to 55 KiB down, below `Modulus::pow`
+and the 1 KiB buffers of `agree_with`, `validate_public` and `pow` above
+it; ffdhe6144 and ffdhe8192 run `wide_pow`. 48 KiB clears the IFMA
+ffdhe2048 rows and the two wide groups and leaves 413 to 540 bytes of the
+others; 64 KiB clears every row. So `public_key_of` and `agree_with`, behind
+`public_key`, `agree` and `generate_key_pair`, do their work in an
+`#[inline(never)]` inner function and scrub 64 KiB on return, for every
+group: 9.5 KiB over 55823.
+
+**After.** With the scrubs in the library and the harness scrubbing
+nothing, on all three builds: FFDH `public_key` and `agree`, 3 or 4 bytes
+at 79 or less; `generate_key_pair`, 4 to 16 at 191 or less, the harness's
+RNG state in its closure. `generate`, 2874 to 6936 bytes as deep as 9903,
+and `from_primes` 2866 to 9232 as deep as 9919, at every size and on every
+build, and every one of them above the start of the scrub (at 2048 bits
+the image shows the 64 KiB of zeros beginning at 9903): the returned key, about two copies of
+it in the frames of `generate`'s caller (`generate` is generic and is
+inlined into it), the output, which no scrub inside the function can reach.
+
+**Named buffers.** Wiped now in every build, as they go out of scope:
+`random_candidate`'s buffer and the candidate it returns (each rejected
+candidate as well as the primes); `p - 1` and `q - 1` in the search; the
+Miller-Rabin test's prepared modulus (the candidate and its `R^2`) and
+each squaring; the parsed primes in `from_primes`; and in `from_primes_in`,
+`p - 1`, `q - 1`, `dp`, `dq`, `qinv` and the two prepared primes, which an
+error path used to drop unwiped. The key receives copies. ic-rsa does not
+allocate, so nothing is on the heap. Copies the compiler makes when a value
+moves are not reached by this; the stack scrub is what covers them, in
+`std` builds.
+
+Cost: some 1.4 microseconds a scrub by the per-call figures above, against
+an FFDH operation of 0.75 ms (ffdhe2048 `public_key`) to 0.5 s (ffdhe8192
+`agree`) and RSA key generation of milliseconds to minutes. Measured on the
+default build, the harness on 6fea21f against this change, alternating,
+four rounds of each, on a machine other builds were loading: best of nine
+batches, ffdhe2048 `agree` 1.45 to 2.09 ms before and 1.44 to 2.05 after,
+ffdhe3072 9.7 to 11.0 and 9.8 to 12.1, ffdhe8192 490 to 566 and 475 to 610;
+thirty RSA-2048 keys from fixed seeds (the same candidates in both builds),
+1.26 to 1.72 s and 1.28 to 1.59 s. The spreads overlap everywhere: parity.
+
+Checks: `ic-rsa/tests/stack_scrub.rs` paints, runs each of `generate(2048)`,
+`from_primes`, `raw_private`, and FFDH `public_key`, `agree` and
+`generate_key_pair` on ffdhe2048 and ffdhe6144, with two secrets, and fails
+on secret-dependent bytes in the scrubbed window. For key generation the
+window starts at 24 KiB, below the returned key's copies (9.9 KiB deep in a
+release build, 19 KiB in a debug one). With any one of the five scrubs
+removed, the operations behind it fail, debug and release; restored.
+
+Not done: no scrub without `std`, as for the others. AArch64 and the other
+targets were not measured. `ffdh::generate_private_key` alone is only the
+caller's RNG filling the caller's buffer and is not scrubbed; what the RNG
+leaves in its own frames is the RNG's.
 
 ## Ed448 on the 64-bit targets, 2026-11-03
 
