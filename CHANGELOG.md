@@ -189,6 +189,17 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Changed
 
+- **`ic_hpke::pq::KeyPair` keeps its seed expanded.** Decapsulation no
+  longer repeats ML-KEM's key generation and the other half's public key
+  on every call: the pair holds the ML-KEM decapsulation key and the P-384
+  or X25519 secret, in `Zeroizing` buffers wiped on drop, and is about 3 KiB
+  larger. `setup_receiver` (and so `open_in_place` and `open`) measured
+  about 20% faster for MLKEM1024-P384 and 35% for X-Wing with `std`, about
+  45% for both without it; making a pair is unchanged. The constructors
+  build the pair in a wiped slot, so that its expanded keys are not left
+  in their frames, and `ic-hpke/tests/no_std_residue.rs` checks that for
+  `from_private` and `generate` (break-checked by building in a local).
+  The public API is unchanged.
 - **Three branches on public values gone from the NIST curves' windowed
   multiplications.** `gentable::signed_digits_w`, every windowed
   recoding's, reads the next scalar word

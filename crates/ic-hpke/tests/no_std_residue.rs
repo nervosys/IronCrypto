@@ -6,7 +6,8 @@
 //! eight-byte run of the AEAD key, the base nonce, the exporter secret, or
 //! the key schedule's `secret` (as bytes, as HMAC-SHA-384 schedule words, or
 //! XOR either HMAC pad) is left in the painted stack below the caller
-//! (docs/CONSTANT_TIME.md, "Keyed in place").
+//! (docs/CONSTANT_TIME.md, "Keyed in place"). And that `pq::KeyPair`'s
+//! constructors leave no run of the ML-KEM decapsulation key it holds.
 //!
 //! Until 2026-12-06 the key schedule built the context in its own frame and
 //! returned it, the AEAD returned its round keys and hash-key table by
@@ -295,6 +296,72 @@ fn pq_one_shots_leave_no_key_schedule_output() {
     let failures = std::thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failures.is_empty(), "left in dead stack: {failures:#?}");
+}
+
+/// A key pair holds its seed expanded, ML-KEM-1024's decapsulation key
+/// among it. Built in a local and returned from there, that key was left
+/// whole in the frame that built it; built in a wiped slot, it is not.
+/// The pair is dropped where it lies, so that the only copies are the
+/// library's. Looks for any eight-byte run of the key's secret part, the
+/// encoded `s` (its first 1536 bytes), after `from_private` and `generate`.
+/// Optimised builds only, as for the setup above: unoptimised, moving the
+/// pair out of its slot is a chain of calls, each with a copy.
+fn key_pairs() -> Vec<String> {
+    let mut failures = Vec::new();
+    let seed: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(11));
+    let wide = hybrid::expand_seed(&seed);
+    let mut ek = [0u8; ic_mlkem::kem1024::ENCAPS_KEY_LEN];
+    let mut dk = [0u8; ic_mlkem::kem1024::DECAPS_KEY_LEN];
+    ic_mlkem::MlKem1024::keygen_deterministic(
+        wide[..32].try_into().unwrap(),
+        wide[32..64].try_into().unwrap(),
+        &mut ek,
+        &mut dk,
+    )
+    .unwrap();
+    let secrets = vec![("s".to_string(), dk[..1536].to_vec())];
+
+    let mut from_private = || {
+        let kp = KeyPair::from_private(PqKem::MlKem1024P384, black_box(&seed));
+        black_box(&kp);
+    };
+    from_private();
+    let hits = found(&image(&mut from_private), &secrets);
+    if !hits.is_empty() && !cfg!(debug_assertions) {
+        failures.push(format!("from_private: {hits:?}"));
+    }
+
+    /// The seed, then the pairwise consistency test's randomness.
+    struct Seeded([u8; 32]);
+    impl RandomSource for Seeded {
+        fn fill(&mut self, out: &mut [u8]) -> ic_core::Result<()> {
+            for (o, s) in out.iter_mut().zip(self.0.iter().cycle()) {
+                *o = *s;
+            }
+            Ok(())
+        }
+    }
+    let mut generate = || {
+        let kp = KeyPair::generate(PqKem::MlKem1024P384, &mut Seeded(black_box(seed)));
+        black_box(&kp);
+    };
+    generate();
+    let hits = found(&image(&mut generate), &secrets);
+    if !hits.is_empty() && !cfg!(debug_assertions) {
+        failures.push(format!("generate: {hits:?}"));
+    }
+    failures
+}
+
+#[test]
+fn key_pairs_leave_no_expanded_key() {
+    let failures = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(key_pairs)
         .unwrap()
         .join()
         .unwrap();

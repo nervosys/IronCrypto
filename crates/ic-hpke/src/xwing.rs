@@ -75,6 +75,32 @@ struct Expanded {
 /// `expandDecapsulationKey`: SHAKE256(sk, 96 bytes), split into ML-KEM's `d`
 /// and `z` and the X25519 secret.
 fn expand(sk: &[u8; DECAPS_KEY_LEN]) -> Result<Expanded> {
+    let mut out = Expanded {
+        dk_m: Zeroizing::new([0u8; mlkem::DECAPS_KEY_LEN]),
+        ek_m: [0u8; mlkem::ENCAPS_KEY_LEN],
+        sk_x: Zeroizing::new([0u8; 32]),
+        pk_x: [0u8; 32],
+    };
+    expand_parts(
+        sk,
+        &mut out.ek_m,
+        &mut out.pk_x,
+        &mut out.dk_m,
+        &mut out.sk_x,
+    )?;
+    Ok(out)
+}
+
+/// [`expand`] into four buffers of the caller's: the encapsulation key's
+/// two halves, ML-KEM-768's decapsulation key and the X25519 secret. What
+/// `pq::KeyPair` holds, so that a decapsulation need not expand the seed.
+pub(crate) fn expand_parts(
+    sk: &[u8; DECAPS_KEY_LEN],
+    ek_m: &mut [u8; mlkem::ENCAPS_KEY_LEN],
+    pk_x: &mut [u8; 32],
+    dk_m: &mut [u8; mlkem::DECAPS_KEY_LEN],
+    sk_x: &mut [u8; 32],
+) -> Result<()> {
     let mut wide = Zeroizing::new([0u8; 96]);
     let mut x = Shake256::default();
     <Shake256 as Xof>::update(&mut x, sk);
@@ -85,16 +111,9 @@ fn expand(sk: &[u8; DECAPS_KEY_LEN]) -> Result<Expanded> {
     d.copy_from_slice(&wide[0..32]);
     z.copy_from_slice(&wide[32..64]);
 
-    let mut out = Expanded {
-        dk_m: Zeroizing::new([0u8; mlkem::DECAPS_KEY_LEN]),
-        ek_m: [0u8; mlkem::ENCAPS_KEY_LEN],
-        sk_x: Zeroizing::new([0u8; 32]),
-        pk_x: [0u8; 32],
-    };
-    MlKem768::keygen_deterministic(&d, &z, &mut out.ek_m, &mut out.dk_m)?;
-    out.sk_x.copy_from_slice(&wide[64..96]);
-    <X25519 as KeyAgreement>::public_key(&out.sk_x[..], &mut out.pk_x)?;
-    Ok(out)
+    MlKem768::keygen_deterministic(&d, &z, ek_m, dk_m)?;
+    sk_x.copy_from_slice(&wide[64..96]);
+    <X25519 as KeyAgreement>::public_key(&sk_x[..], pk_x)
 }
 
 /// `Combiner(ss_M, ss_X, ct_X, pk_X)`.
@@ -198,17 +217,30 @@ pub fn decapsulate(
 ) -> Result<()> {
     ic_core::module::operational()?;
     let e = expand(sk)?;
+    decapsulate_parts(&e.dk_m, &e.sk_x, &e.pk_x, ct, shared)
+}
+
+/// [`decapsulate`] with the seed already expanded ([`expand_parts`]): the
+/// decapsulation keys of both halves, and X25519's public key, which the
+/// combiner takes.
+pub(crate) fn decapsulate_parts(
+    dk_m: &[u8; mlkem::DECAPS_KEY_LEN],
+    sk_x: &[u8; 32],
+    pk_x: &[u8; 32],
+    ct: &[u8; CIPHERTEXT_LEN],
+    shared: &mut [u8; SHARED_SECRET_LEN],
+) -> Result<()> {
     let mut ct_m = [0u8; mlkem::CIPHERTEXT_LEN];
     ct_m.copy_from_slice(&ct[..mlkem::CIPHERTEXT_LEN]);
     let mut ct_x = [0u8; 32];
     ct_x.copy_from_slice(&ct[mlkem::CIPHERTEXT_LEN..]);
 
     let mut ss_m = Zeroizing::new([0u8; 32]);
-    MlKem768::decapsulate(&e.dk_m, &ct_m, &mut ss_m)?;
+    MlKem768::decapsulate(dk_m, &ct_m, &mut ss_m)?;
     let mut ss_x = Zeroizing::new([0u8; 32]);
-    <X25519 as KeyAgreement>::agree(&e.sk_x[..], &ct_x, &mut ss_x[..])?;
+    <X25519 as KeyAgreement>::agree(&sk_x[..], &ct_x, &mut ss_x[..])?;
 
-    *shared = combine(&ss_m, &ss_x, &ct_x, &e.pk_x);
+    *shared = combine(&ss_m, &ss_x, &ct_x, pk_x);
     Ok(())
 }
 
