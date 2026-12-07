@@ -34,14 +34,6 @@ pub trait EcdsaCurve: Curve + crate::nist::gentable::HasGeneratorTable {
     /// HMAC over the same digest, for RFC 6979. `Clone`, so a key set up
     /// once serves the two MACs RFC 6979 computes under each `K`.
     type Hmac: Mac + Clone;
-
-    /// `s^-1 mod n` for verification's public `s`. The ring's own inversion
-    /// unless the curve has a faster one; P-384's ring inverts by Fermat,
-    /// and verification uses divsteps instead. Signing's `k^-1` does not
-    /// come here.
-    fn invert_public_scalar(s: &Self::Scalar) -> Self::Scalar {
-        s.invert()
-    }
 }
 
 /// Bytes of stack below `public_key` and `public_key_compressed` scrubbed on
@@ -522,7 +514,7 @@ fn verify_digest<C: EcdsaCurve>(public_key: &[u8], digest: &[u8], signature: &[u
 
     let e = C::scalar_reduce_slice(digest);
 
-    let w = C::invert_public_scalar(&s);
+    let w = s.invert();
     let u1 = e.mul(&w);
     let u2 = r.mul(&w);
 
@@ -692,6 +684,51 @@ mod tests {
         nonces_agree::<P384>();
     }
 
+    /// P-384 signatures, whose nonce inverse is now divsteps, are the bytes
+    /// the inverse by Fermat gives: over many keys and messages, `s` is
+    /// recomputed from the same RFC 6979 nonce as `k^(n-2) (e + r d)`, by the
+    /// generic windowed exponentiation signing used before, and `r` from
+    /// `kG` as signing does. A disagreement in the inverse changes `s`.
+    #[test]
+    fn p384_signatures_are_those_of_the_inverse_by_fermat() {
+        use crate::p384::Fn;
+        let mut exp = Fn::MODULUS;
+        exp[0] -= 2;
+        let mut state = 0x6979_0384_u64;
+        let mut next = || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+        for i in 0..200usize {
+            let mut key = [0u8; 48];
+            for chunk in key.chunks_mut(8) {
+                chunk.copy_from_slice(&next().to_be_bytes());
+            }
+            // Below the order, and the edges of the range on two of them.
+            key[0] &= 0x7f;
+            if i == 0 {
+                key = [0; 48];
+                key[47] = 1;
+            }
+            let message: std::vec::Vec<u8> = (0..i % 97).map(|_| next() as u8).collect();
+            let mut sig = [0u8; 96];
+            sign::<P384>(&key, &message, &mut sig).unwrap();
+
+            let d = load_private_key::<P384>(&key).unwrap();
+            let digest = <P384 as EcdsaCurve>::Digest::digest(&message);
+            let e = P384::scalar_reduce_slice(digest.as_ref());
+            let k = rfc6979_nonce::<P384>(&key, digest.as_ref(), 0).unwrap();
+            let x = Point::<P384>::mul_generator(&k).to_affine_x().unwrap();
+            let r = P384::scalar_reduce_slice(x.to_bytes().as_ref());
+            let s = k.pow(&exp).mul(&e.add(&r.mul(&d)));
+            assert_eq!(&sig[..48], r.to_bytes().as_ref(), "r, key {i}");
+            assert_eq!(&sig[48..], s.to_bytes().as_ref(), "s, key {i}");
+        }
+    }
+
     /// Every secret scalar signing and key derivation hold in their own
     /// frames is wiped as it leaves scope, on the refusals too: the count of
     /// `Wiped` drops is the count of guarded values, and each found its value
@@ -779,7 +816,7 @@ mod tests {
             let s = C::scalar_from_slice(&sig[n..]).unwrap();
             let r = C::scalar_from_slice(&sig[..n]).unwrap();
             ns("s^-1 mod n", 3000, || {
-                black_box(C::invert_public_scalar(&black_box(s)));
+                black_box(black_box(s).invert());
             });
             let w = s.invert();
             let u1 = r.mul(&w).mul(&w);
@@ -858,6 +895,73 @@ mod tests {
         }
         curve::<P256>();
         curve::<P384>();
+    }
+
+    /// Where a signature's time goes, piece by piece, as
+    /// [`where_verification_spends_its_time`]: run with `cargo test
+    /// --release -p ic-ec -- --ignored --nocapture
+    /// where_signing_spends_its_time`.
+    #[cfg(feature = "std")]
+    #[test]
+    #[ignore = "timing; run manually with --release"]
+    fn where_signing_spends_its_time() {
+        fn ns(label: &str, iters: u32, mut f: impl FnMut()) {
+            use std::time::Instant;
+            let mut best = f64::INFINITY;
+            for _ in 0..9 {
+                let t = Instant::now();
+                for _ in 0..iters {
+                    f();
+                }
+                best = best.min(t.elapsed().as_secs_f64() * 1e9 / iters as f64);
+            }
+            std::println!("{label:40} {best:10.1} ns");
+        }
+        fn curve<C: EcdsaCurve>() {
+            use core::hint::black_box;
+            std::println!("{}", C::NAME);
+            let n = C::SCALAR_BYTES;
+            // Below every order, P-521's included.
+            let mut key = std::vec![0x5au8; n];
+            key[0] = 0;
+            let mut sig = std::vec![0u8; 2 * n];
+            ns("sign", 300, || {
+                sign::<C>(black_box(&key), b"message", &mut sig).unwrap();
+            });
+            ns("  digest", 3000, || {
+                black_box(C::Digest::digest(black_box(b"message")));
+            });
+            let digest = C::Digest::digest(b"message");
+            let h1 = digest.as_ref();
+            ns("  rfc 6979 nonce", 1000, || {
+                black_box(rfc6979_nonce::<C>(black_box(&key), black_box(h1), 0).unwrap());
+            });
+            let k = rfc6979_nonce::<C>(&key, h1, 0).unwrap();
+            ns("  k * G, affine x", 300, || {
+                black_box(Point::<C>::mul_generator(&black_box(k)).to_affine_x());
+            });
+            ns("  k^-1", 1000, || {
+                black_box(black_box(k).invert());
+            });
+            let d = load_private_key::<C>(&key).unwrap();
+            let e = C::scalar_reduce_slice(h1);
+            let x = Point::<C>::mul_generator(&k).to_affine_x().unwrap();
+            let k_inv = k.invert();
+            ns("  r, s and their encodings", 30000, || {
+                let r = C::scalar_reduce_slice(black_box(x).to_bytes().as_ref());
+                let s = black_box(k_inv).mul(&e.add(&r.mul(&black_box(d))));
+                black_box((r.to_bytes(), s.to_bytes()));
+            });
+            ns("  load private key", 30000, || {
+                black_box(load_private_key::<C>(black_box(&key)).unwrap());
+            });
+            ns("  stack scrub", 3000, || {
+                scrub_sign_stack::<C>();
+            });
+        }
+        curve::<P256>();
+        curve::<P384>();
+        curve::<crate::p521::P521>();
     }
 
     /// The nonce transcription against the code, on curves whose hash is the

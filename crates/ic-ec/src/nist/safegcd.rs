@@ -1,5 +1,5 @@
 //! Constant-time modular inversion by Bernstein and Yang's divsteps, for
-//! P-256's two rings, P-384's coordinate field and P-521's two rings.
+//! the two rings of each of P-256, P-384 and P-521.
 //!
 //! "Fast constant-time gcd computation and modular inversion", Bernstein and
 //! Yang, TCHES 2019, in the form libsecp256k1 implements as `modinv64`
@@ -67,7 +67,7 @@
 //! written out and the batches are calls, so the compiled inversions have no
 //! loop and no branch at all for `scripts/check-ct.py` to find
 //! (`ct_p256_fp_invert`, `ct_p256_fn_invert`, `ct_p384_fp_invert`,
-//! `ct_p521_fp_invert`, `ct_p521_fn_invert`).
+//! `ct_p384_fn_invert`, `ct_p521_fp_invert`, `ct_p521_fn_invert`).
 //!
 //! # Why
 //!

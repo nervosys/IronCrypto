@@ -298,7 +298,7 @@ pub fn ct_p384_window_select(
     ic_ec::ct_probes::p384_window_select(window, digit, out)
 }
 
-// The divsteps inversions of P-256's two rings and P-384's field, on every
+// The divsteps inversions of P-256's and P-384's two rings, on every
 // 64-bit target: x86-64 runs the steps in assembly (`safegcd_x86`), the
 // others in Rust (`safegcd::hdstep` for P-256, `divstep` for P-384).
 #[cfg(target_pointer_width = "64")]
@@ -317,6 +317,12 @@ pub fn ct_p256_fn_invert(a: &[u64; 4]) -> [u64; 4] {
 #[no_mangle]
 pub fn ct_p384_fp_invert(a: &[u64; 6]) -> [u64; 6] {
     ic_ec::ct_probes::p384_fp_invert(a)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p384_fn_invert(a: &[u64; 6]) -> [u64; 6] {
+    ic_ec::ct_probes::p384_fn_invert(a)
 }
 
 // Ed448's signing, portable on every target: the field, the table read and

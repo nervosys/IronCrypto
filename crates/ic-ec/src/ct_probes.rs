@@ -675,6 +675,15 @@ pub fn p384_fp_invert(a: &[u64; 6]) -> [u64; 6] {
     crate::nist::safegcd::invert_384::<crate::p384::FpModulus>(a)
 }
 
+/// P-384's scalar-ring inversion by divsteps, on ECDSA's secret nonce (and
+/// verification's public `s`): the same batches as [`p384_fp_invert`], with
+/// the order's limbs for the prime's. Words in and out, as that one.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+#[inline(always)]
+pub fn p384_fn_invert(a: &[u64; 6]) -> [u64; 6] {
+    crate::nist::safegcd::invert_384::<crate::p384::FnModulus>(a)
+}
+
 /// P-521's field multiplication, words in and out: the product and the
 /// reduction specialised to its Mersenne prime, without the conversions
 /// around them.
