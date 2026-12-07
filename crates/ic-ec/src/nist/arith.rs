@@ -507,6 +507,12 @@ pub(crate) const fn compute_r2<const N: usize>(m: [u64; N]) -> [u64; N] {
     x
 }
 
+/// Bytes `from_bytes` scrubs below its frame once the decoding has
+/// returned: the decoding's frame and the conversion's below it, with
+/// margin. On x86-64 the conversion alone is 144 bytes for P-384 and 216 for
+/// P-521, with its saved registers and return address.
+pub(crate) const DECODE_SCRUB: usize = 1024;
+
 /// Decode big-endian bytes into little-endian limbs.
 ///
 /// The byte width need not be `8 * N`: P-521's field elements are 66 bytes in
@@ -995,6 +1001,32 @@ macro_rules! mont_field {
                 Self(Self::mont_mul_raw(limbs, Self::R2))
             }
 
+            /// [`Field::from_bytes`] before its scrub. Never inlined, so
+            /// that everything it holds is below the caller's frame, where
+            /// the scrub reaches: the plain limbs, held in a `Secret` and
+            /// wiped on both ways out (docs/CONSTANT_TIME.md, "The scalar
+            /// and the entry in the multiplications' frames"); the copy of
+            /// them that the conversion into Montgomery form keeps in its own
+            /// frame, which LLVM takes the multiplicand from (`mulq
+            /// 48(%rsp)` in P-384's `to_mont`), and which nothing wipes; and
+            /// the caller's callee-saved registers, which hold the limbs
+            /// here and are restored before the scrub runs, whose own saves
+            /// of them would otherwise keep a limb (P-521's, `rdi`, saved by
+            /// the scrub's `rep stosb`).
+            #[inline(never)]
+            fn from_bytes_unscrubbed(
+                bytes: &<Self as $crate::nist::arith::Field>::Bytes,
+            ) -> Option<Self> {
+                let limbs = $crate::nist::arith::Secret::new(
+                    $crate::nist::arith::from_be_bytes::<$limbs>(bytes.as_ref()),
+                );
+                let (_, borrow) = $crate::nist::arith::sbb(*limbs, Self::MODULUS);
+                if borrow == 0 {
+                    return None;
+                }
+                Some(Self::to_mont(*limbs))
+            }
+
             /// [`Self::to_mont`] for a curve constant, evaluated at compile
             /// time. Not for secrets: it skips the barrier `to_mont` has.
             pub const fn to_mont_const(limbs: [u64; $limbs]) -> Self {
@@ -1124,18 +1156,13 @@ macro_rules! mont_field {
 
             fn from_bytes(bytes: &Self::Bytes) -> Option<Self> {
                 // The plain limbs are the encoding's value: a private key's,
-                // from `scalar_from_slice`. Without `std` nothing scrubs the
-                // stack afterwards, so they are held in a `Secret` and wiped
-                // on both ways out (docs/CONSTANT_TIME.md, "The scalar and
-                // the entry in the multiplications' frames").
-                let limbs = $crate::nist::arith::Secret::new(
-                    $crate::nist::arith::from_be_bytes::<$limbs>(bytes.as_ref()),
-                );
-                let (_, borrow) = $crate::nist::arith::sbb(*limbs, Self::MODULUS);
-                if borrow == 0 {
-                    return None;
-                }
-                Some(Self::to_mont(*limbs))
+                // or an ECDSA nonce's, from `scalar_from_slice`. The decoding
+                // is a call of its own, and the stack it used is scrubbed
+                // when it returns (docs/CONSTANT_TIME.md, "Residue
+                // follow-ups").
+                let value = Self::from_bytes_unscrubbed(bytes);
+                ic_core::stack_scrub::<{ $crate::nist::arith::DECODE_SCRUB }>();
+                value
             }
 
             fn from_bytes_reduced(bytes: &Self::Bytes) -> Self {

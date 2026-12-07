@@ -166,8 +166,11 @@ fn rfc6979_nonce<C: EcdsaCurve>(
     // or a block of T. Its key setup -- two compressions -- is done once
     // and the keyed state cloned for each (`hmac`). This frame holds that
     // one keyed state; each clone, and each new key's setup (`rekey`), is
-    // in a frame of its own that is popped when it returns.
-    let mut keyed = C::Hmac::new(k)?;
+    // in a frame of its own that is popped when it returns. The first key
+    // is public (all zeros); it is keyed in place anyway, where every later
+    // key replaces it (`rekey`), and the slot's state is wiped as it drops.
+    let mut slot = None;
+    let keyed = C::Hmac::new_in(&mut slot, k)?;
     // Each V is a MAC of the last, so its tag goes here first; wiped with
     // the rest on the way out. Every K and V is enough, with the message, to
     // derive the nonce and so the key.
@@ -175,15 +178,15 @@ fn rfc6979_nonce<C: EcdsaCurve>(
     let tag = &mut tag_buf[..tag_len];
 
     // K = HMAC_K(V || 0x00 || int2octets(x) || bits2octets(h1))
-    hmac(&keyed, &[v, &[0x00], private_key, e_octets], k);
-    rekey(&mut keyed, k)?;
-    hmac(&keyed, &[v], tag);
+    hmac(keyed, &[v, &[0x00], private_key, e_octets], k);
+    rekey(keyed, k)?;
+    hmac(keyed, &[v], tag);
     v.copy_from_slice(tag);
 
     // K = HMAC_K(V || 0x01 || int2octets(x) || bits2octets(h1))
-    hmac(&keyed, &[v, &[0x01], private_key, e_octets], k);
-    rekey(&mut keyed, k)?;
-    hmac(&keyed, &[v], tag);
+    hmac(keyed, &[v, &[0x01], private_key, e_octets], k);
+    rekey(keyed, k)?;
+    hmac(keyed, &[v], tag);
     v.copy_from_slice(tag);
 
     let mut found = 0usize;
@@ -198,7 +201,7 @@ fn rfc6979_nonce<C: EcdsaCurve>(
         // SHA-512 gives 512 bits against a 521-bit order.
         let mut tlen = 0usize;
         while tlen * 8 < C::ORDER_BITS {
-            hmac(&keyed, &[v], tag);
+            hmac(keyed, &[v], tag);
             v.copy_from_slice(tag);
             let take = core::cmp::min(tag_len, MAX_T - tlen);
             t_buf[tlen..tlen + take].copy_from_slice(&v[..take]);
@@ -224,9 +227,9 @@ fn rfc6979_nonce<C: EcdsaCurve>(
         }
 
         // K = HMAC_K(V || 0x00); V = HMAC_K(V)
-        hmac(&keyed, &[v, &[0x00]], k);
-        rekey(&mut keyed, k)?;
-        hmac(&keyed, &[v], tag);
+        hmac(keyed, &[v, &[0x00]], k);
+        rekey(keyed, k)?;
+        hmac(keyed, &[v], tag);
         v.copy_from_slice(tag);
     }
 
@@ -244,28 +247,28 @@ fn rfc6979_nonce<C: EcdsaCurve>(
 /// `HMAC_K(parts...)` into `out`, `TAG_LEN` bytes, from `keyed`, the state
 /// with `K` already set up. Never inlined, so that the clone it works on is
 /// in this frame and popped on return, not one more state in
-/// `rfc6979_nonce`'s. Into the caller's buffer, and this frame's tag wiped:
-/// returned by value, each tag (a K or a V) was a local of
-/// `rfc6979_nonce`'s frame, four of them side by side, which nothing wiped
-/// (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without `std`").
+/// `rfc6979_nonce`'s. Into the caller's buffer: returned by value, each tag
+/// (a K or a V) was a local of `rfc6979_nonce`'s frame, four of them side
+/// by side, which nothing wiped (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH
+/// residue without `std`"). Finished in place, straight into `out`: a
+/// finalization that took the clone by value copied it, and the copy left
+/// behind held the last V (docs/CONSTANT_TIME.md, "Residue follow-ups").
 #[inline(never)]
 fn hmac<H: Mac>(keyed: &H, parts: &[&[u8]], out: &mut [u8]) {
     let mut mac = keyed.clone();
     for part in parts {
         mac.update(part);
     }
-    let mut tag = mac.finalize();
-    out.copy_from_slice(tag.as_ref());
-    tag.as_mut().zeroize();
+    mac.finalize_into(out);
 }
 
-/// Replace `keyed` with a state set up for `key`, the old one wiped as it
-/// drops. Never inlined, for the same reason as [`hmac`]: the new state is
-/// built in this frame.
+/// Key `keyed` afresh with `key`, in place, the old state wiped as it is
+/// replaced. Never inlined, for the same reason as [`hmac`]: the key setup's
+/// temporaries are in this frame. In place rather than `H::new`, whose
+/// returned state was copied, and the copy left behind.
 #[inline(never)]
 fn rekey<H: Mac>(keyed: &mut H, key: &[u8]) -> Result<()> {
-    *keyed = H::new(key)?;
-    Ok(())
+    keyed.rekey(key)
 }
 
 /// Load a private key, rejecting zero and anything at or above `n`.

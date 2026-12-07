@@ -154,7 +154,13 @@ done
 # optimised. The AES-GCM nonce ones run only optimised: in ic-kdf, whose
 # tests without std keep ic-cipher without it, the portable path, and with
 # std the AES-NI path, whose fused kernels ic-cipher's own test checks.
+# ECDSA signing and scalar decoding run only optimised, with and without std
+# ("Residue follow-ups").
 echo "-- no_std residue, release"
+cargo test --release -p ic-ec --no-default-features --test ecdsa_residue
+cargo test --release -p ic-ec --test ecdsa_residue
+cargo test --release -p ic-ec --no-default-features --lib -- decoding_a_scalar_leaves
+cargo test --release -p ic-ec --lib -- decoding_a_scalar_leaves
 cargo test --release -p ic-kdf --no-default-features --test gcm_nonce_residue
 cargo test --release -p ic-kdf --test gcm_nonce_residue
 cargo test --release -p ic-cipher --lib -- gcm::tests::no_path_leaves_the_nonce_in_dead_stack

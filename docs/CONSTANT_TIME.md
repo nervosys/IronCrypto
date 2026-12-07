@@ -7091,3 +7091,90 @@ and 0.98x; over 16 KiB seal 0.96x and 1.06x, open 1.11x (0.760 us,
 the other's, and the change adds one reload per block on the portable
 path and a few instructions per call on the AES-NI one: parity, on a
 machine another agent's builds shared.
+
+## Residue follow-ups, 2026-12-07
+
+Items earlier sections left open for builds without `std`, where nothing
+scrubs the stack after an operation, measured again and closed. The
+harness is the one of "Ed448, RSA and FFDH residue without `std`" and
+"HMAC, SHA-2 and HPKE residue", extended to know each value searched for:
+`ic-ec` without `std`, release with fat LTO, x86-64 Windows on the Zen 5,
+64 KiB below the probe painted, each operation run twice with each of two
+keys; "kd" counts the bytes from 1 KiB below the probe that differ between
+the keys and agree between the runs, and a named value is found when any
+eight-byte run of it, in any of the forms listed there, is in the image.
+
+### ECDSA's nonce and RFC 6979's state
+
+What signing left, at c51d841, without `std` (IFMA is the default build;
+"portable" is `--cfg ic_no_avx512`, the portable multiplication, which
+brainpoolP384r1 runs on every CPU):
+
+| Curve, build | kd | Named |
+| --- | --- | --- |
+| P-384, portable | 4570 | the last `V`, 41 windows; the whole of `k`, as limbs |
+| brainpoolP384r1 | 4794 | the last `V`, 41 windows |
+| P-521, portable | 3894 | `k`, big-endian, 59 windows |
+| P-521, IFMA | 3891 | `k`, big-endian, 59 windows |
+| P-384, IFMA | 3183 | none |
+
+With `std` signing scrubs on return, and nothing named was left before or
+after. Three causes:
+
+- **The RFC 6979 helper** (`rfc6979_nonce`) keyed each HMAC with
+  `Mac::new`, whose returned state is a copy ("Keyed in place"), and
+  finished each by value. It now keys one HMAC in place with `Mac::new_in`,
+  rekeys that instance with `rekey` for each new `K`, and finishes each
+  step straight into `V` or `K` with `finalize_into`. Alone, this removes
+  the `V`s, but not P-384's `k`.
+- **Decoding a scalar.** `Field::from_bytes`, through which the accepted
+  candidate becomes the nonce, held the limbs in a `Secret`, but the
+  conversion into Montgomery form below it kept its own copy of them in its
+  frame (`mulq 48(%rsp)` in P-384's `to_mont`), which nothing wiped. The
+  decoding is now an out-of-line call (`from_bytes_unscrubbed`), and
+  `from_bytes` scrubs 1 KiB below its frame when it returns
+  (`DECODE_SCRUB`, in either build; `ic_core::stack_scrub` needs no
+  `std`). It is out of line so that the scrub reaches the conversion's
+  frame and the callee-saved registers the decoding used are restored
+  before the scrub saves them: scrubbing in the same frame left a P-521
+  limb in the scrub's own save of `rdi`, even with 4 KiB scrubbed.
+- **P-521's own multiplication** (`p521_58`), which "The scalar and the
+  entry in the multiplications' frames" had not read, took the scalar's
+  encoding as a temporary and returned its signed digits by value from
+  `digits5`. Both are now held in a `Secret`; `digits5` writes into the
+  caller's and keeps the scalar's words in one of its own.
+
+After, without `std`: P-384 portable kd 3168, brainpoolP384r1 3355, P-521
+3525 on either path, P-384 IFMA 3183, and nothing named on any of them;
+with `std`, at most 2 key-dependent bytes and nothing named. For anything
+else, residue checks: see the tests.
+
+Checks:
+
+- `ic-ec/tests/ecdsa_residue.rs` (new) transcribes RFC 6979 section 3.2
+  from the specification, checks the transcription against the rule
+  rather than a constant (the signature's `r` is the x coordinate of `kG`,
+  computed as `k`'s ECDH public key), and fails on any eight-byte run of
+  the private key, each `K` and each `K` XOR either pad, each `V`, or `k`,
+  as bytes, reversed, or as four- or eight-byte words, after signing on
+  P-256, P-384, P-521 and brainpoolP384r1. Optimised builds, with and
+  without `std`.
+- `ic-ec`'s `decoding_a_scalar_leaves_no_limbs_in_dead_stack` decodes a
+  scalar on each curve on a painted stack and fails on any of its limbs.
+- Break-checks, each without `std`: the helper as at c51d841 fails the
+  first (brainpoolP384r1's second `K`, with its pads, and second `V`);
+  `from_bytes` without the scrub fails the second on every curve, with and
+  without `std`, and fails the first under `--cfg ic_no_avx512` (P-256 and
+  P-384, the third `V` and `k`; P-521, `k`); `p521_58` as at c51d841
+  fails the first (P-521, `k`). `scripts/check.sh` runs both optimised.
+
+Speed, the harness's binaries from c51d841 and this tree, alternating which
+ran first, ten rounds per build, medians of the rounds' best-of-batch times
+(minimum to maximum in brackets), on the Zen 5. Without `std`, portable:
+P-256 signing 42.9 us (42.2-58.2) before and 43.0 (41.8-56.7) after, P-384
+195.8 (191.2-265.5) and 195.8 (190.5-266.0), brainpoolP384r1 243.4 and
+243.9, verification 1.00x and 1.01x. With `std`, portable: P-256 signing
+1.00x, P-384 0.99x, brainpoolP384r1 1.01x. With `std`, default build: P-256
+0.99x, brainpoolP384r1 0.99x, verification 1.00x; P-384 signing measured
+38.9 us (37.9-47.5) before and 32.6 (32.0-40.9) after, which nothing in
+this change accounts for and which is not claimed. Parity.

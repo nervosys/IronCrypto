@@ -346,6 +346,24 @@ all of them.
   optimised. Outputs are unchanged; AES-256-GCM over 1 and 16 KiB measured at parity
   with and without `std`, inside a noisy shared machine's spread
   (docs/CONSTANT_TIME.md, "Keyed in place").
+- **ECDSA signing without `std` no longer leaves its nonce or RFC 6979's
+  state in dead stack.** The RFC 6979 helper keys one HMAC in place with
+  `Mac::new_in`, rekeys it for each new `K` and finishes each step into its
+  destination, where it keyed with `Mac::new` and finished by value; it
+  left the last `V`. Decoding a scalar (`Field::from_bytes`, which the
+  nonce goes through) is now an out-of-line call whose stack is scrubbed,
+  1 KiB, when it returns: the conversion into Montgomery form kept the
+  limbs in its own frame, and on P-384's portable multiplication that was
+  the whole nonce. P-521's multiplication holds the scalar's encoding and
+  its signed digits in a `Secret`; it left the nonce. Measured (x86-64,
+  without `std`): P-256, P-384, P-521 and brainpoolP384r1 signing leave
+  no run of the private key, any `K` or `V`, or `k`, on the IFMA and
+  portable paths. New tests `ic-ec/tests/ecdsa_residue.rs`, against an
+  independent transcription of RFC 6979 checked by `r`, and
+  `decoding_a_scalar_leaves_no_limbs_in_dead_stack`; `scripts/check.sh`
+  runs both optimised, with and without `std`. Outputs are unchanged;
+  signing and verification measured at parity (docs/CONSTANT_TIME.md,
+  "Residue follow-ups").
 - The compiled-code probe build is pinned to rustc 1.100.0, in
   `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
   stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where

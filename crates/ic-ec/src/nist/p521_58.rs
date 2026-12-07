@@ -30,7 +30,7 @@
 //! only feed a multiplication or a square. A product accepts any limbs below
 //! `2^61`: a column is at most nine terms of `2^61 * 2^62`, under `2^127`.
 
-use super::arith::{Field, ScanMasks};
+use super::arith::{Encoded, Field, ScanMasks, Secret};
 use super::gentable::{digit_count, WIDTH};
 use super::point::{AffinePoint, Point};
 use crate::p521::{Fn, Fp, P521};
@@ -482,12 +482,17 @@ const _: () = assert!(WIDTH == 5 && digit_count(66, WIDTH) == 106);
 /// the compiled-code gate: every window is read at a public position as two
 /// words shifted together, with no test of whether it straddles them, and
 /// the top digit is outside the loop. Branch-free in the scalar.
-fn digits5(bytes: &[u8; 66]) -> [i8; 106] {
-    let mut limbs = [0u64; 10];
+///
+/// Into the caller's slot, a [`Secret`] it wipes, and the scalar's words
+/// held in one of this frame's: returned by value, the digits were copied
+/// out of a frame that nothing cleared, and so were the words, and without
+/// `std` an ECDSA nonce stayed in dead stack (docs/CONSTANT_TIME.md,
+/// "Residue follow-ups").
+fn digits5(bytes: &[u8; 66], digits: &mut [i8; 106]) {
+    let mut limbs = Secret::new([0u64; 10]);
     for (i, byte) in bytes.iter().rev().enumerate() {
         limbs[i / 8] |= u64::from(*byte) << (8 * (i % 8));
     }
-    let mut digits = [0i8; 106];
     let mut carry = 0i16;
     for (i, digit) in digits.iter_mut().take(105).enumerate() {
         let bit = 5 * i;
@@ -498,7 +503,6 @@ fn digits5(bytes: &[u8; 66]) -> [i8; 106] {
     }
     // Bits 525 to 529: the scalar's top three, and the last carry.
     digits[105] = (((limbs[8] >> 13) & 31) as i16 + carry) as i8;
-    digits
 }
 
 /// `1..=16` times the base, affine, into `xs` and `ys`:
@@ -643,8 +647,12 @@ impl Jac {
 /// as there (mixed here, the window being affine), and the same complete
 /// addition at the end, done on `Point` after converting back. Constant
 /// time: the digits only reach [`select`]'s masks.
+///
+/// The scalar's encoding is held in a [`Secret`]: a temporary, it was left
+/// in this frame, the whole ECDSA nonce without `std`.
 pub(crate) fn mul_scalar(p: &Point<P521>, scalar: &Fn) -> Point<P521> {
-    mul_scalar_bytes(p, &scalar.to_bytes())
+    let bytes = Secret::new(Encoded(scalar.to_bytes()));
+    mul_scalar_bytes(p, &bytes.0)
 }
 
 /// [`mul_scalar`] from the scalar's 66 bytes, big-endian, on the fastest
@@ -663,7 +671,8 @@ fn mul_scalar_bytes(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> {
 
 /// [`mul_scalar_bytes`] on the portable field.
 fn mul_scalar_bytes_portable(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> {
-    let digits = digits5(scalar);
+    let mut digits = Secret::new([0i8; 106]);
+    digits5(scalar, &mut digits);
     let base = Jac::from_point(p);
     let mut xs = [Fe::ONE; 16];
     let mut ys = [Fe::ONE; 16];
@@ -983,11 +992,15 @@ mod tests {
         for k in scalars() {
             let b = k.to_bytes();
             let generic = signed_digits_w(&b, WIDTH);
-            assert_eq!(&digits5(&b)[..], &generic[..106]);
+            let mut digits = [0i8; 106];
+            digits5(&b, &mut digits);
+            assert_eq!(&digits[..], &generic[..106]);
         }
         // The largest 66-byte string too, beyond the ring.
         let b = [0xff; 66];
-        assert_eq!(&digits5(&b)[..], &signed_digits_w(&b, WIDTH)[..106]);
+        let mut digits = [0i8; 106];
+        digits5(&b, &mut digits);
+        assert_eq!(&digits[..], &signed_digits_w(&b, WIDTH)[..106]);
     }
 
     #[test]

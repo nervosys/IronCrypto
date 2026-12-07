@@ -38,6 +38,7 @@
 mod kernels;
 
 use super::{digits5, select, window, Fe, Jac, Point, P521, WIDTH};
+use crate::nist::arith::Secret;
 use ic_core::Zeroize;
 use kernels::{H, P521_WS, QX, QY, R, SX, SY, SZ, X, Y, Z};
 
@@ -212,7 +213,8 @@ pub(super) unsafe fn mul_scalar_unchecked(p: &Point<P521>, scalar: &[u8; 66]) ->
     let mut ws = [0u64; P521_WS];
     ws[X] = 1;
     ws[Y] = 1;
-    let digits = digits5(scalar);
+    let mut digits = Secret::new([0i8; 106]);
+    digits5(scalar, &mut digits);
     let base = Jac::from_point(p);
     let mut xs = [Fe::ONE; 16];
     let mut ys = [Fe::ONE; 16];

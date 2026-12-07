@@ -1765,4 +1765,84 @@ mod tests {
             check::<crate::brainpool::p256r1::BrainpoolP256r1>();
         }
     }
+
+    /// Decoding a scalar leaves none of its plain limbs in the dead stack
+    /// below the caller. The conversion into Montgomery form keeps its own
+    /// copy of them in its frame, and the caller's callee-saved registers
+    /// hold them; `from_bytes` decodes in a call of its own and scrubs the
+    /// stack it used. Without that, P-384's conversion left all six words,
+    /// so that ECDSA signing without `std` left its nonce, and a scrub from
+    /// the decoding's own frame kept one of P-521's in its save of `rdi`
+    /// (docs/CONSTANT_TIME.md, "Residue follow-ups"). Each full limb is
+    /// looked for as the eight bytes it has in memory. Optimised builds
+    /// only, with `std` or without: unoptimised, `from_bytes` keeps
+    /// temporaries of its own.
+    #[cfg(all(not(debug_assertions), not(miri)))]
+    #[test]
+    #[allow(unsafe_code)]
+    fn decoding_a_scalar_leaves_no_limbs_in_dead_stack() {
+        const REGION: usize = 8192;
+        #[inline(never)]
+        fn paint() {
+            let mut buf = [0xa5u8; REGION + 1024];
+            core::hint::black_box(&mut buf);
+        }
+        #[inline(never)]
+        fn here() -> usize {
+            let marker = 0u8;
+            core::hint::black_box(&marker) as *const u8 as usize
+        }
+        /// Paint, decode `bytes`, and read back the `REGION` bytes below.
+        #[inline(never)]
+        fn image<C: Curve>(bytes: &[u8]) -> std::vec::Vec<u8> {
+            let mut out = std::vec![0u8; REGION];
+            let top = here();
+            paint();
+            core::hint::black_box(C::scalar_from_slice(core::hint::black_box(bytes)));
+            let base = top - REGION;
+            for (i, o) in out.iter_mut().enumerate() {
+                // SAFETY: the address lies in this thread's stack, below the
+                // current frame and inside the bytes `paint` wrote, so it is
+                // mapped and readable; nothing else writes it meanwhile.
+                *o = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
+            }
+            out
+        }
+        fn check<C: Curve>(failures: &mut std::vec::Vec<std::string::String>) {
+            let mut state = 0x5eed_u64;
+            for _ in 0..4 {
+                let mut bytes = C::Scalar::zero_bytes();
+                for b in bytes.as_mut() {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    *b = (state >> 56) as u8;
+                }
+                // Below the order: the top byte cleared.
+                bytes.as_mut()[0] = 0;
+                let bytes = bytes.as_ref();
+                assert!(C::scalar_from_slice(bytes).is_some(), "{}", C::NAME);
+                let img = image::<C>(bytes);
+                for limb in bytes.rchunks_exact(8) {
+                    let mut word = [0u8; 8];
+                    word.copy_from_slice(limb);
+                    word.reverse();
+                    if img.windows(8).any(|w| w == word) {
+                        failures.push(std::format!("{}: limb {word:02x?}", C::NAME));
+                    }
+                }
+            }
+        }
+        let mut failures = std::vec::Vec::new();
+        check::<P256>(&mut failures);
+        check::<P384>(&mut failures);
+        check::<P521>(&mut failures);
+        // Outside the approved set, so absent from `ic_approved_only` builds.
+        #[cfg(not(ic_approved_only))]
+        {
+            check::<crate::secp256k1::Secp256k1>(&mut failures);
+            check::<crate::brainpool::p384r1::BrainpoolP384r1>(&mut failures);
+        }
+        assert!(failures.is_empty(), "left in dead stack: {failures:?}");
+    }
 }
