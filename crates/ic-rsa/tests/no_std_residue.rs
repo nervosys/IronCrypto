@@ -1,10 +1,15 @@
-//! Without `std`, nothing scrubs the stack after finite-field Diffie-Hellman,
-//! so what its frames hold when they die is what stays. This checks the
-//! private key and the shared secret are not among it: after
-//! `Ffdhe2048::public_key` and `Ffdhe2048::agree`, no sixteen-byte run of
-//! either, in either byte order, is left in the painted stack below the
-//! caller (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without
-//! `std`" and "Residue follow-ups").
+//! Without `std`, nothing scrubs the stack after finite-field Diffie-Hellman
+//! or an RSA key operation, so what their frames hold when they die is what
+//! stays. This checks that the named secrets are not among it, in the
+//! painted stack below the caller, in either byte order:
+//!
+//! - after `Ffdhe2048::public_key` and `Ffdhe2048::agree`, no sixteen-byte
+//!   run of the private key or the shared secret (docs/CONSTANT_TIME.md,
+//!   "Ed448, RSA and FFDH residue without `std`" and "Residue follow-ups");
+//! - after `RsaPrivateKey::from_primes`, `generate`, `raw_private`,
+//!   `exponent_bytes` and the primality test on a prime, no eight-byte run
+//!   of `p`, `q`, `d`, `dP`, `dQ` or `qInv` (docs/CONSTANT_TIME.md, "RSA
+//!   keys built in place").
 //!
 //! Before 2026-12-06 the exponentiation built its result in a local and
 //! returned a copy, twice over (`pow_mont`, then `pow`), and `ffdh`'s wipe
@@ -12,10 +17,19 @@
 //! Before 2026-12-07 the private exponent was decoded into an `Option` and
 //! moved into its variable through `xmm6`, which the Windows x64
 //! convention has a callee save, and the exponentiation's callees saved it:
-//! its two low words were left 45 KiB down, after all three operations. It
-//! checks the named values only: the exponentiation's temporaries depend on
-//! the private key too, and stay without `std`. Sixteen bytes, two words:
-//! the copies this looks for are whole numbers or pairs of words.
+//! its two low words were left 45 KiB down, after all three operations.
+//! Until then too an RSA key was built in locals and moved, 4.5 KiB at a
+//! time, through four frames, and the Montgomery products kept the words of
+//! the prime they reduced by in their spill slots: `from_primes` left up to
+//! ten copies of each prime and four of each CRT value, and `generate` and
+//! the private operation left all of `q`. The primality test left words of
+//! the prime it accepted, from its trial division's `u128` remainders and
+//! from its squarings' products.
+//!
+//! It checks the named values only: the exponentiations' temporaries depend
+//! on the private key too. Sixteen bytes, two words, for FFDH: the copies it
+//! looks for are whole numbers or pairs of words. Eight for RSA, one word,
+//! since a spill slot holds one.
 //!
 //! Optimised builds only (`scripts/check.sh` runs it with `--release`): an
 //! unoptimised build keeps the result in temporaries of its own, 40 KiB
@@ -24,15 +38,18 @@
 #![cfg(all(not(feature = "std"), not(miri), not(debug_assertions)))]
 
 use ic_core::traits::KeyAgreement;
-use ic_rsa::Ffdhe2048;
+use ic_rsa::{Ffdhe2048, RsaPrivateKey};
 use std::hint::black_box;
 
 /// Bytes painted and read back below the probe: deeper than the
-/// exponentiation's frames (48 KiB in a release build).
+/// exponentiation's frames (48 KiB in a release build) and key generation's
+/// (under 30 KiB).
 const REGION: usize = 160 * 1024;
 const PAINT: u8 = 0xA5;
-/// The shortest run of the secret looked for.
+/// The shortest run of an FFDH secret looked for.
 const RUN: usize = 16;
+/// The shortest run of an RSA secret looked for.
+const RSA_RUN: usize = 8;
 
 #[inline(never)]
 fn paint() {
@@ -76,19 +93,30 @@ fn key(fill: u8) -> Vec<u8> {
     k
 }
 
-/// Where any sixteen-byte run of `value`, in either byte order, is in
-/// `img`: the form and the depth below the probe.
-fn find(img: &[u8], value: &[u8]) -> Option<(&'static str, usize)> {
+/// Where any `run`-byte run of `value`, in either byte order, is in `img`:
+/// the form and the depth below the probe. Runs of fewer than four distinct
+/// bytes are skipped: a value's leading zeros are not a copy of it.
+fn find_run(img: &[u8], value: &[u8], run: usize) -> Option<(&'static str, usize)> {
     let reversed: Vec<u8> = value.iter().rev().copied().collect();
     for (form, v) in [("big-endian", value), ("little-endian", &reversed[..])] {
         if let Some(at) = v
-            .windows(RUN)
-            .find_map(|run| img.windows(RUN).position(|w| w == run))
+            .windows(run)
+            .filter(|r| {
+                let mut d = r.to_vec();
+                d.sort_unstable();
+                d.dedup();
+                d.len() >= 4
+            })
+            .find_map(|r| img.windows(run).position(|w| w == r))
         {
             return Some((form, REGION - at));
         }
     }
     None
+}
+
+fn find(img: &[u8], value: &[u8]) -> Option<(&'static str, usize)> {
+    find_run(img, value, RUN)
 }
 
 fn check() {
@@ -130,6 +158,92 @@ fn ffdh_leaves_no_private_key_or_shared_secret() {
     std::thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A deterministic random source, so that two runs from one seed generate
+/// one key and draw one sequence of Miller-Rabin bases.
+fn rng(seed: u8) -> ic_drbg::Rng {
+    ic_drbg::Rng::from_entropy(&[seed; 48], b"ic-rsa no_std residue").unwrap()
+}
+
+/// `p`, `q`, `d`, `dP`, `dQ` and `qInv` of a key, big-endian.
+fn rsa_secrets(key: &RsaPrivateKey) -> Vec<(&'static str, Vec<u8>)> {
+    let half = key.size() / 2;
+    let (mut p, mut q) = (vec![0u8; half], vec![0u8; half]);
+    key.prime_bytes(&mut p, &mut q).unwrap();
+    let (mut dp, mut dq, mut qinv) = (vec![0u8; half], vec![0u8; half], vec![0u8; half]);
+    key.crt_exponent_bytes(&mut dp, &mut dq, &mut qinv).unwrap();
+    let mut d = vec![0u8; key.size()];
+    key.exponent_bytes(&mut d).unwrap();
+    vec![
+        ("p", p),
+        ("q", q),
+        ("d", d),
+        ("dP", dp),
+        ("dQ", dq),
+        ("qInv", qinv),
+    ]
+}
+
+fn rsa_check() {
+    let mut failures = Vec::new();
+    for seed in [0x51, 0xc3] {
+        let key = ic_rsa::generate(2048, &mut rng(seed)).unwrap();
+        let secrets = rsa_secrets(&key);
+        let (p, q) = (&secrets[0].1, &secrets[1].1);
+        let mut c = vec![0u8; key.size()];
+        c[key.size() - 1] = 2;
+        let mut out = vec![0u8; key.size()];
+        for op in [
+            "from_primes",
+            "generate",
+            "raw_private",
+            "exponent_bytes",
+            "primality",
+        ] {
+            let mut f = || match op {
+                // Each result is held where it is returned and dropped
+                // there, as a caller that keeps its key does: an `unwrap`
+                // would move it, and the copy would be this test's own.
+                "from_primes" => {
+                    let k = RsaPrivateKey::from_primes(black_box(p), q, 65537);
+                    assert!(black_box(&k).is_ok());
+                }
+                "generate" => {
+                    let k = ic_rsa::generate(2048, &mut rng(black_box(seed)));
+                    assert!(black_box(&k).is_ok());
+                }
+                "raw_private" => key.raw_private(black_box(&c), &mut out).unwrap(),
+                "exponent_bytes" => key.exponent_bytes(black_box(&mut out)).unwrap(),
+                _ => {
+                    let mut bases = rng(0x77);
+                    let prime = ic_rsa::key::probable_prime_be(black_box(p), &mut bases);
+                    assert_eq!(prime, Some(true));
+                }
+            };
+            f();
+            let img = image(&mut f);
+            for (name, value) in &secrets {
+                if let Some((form, depth)) = find_run(&img, value, RSA_RUN) {
+                    failures.push(format!(
+                        "{op}, key {seed:#x}: {name}, {form}, {depth} bytes down"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "left in dead stack: {failures:?}");
+}
+
+#[test]
+fn rsa_leaves_no_prime_or_private_exponent() {
+    // Its own thread, for the stack, as above.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(rsa_check)
         .unwrap()
         .join()
         .unwrap();

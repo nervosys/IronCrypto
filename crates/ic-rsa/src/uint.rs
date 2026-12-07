@@ -247,7 +247,26 @@ impl<const L: usize> FixedUint<L> {
     }
 
     /// Remainder modulo a small integer, variable time. Public values only.
+    ///
+    /// Key generation's trial division runs it on secret candidates all the
+    /// same, where only its timing is accepted (`is_probable_prime`), so
+    /// for a divisor below 2^32, as all of that one's are, each step is a
+    /// `u64` division of a half word, in registers. A `u128` remainder is a
+    /// call to `__umodti3`, which on Windows x64 takes its operands through
+    /// memory: the last two words divided stayed in the caller's frame. Two
+    /// divisions a word where that was one, so the words above the value's
+    /// top word, which leave the remainder zero, are skipped: a candidate's
+    /// length is public.
     pub fn rem_u64(&self, m: u64) -> u64 {
+        if m <= u64::from(u32::MAX) {
+            let top = self.0.iter().rposition(|&w| w != 0).map_or(0, |i| i + 1);
+            let mut rem = 0u64;
+            for &w in self.0[..top].iter().rev() {
+                rem = ((rem << 32) | (w >> 32)) % m;
+                rem = ((rem << 32) | (w & 0xFFFF_FFFF)) % m;
+            }
+            return rem;
+        }
         let mut rem = 0u128;
         for i in (0..L).rev() {
             rem = ((rem << 64) | self.0[i] as u128) % (m as u128);
@@ -771,8 +790,31 @@ where
 {
     fn drop(&mut self) {
         self.0.zeroize();
+        // The products' own frames, dead below this one: see
+        // [`PRODUCT_SCRUB`].
+        ic_core::stack_scrub::<PRODUCT_SCRUB>();
     }
 }
+
+/// Bytes of stack below the frame that drops a [`Scratch`] overwritten when
+/// it drops, in every build: the dead frames of the Montgomery products that
+/// used it.
+///
+/// The portable products ([`cios`], [`sqr`]) at the widths
+/// [`FixedModulus::mul_into`] and [`FixedModulus::sqr_into`] give constant
+/// loop bounds load every word of the modulus, and of `a`, before the first
+/// row, more words than there are registers, and keep them in their frame's
+/// spill slots, where nothing wipes them. The modulus is a secret prime in
+/// the CRT halves and in key generation: the last product modulo `q` left all
+/// of `q` below the private operation and below key generation, in builds
+/// without `std`, where nothing else scrubs. Reading the modulus afresh in
+/// each row instead, through a register-only barrier, kept it out of the
+/// slots and cost about two percent of a portable RSA-2048 signature; this
+/// costs one `rep stosb` of a kilobyte per [`Scratch`], one per
+/// exponentiation (docs/CONSTANT_TIME.md, "RSA keys built in place"). A
+/// product's frame, with the scrub's own, is under 300 bytes on x86-64, and
+/// [`Mont64`]'s 128-word squaring, where it is not inlined, adds under 400.
+const PRODUCT_SCRUB: usize = 1024;
 
 /// `out = t - n` if `top` is set or `t >= n`, else `t`; `t` below `2n`.
 ///
@@ -1080,23 +1122,44 @@ where
 {
     /// Prepare `n` for Montgomery arithmetic. `n` must be odd and non-zero.
     pub fn new(n: FixedUint<L>) -> Option<Self> {
-        if !n.is_odd() {
-            return None;
-        }
-        let bits = n.bits();
-        if bits == 0 {
-            return None;
-        }
-        let limbs = bits.div_ceil(64);
+        let mut m = FixedModulus { n, ..Self::BLANK };
+        m.prepare().then_some(m)
+    }
 
-        let mut m = FixedModulus {
-            n,
-            limbs,
-            n0inv: neg_inv(n.0[0]),
-            r2: FixedUint::ZERO,
-        };
-        m.r2 = m.compute_r2();
-        Some(m)
+    /// A modulus of zero, unprepared: a place to build one in, with
+    /// [`FixedModulus::value_mut`] and [`FixedModulus::prepare`]. No
+    /// arithmetic takes it.
+    pub(crate) const BLANK: Self = FixedModulus {
+        n: FixedUint::ZERO,
+        limbs: 0,
+        n0inv: 0,
+        r2: FixedUint::ZERO,
+    };
+
+    /// The value, to be written where it lies, for a secret modulus: a
+    /// prime of a private key, or a prime candidate. [`FixedModulus::new`]
+    /// takes it by value, and the copy that move leaves is the caller's,
+    /// which nothing wipes. The modulus is not usable again until
+    /// [`FixedModulus::prepare`] has run.
+    pub(crate) fn value_mut(&mut self) -> &mut FixedUint<L> {
+        &mut self.n
+    }
+
+    /// Prepare the value in place for Montgomery arithmetic: [`FixedModulus::new`]
+    /// on a value already in `self`. `false`, and the constants left as they
+    /// were, when the value is even or zero.
+    pub(crate) fn prepare(&mut self) -> bool {
+        if !self.n.is_odd() {
+            return false;
+        }
+        let bits = self.n.bits();
+        if bits == 0 {
+            return false;
+        }
+        self.limbs = bits.div_ceil(64);
+        self.n0inv = neg_inv(self.n.0[0]);
+        self.set_r2();
+        true
     }
 
     /// [`FixedModulus::new`], with `R^2 mod n` found by long division
@@ -1185,7 +1248,10 @@ where
     /// of two dividing `64L` makes `k` the odd part of `L`: a few dozen
     /// doublings and about ten squarings, where doubling all the way from one
     /// took `128L` steps -- most of the cost of parsing a public key.
-    fn compute_r2(&self) -> FixedUint<L> {
+    ///
+    /// Written into `self.r2`, and the two values it is built in are wiped:
+    /// they are powers of two modulo `n`, and `n` may be a secret prime.
+    fn set_r2(&mut self) {
         let limbs = self.limbs;
         let bits = self.n.bits();
         let total = 64 * limbs;
@@ -1195,7 +1261,7 @@ where
         let mut x = FixedUint::<L>::ZERO;
         x.0[(bits - 1) / 64] = 1u64 << ((bits - 1) % 64);
         // Only n = 1 equals its top bit; reduce that to zero.
-        let mut x = self.reduce_once(&x);
+        self.reduce_once_in_place(&mut x);
         for _ in 0..(total + k + 1 - bits) {
             self.double_mod(&mut x);
         }
@@ -1203,9 +1269,20 @@ where
         let mut y = FixedUint::<L>::ZERO;
         for _ in 0..s {
             self.sqr_into(&x.0[..limbs], &mut y.0[..limbs], &mut scratch);
-            x = y;
+            x.0[..limbs].copy_from_slice(&y.0[..limbs]);
         }
-        x
+        self.r2 = x;
+        x.zeroize();
+        y.zeroize();
+    }
+
+    /// [`FixedModulus::reduce_once`] where `a` lies, with the difference
+    /// wiped.
+    fn reduce_once_in_place(&self, a: &mut FixedUint<L>) {
+        let mut reduced = *a;
+        let borrow = reduced.sub_assign(&self.n, self.limbs);
+        FixedUint::cmov(a, &reduced, Choice::from_u8((1 - borrow) as u8), self.limbs);
+        reduced.zeroize();
     }
 
     /// `a * b / R mod n` into `out`, all `limbs` words.
@@ -1445,6 +1522,36 @@ where
         out
     }
 
+    /// `a^2 mod n` into `out`, for `a < n`: Miller-Rabin's squarings of a
+    /// candidate's powers. Two products, `a^2 / R` and then times `R^2`,
+    /// rather than the three of `pow_public(a, 2)`; and the product between
+    /// them is in a value of this frame that is wiped, where `pow_public`
+    /// built its result in a local and returned a copy.
+    ///
+    /// The products run in [`Self::square_mod_products`], a frame below this
+    /// one, so that the words of `n` they spill are below the scratch's wipe
+    /// ([`Scratch`]): inlined here, they were spilled to this frame, above
+    /// it. Here `n` is the candidate.
+    pub(crate) fn square_mod_into(&self, a: &FixedUint<L>, out: &mut FixedUint<L>) {
+        let mut scratch = Scratch::<L>::new();
+        let mut t = FixedUint::<L>::ZERO;
+        self.square_mod_products(a, &mut t, out, &mut scratch);
+        t.zeroize();
+    }
+
+    /// The two products of [`Self::square_mod_into`], out of line.
+    #[inline(never)]
+    fn square_mod_products(
+        &self,
+        a: &FixedUint<L>,
+        t: &mut FixedUint<L>,
+        out: &mut FixedUint<L>,
+        scratch: &mut Scratch<L>,
+    ) {
+        self.sqr_into(&a.0, &mut t.0, scratch);
+        self.mul_into(&t.0, &self.r2.0, &mut out.0, scratch);
+    }
+
     /// `a * b mod n`, for `a, b < n`.
     pub fn mul_mod(&self, a: &FixedUint<L>, b: &FixedUint<L>) -> FixedUint<L> {
         // Two Montgomery multiplications: the R factors cancel.
@@ -1463,6 +1570,41 @@ where
     /// Used once per key, to derive `qInv` during generation. Never on a
     /// message. Returns `None` when `a` and the modulus are not coprime.
     pub fn invert_vartime(&self, a: &FixedUint<L>) -> Option<FixedUint<L>> {
+        let mut out = FixedUint::ZERO;
+        self.invert_vartime_into(a, &mut out).then_some(out)
+    }
+
+    /// [`FixedModulus::invert_vartime`] into `out`, for a secret: a private
+    /// key's `qInv`, `q^-1 mod p`. The value returned by the other form is
+    /// built in a local and copied, and the binary GCD's own values -- `a`,
+    /// the modulus, and the two coefficients, one of them the inverse -- are
+    /// left in its frame. Here they are wiped, and the inverse is built in
+    /// `out`. `false`, with `out` zero, when there is no inverse.
+    pub(crate) fn invert_vartime_into(&self, a: &FixedUint<L>, out: &mut FixedUint<L>) -> bool {
+        let mut u = *a;
+        self.reduce_once_in_place(&mut u);
+        let mut v = self.n;
+        let mut x2 = FixedUint::<L>::ZERO;
+        let found = self.binary_gcd(&mut u, &mut v, out, &mut x2);
+        u.zeroize();
+        v.zeroize();
+        x2.zeroize();
+        if !found {
+            out.zeroize();
+        }
+        found
+    }
+
+    /// The binary extended GCD of [`FixedModulus::invert_vartime_into`], on
+    /// its caller's values: `u = a mod n`, `v = n`, `x1` and `x2` any. The
+    /// inverse, when there is one, is left in `x1`.
+    fn binary_gcd(
+        &self,
+        u: &mut FixedUint<L>,
+        v: &mut FixedUint<L>,
+        x1: &mut FixedUint<L>,
+        x2: &mut FixedUint<L>,
+    ) -> bool {
         let limbs = self.limbs;
         let m = &self.n;
 
@@ -1495,42 +1637,41 @@ where
             }
         }
 
-        let mut u = self.reduce_once(a);
-        let mut v = *m;
-        let mut x1 = FixedUint::<L>::one();
-        let mut x2 = FixedUint::<L>::ZERO;
+        *x1 = FixedUint::<L>::one();
+        *x2 = FixedUint::<L>::ZERO;
         let one = FixedUint::<L>::one();
 
         // Bounded so a non-coprime input terminates rather than spinning.
         for _ in 0..(limbs * 64 * 4) {
             if u.cmp_vartime(&one) == core::cmp::Ordering::Equal {
-                return Some(x1);
+                return true;
             }
             if v.cmp_vartime(&one) == core::cmp::Ordering::Equal {
-                return Some(x2);
+                core::mem::swap(x1, x2);
+                return true;
             }
             if u.cmp_vartime(&FixedUint::ZERO) == core::cmp::Ordering::Equal {
-                return None;
+                return false;
             }
 
             while !u.is_odd() {
                 u.shr1(limbs);
-                half_mod(&mut x1, m, limbs);
+                half_mod(x1, m, limbs);
             }
             while !v.is_odd() {
                 v.shr1(limbs);
-                half_mod(&mut x2, m, limbs);
+                half_mod(x2, m, limbs);
             }
 
-            if u.cmp_vartime(&v) != core::cmp::Ordering::Less {
-                u.sub_assign(&v, limbs);
-                sub_mod_vartime(&mut x1, &x2, m, limbs);
+            if u.cmp_vartime(v) != core::cmp::Ordering::Less {
+                u.sub_assign(v, limbs);
+                sub_mod_vartime(x1, x2, m, limbs);
             } else {
-                v.sub_assign(&u, limbs);
-                sub_mod_vartime(&mut x2, &x1, m, limbs);
+                v.sub_assign(u, limbs);
+                sub_mod_vartime(x2, x1, m, limbs);
             }
         }
-        None
+        false
     }
 
     /// `base^e mod n` for a small public exponent.
@@ -1935,6 +2076,48 @@ mod tests {
         assert_eq!(v.0[0], 0b101);
         assert_eq!(Uint::from_u64(100).rem_u64(7), 2);
         assert_eq!(Uint::from_u64(65537).rem_u64(3), 65537 % 3);
+    }
+
+    /// The half-word path of `rem_u64`, below 2^32, against the `u128`
+    /// recurrence it replaced, on values with zero words above, below and
+    /// between, at divisors either side of 2^32 and at both ends of the
+    /// range: the rule, not a constant.
+    #[test]
+    fn rem_u64_matches_the_u128_recurrence() {
+        fn reference(v: &Uint, m: u64) -> u64 {
+            let mut rem = 0u128;
+            for &w in v.0.iter().rev() {
+                rem = ((rem << 64) | u128::from(w)) % u128::from(m);
+            }
+            rem as u64
+        }
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for words in [0usize, 1, 2, 16, 33, MAX_LIMBS] {
+            let mut v = Uint::ZERO;
+            for (i, w) in v.0[..words].iter_mut().enumerate() {
+                *w = if i % 5 == 3 { 0 } else { next() };
+            }
+            for m in [
+                1,
+                2,
+                3,
+                251,
+                65537,
+                u64::from(u32::MAX) - 1,
+                u64::from(u32::MAX),
+                u64::from(u32::MAX) + 1,
+                next() | 1,
+                u64::MAX,
+            ] {
+                assert_eq!(v.rem_u64(m), reference(&v, m), "{words} words, m {m}");
+            }
+        }
     }
 
     #[test]

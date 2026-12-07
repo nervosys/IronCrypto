@@ -37,7 +37,7 @@ use crate::uint::{
 };
 use ic_core::ct::Choice;
 use ic_core::traits::RandomSource;
-use ic_core::{ensure, Result, Zeroize, Zeroizing};
+use ic_core::{ensure, Result, WipedSlot, Zeroize, Zeroizing};
 
 /// The smallest modulus this accepts, in bits.
 ///
@@ -385,44 +385,103 @@ impl RsaPrivateKey {
     /// (`ic_core::stack_scrub`): deriving `d` and the CRT parameters leaves
     /// values of the primes in dead frames.
     pub fn from_primes(p: &[u8], q: &[u8], e: u64) -> Result<Self> {
-        let outcome = Self::from_primes_unscrubbed(p, q, e);
-        scrub_stack_keygen();
-        outcome
+        // The key is built where `from_primes_unscrubbed` returns it, which
+        // is this function's return place, and the scrub runs once it is
+        // there.
+        let _scrub = KeygenScrub;
+        Self::from_primes_unscrubbed(p, q, e)
     }
 
     /// [`Self::from_primes`] without the scrub, in its own frame, so that
     /// every value of the primes lives in this frame and below it, where the
-    /// caller's scrub reaches. [`generate`] calls this and scrubs once itself.
+    /// caller's scrub reaches.
     #[inline(never)]
     fn from_primes_unscrubbed(p: &[u8], q: &[u8], e: u64) -> Result<Self> {
+        build_in_place(|key| key.set_from_primes(p, q, e))
+    }
+
+    /// A key of zeros, for [`build_in_place`] to fill. Its secret is the CRT
+    /// variant, the one a key built from primes has, so the primes and the
+    /// CRT values can be derived in its own fields.
+    fn blank() -> Self {
+        RsaPrivateKey {
+            public: RsaPublicKey {
+                n: PublicModulus::Std(Modulus::BLANK),
+                e: 0,
+            },
+            secret: Secret::Crt(CrtParams {
+                p: Modulus::BLANK,
+                q: Modulus::BLANK,
+                dp: Uint::ZERO,
+                dq: Uint::ZERO,
+                qinv: Uint::ZERO,
+                half_bits: 0,
+            }),
+        }
+    }
+
+    /// The CRT parameters, to fill in place; an error for a key without
+    /// them, which [`Self::blank`] is not.
+    fn crt_mut(&mut self) -> Result<&mut CrtParams> {
+        match &mut self.secret {
+            Secret::Crt(crt) => Ok(crt),
+            Secret::Plain(_) => Err(ic_core::err!(Internal, "rsa key under construction")),
+        }
+    }
+
+    /// [`Self::from_primes`] into `self`, a [`Self::blank`] key: the primes
+    /// are decoded straight into the key's own moduli and everything else is
+    /// derived from them there ([`Self::derive_from_primes`]).
+    ///
+    /// Out of line, so that its frame is not part of its callers'.
+    #[inline(never)]
+    fn set_from_primes(&mut self, p: &[u8], q: &[u8], e: u64) -> Result<()> {
         ensure!(e >= 3 && e % 2 == 1, InvalidParameter, "rsa exponent");
-        let p_uint = Zeroizing::new(
-            Uint::from_be_bytes(p).ok_or(ic_core::err!(InvalidLength, "rsa prime too large"))?,
-        );
-        let q_uint = Zeroizing::new(
-            Uint::from_be_bytes(q).ok_or(ic_core::err!(InvalidLength, "rsa prime too large"))?,
+        let crt = self.crt_mut()?;
+        ensure!(
+            crt.p.value_mut().set_be_bytes(p),
+            InvalidLength,
+            "rsa prime too large"
         );
         ensure!(
-            p_uint.bits() == q_uint.bits(),
-            InvalidParameter,
-            "rsa primes must be the same size"
-        );
-        ensure!(
-            p_uint.cmp_vartime(&q_uint) != core::cmp::Ordering::Equal,
-            InvalidParameter,
-            "rsa primes must be distinct"
+            crt.q.value_mut().set_be_bytes(q),
+            InvalidLength,
+            "rsa prime too large"
         );
         // PKCS#1 defines qInv as q^-1 mod p, and implementations conventionally
         // store the larger factor as p. Normalizing here means an exported key
         // matches what other tools expect, and costs nothing: the two primes
-        // are interchangeable up to this choice.
-        let (p_uint, q_uint) = if p_uint.cmp_vartime(&q_uint) == core::cmp::Ordering::Less {
-            (q_uint, p_uint)
-        } else {
-            (p_uint, q_uint)
-        };
+        // are interchangeable up to this choice. Decoded again the other way
+        // round, rather than swapped through a temporary nothing would wipe.
+        if crt.p.value().cmp_vartime(crt.q.value()) == core::cmp::Ordering::Less {
+            crt.p.value_mut().set_be_bytes(q);
+            crt.q.value_mut().set_be_bytes(p);
+        }
+        self.derive_from_primes(e)
+    }
 
-        let half_bits = p_uint.bits();
+    /// Everything else from the two primes, which are the values of the
+    /// key's own moduli, not yet prepared, the larger first: the checks, the
+    /// public key, and the CRT values, each written into its place in the
+    /// key.
+    ///
+    /// Built where it will be kept, rather than in locals moved into a key
+    /// returned by value, because each move is a copy and a copy left behind
+    /// belongs to no one: nothing wipes a moved-from slot, and without `std`
+    /// nothing scrubs the stack after.
+    fn derive_from_primes(&mut self, e: u64) -> Result<()> {
+        let crt = self.crt_mut()?;
+        ensure!(
+            crt.p.value().bits() == crt.q.value().bits(),
+            InvalidParameter,
+            "rsa primes must be the same size"
+        );
+        ensure!(
+            crt.p.value().cmp_vartime(crt.q.value()) != core::cmp::Ordering::Equal,
+            InvalidParameter,
+            "rsa primes must be distinct"
+        );
+        let half_bits = crt.p.value().bits();
         ensure!(
             half_bits % 64 == 0,
             Unsupported,
@@ -430,9 +489,9 @@ impl RsaPrivateKey {
         );
         // The modulus's capacity, from its width, which is public.
         if 2 * half_bits <= STD_MODULUS_BITS {
-            from_primes_in::<MAX_LIMBS>(&p_uint, &q_uint, e)
+            from_primes_in::<MAX_LIMBS>(self, e)
         } else {
-            from_primes_in::<WIDE_LIMBS>(&p_uint, &q_uint, e)
+            from_primes_in::<WIDE_LIMBS>(self, e)
         }
     }
 
@@ -559,8 +618,8 @@ impl RsaPrivateKey {
             Secret::Crt(crt) => {
                 let e = self.public.e;
                 match &self.public.n {
-                    PublicModulus::Std(_) => crt_exponent::<MAX_LIMBS>(crt, e)?.to_be_bytes(out),
-                    PublicModulus::Wide(_) => crt_exponent::<WIDE_LIMBS>(crt, e)?.to_be_bytes(out),
+                    PublicModulus::Std(_) => crt_exponent_bytes::<MAX_LIMBS>(crt, e, out)?,
+                    PublicModulus::Wide(_) => crt_exponent_bytes::<WIDE_LIMBS>(crt, e, out)?,
                 }
             }
         }
@@ -594,107 +653,137 @@ impl RsaPrivateKey {
     }
 }
 
-/// [`RsaPrivateKey::from_primes`] once the primes are checked and ordered,
-/// with the modulus at `O` words. Not inlined, so the two instantiations do
-/// not share one frame and a key of up to 4096 bits takes the stack it did.
+/// Build a key in place: `f` fills a [`RsaPrivateKey::blank`] key held in a
+/// [`WipedSlot`] of this frame, and the finished key is moved out into the
+/// return place. The slot's bytes, which still hold everything the move
+/// copied, are wiped when it drops; on an error the key, part-filled, drops
+/// there first, and its own drop wipes it as well.
+///
+/// Returning the local instead left it behind whole: the compiler built the
+/// key in a local of this frame and copied it out, even when that local was
+/// the `Ok` returned, because on an unwind the local is the one to be
+/// dropped; and nothing wipes a slot moved from.
+#[inline(always)]
+fn build_in_place(f: impl FnOnce(&mut RsaPrivateKey) -> Result<()>) -> Result<RsaPrivateKey> {
+    let mut slot = WipedSlot::new();
+    f(slot.slot().insert(RsaPrivateKey::blank()))?;
+    slot.take()
+        .ok_or(ic_core::err!(Internal, "rsa key under construction"))
+}
+
+/// [`RsaPrivateKey::derive_from_primes`] once the primes are checked and
+/// ordered, with the modulus at `O` words. Not inlined, so the two
+/// instantiations do not share one frame and a key of up to 4096 bits takes
+/// the stack it did.
+///
+/// The public key is derived into the key, and `dP`, `dQ` and `qInv` into
+/// its CRT parameters, where the primes are prepared. What is derived on the
+/// way, `p - 1`, `q - 1`, `phi(n)` and `d`, is held in values of this frame
+/// that are wiped on every return.
 #[inline(never)]
-fn from_primes_in<const O: usize>(p_uint: &Uint, q_uint: &Uint, e: u64) -> Result<RsaPrivateKey>
+fn from_primes_in<const O: usize>(key: &mut RsaPrivateKey, e: u64) -> Result<()>
 where
     Cap: Capacity<O>,
 {
-    let half_bits = p_uint.bits();
+    let RsaPrivateKey { public, secret } = key;
+    let crt = match secret {
+        Secret::Crt(crt) => crt,
+        Secret::Plain(_) => return Err(ic_core::err!(Internal, "rsa key under construction")),
+    };
+    let half_bits = crt.p.value().bits();
     let half_limbs = half_bits / 64;
 
-    let n = mul_vartime::<MAX_LIMBS, O>(p_uint, q_uint, half_limbs, half_limbs);
+    let n = mul_vartime::<MAX_LIMBS, O>(crt.p.value(), crt.q.value(), half_limbs, half_limbs);
     let mut n_bytes = [[0u8; 8]; O];
     let n_bytes = n_bytes.as_flattened_mut();
     let size = n.bits().div_ceil(8);
     n.to_be_bytes(&mut n_bytes[..size]);
-    let public = RsaPublicKey::from_components(&n_bytes[..size], e)?;
+    *public = RsaPublicKey::from_components(&n_bytes[..size], e)?;
 
     let one = Uint::one();
-    let mut p1 = Zeroizing::new(*p_uint);
+    let mut p1 = Zeroizing::new(Uint::ZERO);
+    *p1 = *crt.p.value();
     p1.sub_assign(&one, half_limbs);
-    let mut q1 = Zeroizing::new(*q_uint);
+    let mut q1 = Zeroizing::new(Uint::ZERO);
+    *q1 = *crt.q.value();
     q1.sub_assign(&one, half_limbs);
 
     let full_limbs = public.bits().div_ceil(64);
-    let phi = Zeroizing::new(mul_vartime::<MAX_LIMBS, O>(
-        &p1, &q1, half_limbs, half_limbs,
-    ));
-    let d = Zeroizing::new(
-        modinv_even_modulus(&FixedUint::<O>::from_u64(e), &phi, full_limbs).ok_or(
-            ic_core::err!(InvalidParameter, "rsa exponent is not coprime to phi(n)"),
-        )?,
+    let mut phi = Zeroizing::new(FixedUint::<O>::ZERO);
+    mul_vartime_into::<MAX_LIMBS, O>(&p1, &q1, half_limbs, half_limbs, &mut phi);
+    let mut d = Zeroizing::new(FixedUint::<O>::ZERO);
+    ensure!(
+        modinv_even_modulus_into(&FixedUint::<O>::from_u64(e), &phi, full_limbs, &mut d),
+        InvalidParameter,
+        "rsa exponent is not coprime to phi(n)"
     );
 
     // dp and dq are e^-1 modulo p-1 and q-1. Deriving them this way rather
     // than as d mod (p-1) avoids needing a general big-integer division,
     // and gives the same answer: both satisfy e * dp = 1 mod (p-1).
     let e_uint = Uint::from_u64(e);
-    let dp = Zeroizing::new(
-        modinv_even_modulus(&e_uint, &p1, half_limbs).ok_or(ic_core::err!(
-            InvalidParameter,
-            "rsa exponent is not coprime to p-1"
-        ))?,
+    ensure!(
+        modinv_even_modulus_into(&e_uint, &p1, half_limbs, &mut crt.dp),
+        InvalidParameter,
+        "rsa exponent is not coprime to p-1"
     );
-    let dq = Zeroizing::new(
-        modinv_even_modulus(&e_uint, &q1, half_limbs).ok_or(ic_core::err!(
-            InvalidParameter,
-            "rsa exponent is not coprime to q-1"
-        ))?,
+    ensure!(
+        modinv_even_modulus_into(&e_uint, &q1, half_limbs, &mut crt.dq),
+        InvalidParameter,
+        "rsa exponent is not coprime to q-1"
     );
 
-    // These, like `p - 1`, `q - 1`, `dp` and `dq` above, are secret, and are
-    // wiped when they go out of scope, on the error paths too; the key holds
-    // its own copies.
-    let p_mod = Zeroizing::new(
-        Modulus::new(*p_uint).ok_or(ic_core::err!(InvalidParameter, "p must be odd"))?,
+    ensure!(crt.p.prepare(), InvalidParameter, "p must be odd");
+    ensure!(crt.q.prepare(), InvalidParameter, "q must be odd");
+    ensure!(
+        crt.p.invert_vartime_into(crt.q.value(), &mut crt.qinv),
+        InvalidParameter,
+        "q has no inverse modulo p"
     );
-    let q_mod = Zeroizing::new(
-        Modulus::new(*q_uint).ok_or(ic_core::err!(InvalidParameter, "q must be odd"))?,
-    );
-    let qinv = Zeroizing::new(
-        p_mod
-            .invert_vartime(q_uint)
-            .ok_or(ic_core::err!(InvalidParameter, "q has no inverse modulo p"))?,
-    );
+    crt.half_bits = half_bits;
 
-    let secret = match crt_params_if_usable(*p_mod, *q_mod, *dp, *dq, *qinv, half_bits, full_limbs)
-    {
-        Some(crt) => Secret::Crt(crt),
+    if !crt_usable(crt, full_limbs) {
         // Not reachable from the checks above -- whole-word primes of one
         // length always fill their top limb and make a modulus of twice their
         // width -- but if it were, `d` alone still makes a working key.
-        None => Secret::Plain(if O == MAX_LIMBS {
+        crt.zeroize();
+        *secret = Secret::Plain(if O == MAX_LIMBS {
             Exponent::Std(d.resize())
         } else {
             Exponent::Wide(d.resize())
-        }),
-    };
-    Ok(RsaPrivateKey { public, secret })
+        });
+    }
+    Ok(())
 }
 
 /// `d = e^-1 mod (p-1)(q-1)` from a key's CRT parameters, at the capacity
-/// `O` of its modulus: what [`from_primes_in`] derived and did not keep. Not
-/// inlined, for the reason [`from_primes_in`] is not.
+/// `O` of its modulus, written big-endian into `out`: what [`from_primes_in`]
+/// derived and did not keep. `d` and what it is derived from are held in
+/// values of this frame and wiped. Not inlined, for the reason
+/// [`from_primes_in`] is not.
 #[inline(never)]
-fn crt_exponent<const O: usize>(crt: &CrtParams, e: u64) -> Result<Zeroizing<FixedUint<O>>>
+fn crt_exponent_bytes<const O: usize>(crt: &CrtParams, e: u64, out: &mut [u8]) -> Result<()>
 where
     Cap: Capacity<O>,
 {
     let half_limbs = crt.p.limbs();
     let one = Uint::one();
-    let mut p1 = Zeroizing::new(*crt.p.value());
+    let mut p1 = Zeroizing::new(Uint::ZERO);
+    *p1 = *crt.p.value();
     p1.sub_assign(&one, half_limbs);
-    let mut q1 = Zeroizing::new(*crt.q.value());
+    let mut q1 = Zeroizing::new(Uint::ZERO);
+    *q1 = *crt.q.value();
     q1.sub_assign(&one, half_limbs);
-    let phi = Zeroizing::new(mul_vartime::<MAX_LIMBS, O>(
-        &p1, &q1, half_limbs, half_limbs,
-    ));
-    let d = modinv_even_modulus(&FixedUint::<O>::from_u64(e), &phi, 2 * half_limbs)
-        .ok_or(ic_core::err!(Internal, "rsa exponent"))?;
-    Ok(Zeroizing::new(d))
+    let mut phi = Zeroizing::new(FixedUint::<O>::ZERO);
+    mul_vartime_into::<MAX_LIMBS, O>(&p1, &q1, half_limbs, half_limbs, &mut phi);
+    let mut d = Zeroizing::new(FixedUint::<O>::ZERO);
+    ensure!(
+        modinv_even_modulus_into(&FixedUint::<O>::from_u64(e), &phi, 2 * half_limbs, &mut d),
+        Internal,
+        "rsa exponent"
+    );
+    d.to_be_bytes(out);
+    Ok(())
 }
 
 /// Bytes of stack below [`RsaPrivateKey::raw_private`] scrubbed on return, in
@@ -747,6 +836,17 @@ const STACK_SCRUB_KEYGEN: usize = 65536;
 fn scrub_stack_keygen() {
     #[cfg(feature = "std")]
     ic_core::stack_scrub::<STACK_SCRUB_KEYGEN>();
+}
+
+/// [`scrub_stack_keygen`] when it drops: held by [`generate`] and
+/// [`RsaPrivateKey::from_primes`] across a tail call, so the scrub runs after
+/// the key is in their return place rather than before a move into it.
+struct KeygenScrub;
+
+impl Drop for KeygenScrub {
+    fn drop(&mut self) {
+        scrub_stack_keygen();
+    }
 }
 
 /// [`private_op`] for a modulus of the 128-word capacity, prepared here; out
@@ -892,7 +992,28 @@ fn mul_vartime<const A: usize, const O: usize>(
     b_limbs: usize,
 ) -> FixedUint<O> {
     let mut out = FixedUint::<O>::ZERO;
+    mul_vartime_into(a, b, a_limbs, b_limbs, &mut out);
+    out
+}
+
+/// [`mul_vartime`] into `out`, which it overwrites: for a secret product,
+/// which the other form builds in a local and copies.
+fn mul_vartime_into<const A: usize, const O: usize>(
+    a: &FixedUint<A>,
+    b: &FixedUint<A>,
+    a_limbs: usize,
+    b_limbs: usize,
+    out: &mut FixedUint<O>,
+) {
+    *out = FixedUint::<O>::ZERO;
     for i in 0..a_limbs {
+        // `b` through `black_box` on each row. Without it, at a constant
+        // width, `b`'s words were loaded once for the whole product, and
+        // those the registers could not hold were spilled to the frame this
+        // is inlined into, where they stayed: in key generation, half of a
+        // prime. The reloads cost nothing measurable: the private operation
+        // does one such product beside two exponentiations.
+        let b = core::hint::black_box(b);
         let mut carry = 0u64;
         for j in 0..b_limbs {
             if i + j >= O {
@@ -904,7 +1025,6 @@ fn mul_vartime<const A: usize, const O: usize>(
             out.0[i + b_limbs] = out.0[i + b_limbs].wrapping_add(carry);
         }
     }
-    out
 }
 
 /// Miller-Rabin probable-primality test with `rounds` random bases, as FIPS 186-5
@@ -940,8 +1060,10 @@ fn mul_vartime<const A: usize, const O: usize>(
 /// prime, every round continues. Trial division ([`SMALL_PRIMES`]) also branches
 /// on the candidate, as it always has.
 ///
-/// `b`, the prepared modulus and the intermediate values are wiped on the way
-/// out.
+/// `b`, the prepared modulus and the intermediate values are held in values
+/// of this frame, each written where it lies rather than moved in, and wiped
+/// on the way out: the candidate key generation accepts is a prime of the
+/// key.
 fn is_probable_prime<R: RandomSource + ?Sized>(
     candidate: &Uint,
     limbs: usize,
@@ -960,17 +1082,21 @@ fn is_probable_prime<R: RandomSource + ?Sized>(
         }
     }
 
-    // The candidate's Montgomery form, wiped on every return below.
-    let modulus = match Modulus::new(*candidate) {
-        Some(m) => Zeroizing::new(m),
-        None => return Ok(false),
-    };
+    // The candidate's Montgomery form, prepared where it lies, and wiped on
+    // every return below.
+    let mut modulus = Zeroizing::new(Modulus::BLANK);
+    *modulus.value_mut() = *candidate;
+    if !modulus.prepare() {
+        return Ok(false);
+    }
     let one = Uint::one();
-    let mut n_minus_1 = Zeroizing::new(*candidate);
+    let mut n_minus_1 = Zeroizing::new(Uint::ZERO);
+    *n_minus_1 = *candidate;
     n_minus_1.sub_assign(&one, limbs);
 
     // n - 1 = 2^s * d with d odd.
-    let mut d = Zeroizing::new(*n_minus_1);
+    let mut d = Zeroizing::new(Uint::ZERO);
+    *d = *n_minus_1;
     let mut s = 0usize;
     while !d.is_odd() {
         d.shr1(limbs);
@@ -979,10 +1105,13 @@ fn is_probable_prime<R: RandomSource + ?Sized>(
     let d_bits = d.bits();
     let wlen = candidate.bits();
 
+    let mut base = Zeroizing::new(Uint::ZERO);
+    let mut x = Zeroizing::new(Uint::ZERO);
+    let mut next = Zeroizing::new(Uint::ZERO);
     for _ in 0..rounds {
         // Trial division established candidate >= 257, so [2, n - 2] is not empty.
-        let base = random_base(wlen, limbs, &n_minus_1, rng)?;
-        let mut x = Zeroizing::new(modulus.pow(&base, &d, d_bits));
+        random_base_into(wlen, limbs, &n_minus_1, rng, &mut base)?;
+        modulus.pow_into(&base, &d, d_bits, &mut x);
         if x.cmp_vartime(&one) == core::cmp::Ordering::Equal
             || x.cmp_vartime(&n_minus_1) == core::cmp::Ordering::Equal
         {
@@ -991,7 +1120,7 @@ fn is_probable_prime<R: RandomSource + ?Sized>(
 
         let mut witnessed = false;
         for _ in 1..s {
-            let next = Zeroizing::new(modulus.pow_public(&x, 2));
+            modulus.square_mod_into(&x, &mut next);
             *x = *next;
             if x.cmp_vartime(&n_minus_1) == core::cmp::Ordering::Equal {
                 witnessed = true;
@@ -1013,39 +1142,45 @@ const MAX_BASE_DRAWS: usize = 1024;
 /// Draw a Miller-Rabin base `b` with `2 <= b <= w - 2` as FIPS 186-5 B.3.1
 /// specifies: a string of `wlen` bits from the RBG, redrawn while `b <= 1` or
 /// `b >= w - 1`. `n_minus_1` is `w - 1`, and `limbs` covers every value here.
-fn random_base<R: RandomSource + ?Sized>(
+///
+/// The base is decoded into `out`, the caller's, and the draw and the two
+/// differences that range-test it are wiped. A rejected draw is left in
+/// `out` for the caller's wipe; an accepted one is the base.
+fn random_base_into<R: RandomSource + ?Sized>(
     wlen: usize,
     limbs: usize,
     n_minus_1: &Uint,
     rng: &mut R,
-) -> Result<Zeroizing<Uint>> {
+    out: &mut Uint,
+) -> Result<()> {
     let byte_len = wlen.div_ceil(8);
     let excess = byte_len * 8 - wlen;
     let two = Uint::from_u64(2);
-    let mut buf = [0u8; MAX_BYTES];
+    let mut buf = Zeroizing::new([0u8; MAX_BYTES]);
+    let mut t = Zeroizing::new(Uint::ZERO);
+    let mut u = Zeroizing::new(Uint::ZERO);
     for _ in 0..MAX_BASE_DRAWS {
         rng.fill(&mut buf[..byte_len])?;
         // Keep exactly `wlen` bits: the top byte's surplus bits are cleared.
         buf[0] &= 0xFFu8 >> excess;
-        let b = Zeroizing::new(
-            Uint::from_be_bytes(&buf[..byte_len])
-                .ok_or(ic_core::err!(Internal, "base did not fit"))?,
+        ensure!(
+            out.set_be_bytes(&buf[..byte_len]),
+            Internal,
+            "base did not fit"
         );
         // Borrows, not comparisons: `below_two` is 1 when b < 2, and `below_top`
         // is 1 when b < w - 1. Out of range is b < 2 or b >= w - 1.
-        let mut t = Zeroizing::new(*b);
+        *t = *out;
         let below_two = t.sub_assign(&two, limbs);
-        let mut u = Zeroizing::new(*b);
+        *u = *out;
         let below_top = u.sub_assign(n_minus_1, limbs);
         let out_of_range =
             Choice::from_u8(below_two as u8).or(Choice::from_u8((1 - below_top) as u8));
         // The only branch on the draw: the retry decision.
         if out_of_range.unwrap_u8() == 0 {
-            buf.zeroize();
-            return Ok(b);
+            return Ok(());
         }
     }
-    buf.zeroize();
     Err(ic_core::err!(
         Internal,
         "no in-range base after the draw bound"
@@ -1088,7 +1223,12 @@ pub fn probable_prime_be<R: RandomSource + ?Sized>(
     if bytes.is_empty() {
         return Some(false);
     }
-    let candidate = Uint::from_be_bytes(bytes)?;
+    // Decoded where it lies and wiped on return, as key generation's
+    // candidates are.
+    let mut candidate = Zeroizing::new(Uint::ZERO);
+    if !candidate.set_be_bytes(bytes) {
+        return None;
+    }
     if candidate.cmp_vartime(&Uint::from_u64(2)) == core::cmp::Ordering::Equal {
         return Some(true);
     }
@@ -1102,17 +1242,25 @@ pub fn probable_prime_be<R: RandomSource + ?Sized>(
 /// such primes has exactly `2 * bits` bits — otherwise the modulus could come
 /// out a bit short.
 ///
-/// The candidate is secret, rejected or not, so it is returned wiped on drop
-/// and the bytes it was drawn into are wiped here.
-fn random_candidate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Zeroizing<Uint>> {
+/// The candidate is secret, rejected or not, so it is decoded into `out`, the
+/// caller's to wipe, rather than returned, and the bytes it was drawn into
+/// are wiped here.
+fn random_candidate_into<R: RandomSource + ?Sized>(
+    bits: usize,
+    rng: &mut R,
+    out: &mut Uint,
+) -> Result<()> {
     let byte_len = bits / 8;
     let mut buf = Zeroizing::new([0u8; MAX_BYTES]);
     rng.fill(&mut buf[..byte_len])?;
     buf[0] |= 0xC0;
     buf[byte_len - 1] |= 0x01;
-    Uint::from_be_bytes(&buf[..byte_len])
-        .map(Zeroizing::new)
-        .ok_or(ic_core::err!(Internal, "candidate did not fit"))
+    ensure!(
+        out.set_be_bytes(&buf[..byte_len]),
+        Internal,
+        "candidate did not fit"
+    );
+    Ok(())
 }
 
 /// Generate an RSA key pair of `bits` bits.
@@ -1145,43 +1293,61 @@ pub fn generate<R: RandomSource + ?Sized>(bits: usize, rng: &mut R) -> Result<Rs
         InvalidParameter,
         "rsa key size must be a multiple of 128 bits from 2048 to 8192"
     );
-    // The modulus's capacity, from its size, which is public. `generate_in`
-    // is out of line, so all of the search is below this frame.
-    let outcome = if bits <= STD_MODULUS_BITS {
-        generate_in::<MAX_LIMBS, R>(bits, rng)
-    } else {
-        generate_in::<WIDE_LIMBS, R>(bits, rng)
-    };
-    scrub_stack_keygen();
-    outcome
+    // The key is built where `generate_unscrubbed` returns it, which is this
+    // function's return place, and the scrub runs once it is there.
+    let _scrub = KeygenScrub;
+    generate_unscrubbed(bits, rng)
 }
 
-/// [`generate`] once `bits` is checked, with the modulus at `O` words. Not
-/// inlined, for the reason [`from_primes_in`] is not.
+/// [`generate`] once `bits` is checked, without the scrub, built in place
+/// ([`build_in_place`]). The modulus's capacity is chosen from its size,
+/// which is public. Out of line, so that all of the search is below this
+/// frame and below `generate`'s.
 #[inline(never)]
-fn generate_in<const O: usize, R: RandomSource + ?Sized>(
+fn generate_unscrubbed<R: RandomSource + ?Sized>(
     bits: usize,
     rng: &mut R,
-) -> Result<RsaPrivateKey>
+) -> Result<RsaPrivateKey> {
+    build_in_place(|key| {
+        if bits <= STD_MODULUS_BITS {
+            generate_in::<MAX_LIMBS, R>(key, bits, rng)
+        } else {
+            generate_in::<WIDE_LIMBS, R>(key, bits, rng)
+        }
+    })
+}
+
+/// [`generate`] into `key`, a [`RsaPrivateKey::blank`] key, with the modulus
+/// at `O` words. Not inlined, for the reason [`from_primes_in`] is not.
+///
+/// The candidates are drawn into two values of this frame, wiped when it
+/// returns, and the two accepted are copied into the key's own moduli, where
+/// the rest of the key is derived from them
+/// ([`RsaPrivateKey::derive_from_primes`]).
+#[inline(never)]
+fn generate_in<const O: usize, R: RandomSource + ?Sized>(
+    key: &mut RsaPrivateKey,
+    bits: usize,
+    rng: &mut R,
+) -> Result<()>
 where
     Cap: Capacity<O>,
 {
     let half = bits / 2;
     let half_limbs = half / 64;
-    let full_limbs = bits / 64;
     let rounds = KEYGEN_ROUNDS;
-    let one = Uint::one();
-    let e = FixedUint::<O>::from_u64(PUBLIC_EXPONENT);
+    let mut p = Zeroizing::new(Uint::ZERO);
+    let mut q = Zeroizing::new(Uint::ZERO);
 
     // Bounded so a broken RNG cannot hang the caller.
     for _ in 0..(half * 40) {
-        let p = random_candidate(half, rng)?;
+        random_candidate_into(half, rng, &mut p)?;
         if !is_probable_prime(&p, half_limbs, rounds, rng)? {
             continue;
         }
 
         for _ in 0..(half * 40) {
-            let q = random_candidate(half, rng)?;
+            random_candidate_into(half, rng, &mut q)?;
             if q.cmp_vartime(&p) == core::cmp::Ordering::Equal {
                 continue;
             }
@@ -1194,52 +1360,32 @@ where
                 continue;
             }
 
-            // phi = (p-1)(q-1)
-            let mut p1 = Zeroizing::new(*p);
-            p1.sub_assign(&one, half_limbs);
-            let mut q1 = Zeroizing::new(*q);
-            q1.sub_assign(&one, half_limbs);
-            let phi = Zeroizing::new(mul_vartime::<MAX_LIMBS, O>(
-                &p1, &q1, half_limbs, half_limbs,
-            ));
+            // The pair is usable when e is coprime to phi(n) = (p-1)(q-1), so
+            // that d = e^-1 mod phi(n) exists. e is 65537, which is prime, so
+            // that is when e divides neither p - 1 nor q - 1: when neither
+            // prime is 1 modulo e. The rare pair that fails takes a new q.
+            if p.rem_u64(PUBLIC_EXPONENT) == 1 || q.rem_u64(PUBLIC_EXPONENT) == 1 {
+                continue;
+            }
 
-            // d = e^-1 mod phi. phi is even, and the binary extended GCD needs
-            // an odd modulus, so invert the other way round: solve for d with
-            // the roles swapped by inverting phi mod e is not possible here, so
-            // fall back to rejecting the rare case where the inverse does not
-            // exist (gcd(e, phi) != 1).
-            let d = match modinv_even_modulus(&e, &phi, full_limbs) {
-                Some(d) => Zeroizing::new(d),
-                None => continue,
+            // The primes into the key's own moduli, the larger first, as
+            // `from_primes` orders them, and the rest of the key derived from
+            // them there.
+            let (larger, smaller) = if p.cmp_vartime(&q) == core::cmp::Ordering::Less {
+                (&q, &p)
+            } else {
+                (&p, &q)
             };
-
-            // `d` above is not used directly: computing it proves that e is
-            // coprime to phi(n), which is what makes this prime pair usable,
-            // and then the key is rebuilt from the primes so that d and the CRT
-            // parameters are derived in exactly one place.
-            drop(d);
-            let half_bytes = half / 8;
-            let mut p_bytes = [0u8; MAX_BYTES];
-            p.to_be_bytes(&mut p_bytes[..half_bytes]);
-            let mut q_bytes = [0u8; MAX_BYTES];
-            q.to_be_bytes(&mut q_bytes[..half_bytes]);
-
-            // Unscrubbed: `generate`, the caller, scrubs once on return.
-            let key = RsaPrivateKey::from_primes_unscrubbed(
-                &p_bytes[..half_bytes],
-                &q_bytes[..half_bytes],
-                PUBLIC_EXPONENT,
-            );
-            p_bytes.zeroize();
-            q_bytes.zeroize();
+            let crt = key.crt_mut()?;
+            *crt.p.value_mut() = **larger;
+            *crt.q.value_mut() = **smaller;
+            key.derive_from_primes(PUBLIC_EXPONENT)?;
             // FIPS 140-3 requires a pairwise consistency test on a generated
             // key pair before it is used. It runs here rather than being
             // offered as a separate function a caller has to know to invoke.
             // A failure means this module disagrees with itself, so it ends
             // the module and not only this call.
-            return key.and_then(|k| {
-                ic_core::module::conditional_self_test(pairwise_consistency(&k)).map(|()| k)
-            });
+            return ic_core::module::conditional_self_test(pairwise_consistency(key));
         }
     }
 
@@ -1303,28 +1449,48 @@ fn pairwise_consistency_in<const B: usize>(key: &RsaPrivateKey) -> Result<()> {
     Ok(())
 }
 
-/// Modular inverse of a small odd `a` modulo an even `m`.
-///
-/// The binary extended GCD needs an odd modulus, which `phi(n)` never is. This
-/// solves `a * d = 1 (mod m)` by inverting in the other direction: it finds
-/// `t = m^-1 mod a` (a small modulus, since `a` is the public exponent) and
-/// then reconstructs `d = (1 + m * (a - t)) / a` exactly.
+/// [`modinv_even_modulus_into`] returned by value, for the tests.
+#[cfg(test)]
 fn modinv_even_modulus<const L: usize>(
     a: &FixedUint<L>,
     m: &FixedUint<L>,
     limbs: usize,
 ) -> Option<FixedUint<L>> {
+    let mut out = FixedUint::ZERO;
+    modinv_even_modulus_into(a, m, limbs, &mut out).then_some(out)
+}
+
+/// Modular inverse of a small odd `a` modulo an even `m`, into `out`.
+///
+/// The binary extended GCD needs an odd modulus, which `phi(n)` never is. This
+/// solves `a * d = 1 (mod m)` by inverting in the other direction: it finds
+/// `t = m^-1 mod a` (a small modulus, since `a` is the public exponent) and
+/// then reconstructs `d = (1 + m * (a - t)) / a` exactly.
+///
+/// The inverse is a secret -- `d`, `dP`, `dQ` -- and is built in `out` and
+/// nowhere else: returned by value, as it once was, it was built in a local
+/// and copied, and the local was left. `false`, with `out` zero, when there
+/// is no inverse.
+fn modinv_even_modulus_into<const L: usize>(
+    a: &FixedUint<L>,
+    m: &FixedUint<L>,
+    limbs: usize,
+    out: &mut FixedUint<L>,
+) -> bool {
+    *out = FixedUint::ZERO;
     // `a` is the public exponent and fits in a u64.
     let a_small = a.0[0];
     if a_small == 0 || a.bits() > 64 {
-        return None;
+        return false;
     }
     let m_mod_a = m.rem_u64(a_small);
     if m_mod_a == 0 {
-        return None; // not coprime
+        return false; // not coprime
     }
     // t = m^-1 mod a, by extended Euclid on two small integers.
-    let t = small_modinv(m_mod_a, a_small)?;
+    let Some(t) = small_modinv(m_mod_a, a_small) else {
+        return false;
+    };
     // k = a - t, so that (1 + m*k) is divisible by a.
     let k = a_small - t;
 
@@ -1338,7 +1504,7 @@ fn modinv_even_modulus<const L: usize>(
     // end, so `generate(4096)` panicked -- and a fix that only bounded those
     // loops would have returned a wrong `d` instead. The quotient itself
     // always fits: `k < a` makes `d < m`.
-    let mut wide = Zeroizing::new(FixedUint::<L>::ZERO);
+    let wide = out;
     let mut carry = 0u128;
     for (w, &limb) in wide.0[..limbs].iter_mut().zip(&m.0[..limbs]) {
         let s = (limb as u128) * (k as u128) + carry;
@@ -1363,12 +1529,12 @@ fn modinv_even_modulus<const L: usize>(
     }
     let exact = rem == 0 && top == 0;
     if !exact {
-        return None;
+        wide.zeroize();
     }
-    Some(*wide)
+    exact
 }
 
-/// Assemble the CRT parameters, or decline them.
+/// Whether the CRT parameters are usable, or are to be declined.
 ///
 /// The CRT path reduces a full-width value modulo a half-width prime by
 /// splitting it at the halfway word, which needs the prime to fill its top limb
@@ -1376,27 +1542,12 @@ fn modinv_even_modulus<const L: usize>(
 /// satisfy both, since the candidate search forces the top two bits. A prime
 /// from elsewhere might not, and then the key falls back to the plain
 /// exponentiation rather than taking a shortcut that does not hold.
-fn crt_params_if_usable(
-    p: Modulus,
-    q: Modulus,
-    dp: Uint,
-    dq: Uint,
-    qinv: Uint,
-    half_bits: usize,
-    full_limbs: usize,
-) -> Option<CrtParams> {
-    let usable = p.is_full_width()
-        && q.is_full_width()
-        && p.limbs() == q.limbs()
-        && p.limbs() * 2 == full_limbs;
-    usable.then_some(CrtParams {
-        p,
-        q,
-        dp,
-        dq,
-        qinv,
-        half_bits,
-    })
+///
+/// Checked on the parameters where they lie, in the key: taken by value, as
+/// they once were, each was a copy.
+fn crt_usable(crt: &CrtParams, full_limbs: usize) -> bool {
+    let (p, q) = (&crt.p, &crt.q);
+    p.is_full_width() && q.is_full_width() && p.limbs() == q.limbs() && p.limbs() * 2 == full_limbs
 }
 
 /// Extended Euclid on two `u64`s.
@@ -1702,11 +1853,12 @@ mod tests {
         use std::vec;
         let mut rng = ic_drbg::Rng::from_entropy(&[0x41u8; 32], b"rsa-4112").unwrap();
         let mut prime = || loop {
-            let c = random_candidate(2056, &mut rng).unwrap();
+            let mut c = Uint::ZERO;
+            random_candidate_into(2056, &mut rng, &mut c).unwrap();
             if c.rem_u64(PUBLIC_EXPONENT) != 1
                 && is_probable_prime(&c, 33, KEYGEN_ROUNDS, &mut rng).unwrap()
             {
-                break *c;
+                break c;
             }
         };
         let (p, q) = (prime(), prime());
@@ -1834,7 +1986,8 @@ mod tests {
             chunks: &script,
             next: 0,
         };
-        let base = random_base(9, 1, &w_minus_1, &mut rng).unwrap();
+        let mut base = Uint::ZERO;
+        random_base_into(9, 1, &w_minus_1, &mut rng, &mut base).unwrap();
         assert_eq!(base.0[0], 254, "first in-range draw is taken");
         assert_eq!(rng.next, 4, "each out-of-range draw consumed one fill");
     }
