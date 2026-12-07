@@ -7178,3 +7178,26 @@ P-256 signing 42.9 us (42.2-58.2) before and 43.0 (41.8-56.7) after, P-384
 0.99x, brainpoolP384r1 0.99x, verification 1.00x; P-384 signing measured
 38.9 us (37.9-47.5) before and 32.6 (32.0-40.9) after, which nothing in
 this change accounts for and which is not claimed. Parity.
+
+### FFDH's private exponent
+
+"Ed448, RSA and FFDH residue without `std`" left sixteen bytes of the
+2048-bit private exponent, its two low words, about 45 KiB down, after
+each of FFDH's three operations, untraced. The copy came from decoding
+it: `pow` took the exponent from `Uint::from_be_bytes`, whose `Option` was
+moved into the variable, and on x86-64 Windows LLVM made that move through
+`xmm6`. The Windows x64 convention has a callee save `xmm6`, and every
+function the exponentiation called that used it (the Montgomery
+multiplication and squaring among them) stored the two words in its frame,
+where nothing wiped them. `pow` now decodes the exponent where it lies,
+with `FixedUint::set_be_bytes`, and nothing moves it.
+
+Measured as above, 2048-bit group, without `std`: `public_key` kd 24 to 6,
+`agree` 22 to 4, key generation 22 to 4, and the private key's 9 windows
+in each to none; the 6144-bit group left none before and after.
+`ic-rsa/tests/no_std_residue.rs` now looks for the private key as well as
+the shared secret, any sixteen-byte run in either byte order, after
+`public_key` and `agree`; with `ffdh.rs` as before it fails on the private
+key, little-endian, about 24 KiB below its probe. Speed, measured with the
+ECDSA change above: FFDH-2048 `public_key` and `agree` at parity, 0.998x to
+1.010x, with and without `std`.

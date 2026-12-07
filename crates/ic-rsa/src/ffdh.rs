@@ -247,8 +247,14 @@ fn pow(group: &Group, base: &[u8], exp: &[u8], out: &mut [u8]) -> Result<()> {
             let m = Modulus::new(p).ok_or(ic_core::err!(Internal, "ffdh prime"))?;
             let base = Uint::from_be_bytes(base)
                 .ok_or(ic_core::err!(InvalidLength, "ffdh base too large"))?;
-            let mut e = Uint::from_be_bytes(exp)
-                .ok_or(ic_core::err!(InvalidLength, "ffdh exponent too large"))?;
+            // Decoded where it lies, not moved in from a returned `Option`
+            // (`set_be_bytes`).
+            let mut e = Uint::ZERO;
+            ensure!(
+                e.set_be_bytes(exp),
+                InvalidLength,
+                "ffdh exponent too large"
+            );
             let mut result = Uint::ZERO;
             m.pow_into(&base, &e, exp.len() * 8, &mut result);
             result.to_be_bytes(out);

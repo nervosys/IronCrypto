@@ -112,6 +112,25 @@ impl<const L: usize> FixedUint<L> {
         out
     }
 
+    /// [`FixedUint::from_be_bytes`] into `self`, where it lies: `false`, and
+    /// `self` unchanged, when `bytes` does not fit. For a secret, such as an
+    /// FFDH private exponent. The `Option` that `from_be_bytes` returns is
+    /// moved into the caller's variable, a copy; on x86-64 Windows LLVM made
+    /// it through `xmm6`, which the Windows convention has a callee save,
+    /// and every function the exponentiation called that used `xmm6` then
+    /// stored the exponent's two low words in its frame, where nothing wiped
+    /// them (docs/CONSTANT_TIME.md, "Residue follow-ups").
+    pub(crate) fn set_be_bytes(&mut self, bytes: &[u8]) -> bool {
+        if bytes.len() > 8 * L {
+            return false;
+        }
+        self.0 = [0u64; L];
+        for (i, byte) in bytes.iter().rev().enumerate() {
+            self.0[i / 8] |= (*byte as u64) << (8 * (i % 8));
+        }
+        true
+    }
+
     /// Encode big-endian into `out`, zero-padded on the left.
     pub fn to_be_bytes(&self, out: &mut [u8]) {
         for slot in out.iter_mut() {

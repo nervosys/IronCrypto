@@ -364,6 +364,15 @@ all of them.
   runs both optimised, with and without `std`. Outputs are unchanged;
   signing and verification measured at parity (docs/CONSTANT_TIME.md,
   "Residue follow-ups").
+- **FFDH without `std` no longer leaves the private exponent's low words
+  in dead stack.** Decoding it moved the value out of an `Option` through
+  a vector register the Windows x64 convention has a callee save, and the
+  exponentiation's callees saved that register, two words of the key, in
+  frames nothing wiped. The exponent is now decoded in place. Measured
+  (x86-64, 2048-bit group): `public_key`, `agree` and key generation leave
+  no run of the private key. `ic-rsa/tests/no_std_residue.rs` searches for
+  the private key too. Outputs are unchanged; FFDH measured at parity
+  (docs/CONSTANT_TIME.md, "Residue follow-ups").
 - The compiled-code probe build is pinned to rustc 1.100.0, in
   `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
   stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where
