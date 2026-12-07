@@ -54,7 +54,9 @@
 #[cfg(not(ic_approved_only))]
 mod ops;
 #[cfg(not(ic_approved_only))]
-pub use ops::{generate, private_key_from_parts, public_key, self_test, sign, verify};
+pub use ops::{
+    generate, private_key_from_parts, public_key, self_test, sign, verify, verify_streamed,
+};
 
 /// A composite ML-DSA algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

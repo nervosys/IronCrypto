@@ -16,9 +16,52 @@
 //! byte for byte; the public key and verification are what the vectors hold.
 #![cfg(not(ic_approved_only))]
 
+use composite::Composite;
 use ic_core::ErrorKind;
 use ic_vectors::{hex_field, VectorFile};
-use ironcrypto::sig::composite::{self, Composite};
+
+/// `ic_sig::composite`, with `verify` held to the same result as
+/// `verify_streamed`, `Ok` or the same error: every verification here runs
+/// through both.
+mod composite {
+    pub use ironcrypto::sig::composite::*;
+
+    pub fn verify(
+        algorithm: Composite,
+        public_key: &[u8],
+        message: &[u8],
+        context: &[u8],
+        signature: &[u8],
+    ) -> ic_core::Result<()> {
+        let result =
+            ironcrypto::sig::composite::verify(algorithm, public_key, message, context, signature);
+        assert_eq!(
+            verify_streamed(algorithm, public_key, message, context, signature),
+            result,
+            "{}: verify_streamed",
+            algorithm.id()
+        );
+        result
+    }
+}
+
+/// `ic_sig::verify_spki`, with `verify_spki_streamed` held to the same
+/// result, `Ok` or the same error.
+fn verify_spki(
+    alg: ironcrypto::core_types::sig::SignatureAlgorithm,
+    spki: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> ic_core::Result<()> {
+    let result = ironcrypto::sig::verify_spki(alg, spki, message, signature);
+    assert_eq!(
+        ironcrypto::sig::verify_spki_streamed(alg, spki, message, signature),
+        result,
+        "{}: verify_spki_streamed",
+        alg.id()
+    );
+    result
+}
 
 fn algorithm(tc_id: &str) -> Composite {
     match tc_id {
@@ -196,7 +239,7 @@ fn pkcs8_of(oid: &[u8], parameters: bool, key: &[u8], after: &[u8]) -> Vec<u8> {
 #[test]
 fn composites_through_spki_pkcs8_and_certificates() {
     use ironcrypto::core_types::sig::{SignatureAlgorithm, Signer};
-    use ironcrypto::sig::{verify_spki, PublicKey, SoftwareSigner};
+    use ironcrypto::sig::{PublicKey, SoftwareSigner};
     let Some(file) = VectorFile::load_or_report("composite-mldsa-draft19") else {
         return;
     };

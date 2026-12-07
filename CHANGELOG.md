@@ -83,6 +83,28 @@ all of them.
   34 KiB, in a release test build) is inside the 64 KiB `STACK_SCRUB`
   their signing and key generation run under (docs/CONSTANT_TIME.md, "Where
   it is called").
+- **Allocation-free signature verification by algorithm.**
+  `ic_sig::verify_streamed` and `verify_spki_streamed` take the arguments
+  and return the results of `verify` and `verify_spki`, and allocate
+  nothing, with `std` or without, for a caller that promises no heap
+  allocation while it checks a certificate chain (a TLS engine with fixed
+  capacity, during a handshake). ML-DSA-44, -65 and -87, alone or as a
+  composite's half, verify through `ic_mldsa`'s `verify_streamed`; with
+  `std` the default `verify` allocates once or twice per ML-DSA
+  verification (`A`, and the list of SHAKE streams where four or eight run
+  as one). `ic_sig::composite::verify_streamed` is the same for a
+  composite under a context. Every other family -- ECDSA P-256, P-384 and
+  P-521, Ed25519, Ed448, RSA PKCS#1 v1.5 and PSS, HSS/LMS, SLH-DSA -- runs
+  the code `verify` runs, which allocates nothing. One dispatch serves
+  both, switched by a const generic that picks only ML-DSA's verifier.
+  `crates/ic-sig/tests/no_alloc.rs` counts allocations per thread over
+  every kind of key, a valid and a refused signature each, through both
+  streamed entry points: zero for all. Every existing `ic_sig::verify`,
+  `verify_spki` and `composite::verify` test (the OpenSSL, PyCA, RFC
+  HSS/LMS, SLH-DSA, Ed448, composite draft-19 and Wycheproof ECDSA
+  vectors, the hostile-input composite test and the crate's own) runs
+  through the streamed form too and requires the same `Ok` or the same
+  error.
 - **A probe of P-384's whole multiplication on MULX/ADX.**
   `ct_p384_mul_scalar` is `p384_x86::mul_scalar` without its CPU check
   (`mul_scalar_unchecked`): the recoding, the public point's window, every

@@ -254,6 +254,18 @@ fn ed25519_verification_is_total_and_sound() {
 #[test]
 fn composite_verification_is_total_and_sound() {
     use ironcrypto::sig::composite::{self, Composite};
+    // `verify`, with `verify_streamed` held to the same result on every
+    // hostile input.
+    let verify = |alg: Composite, pk: &[u8], message: &[u8], sig: &[u8]| {
+        let result = composite::verify(alg, pk, message, b"", sig);
+        assert_eq!(
+            composite::verify_streamed(alg, pk, message, b"", sig),
+            result,
+            "{}",
+            alg.id()
+        );
+        result
+    };
     let mut rng = Rng::new(0x5151);
     let message = b"a message that was genuinely signed";
     for alg in Composite::ALL {
@@ -269,25 +281,17 @@ fn composite_verification_is_total_and_sound() {
             if bad.len() == sig.len() {
                 deep += 1;
             }
-            assert!(
-                composite::verify(alg, &pk, message, b"", &bad).is_err(),
-                "{}",
-                alg.id()
-            );
+            assert!(verify(alg, &pk, message, &bad).is_err(), "{}", alg.id());
         }
         for bad_pk in hostile_inputs(&mut rng, pk.len(), 20) {
-            let _ = composite::verify(alg, &bad_pk, message, b"", &sig);
+            let _ = verify(alg, &bad_pk, message, &sig);
         }
         for _ in 0..30 {
             let mut bad = sig.clone();
             let at = rng.below(bad.len());
             bad[at] ^= 1 << rng.below(8);
             deep += 1;
-            assert!(
-                composite::verify(alg, &pk, message, b"", &bad).is_err(),
-                "{}",
-                alg.id()
-            );
+            assert!(verify(alg, &pk, message, &bad).is_err(), "{}", alg.id());
         }
         assert!(deep > 40, "too few candidates reached {}: {deep}", alg.id());
     }

@@ -32,7 +32,25 @@ use ironcrypto::mac::{
     CmacAes128, CmacAes192, CmacAes256, HmacSha224, HmacSha256, HmacSha384, HmacSha512,
     HmacSha512_224, HmacSha512_256,
 };
-use ironcrypto::sig::{verify, PublicKey};
+use ironcrypto::sig::PublicKey;
+
+/// `ic_sig::verify`, with `verify_streamed` held to the same result, `Ok` or
+/// the same error: every case here runs through both.
+fn verify(
+    alg: SignatureAlgorithm,
+    key: &PublicKey<'_>,
+    message: &[u8],
+    signature: &[u8],
+) -> ic_core::Result<()> {
+    let result = ironcrypto::sig::verify(alg, key, message, signature);
+    assert_eq!(
+        ironcrypto::sig::verify_streamed(alg, key, message, signature),
+        result,
+        "{}: verify_streamed",
+        alg.id()
+    );
+    result
+}
 
 type Case = BTreeMap<String, String>;
 type Tally = BTreeMap<String, usize>;

@@ -660,7 +660,8 @@ ml_dsa_signer!(ml_dsa_87, sign87);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::verify_spki;
+    // Through both `verify_spki` and `verify_spki_streamed`.
+    use crate::tests::verify_spki;
     use ic_core::ErrorKind;
     use std::{vec, vec::Vec};
 

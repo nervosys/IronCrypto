@@ -305,7 +305,36 @@ pub fn sign(
 /// Verify `signature` over `message` under `context`. `Ok(())` only if both
 /// halves verify; `AuthenticationFailed` if either does not, or if the
 /// signature or the key is not exactly its algorithm's length.
+///
+/// With `std`, the ML-DSA half holds its matrix on the heap;
+/// [`verify_streamed`] does not.
 pub fn verify(
+    algorithm: Composite,
+    public_key: &[u8],
+    message: &[u8],
+    context: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    verify_by::<false>(algorithm, public_key, message, context, signature)
+}
+
+/// [`verify`], allocating nothing, in every build: the same arguments and
+/// the same result. The ML-DSA half verifies through `ic_mldsa`'s
+/// `verify_streamed`; the EdDSA or ECDSA half, the representative and the
+/// length checks are [`verify`]'s own code, and allocate nothing.
+pub fn verify_streamed(
+    algorithm: Composite,
+    public_key: &[u8],
+    message: &[u8],
+    context: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    verify_by::<true>(algorithm, public_key, message, context, signature)
+}
+
+/// [`verify`] and [`verify_streamed`]: `STREAMED` picks the ML-DSA half's
+/// verifier and nothing else.
+fn verify_by<const STREAMED: bool>(
     algorithm: Composite,
     public_key: &[u8],
     message: &[u8],
@@ -341,7 +370,11 @@ pub fn verify(
             let pk: &[u8; m::PUBLIC_KEY_LEN] = pk.try_into().map_err(|_| failed())?;
             let sig: &[u8; m::SIGNATURE_LEN] = sig.try_into().map_err(|_| failed())?;
             // Both are checked whatever the first says; nothing here is secret.
-            let ml_dsa = m::verify(pk, rep, algorithm.label(), sig);
+            let ml_dsa = if STREAMED {
+                m::verify_streamed(pk, rep, algorithm.label(), sig)
+            } else {
+                m::verify(pk, rep, algorithm.label(), sig)
+            };
             let trad: bool = $trad;
             ensure!(
                 ml_dsa && trad,
