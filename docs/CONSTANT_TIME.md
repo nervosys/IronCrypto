@@ -6126,7 +6126,7 @@ below.
 
 **The test.** `from_seed_leaves_no_copy_of_the_key`, in the same file,
 drops each returned key where it was returned and then looks for any
-eight-byte run of its scalar and nonce prefix anywhere in the 40 KiB read
+eight-byte run of its scalar and nonce prefix anywhere in the region read
 back, with no window. The values are computed from the seed in the test, as
 RFC 8032 sections 5.1.5 and 5.2.5 define them, with SHA-512 and SHAKE256.
 Without the change it fails: on both keys unoptimised without debug
@@ -6167,6 +6167,32 @@ it would find to be the caller's own copies. Three changes:
   both in release. With the library as it was before these changes it
   fails on both unoptimised and in release. With them, it passes
   unoptimised with and without debug information, and in release.
+
+## Debug builds scrub deeper, 2026-12-06
+
+The scrub sizes after the elliptic-curve operations were measured on release
+builds ("Stack scrubbing after the other elliptic-curve operations"). An
+unoptimised build has larger frames, so a size that clears a release build's
+dead frames need not clear a debug build's. Debug builds
+(`debug_assertions`, which Cargo's `dev` and `test` profiles set and its
+`release` profile does not) now scrub deeper, to match their larger frames:
+
+| Operations | Release | Debug |
+| --- | --- | --- |
+| Ed25519 and Ed448: `public_key`, `sign`, `Ed25519Key`/`Ed448Key` `from_seed` and `sign` | 8 KiB | 16 KiB |
+| ECDH and ECDSA `public_key`, ECDH `agree`, ECDSA `sign`, on curves of at most 256 bits | 16 KiB | 32 KiB |
+| ECDSA `sign` on P-384, P-521 and the wider Brainpool curves | 32 KiB | 48 KiB |
+
+The others are unchanged. Release builds are unchanged: the `stack_scrub`
+instantiations called from `ic-ec`'s release code are the same sizes, in the
+same numbers, before and after (18 of 8 KiB, 24 of 16 KiB, 42 of 32 KiB, in
+its x86-64 assembly).
+
+`tests/stack_scrub.rs` takes its sizes from the same rule, so in a debug
+build its window now runs to 1 KiB short of each debug size and checks
+each operation as deep as its scrub reaches. With the release sizes in a
+debug build it fails on all three groups, with and without debug
+information; with these, it passes, as it does in release.
 
 ## AVX-512 writes the compiler was not told about, 2026-12-06
 

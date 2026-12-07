@@ -259,6 +259,13 @@ all of them.
   after both, with the caller dropping the key where it was returned
   (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left in its own
   frame").
+- **Debug builds scrub deeper, to match their larger frames.** With
+  `debug_assertions` on, the stack scrub after Ed25519 and Ed448 is 16 KiB
+  rather than 8, after ECDH and ECDSA on curves of 256 bits 32 KiB rather
+  than 16, and after ECDSA signing on the wider curves 48 KiB rather than
+  32. Release builds are unchanged. `ic-ec/tests/stack_scrub.rs` checks each
+  operation to the depth its scrub reaches in the profile it is built in
+  (docs/CONSTANT_TIME.md, "Debug builds scrub deeper").
 
 ## 0.7.0
 

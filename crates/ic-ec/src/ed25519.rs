@@ -1399,8 +1399,13 @@ fn hash_to_scalar(parts: &[&[u8]]) -> [u8; 32] {
 /// fields, was 5647 bytes (`Ed25519::sign`, 32-bit limbs); 4 KiB does not
 /// clear it and 8 KiB does (docs/CONSTANT_TIME.md, "Stack scrubbing after
 /// the other elliptic-curve operations").
-#[cfg(feature = "std")]
+/// Debug builds (`debug_assertions`, unoptimised by default) scrub 16 KiB
+/// instead, to match their larger frames (docs/CONSTANT_TIME.md, "Debug
+/// builds scrub deeper").
+#[cfg(all(feature = "std", not(debug_assertions)))]
 const STACK_SCRUB: usize = 8192;
+#[cfg(all(feature = "std", debug_assertions))]
+const STACK_SCRUB: usize = 16384;
 
 /// Bytes `from_seed` scrubs below itself once the key is in its caller's
 /// hands: in hosted builds the whole [`STACK_SCRUB`]. Without `std` only
