@@ -133,6 +133,25 @@ pub(crate) mod avx512;
 #[doc(hidden)]
 pub mod ct_probes;
 mod nist;
+
+/// Calls `ic_core::stack_scrub::<N>` when dropped, for an entry point that
+/// returns a key: held across the tail call that builds the key, it scrubs
+/// after the key is in the caller's return place. A key held in a local of
+/// the entry point and then returned is copied out and the local stays, in
+/// the entry point's own frame, above what any scrub from it reaches
+/// (`Ed25519Key::from_seed`, `Ed448Key::from_seed`). In every build: without
+/// `std` those two scrub only the frame below them that holds such a copy.
+#[cfg(not(ic_approved_only))]
+pub(crate) struct ScrubOnDrop<const N: usize>;
+
+#[cfg(not(ic_approved_only))]
+impl<const N: usize> Drop for ScrubOnDrop<N> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        ic_core::stack_scrub::<N>();
+    }
+}
+
 // The instantiation macro for the prime curves that are not NIST's.
 #[cfg(not(ic_approved_only))]
 mod weierstrass;

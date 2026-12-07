@@ -6115,6 +6115,141 @@ claimed: what matters here is that nothing is slower. The RSA private
 operation, on the same multiplication over half-width moduli, is at
 parity (+6 percent, inside its spread).
 
+## The key `from_seed` returned, left in its own frame, 2026-12-06
+
+`tests/stack_scrub.rs` failed on `Ed448Key::from_seed` in an unoptimised
+test build without debug information (`CARGO_PROFILE_TEST_DEBUG=0`), and
+passed with it: 8 key-dependent bytes 1024 to 1031 bytes below the caller,
+the top of the window it reads. Searching the painted stack for eight-byte
+runs of the key's own values put them at the end of a copy of the pruned
+scalar, and recording the address of `from_seed`'s local put that local's
+scalar at the same depth: the copy was the key `from_seed` returned, in
+`from_seed`'s own frame.
+
+`from_seed` built the key in an `Ok` and returned it. Optimised, the `Ok`
+can be the return place itself. At `opt-level` 0 it is a local of 176 bytes
+that is copied into the return place, and stays. The scrub runs from
+`from_seed` and clears the frames below it, never its own, and nothing
+drops a moved-from local. Debug information did not make the copy. At
+`opt-level` 0 it changes frame sizes (`from_seed`'s is 544 bytes without it
+and 576 with it, and the probe's frames change too), and with them which
+parts of the copy the caller's later calls overwrite before the stack is
+read, and where what survives lands against the window. With debug
+information all of it was overwritten.
+
+The same search found more than the test had. `Ed25519Key::from_seed`, which
+held its key in a local and returned `Ok(key)`, left its scalar and prefix in
+its frame in unoptimised builds with and without debug information, inside
+the 1 KiB the window skips. And with the caller dropping the returned key
+where it was returned, which wipes the caller's copy, a release build left
+Ed448's whole scalar and prefix. So the window's first KiB, skipped because
+the probe's frames hold the output, also holds the frame of the function
+under test, which its scrub does not reach.
+
+**The change.** Each `from_seed` now holds `crate::ScrubOnDrop` and returns
+the key by a tail call to an `#[inline(never)]` inner function
+(`from_seed_unscrubbed` in each). A call in
+tail position writes straight into the caller's return place, at any
+optimisation level, and the guard's scrub runs after it. A copy the inner
+function leaves is in its own frame, below `from_seed`'s, where the scrub
+reaches. ML-KEM's `PreparedDecapsulationKey::new` already worked this way
+("Stack scrubbing after the prepared ML-KEM keys"). Without `std`, see
+below.
+
+**The test.** `from_seed_leaves_no_copy_of_the_key`, in the same file,
+drops each returned key where it was returned and then looks for any
+eight-byte run of its scalar and nonce prefix anywhere in the region read
+back, with no window. The values are computed from the seed in the test, as
+RFC 8032 sections 5.1.5 and 5.2.5 define them, with SHA-512 and SHAKE256.
+Without the change it fails: on both keys unoptimised without debug
+information, on Ed25519 with it, and on Ed448 in release. With it, it
+passes unoptimised and in release, each with and without debug information,
+and so does the existing test.
+
+### Without `std`
+
+Without `std` neither key derivation scrubbed anything, as for X25519,
+where an 8 KiB scrub frame does not belong on a constrained stack. The
+same search, run by `tests/no_std_residue.rs` with the caller dropping the
+key where it was returned, found the scalar and the prefix after both
+`from_seed`s, unoptimised and in release. `no_std_residue.rs` had looked
+only for the seed after `Ed448Key::from_seed`, taking the scalar and prefix
+it would find to be the caller's own copies. Three changes:
+
+- **The copy left by the move.** `from_seed_unscrubbed` holds the key it
+  returns in its own frame and the move out leaves it there. The guard in
+  `from_seed` now scrubs in every build: 8 KiB with `std`, as before, and
+  without it 1 KiB (`FROM_SEED_SCRUB`), enough for that frame. On x86-64 it
+  is 448 bytes for Ed448 unoptimised and 208 optimised, and less for
+  Ed25519. The key derivation has already used several KiB of stack below
+  `from_seed` by the time the scrub runs, so the scrub adds nothing to the
+  deepest stack the call reaches.
+- **Ed25519's expansion in place.** `expand_seed` returned the scalar and
+  the prefix as a pair, which `from_seed_unscrubbed`, `Ed25519::public_key`
+  and `Ed25519::sign` copied out of. It now writes them into the key's own
+  fields, as Ed448's does. `Ed25519Key::derive` fills a key in place, and
+  `public_key` and `sign` build their key with it and drop it, which wipes
+  it.
+- **The test.** `no_std_residue.rs` now looks for every eight-byte run of
+  the seed, the scalar and the prefix after `Ed448Key::from_seed`, and of
+  the scalar and the prefix after `Ed25519Key::from_seed`, computed as RFC
+  8032 defines them. It runs unoptimised in `scripts/check.sh`'s tests
+  without `std` and optimised after them. With the 1 KiB scrub set to
+  zero it fails: on Ed25519 unoptimised without debug information, and on
+  both in release. With the library as it was before these changes it
+  fails on both unoptimised and in release. With them, it passes
+  unoptimised with and without debug information, and in release.
+
+### SHA-512's copies of the message without `std`
+
+With the scalar and prefix gone, a 32-byte run of the Ed25519 seed was still
+left after `Ed25519Key::from_seed` in a release build without `std`: two
+copies, both of SHA-512's last block (the seed, the 0x80 pad byte and the
+bit length), not the test's own seed, which lies above the region read. One
+had SHA-512's initial chaining value and a zero schedule beside it, the
+layout of a whole state that had absorbed the message but not yet been
+compressed: the hasher `Sha512::digest` built and then moved into
+`finalize`, which consumes it by value and so leaves the moved-from bytes
+where no drop reaches. The other was the copy of the block `Core512::update`
+takes out of `buf` before compressing, because the round function borrows
+the whole state. Each change below removes one of them and leaves the other;
+the test fails with either alone and passes with both.
+
+- `Core512::update` wipes its copy of the block after compressing it.
+- `Core512::finish` is `finalize` in place, and SHA-384 and SHA-512's
+  one-shot `digest`, where it does not take the `std` x86-64 path, finishes
+  its own state with it and lets it drop, which wipes it, rather than moving
+  it into `finalize`.
+
+`tests/no_std_residue.rs` now looks for the seed after
+`Ed25519Key::from_seed` too. The cost is one 128-byte wipe per final block.
+
+## Debug builds scrub deeper, 2026-12-06
+
+The scrub sizes after the elliptic-curve operations were measured on release
+builds ("Stack scrubbing after the other elliptic-curve operations"). An
+unoptimised build has larger frames, so a size that clears a release build's
+dead frames need not clear a debug build's. Debug builds
+(`debug_assertions`, which Cargo's `dev` and `test` profiles set and its
+`release` profile does not) now scrub deeper, to match their larger frames:
+
+| Operations | Release | Debug |
+| --- | --- | --- |
+| Ed25519 and Ed448: `public_key`, `sign`, `Ed25519Key`/`Ed448Key` `from_seed` and `sign` | 8 KiB | 16 KiB |
+| ECDH and ECDSA `public_key`, ECDH `agree`, ECDSA `sign`, on curves of at most 256 bits | 16 KiB | 32 KiB |
+| ECDSA `sign` on P-384, P-521 and the wider Brainpool curves | 32 KiB | 48 KiB |
+
+The others are unchanged. Release builds are unchanged: the `stack_scrub`
+instantiations called from `ic-ec`'s release code are the same sizes, in the
+same numbers, before and after (18 of 8 KiB, 24 of 16 KiB, 42 of 32 KiB, in
+its x86-64 assembly).
+
+`tests/stack_scrub.rs` takes its sizes from the same rule, so in a debug
+build its window now runs to 1 KiB short of each debug size and checks
+each operation as deep as its scrub reaches. With the release sizes in a
+debug build it fails on all three groups, with and without debug
+information; with these, it passes, as it does in release.
+
 ## AVX-512 writes the compiler was not told about, 2026-12-06
 
 A correctness fix, not a secrecy one. IronProof, reading the 76f40ed probe

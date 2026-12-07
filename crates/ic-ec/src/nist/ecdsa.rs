@@ -51,8 +51,13 @@ pub trait EcdsaCurve: Curve + crate::nist::gentable::HasGeneratorTable {
 /// every P-256 path, secp256k1 and brainpoolP256r1, was 10575 bytes; 16 KiB
 /// clears it (docs/CONSTANT_TIME.md, "Stack scrubbing after the other
 /// elliptic-curve operations").
-#[cfg(feature = "std")]
+/// Debug builds (`debug_assertions`, unoptimised by default) scrub 32 KiB
+/// instead, to match their larger frames (docs/CONSTANT_TIME.md, "Debug
+/// builds scrub deeper").
+#[cfg(all(feature = "std", not(debug_assertions)))]
 const STACK_SCRUB_KEY_256: usize = 16384;
+#[cfg(all(feature = "std", debug_assertions))]
+const STACK_SCRUB_KEY_256: usize = 32768;
 
 /// As [`STACK_SCRUB_KEY_256`], for the wider curves. The deepest byte
 /// measured was 19951, on P-384; 32 KiB clears it.
@@ -63,8 +68,13 @@ const STACK_SCRUB_KEY_WIDE: usize = 32768;
 /// curve of at most 256 bits. The deepest secret-dependent byte measured was
 /// 11439 bytes, on P-256 with 32-bit limbs (13487 before `rfc6979_nonce`
 /// had a frame of its own); 8 KiB does not clear it and 16 KiB does.
-#[cfg(feature = "std")]
+/// Debug builds (`debug_assertions`, unoptimised by default) scrub 32 KiB
+/// instead, to match their larger frames (docs/CONSTANT_TIME.md, "Debug
+/// builds scrub deeper").
+#[cfg(all(feature = "std", not(debug_assertions)))]
 const STACK_SCRUB_SIGN_256: usize = 16384;
+#[cfg(all(feature = "std", debug_assertions))]
+const STACK_SCRUB_SIGN_256: usize = 32768;
 
 /// As [`STACK_SCRUB_SIGN_256`], for the wider curves. The deepest byte
 /// measured was 21535, on P-384 (20463 to 21535 across its paths; P-521
@@ -72,8 +82,13 @@ const STACK_SCRUB_SIGN_256: usize = 16384;
 /// secret-dependent bytes and 32 KiB clears them. It was 41359 and 64 KiB
 /// while the RFC 6979 HMAC states sat in signing's frame, above the
 /// multiplication (`rfc6979_nonce`).
-#[cfg(feature = "std")]
+/// Debug builds (`debug_assertions`, unoptimised by default) scrub 48 KiB
+/// instead, to match their larger frames (docs/CONSTANT_TIME.md, "Debug
+/// builds scrub deeper").
+#[cfg(all(feature = "std", not(debug_assertions)))]
 const STACK_SCRUB_SIGN_WIDE: usize = 32768;
+#[cfg(all(feature = "std", debug_assertions))]
+const STACK_SCRUB_SIGN_WIDE: usize = 49152;
 
 /// Overwrite the dead frames a public-key derivation left, sized for `C`,
 /// in hosted builds; nothing without `std`. The branch is on a constant and
