@@ -469,7 +469,9 @@ and use them correctly, and refuses what it should not do:
   the MCP server's instructions when a client connects, and a test checks that
   every rule is there.
 - **Nonces chosen for the caller.** `ic_cipher::Sealer` draws each nonce and
-  `Opener` refuses replays. MCP's `crypto_seal` draws the nonce when it is
+  `Opener` refuses replays; `WindowedOpener` does so for datagrams, which
+  arrive reordered, within an RFC 4303 anti-replay window. MCP's `crypto_seal`
+  draws the nonce when it is
   omitted and refuses one passed in unless `protocol_nonce` is set.
 - **Structured errors.** Every `ic_core::ErrorKind` has a stable id
   (`ErrorKind::id`), and `ic_ontology::errors` gives each one its meaning, the

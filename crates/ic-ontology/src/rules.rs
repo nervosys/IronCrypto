@@ -36,6 +36,11 @@ pub const RULES: &[Rule] = &[
         why: "Under GCM a repeated nonce leaks the authentication subkey and allows forgery; \
               under ChaCha20-Poly1305 it XORs the two plaintexts.",
         instead: "ic_cipher::Sealer chooses each nonce and ic_cipher::Opener refuses replays. \
+                  For datagrams, which arrive reordered, open with \
+                  ic_cipher::WindowedOpener, which accepts each counter once within an \
+                  RFC 4303 anti-replay window; keep one per key, and keep the previous \
+                  key's opener through a rekey's grace period. The rule is per (key, \
+                  nonce): counters restarting at zero under a fresh key are correct. \
                   For a store that can be restored from a backup or cloned, use \
                   ic_cipher::Sealer::derive: a fresh salt gives each opening of the store its \
                   own key, so a restored copy cannot repeat a nonce. \
