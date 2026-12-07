@@ -1267,13 +1267,13 @@ pub mod probes {
     }
 
     /// The whole of P-256's multiplication on AVX-512 IFMA, `k * p`, the
-    /// scalar secret ([`super::mul_scalar`] inside its MCDT guard, with
+    /// scalar secret (`mul_scalar` inside its MCDT guard, with
     /// the vector clear): `k` the scalar ring's Montgomery-form words, `p`
     /// and the result Jacobian `Fp` words.
     ///
     /// # Safety
     ///
-    /// The CPU must have what [`Ifma::get`] asks for: AVX2, AVX-512F, -DQ,
+    /// The CPU must have what `Ifma::get` asks for: AVX2, AVX-512F, -DQ,
     /// -VL and IFMA.
     #[inline(always)]
     pub unsafe fn p256_mul_scalar(p: &[[u64; 4]; 3], k: &[u64; 4]) -> [[u64; 4]; 3] {
