@@ -1275,19 +1275,20 @@ impl Algorithm for Ed25519 {
     const NAME: &'static str = "Ed25519";
 }
 
-/// Expand a 32-byte seed into the clamped scalar and the nonce prefix. The
-/// hash, which is both, is wiped once they are copied out.
-fn expand_seed(seed: &[u8]) -> ([u8; 32], [u8; 32]) {
+/// Expand a 32-byte seed into the clamped scalar and the nonce prefix, as
+/// RFC 8032 section 5.1.5 does, written into `scalar` and `prefix` where the
+/// caller keeps them. The hash, which is both, is wiped once they are
+/// copied out. Into the caller's arrays rather than returned: a returned
+/// pair is built in this frame and copied, and the copy left here is not
+/// the caller's to wipe.
+fn expand_seed(seed: &[u8], scalar: &mut [u8; 32], prefix: &mut [u8; 32]) {
     let mut h = Sha512::digest(seed);
-    let mut a = [0u8; 32];
-    let mut prefix = [0u8; 32];
-    a.copy_from_slice(&h.as_ref()[..32]);
+    scalar.copy_from_slice(&h.as_ref()[..32]);
     prefix.copy_from_slice(&h.as_ref()[32..]);
     h.zeroize();
-    a[0] &= 248;
-    a[31] &= 127;
-    a[31] |= 64;
-    (a, prefix)
+    scalar[0] &= 248;
+    scalar[31] &= 127;
+    scalar[31] |= 64;
 }
 
 /// Width-`w` non-adjacent form of a 256-bit scalar.
@@ -1401,6 +1402,19 @@ fn hash_to_scalar(parts: &[&[u8]]) -> [u8; 32] {
 #[cfg(feature = "std")]
 const STACK_SCRUB: usize = 8192;
 
+/// Bytes `from_seed` scrubs below itself once the key is in its caller's
+/// hands: in hosted builds the whole [`STACK_SCRUB`]. Without `std` only
+/// the frame of `from_seed_unscrubbed`, which holds the copy of the key
+/// left when it is moved out, at most a few hundred bytes on x86-64
+/// unoptimised (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left
+/// in its own frame"). That is far less than the key derivation itself has
+/// just used below `from_seed`, so it adds nothing to the deepest stack the
+/// call reaches.
+#[cfg(feature = "std")]
+const FROM_SEED_SCRUB: usize = STACK_SCRUB;
+#[cfg(not(feature = "std"))]
+const FROM_SEED_SCRUB: usize = 1024;
+
 /// Overwrite the dead frames a signing or key-derivation entry point left,
 /// in hosted builds; nothing without `std`, as for X25519.
 #[inline(always)]
@@ -1450,33 +1464,43 @@ impl Ed25519Key {
         // The key is written straight into this function's return place by
         // the tail call, and the scrub runs from a guard once it is there: a
         // key held in a local here and returned leaves the scalar and the
-        // prefix in this frame, above what the scrub reaches, and an
-        // unoptimised build keeps that local (`crate::ScrubOnDrop`).
-        #[cfg(feature = "std")]
-        let _scrub = crate::ScrubOnDrop::<STACK_SCRUB>;
-        Self::from_seed_ok(seed)
+        // prefix in this frame, above what the scrub reaches
+        // (`crate::ScrubOnDrop`).
+        let _scrub = crate::ScrubOnDrop::<FROM_SEED_SCRUB>;
+        Self::from_seed_unscrubbed(seed)
     }
 
-    /// [`Self::from_seed_unscrubbed`] as `from_seed` returns it: the key is
-    /// moved into the `Ok` in this frame, below `from_seed`'s, where its
-    /// scrub reaches.
+    /// `from_seed` after its checks, derived where it is returned. The key
+    /// it moves out leaves a copy in this frame, and [`Self::derive`]'s
+    /// frames lie below it; both are below `from_seed`'s, where the scrub
+    /// reaches. `seed` is 32 bytes.
     #[inline(never)]
-    fn from_seed_ok(seed: &[u8]) -> Result<Self> {
-        Ok(Self::from_seed_unscrubbed(seed))
-    }
-
-    /// `from_seed` after its checks: the expansion and the multiplication
-    /// live in this frame and below it, where a scrub from `from_seed`, or
-    /// from `Ed25519::sign`, reaches once it returns.
-    #[inline(never)]
-    fn from_seed_unscrubbed(seed: &[u8]) -> Self {
-        let (scalar, prefix) = expand_seed(seed);
-        let public = mul_basepoint_compressed(&scalar);
-        Self {
-            scalar,
-            prefix,
-            public,
+    fn from_seed_unscrubbed(seed: &[u8]) -> Result<Self> {
+        let mut key = Ok(Self::empty());
+        if let Ok(k) = &mut key {
+            k.derive(seed);
         }
+        key
+    }
+
+    /// A key of zeros, for [`Self::derive`] to fill in place.
+    fn empty() -> Self {
+        Self {
+            scalar: [0; 32],
+            prefix: [0; 32],
+            public: [0; 32],
+        }
+    }
+
+    /// Expand `seed` into `self` and derive the public key: the scalar and
+    /// the prefix are written where the key keeps them, not built here and
+    /// copied, and the expansion and the multiplication live in this frame
+    /// and below it, where a scrub from the entry point reaches once it
+    /// returns. `seed` is 32 bytes.
+    #[inline(never)]
+    fn derive(&mut self, seed: &[u8]) {
+        expand_seed(seed, &mut self.scalar, &mut self.prefix);
+        self.public = mul_basepoint_compressed(&self.scalar);
     }
 
     /// The public key, already derived.
@@ -1498,7 +1522,7 @@ impl Ed25519Key {
     }
 
     /// `sign` after its checks, in its own frame as
-    /// [`Self::from_seed_unscrubbed`] is. `signature` is 64 bytes.
+    /// [`Self::derive`] is. `signature` is 64 bytes.
     #[inline(never)]
     fn sign_unscrubbed(&self, message: &[u8], signature: &mut [u8]) {
         // r = H(prefix || M), deterministic -- Ed25519 needs no RNG at signing
@@ -1583,15 +1607,14 @@ impl SignatureScheme for Ed25519 {
     }
 }
 
-/// `Ed25519::public_key` after its checks: the expanded seed and the
-/// multiplication live in this frame and below it, where `scrub_stack`
-/// reaches once it returns.
+/// `Ed25519::public_key` after its checks, in its own frame as
+/// [`Ed25519Key::derive`] is: the seed is 32 bytes and `out` 32. The key is
+/// wiped when it drops, here.
 #[inline(never)]
 fn public_key_unscrubbed(seed: &[u8], out: &mut [u8]) {
-    let (mut a, mut prefix) = expand_seed(seed);
-    out.copy_from_slice(&mul_basepoint_compressed(&a));
-    a.zeroize();
-    prefix.zeroize();
+    let mut key = Ed25519Key::empty();
+    key.derive(seed);
+    out.copy_from_slice(&key.public);
 }
 
 /// `Ed25519::sign` after its checks, in its own frame as
@@ -1599,7 +1622,9 @@ fn public_key_unscrubbed(seed: &[u8], out: &mut [u8]) {
 /// The key is wiped when it drops, here.
 #[inline(never)]
 fn sign_unscrubbed(seed: &[u8], message: &[u8], signature: &mut [u8]) {
-    Ed25519Key::from_seed_unscrubbed(seed).sign_unscrubbed(message, signature);
+    let mut key = Ed25519Key::empty();
+    key.derive(seed);
+    key.sign_unscrubbed(message, signature);
 }
 
 /// A public key with its point already recovered.

@@ -1,10 +1,13 @@
 //! Without `std`, nothing scrubs the stack after Ed448's key derivation, so
 //! what its frames hold when they die is what stays. This checks the named
-//! secrets are not among it: after `Ed448::public_key` and `Ed448::sign`, no
-//! eight-byte run of the seed, the scalar or the nonce prefix is left in the
-//! painted stack below the caller, and after `Ed448Key::from_seed`, none of
-//! the seed (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without
-//! `std`").
+//! secrets are not among it: after `Ed448::public_key`, `Ed448::sign` and
+//! `Ed448Key::from_seed`, no eight-byte run of the seed, the scalar or the
+//! nonce prefix is left in the painted stack below the caller, and after
+//! `Ed25519Key::from_seed`, none of the scalar or the prefix
+//! (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without `std`", and
+//! "The key `from_seed` returned, left in its own frame"). The caller drops
+//! each key `from_seed` returns where it was returned, which wipes it, so
+//! that a copy found is one the library left.
 //!
 //! Before 2026-12-06 the seed's SHAKE256 state was copied when
 //! `finalize_xof` took it by value and the copy left behind held the seed,
@@ -14,7 +17,7 @@
 
 #![cfg(all(not(feature = "std"), not(miri)))]
 
-use ic_core::traits::{SignatureScheme, Xof};
+use ic_core::traits::{Digest, SignatureScheme, Xof};
 use std::hint::black_box;
 
 /// Bytes painted and read back below the probe: deeper than Ed448's frames.
@@ -55,7 +58,8 @@ fn image(f: &mut dyn FnMut()) -> Vec<u8> {
     out
 }
 
-/// The seed, and the scalar and prefix RFC 8032 section 5.2.5 expands it to.
+/// The Ed448 seed, and the scalar and prefix RFC 8032 section 5.2.5 expands
+/// it to.
 fn secrets(seed: &[u8; 57]) -> [(&'static str, Vec<u8>); 3] {
     let mut h = [0u8; 114];
     let mut x = ic_hash::Shake256::default();
@@ -72,11 +76,25 @@ fn secrets(seed: &[u8; 57]) -> [(&'static str, Vec<u8>); 3] {
     ]
 }
 
-/// Those of the named secrets in `names` any eight-byte run of which is in
-/// `img`.
-fn found(img: &[u8], seed: &[u8; 57], names: &[&str]) -> Vec<&'static str> {
+/// The Ed25519 seed, and the scalar and prefix RFC 8032 section 5.1.5
+/// expands it to.
+fn secrets_25519(seed: &[u8; 32]) -> [(&'static str, Vec<u8>); 3] {
+    let h = ic_hash::Sha512::digest(seed).unwrap();
+    let mut s = h[..32].to_vec();
+    s[0] &= 248;
+    s[31] &= 127;
+    s[31] |= 64;
+    [
+        ("seed", seed.to_vec()),
+        ("scalar", s),
+        ("prefix", h[32..].to_vec()),
+    ]
+}
+
+/// Those of `secrets` in `names` any eight-byte run of which is in `img`.
+fn found(img: &[u8], secrets: [(&'static str, Vec<u8>); 3], names: &[&str]) -> Vec<&'static str> {
     let mut hits = Vec::new();
-    for (name, value) in secrets(seed) {
+    for (name, value) in secrets {
         if names.contains(&name) && value.windows(8).any(|run| img.windows(8).any(|w| w == run)) {
             hits.push(name);
         }
@@ -94,9 +112,6 @@ fn ed448_leaves_no_seed_scalar_or_prefix() {
     for fill in [0x3c, 0xd2] {
         let seed = seed(fill);
         let mut out = [0u8; 114];
-        // `from_seed` returns the key, scalar and prefix, by value: the
-        // caller's copies of it are below the probe here, and are the
-        // caller's, so only the seed is looked for after it.
         let all: &[&str] = &["seed", "scalar", "prefix"];
         let mut ops: [(&str, &[&str], Box<dyn FnMut()>); 3] = [
             (
@@ -108,11 +123,12 @@ fn ed448_leaves_no_seed_scalar_or_prefix() {
             ),
             (
                 "from_seed",
-                &["seed"],
+                all,
                 Box::new(|| {
-                    let key = ic_ec::Ed448Key::from_seed(black_box(&seed)).unwrap();
-                    black_box(key.public_key());
-                    drop(key);
+                    // Dropped here, where it was returned, which wipes it:
+                    // the caller holds no copy of its own.
+                    let key = ic_ec::Ed448Key::from_seed(black_box(&seed));
+                    black_box(&key);
                 }),
             ),
             (
@@ -128,10 +144,30 @@ fn ed448_leaves_no_seed_scalar_or_prefix() {
         for (name, names, f) in ops.iter_mut() {
             f();
             let img = image(f.as_mut());
-            let hits = found(&img, &seed, names);
+            let hits = found(&img, secrets(&seed), names);
             if !hits.is_empty() {
                 failures.push(format!("{name}, seed {fill:#x}: {hits:?}"));
             }
+        }
+    }
+    assert!(failures.is_empty(), "left in dead stack: {failures:?}");
+}
+
+#[test]
+fn ed25519_from_seed_leaves_no_scalar_or_prefix() {
+    let mut failures = Vec::new();
+    for fill in [0x3c, 0xd2] {
+        let seed: [u8; 32] = core::array::from_fn(|i| fill ^ (i as u8).wrapping_mul(29));
+        let mut f = || {
+            // Dropped here, where it was returned, which wipes it.
+            let key = ic_ec::Ed25519Key::from_seed(black_box(&seed));
+            black_box(&key);
+        };
+        f();
+        let img = image(&mut f);
+        let hits = found(&img, secrets_25519(&seed), &["scalar", "prefix"]);
+        if !hits.is_empty() {
+            failures.push(format!("from_seed, seed {fill:#x}: {hits:?}"));
         }
     }
     assert!(failures.is_empty(), "left in dead stack: {failures:?}");

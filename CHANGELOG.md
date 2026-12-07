@@ -248,6 +248,17 @@ all of them.
   prefix anywhere in the painted stack after the caller has dropped the key
   (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left in its own
   frame").
+- **Without `std`, too: no copy of the key is left in dead stack by
+  `Ed25519Key::from_seed` or `Ed448Key::from_seed`.** Their guard now
+  scrubs in every build, 1 KiB without `std`, which is less than the key
+  derivation has already used and so adds nothing to the deepest stack the
+  call reaches. Ed25519's seed expansion writes the scalar and the prefix
+  into the key's own fields rather than returning them, as Ed448's does,
+  which `Ed25519::public_key` and `Ed25519::sign` share.
+  `ic-ec/tests/no_std_residue.rs` now looks for the scalar and the prefix
+  after both, with the caller dropping the key where it was returned
+  (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left in its own
+  frame").
 
 ## 0.7.0
 

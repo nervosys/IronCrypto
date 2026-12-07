@@ -1182,13 +1182,13 @@ impl Ed448Key {
         // that local even where it is the value returned
         // (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left in its
         // own frame").
-        #[cfg(feature = "std")]
-        let _scrub = crate::ScrubOnDrop::<STACK_SCRUB>;
+        let _scrub = crate::ScrubOnDrop::<FROM_SEED_SCRUB>;
         Self::from_seed_unscrubbed(seed)
     }
 
-    /// `from_seed` after its checks, derived where it is returned. Its frame
-    /// and [`Self::derive`]'s lie below `from_seed`'s, where the scrub
+    /// `from_seed` after its checks, derived where it is returned. The key
+    /// it moves out leaves a copy in this frame, and [`Self::derive`]'s
+    /// frames lie below it; both are below `from_seed`'s, where the scrub
     /// reaches. `seed` is `LEN` bytes.
     #[inline(never)]
     fn from_seed_unscrubbed(seed: &[u8]) -> Result<Self> {
@@ -1301,6 +1301,19 @@ impl SignatureScheme for Ed448 {
 /// operations").
 #[cfg(feature = "std")]
 const STACK_SCRUB: usize = 8192;
+
+/// Bytes `from_seed` scrubs below itself once the key is in its caller's
+/// hands: in hosted builds the whole [`STACK_SCRUB`]. Without `std` only
+/// the frame of `from_seed_unscrubbed`, which holds the copy of the key
+/// left when it is moved out, at most a few hundred bytes on x86-64
+/// unoptimised (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left
+/// in its own frame"). That is far less than the key derivation itself has
+/// just used below `from_seed`, so it adds nothing to the deepest stack the
+/// call reaches.
+#[cfg(feature = "std")]
+const FROM_SEED_SCRUB: usize = STACK_SCRUB;
+#[cfg(not(feature = "std"))]
+const FROM_SEED_SCRUB: usize = 1024;
 
 /// Overwrite the dead frames a signing or key-derivation entry point left,
 /// in hosted builds; nothing without `std`, as for X25519.

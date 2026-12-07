@@ -6116,13 +6116,13 @@ under test, which its scrub does not reach.
 
 **The change.** Each `from_seed` now holds `crate::ScrubOnDrop` and returns
 the key by a tail call to an `#[inline(never)]` inner function
-(`Ed448Key::from_seed_unscrubbed`, `Ed25519Key::from_seed_ok`). A call in
+(`from_seed_unscrubbed` in each). A call in
 tail position writes straight into the caller's return place, at any
 optimisation level, and the guard's scrub runs after it. A copy the inner
 function leaves is in its own frame, below `from_seed`'s, where the scrub
 reaches. ML-KEM's `PreparedDecapsulationKey::new` already worked this way
-("Stack scrubbing after the prepared ML-KEM keys"). Without `std` there is
-no scrub, and this changes nothing there.
+("Stack scrubbing after the prepared ML-KEM keys"). Without `std`, see
+below.
 
 **The test.** `from_seed_leaves_no_copy_of_the_key`, in the same file,
 drops each returned key where it was returned and then looks for any
@@ -6133,6 +6133,40 @@ Without the change it fails: on both keys unoptimised without debug
 information, on Ed25519 with it, and on Ed448 in release. With it, it
 passes unoptimised and in release, each with and without debug information,
 and so does the existing test.
+
+### Without `std`
+
+Without `std` neither key derivation scrubbed anything, as for X25519,
+where an 8 KiB scrub frame does not belong on a constrained stack. The
+same search, run by `tests/no_std_residue.rs` with the caller dropping the
+key where it was returned, found the scalar and the prefix after both
+`from_seed`s, unoptimised and in release. `no_std_residue.rs` had looked
+only for the seed after `Ed448Key::from_seed`, taking the scalar and prefix
+it would find to be the caller's own copies. Three changes:
+
+- **The copy left by the move.** `from_seed_unscrubbed` holds the key it
+  returns in its own frame and the move out leaves it there. The guard in
+  `from_seed` now scrubs in every build: 8 KiB with `std`, as before, and
+  without it 1 KiB (`FROM_SEED_SCRUB`), enough for that frame. On x86-64 it
+  is 448 bytes for Ed448 unoptimised and 208 optimised, and less for
+  Ed25519. The key derivation has already used several KiB of stack below
+  `from_seed` by the time the scrub runs, so the scrub adds nothing to the
+  deepest stack the call reaches.
+- **Ed25519's expansion in place.** `expand_seed` returned the scalar and
+  the prefix as a pair, which `from_seed_unscrubbed`, `Ed25519::public_key`
+  and `Ed25519::sign` copied out of. It now writes them into the key's own
+  fields, as Ed448's does. `Ed25519Key::derive` fills a key in place, and
+  `public_key` and `sign` build their key with it and drop it, which wipes
+  it.
+- **The test.** `no_std_residue.rs` now looks for every eight-byte run of
+  the seed, the scalar and the prefix after `Ed448Key::from_seed`, and of
+  the scalar and the prefix after `Ed25519Key::from_seed`, computed as RFC
+  8032 defines them. It runs unoptimised in `scripts/check.sh`'s tests
+  without `std` and optimised after them. With the 1 KiB scrub set to
+  zero it fails: on Ed25519 unoptimised without debug information, and on
+  both in release. With the library as it was before these changes it
+  fails on both unoptimised and in release. With them, it passes
+  unoptimised with and without debug information, and in release.
 
 ## AVX-512 writes the compiler was not told about, 2026-12-06
 
