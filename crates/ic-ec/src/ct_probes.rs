@@ -177,6 +177,269 @@ pub mod p256_field {
     }
 }
 
+/// P-384's portable field: `Fp`'s generic Montgomery operations on words
+/// below p (`p384::portable_field`), without the Montgomery conversions, and
+/// not `Fp`'s own `mul` and `square`, which on x86-64 dispatch to the MULX/ADX
+/// assembly. What the field runs on the 64-bit targets other than x86-64
+/// (and on x86-64 without MULX and ADX), compiled on x86-64 too, for
+/// IronProof to read in LLVM IR. On the 64-bit targets only, as
+/// [`p256_field`].
+#[cfg(target_pointer_width = "64")]
+pub mod p384_field {
+    use crate::p384::portable_field as f;
+
+    /// `a + b mod p`.
+    #[inline(always)]
+    pub fn add(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
+        f::add(*a, *b)
+    }
+
+    /// `a - b mod p`.
+    #[inline(always)]
+    pub fn sub(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
+        f::sub(*a, *b)
+    }
+
+    /// `a * b * 2^-384 mod p`: the generic Montgomery multiplication (CIOS).
+    #[inline(always)]
+    pub fn mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
+        f::mul(*a, *b)
+    }
+
+    /// `a^2 * 2^-384 mod p`.
+    #[inline(always)]
+    pub fn square(a: &[u64; 6]) -> [u64; 6] {
+        f::square(*a)
+    }
+
+    /// Each probe against `Fp`'s own operation (on x86-64 with MULX and
+    /// ADX, the assembly), and against arithmetic modulo p written here
+    /// from the definitions: a bit-serial reduction of the double-width
+    /// integer, sharing nothing with the field but p. On edges (0, 1, p - 1,
+    /// p - 2, R mod p, the halves of p, powers of two to 2^383) in every
+    /// pair, and on pseudo-random words below p.
+    #[cfg(test)]
+    mod tests {
+        use super::{add, mul, square, sub};
+        use crate::nist::arith::Field;
+        use crate::p384::{Fp, P};
+
+        type W = [u64; 6];
+
+        /// `a < b`, as integers.
+        fn lt(a: &W, b: &W) -> bool {
+            for i in (0..6).rev() {
+                if a[i] != b[i] {
+                    return a[i] < b[i];
+                }
+            }
+            false
+        }
+
+        /// `x mod p`, for any 768-bit `x`, one bit at a time from the top:
+        /// `r = 2 r + bit`, less p when that reaches p.
+        fn reduce(x: &[u64; 12]) -> W {
+            let mut r = [0u64; 7];
+            for bit in (0..768).rev() {
+                let mut carry = (x[bit / 64] >> (bit % 64)) & 1;
+                for w in r.iter_mut() {
+                    let next = *w >> 63;
+                    *w = (*w << 1) | carry;
+                    carry = next;
+                }
+                let mut ge = r[6] != 0;
+                if !ge {
+                    let low: W = r[..6].try_into().unwrap();
+                    ge = !lt(&low, &P);
+                }
+                if ge {
+                    let mut borrow = 0u128;
+                    for i in 0..7 {
+                        let m = if i < 6 { P[i] } else { 0 } as u128;
+                        let d = (r[i] as u128).wrapping_sub(m).wrapping_sub(borrow);
+                        r[i] = d as u64;
+                        borrow = (d >> 127) & 1;
+                    }
+                }
+            }
+            assert_eq!(r[6], 0);
+            r[..6].try_into().unwrap()
+        }
+
+        fn product(a: &W, b: &W) -> [u64; 12] {
+            let mut t = [0u64; 12];
+            for i in 0..6 {
+                let mut carry = 0u128;
+                for j in 0..6 {
+                    let s = t[i + j] as u128 + (a[i] as u128) * (b[j] as u128) + carry;
+                    t[i + j] = s as u64;
+                    carry = s >> 64;
+                }
+                t[i + 6] = carry as u64;
+            }
+            t
+        }
+
+        fn sum(a: &W, b: &W) -> [u64; 12] {
+            let mut t = [0u64; 12];
+            let mut carry = 0u128;
+            for i in 0..6 {
+                let s = a[i] as u128 + b[i] as u128 + carry;
+                t[i] = s as u64;
+                carry = s >> 64;
+            }
+            t[6] = carry as u64;
+            t
+        }
+
+        /// `c * 2^384`, as the double-width integer.
+        fn times_r(c: &W) -> [u64; 12] {
+            let mut t = [0u64; 12];
+            t[6..].copy_from_slice(c);
+            t
+        }
+
+        /// The probes on `(a, b)`, each held to the definitions and to `Fp`.
+        fn check(a: &W, b: &W) {
+            let (fa, fb) = (Fp(*a), Fp(*b));
+
+            let s = add(a, b);
+            assert!(lt(&s, &P), "add {a:x?} {b:x?}");
+            assert_eq!(s, reduce(&sum(a, b)), "add {a:x?} {b:x?}");
+            assert_eq!(s, fa.add(&fb).0, "add vs Fp {a:x?} {b:x?}");
+
+            // a - b = d exactly when d + b = a, modulo p.
+            let d = sub(a, b);
+            assert!(lt(&d, &P), "sub {a:x?} {b:x?}");
+            assert_eq!(reduce(&sum(&d, b)), *a, "sub {a:x?} {b:x?}");
+            assert_eq!(d, fa.sub(&fb).0, "sub vs Fp {a:x?} {b:x?}");
+
+            // c = a b 2^-384 exactly when c 2^384 = a b, modulo p.
+            let c = mul(a, b);
+            assert!(lt(&c, &P), "mul {a:x?} {b:x?}");
+            assert_eq!(
+                reduce(&times_r(&c)),
+                reduce(&product(a, b)),
+                "mul {a:x?} {b:x?}"
+            );
+            assert_eq!(c, fa.mul(&fb).0, "mul vs Fp {a:x?} {b:x?}");
+
+            for x in [a, b] {
+                let q = square(x);
+                assert!(lt(&q, &P), "square {x:x?}");
+                assert_eq!(
+                    reduce(&times_r(&q)),
+                    reduce(&product(x, x)),
+                    "square {x:x?}"
+                );
+                assert_eq!(q, Fp(*x).square().0, "square vs Fp {x:x?}");
+            }
+        }
+
+        fn minus(a: &W, k: u64) -> W {
+            let mut r = *a;
+            let mut borrow = k;
+            for w in r.iter_mut() {
+                let (d, o) = w.overflowing_sub(borrow);
+                *w = d;
+                borrow = o as u64;
+            }
+            r
+        }
+
+        fn edges() -> [W; 16] {
+            let p_minus_1 = minus(&P, 1);
+            // (p - 1) / 2 and (p + 1) / 2.
+            let mut half = [0u64; 6];
+            for i in 0..6 {
+                half[i] = (p_minus_1[i] >> 1) | if i < 5 { p_minus_1[i + 1] << 63 } else { 0 };
+            }
+            let mut half_up = half;
+            half_up[0] += 1;
+            // R mod p = 2^384 - p, the Montgomery form of one.
+            let mut r_mod_p = [0u64; 6];
+            let mut borrow = 0u64;
+            for i in 0..6 {
+                let (d, o1) = 0u64.overflowing_sub(P[i]);
+                let (d, o2) = d.overflowing_sub(borrow);
+                r_mod_p[i] = d;
+                borrow = (o1 | o2) as u64;
+            }
+            // p - 2^128.
+            let mut p_minus_2_128 = P;
+            p_minus_2_128[2] -= 1;
+            [
+                [0; 6],
+                [1, 0, 0, 0, 0, 0],
+                [2, 0, 0, 0, 0, 0],
+                p_minus_1,
+                minus(&P, 2),
+                minus(&P, 1 << 32),
+                p_minus_2_128,
+                half,
+                half_up,
+                r_mod_p,
+                [u64::MAX, 0, 0, 0, 0, 0],
+                [0, 0, 0, 0, 1, 0],
+                [u64::MAX, u64::MAX, u64::MAX, u64::MAX, 0, 0],
+                [0, 0, 0, 0, 0, 1 << 63],
+                [
+                    u64::MAX,
+                    u64::MAX,
+                    u64::MAX,
+                    u64::MAX,
+                    u64::MAX,
+                    u64::MAX >> 1,
+                ],
+                [0xffff_ffff, 0, 0, 0, 0, 0],
+            ]
+        }
+
+        #[test]
+        fn the_probes_agree_on_the_edges() {
+            let edges = edges();
+            for e in &edges {
+                assert!(lt(e, &P), "{e:x?} is not below p");
+            }
+            for a in &edges {
+                for b in &edges {
+                    check(a, b);
+                }
+            }
+        }
+
+        #[test]
+        fn the_probes_agree_on_random_words() {
+            let mut state = 0x0384_0384_0384_0384u64;
+            let mut next = || {
+                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^ (z >> 31)
+            };
+            for round in 0..3000 {
+                let mut pair = [[0u64; 6]; 2];
+                for x in pair.iter_mut() {
+                    for w in x.iter_mut() {
+                        // A third of the rounds draw each word from zero,
+                        // all ones and random, for long carry chains.
+                        *w = match (round % 3, next() % 3) {
+                            (0, 0) => 0,
+                            (0, 1) => u64::MAX,
+                            _ => next(),
+                        };
+                    }
+                    if !lt(x, &P) {
+                        x[5] >>= 1;
+                    }
+                }
+                check(&pair[0], &pair[1]);
+            }
+        }
+    }
+}
+
 /// `(a * b + c) mod L`, which is `S = k * s + r` in Ed25519 signing.
 #[cfg(not(ic_approved_only))]
 #[inline(always)]

@@ -152,6 +152,40 @@ mont_field!(
     "The P-384 scalar ring, Z/nZ where n is the order of the base point."
 );
 
+/// The coordinate field's generic operations, on Montgomery words below p:
+/// what `Fp` runs on every target but x86-64 (on x86-64, `mul` and `square`
+/// are the assembly where the CPU has MULX and ADX, and these otherwise).
+/// For the compiled-code probes (`ct_probes::p384_field`), which have to
+/// name them on x86-64 too, where `Fp`'s own `mul` is the dispatch.
+#[cfg(feature = "ct-probes")]
+pub(crate) mod portable_field {
+    use super::Fp;
+
+    /// `a + b mod p`.
+    #[inline(always)]
+    pub(crate) fn add(a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+        Fp::add_raw(a, b)
+    }
+
+    /// `a - b mod p`.
+    #[inline(always)]
+    pub(crate) fn sub(a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+        Fp::sub_raw(a, b)
+    }
+
+    /// `a * b * 2^-384 mod p`.
+    #[inline(always)]
+    pub(crate) fn mul(a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+        Fp::mont_mul_raw(a, b)
+    }
+
+    /// `a^2 * 2^-384 mod p`.
+    #[inline(always)]
+    pub(crate) fn square(a: [u64; 6]) -> [u64; 6] {
+        Fp::mont_square_raw(a)
+    }
+}
+
 /// The last step of Montgomery multiplication: `t` below `2m`, with its top
 /// word, made canonical by one subtraction chosen behind the barrier.
 #[cfg(target_arch = "x86_64")]

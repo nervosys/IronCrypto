@@ -126,6 +126,13 @@ SYMBOLS += FE51
 # the 32-bit targets run the generic word loop the P-256 probes above read.
 P256_FIELD = tuple(f"ct_p256_field_{op}" for op in ("add", "sub", "mul", "square"))
 SYMBOLS += P256_FIELD
+# P-384's portable field (`Fp`'s generic Montgomery operations in ic-ec, not
+# its `mul` and `square`, which on x86-64 dispatch to the MULX/ADX assembly):
+# addition, subtraction, and the word-loop Montgomery multiplication and
+# squaring, on words below p. What P-384 runs on aarch64, and what IronProof
+# reads in LLVM IR. Required where P-256's are, on the 64-bit targets only.
+P384_FIELD = tuple(f"ct_p384_field_{op}" for op in ("add", "sub", "mul", "square"))
+SYMBOLS += P384_FIELD
 # The x86-64 Curve25519 backends: the MULX/ADX field, X25519's ladder step and
 # signing's group operations on it, and the AVX-512 IFMA four-lane forms.
 # They compile for x86-64 only, so they are required there and nowhere else.
@@ -384,7 +391,7 @@ def symbols_for(target):
     return tuple(s for s in SYMBOLS
                  if s not in X86_ONLY and s not in AARCH64_ONLY and s not in ED448
                  and s not in P521_58 and s not in NIST_64 and s not in FE51
-                 and s not in P256_FIELD)
+                 and s not in P256_FIELD and s not in P384_FIELD)
 
 # Runtime-library routines a probe may call on a target, because their bodies
 # are disassembled from that target's compiler_builtins and held to the same
@@ -476,6 +483,14 @@ X86_EXCUSE_CEILINGS = {
     # and written nowhere else; the columns and the Mersenne fold are
     # straight-line. Read on 2026-12-03, rustc 1.100.0.
     "ct_p521_fp_mul_words": {"counter loop": 1},
+    # P-384's portable field product and square (P384_FIELD): the generic
+    # Montgomery multiplication's loop over the six words of b, one row of
+    # CIOS a pass, `incq; cmpq $6; jne` on rcx (the product) or rdx (the
+    # square), zeroed before the loop and spilled and reloaded inside it
+    # ("spilled counters"); the row itself and the final subtraction are
+    # straight-line. Read on 2026-12-06, rustc 1.100.0.
+    "ct_p384_field_mul": {"counter loop": 1},
+    "ct_p384_field_square": {"counter loop": 1},
     # MULX/ADX at 2048 bits: the three 1024-bit products or squares of
     # Karatsuba, the absolute differences and the recombination are
     # straight-line; what loops is the reduction, each of its four blocks
@@ -792,6 +807,12 @@ AARCH64_EXCUSE_CEILINGS = {
     # 256, and inside it the loop over four of the five round groups,
     # `subs x11, x11, #1; b.ne`, x11 set to 4 at the top of each block.
     "ct_sha512_armv8_compress": {"counter loop": 2},
+    # P-384's portable field product and square (P384_FIELD): the loop over
+    # the six words of b, one row of CIOS a pass, `add x11, x11, #8; cmp
+    # x11, #48; b.ne`, x11 the byte offset into b from zero. Read on
+    # 2026-12-06, rustc 1.100.0.
+    "ct_p384_field_mul": {"counter loop": 1},
+    "ct_p384_field_square": {"counter loop": 1},
 }
 
 # Loads and stores, which do not set the flags a conditional branch reads, and

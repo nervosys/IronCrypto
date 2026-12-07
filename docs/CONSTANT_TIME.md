@@ -5725,6 +5725,58 @@ empty `#APP` block in the `.s`. It is not `pure`, by design (`barrier.rs`), so
 it stays `sideeffect`; a reader of the IR has to model it as the identity on
 its operand. Nothing else is called but LLVM intrinsics.
 
+### P-384's portable field for IronProof
+
+`ct_p384_field_add`, `ct_p384_field_sub`, `ct_p384_field_mul` and
+`ct_p384_field_square` (`P384_FIELD`, required where `P256_FIELD` is, on the
+64-bit targets) are `p384::Fp`'s generic Montgomery operations, six 64-bit
+words below p in and out, `R = 2^384`: `add_raw`, `sub_raw`, `mont_mul_raw`
+and `mont_square_raw` from `mont_field!` (`nist/arith.rs`), reached through
+`p384::portable_field` because they are private to `p384`. Not `Fp`'s own
+`mul` and `square`, which on x86-64 call the MULX/ADX assembly
+(`p384_x86::mul_p`, `sqr_p`) and fall back to these where the CPU lacks it;
+and without the Montgomery conversions. They are what P-384's field runs on
+aarch64, compiled on x86-64 as well so that IronProof can read them in the
+x86-64 build's `.ll`. Square is `mont_mul_raw(a, a)`, the same code as the
+product on one operand.
+
+`add` and `sub` are straight-line on every 64-bit target. `mul` and `square`
+are not one block: the generic multiplication is CIOS with a rolled loop
+over the six words of b, one row (`t += a * b_i`, then the quotient digit
+`t_0 * 0x1_0000_0001` and `t = (t + u p) / 2^64`) a pass, which LLVM keeps
+rolled on both architectures; only the final conditional subtraction after
+it is straight-line. The loop's back edge is excused by "counter loop", one
+per probe, the counter public and fixed in the source:
+
+- x86-64: `incq; cmpq $6; jne`, on rcx in the product and rdx in the square,
+  zeroed before the loop and stored to and reloaded from `-8(%rsp)` inside
+  it, which "spilled counters" reads. The loop also multiplies by words of
+  a spilled to the stack (`mulq -24(%rsp)`), which that rule takes as a read
+  (da63894). In both the six words of a, the counter and the
+  addresses of b and of the output are written to the red zone and are still there when the probe returns: the
+  standalone function's frame, which the curve code, where
+  `mont_mul_raw` is inlined into its callers, need not share.
+- aarch64 (linux-gnu, Android, iOS): `add x11, x11, #8; cmp x11, #48; b.ne`,
+  x11 the byte offset into b from zero. The multiplication is inlined into
+  the probe; nothing is called.
+
+Each probe carries one inline-assembly statement, `value_barrier` on the
+mask of `select_ct` (in `add`, and at the end of `mul` and `square`) or on
+the add-back mask (`sub`), the same `asm sideeffect` as P-256's. A reader of
+the IR has to model it as the identity on its operand.
+
+The tests (`ct_probes::p384_field::tests`, under `--features ct-probes`) hold
+each probe to `Fp`'s own operation, which on an x86-64 host with MULX and
+ADX is the assembly, and to arithmetic modulo p written in the test from the
+definitions (a bit-serial reduction of the double-width integer; `c` is the
+product when `c * 2^384 = a * b mod p`), on sixteen edge values in every
+pair (0, 1, 2, p - 1, p - 2, p - 2^32, p - 2^128, the halves of p, R mod p,
+powers of two up to 2^383, 2^383 - 1) and 3000 pseudo-random pairs, a third
+of them with every word 0, all ones or random. Break-checked one by one: the
+carry dropped from `add_raw`'s reduction, the add-back mask skipped on the
+low word in `sub_raw`, the top word dropped from `close`'s condition, and
+`mont_square_raw` computing `2 a^2`; both tests failed on each.
+
 ## The scalar and the entry in the multiplications' frames, 2026-12-05
 
 Three items for builds without `std`, where no stack scrub runs after an

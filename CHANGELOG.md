@@ -61,6 +61,14 @@ all of them.
   `nist::p256_field`'s module functions on words below p, not its `active`
   dispatch (the assembly on x86-64), required on the 64-bit targets
   (docs/CONSTANT_TIME.md, "P-256's portable field for IronProof").
+- **Probes of P-384's portable field for IronProof.** `ct_p384_field_add`,
+  `ct_p384_field_sub`, `ct_p384_field_mul` and `ct_p384_field_square` are
+  `p384::Fp`'s generic Montgomery operations on words below p (six 64-bit
+  words, `R = 2^384`), not its `mul` and `square` (the MULX/ADX assembly on
+  x86-64), required where P-256's are, on the 64-bit targets
+  (docs/CONSTANT_TIME.md, "P-384's portable field for IronProof"). Tests hold
+  each to `Fp`'s own operation and to arithmetic modulo p written from the
+  definitions, on edges and pseudo-random words.
 - **Allocation-free ML-DSA entry points.** Each of `ic_mldsa::sign44`,
   `sign` and `sign87` gains `keygen_streamed`, `sign_streamed`,
   `sign_deterministic_streamed`, `sign_prehash_streamed`,

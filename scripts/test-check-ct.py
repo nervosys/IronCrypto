@@ -211,6 +211,27 @@ class P256FieldSymbolTests(unittest.TestCase):
             self.assertEqual(audit.inspect(asm, "riscv32imac-unknown-none-elf"), [])
 
 
+class P384FieldSymbolTests(unittest.TestCase):
+    """P-384's portable field operations are required where P-256's are, on
+    every 64-bit target and on no 32-bit one, each on its own."""
+
+    def test_required_on_64_bit_targets_only(self):
+        for target in audit.TARGETS:
+            with self.subTest(target):
+                wide = target.startswith(("x86_64", "aarch64"))
+                self.assertEqual(set(audit.P384_FIELD) <= set(audit.symbols_for(target)), wide)
+                self.assertFalse(not wide and set(audit.P384_FIELD) & set(audit.symbols_for(target)))
+                self.assertEqual(set(audit.P384_FIELD) <= set(audit.symbols_for(target)),
+                                 set(audit.P256_FIELD) <= set(audit.symbols_for(target)))
+        self.assertFalse(set(audit.P384_FIELD) & (set(audit.X86_ONLY) | set(audit.AARCH64_ONLY)))
+        self.assertEqual(len(audit.P384_FIELD), 4)
+        for name in audit.P384_FIELD:
+            asm = assembly().replace(f"{name}:", "unrelated:")
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "missing probe"):
+                audit.inspect(asm, "x86_64-unknown-linux-gnu")
+            self.assertEqual(audit.inspect(asm, "riscv32imac-unknown-none-elf"), [])
+
+
 class CpuDispatchTests(unittest.TestCase):
     """The cpu-feature dispatch rule: a conditional branch in a body that
     takes no input is excused, in the probes listed under it, and nothing
@@ -469,7 +490,7 @@ class Aarch64SymbolTests(unittest.TestCase):
         self.assertEqual(set(audit.symbols_for(a64)),
                          common | set(audit.AARCH64_ONLY) | set(audit.ED448)
                          | set(audit.P521_58) | set(audit.NIST_64) | set(audit.FE51)
-                         | set(audit.P256_FIELD))
+                         | set(audit.P256_FIELD) | set(audit.P384_FIELD))
         self.assertFalse(set(audit.AARCH64_ONLY) & set(audit.symbols_for("x86_64-unknown-linux-gnu")))
         self.assertIn(a64, audit.TARGETS)
 
@@ -882,7 +903,8 @@ class X86LoopTests(unittest.TestCase):
         self.assertNotIn("ct_reduce_q", audit.X86_EXCUSE_CEILINGS)
         self.assertTrue(set(audit.X86_EXCUSE_CEILINGS)
                         <= set(audit.X86_ONLY) | set(audit.ED448) | set(audit.P521_58)
-                        | set(audit.NIST_64) | set(audit.X86_ADX_BUILD))
+                        | set(audit.NIST_64) | set(audit.X86_ADX_BUILD)
+                        | set(audit.P384_FIELD))
         self.assertEqual(len(audit.over_ceiling(
             self.X86, collections.Counter({("ct_reduce_q", "counter loop"): 1}))), 1)
 
@@ -1467,18 +1489,19 @@ class Aarch64LoopTests(unittest.TestCase):
             self.assertNotIn(probe, audit.AARCH64_EXCUSE_CEILINGS)
         self.assertTrue(set(audit.AARCH64_EXCUSE_CEILINGS)
                         <= set(audit.AARCH64_ONLY) | set(audit.ED448) | set(audit.P521_58)
-                        | set(audit.NIST_64))
+                        | set(audit.NIST_64) | set(audit.P384_FIELD))
 
     def test_x86_ceilings_do_not_apply_on_aarch64(self):
         # A probe with an x86-64 ceiling and no aarch64 one excuses nothing
         # here, and the reverse.
         failures, excused = self.run_on(self.SUBS, "ct_reduce_q")
         self.assertTrue(failures)
-        # Only Ed448's, P-521's 58-bit field's and the NIST window reads'
-        # portable probes compile on both, and each target's ceilings were
-        # read from its own assembly.
+        # Only Ed448's, P-521's 58-bit field's, the NIST window reads' and
+        # P-384's portable field's probes compile on both, and each target's
+        # ceilings were read from its own assembly.
         self.assertTrue(set(audit.AARCH64_EXCUSE_CEILINGS) & set(audit.X86_EXCUSE_CEILINGS)
-                        <= set(audit.ED448) | set(audit.P521_58) | set(audit.NIST_64))
+                        <= set(audit.ED448) | set(audit.P521_58) | set(audit.NIST_64)
+                        | set(audit.P384_FIELD))
 
     def test_a_counter_branch_inside_the_loop_is_not(self):
         failures, excused = self.run_on([
