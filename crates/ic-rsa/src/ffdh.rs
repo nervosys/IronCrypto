@@ -1,18 +1,30 @@
-//! Finite-field Diffie-Hellman over the five groups of RFC 7919.
+//! Finite-field Diffie-Hellman over the five groups of RFC 7919 and the five
+//! MODP groups of RFC 3526.
 //!
-//! `ffdhe2048`, `ffdhe3072`, `ffdhe4096`, `ffdhe6144` and `ffdhe8192` are safe
-//! primes `p = 2q + 1` with generator 2, which is a quadratic residue (`p` is
-//! 7 mod 8) and so generates the subgroup of prime order `q`. They are also the
-//! safe-prime groups approved by SP 800-56A Rev. 3, Appendix D. Nothing else
-//! is offered: a caller's own `p` and `g` are how FFDH has been broken.
+//! `ffdhe2048`, `ffdhe3072`, `ffdhe4096`, `ffdhe6144` and `ffdhe8192` (RFC
+//! 7919), and MODP-2048, MODP-3072, MODP-4096, MODP-6144 and MODP-8192 (RFC
+//! 3526 groups 14 to 18, which SSH's `diffie-hellman-group14-sha256`,
+//! `group16-sha512` and `group18-sha512` use), are safe primes `p = 2q + 1`
+//! with generator 2, which is a quadratic residue (`p` is 7 mod 8) and so
+//! generates the subgroup of prime order `q`. All ten are the safe-prime groups
+//! approved by SP 800-56A Rev. 3, Appendix D. Nothing else is offered: a
+//! caller's own `p` and `g` are how FFDH has been broken.
+//!
+//! Every one of the ten primes has its top and bottom sixty-four bits set,
+//! which the code below relies on twice: `p > 2^(64 L) / 2` for the Montgomery
+//! constant of `wide_pow`, and `p - 2` being `p` with its last byte `0xFD`.
+//! `tests::primes_match_the_rfc_formula` and
+//! `tests::modp_primes_match_the_rfc_formula` check both shapes.
 //!
 //! # Keys
 //!
 //! A private key is a big-endian integer of [`Ffdhe2048::PRIVATE_KEY_LEN`]
 //! bytes (and so on) from [`generate_private_key`], with its top bit set. That
-//! is 256, 320, 384, 448 and 512 bits, above RFC 7919 section 5.2's lower
-//! bounds of 225, 275, 325, 375 and 400, and above twice the strength of
-//! SP 800-56A Appendix D (224 to 400). A public key is `2^x mod p`, and a
+//! is 256, 320, 384, 448 and 512 bits for both families, by prime size: above
+//! twice the strength SP 800-56A Appendix D gives each size (224 to 400), above
+//! RFC 7919 section 5.2's lower bounds of 225, 275, 325, 375 and 400, and above
+//! the exponent sizes of RFC 3526 section 8's lower estimate (220, 260, 300,
+//! 340 and 380). A public key is `2^x mod p`, and a
 //! shared secret `y^x mod p`, both left-padded to the length of `p`. [`KeyAgreement::agree`]
 //! accepts a private key of any length up to that of `p`, which is how
 //! NIST's vectors, whose private keys are 256 bytes, are run; its length is
@@ -44,16 +56,24 @@
 //! (`2 <= x <= p - 2`) compare with `ct::lt_be`; the checks on a peer's public
 //! key are on public data.
 //!
-//! # No known-answer test beyond ffdhe2048
+//! # Known answers for ffdhe2048 and MODP-2048 only
 //!
 //! NIST's ACVP server publishes sample vectors for `KAS-FFC-SSC` with
 //! `ffdhe2048` only (`tests/data/ffdhe2048-acvp-kas-ffc-ssc-aft.json`), and
-//! there are none, in RFC 7919 or elsewhere, for the other four. Those are
-//! covered by the prime being re-derived from the RFC's formula
-//! (`tests::primes_match_the_rfc_formula`), by `2^q = 1` at every size, by
-//! agreement being symmetric, and by the wide exponentiation matching both
+//! sample vectors for `safePrimes` key generation and key verification with
+//! ffdhe2048 and MODP-2048 only (`tests/data/modp2048-acvp-safeprimes.json`
+//! holds MODP-2048's: public keys from private keys, and public keys that fail
+//! `y^q = 1`). There are none, in the RFCs or elsewhere, for the other eight
+//! groups, and no published shared secret for any MODP group. Those are covered
+//! by the prime being re-derived from its RFC's formula
+//! (`tests::primes_match_the_rfc_formula`,
+//! `tests::modp_primes_match_the_rfc_formula`), by `2^q = 1` at every size, by
+//! agreement being symmetric, by the wide exponentiation matching both
 //! `Modulus::pow` where they overlap and an independent shift-and-add
-//! reference where they do not.
+//! reference where they do not, and, for the MODP groups, by public keys,
+//! shared secrets and subgroup verdicts computed with Python's own `pow`
+//! (`tests/data/modp-python-crosscheck.json`), which is a cross-check, not a
+//! published vector.
 
 mod acvp;
 mod primes;
@@ -66,7 +86,7 @@ use ic_core::{ensure, Result, Zeroize};
 /// The widest prime, in bytes and limbs.
 const MAX_P_BYTES: usize = 1024;
 
-/// One of the five groups: public constants.
+/// One of the ten groups: public constants.
 pub(crate) struct Group {
     /// Ontology identifier.
     id: &'static str,
@@ -122,6 +142,40 @@ const G8192: Group = Group {
     private_len: 64,
 };
 
+// The RFC 3526 groups. Private keys are the same lengths as the RFC 7919
+// groups' of the same size: SP 800-56A Rev. 3 appendix D gives both families
+// the same strength by size, and the rule is twice that strength.
+const M2048: Group = Group {
+    id: "modp-2048",
+    p_hex: primes::MODP2048_P,
+    bits: 2048,
+    private_len: 32,
+};
+const M3072: Group = Group {
+    id: "modp-3072",
+    p_hex: primes::MODP3072_P,
+    bits: 3072,
+    private_len: 40,
+};
+const M4096: Group = Group {
+    id: "modp-4096",
+    p_hex: primes::MODP4096_P,
+    bits: 4096,
+    private_len: 48,
+};
+const M6144: Group = Group {
+    id: "modp-6144",
+    p_hex: primes::MODP6144_P,
+    bits: 6144,
+    private_len: 56,
+};
+const M8192: Group = Group {
+    id: "modp-8192",
+    p_hex: primes::MODP8192_P,
+    bits: 8192,
+    private_len: 64,
+};
+
 /// Big-endian bytes into `L` little-endian limbs. `bytes` is at most `8 L`.
 fn to_limbs<const L: usize>(bytes: &[u8]) -> [u64; L] {
     let mut limbs = [0u64; L];
@@ -141,7 +195,7 @@ fn from_limbs<const L: usize>(limbs: &[u64; L], out: &mut [u8]) {
 }
 
 /// `base^exp mod p` for `L` limbs, constant time in `exp`, where `p` has its
-/// top limb all ones (every RFC 7919 prime does) and `base < p`.
+/// top limb all ones (every RFC 7919 and RFC 3526 prime does) and `base < p`.
 ///
 /// `exp` is any number of bytes; the number is public. Montgomery arithmetic
 /// from `uint`, a four-bit window from the top, and the table read by a scan
@@ -266,7 +320,8 @@ fn pow(group: &Group, base: &[u8], exp: &[u8], out: &mut [u8]) -> Result<()> {
 }
 
 /// `2 <= v <= p - 2`, for `v` of `|p|` bytes. `p - 2` is `p` with its last byte
-/// `0xFD`, because every RFC 7919 prime ends in sixty-four one bits.
+/// `0xFD`, because every RFC 7919 and RFC 3526 prime ends in sixty-four one
+/// bits.
 fn in_range(group: &Group, v: &[u8]) -> Result<ct::Choice> {
     let mut p_buf = [0u8; MAX_P_BYTES];
     let p = group.prime(&mut p_buf)?;
@@ -455,7 +510,7 @@ pub fn generate_private_key<R: RandomSource + ?Sized>(rng: &mut R, out: &mut [u8
 }
 
 /// Declare one group's type.
-macro_rules! ffdhe {
+macro_rules! ffdh_group {
     ($name:ident, $group:expr, $display:literal, $doc:literal) => {
         #[doc = $doc]
         pub struct $name;
@@ -517,35 +572,65 @@ macro_rules! ffdhe {
     };
 }
 
-ffdhe!(
+ffdh_group!(
     Ffdhe2048,
     G2048,
     "FFDHE-2048",
     "Finite-field Diffie-Hellman over RFC 7919's ffdhe2048."
 );
-ffdhe!(
+ffdh_group!(
     Ffdhe3072,
     G3072,
     "FFDHE-3072",
     "Finite-field Diffie-Hellman over RFC 7919's ffdhe3072."
 );
-ffdhe!(
+ffdh_group!(
     Ffdhe4096,
     G4096,
     "FFDHE-4096",
     "Finite-field Diffie-Hellman over RFC 7919's ffdhe4096."
 );
-ffdhe!(
+ffdh_group!(
     Ffdhe6144,
     G6144,
     "FFDHE-6144",
     "Finite-field Diffie-Hellman over RFC 7919's ffdhe6144."
 );
-ffdhe!(
+ffdh_group!(
     Ffdhe8192,
     G8192,
     "FFDHE-8192",
     "Finite-field Diffie-Hellman over RFC 7919's ffdhe8192."
+);
+ffdh_group!(
+    Modp2048,
+    M2048,
+    "MODP-2048",
+    "Finite-field Diffie-Hellman over RFC 3526's 2048-bit MODP group, group 14: SSH's `diffie-hellman-group14-sha256`."
+);
+ffdh_group!(
+    Modp3072,
+    M3072,
+    "MODP-3072",
+    "Finite-field Diffie-Hellman over RFC 3526's 3072-bit MODP group, group 15."
+);
+ffdh_group!(
+    Modp4096,
+    M4096,
+    "MODP-4096",
+    "Finite-field Diffie-Hellman over RFC 3526's 4096-bit MODP group, group 16: SSH's `diffie-hellman-group16-sha512`."
+);
+ffdh_group!(
+    Modp6144,
+    M6144,
+    "MODP-6144",
+    "Finite-field Diffie-Hellman over RFC 3526's 6144-bit MODP group, group 17."
+);
+ffdh_group!(
+    Modp8192,
+    M8192,
+    "MODP-8192",
+    "Finite-field Diffie-Hellman over RFC 3526's 8192-bit MODP group, group 18: SSH's `diffie-hellman-group18-sha512`."
 );
 
 fn unhex(hex: &str, out: &mut [u8]) -> Result<()> {
@@ -597,6 +682,45 @@ pairwise_cast!(Ffdhe3072, G3072);
 pairwise_cast!(Ffdhe4096, G4096);
 pairwise_cast!(Ffdhe6144, G6144);
 pairwise_cast!(Ffdhe8192, G8192);
+
+impl SelfTest for Modp2048 {
+    /// NIST's ACVP `safePrimes` sample vectors for MODP-2048, through the
+    /// public API: key generation case 4's public key from its private key, and
+    /// key verification case 16's public key, which is in range and outside the
+    /// subgroup, refused. Then agreement between key generation cases 4 and 5,
+    /// both ways (NIST publishes no MODP shared secret), and the
+    /// pairwise-consistency test.
+    fn self_test() -> Result<()> {
+        let (mut x4, mut y4, mut x5, mut y5, mut y16) =
+            ([0u8; 256], [0u8; 256], [0u8; 256], [0u8; 256], [0u8; 256]);
+        unhex(acvp::MODP2048_KEYGEN_4_X, &mut x4)?;
+        unhex(acvp::MODP2048_KEYGEN_4_Y, &mut y4)?;
+        unhex(acvp::MODP2048_KEYGEN_5_X, &mut x5)?;
+        unhex(acvp::MODP2048_KEYGEN_5_Y, &mut y5)?;
+        unhex(acvp::MODP2048_KEYVER_16_Y, &mut y16)?;
+
+        let mut got = [0u8; 256];
+        <Self as KeyAgreement>::public_key(&x4, &mut got)?;
+        ensure!(ct::verify(&y4, &got), SelfTestFailed, "modp-2048");
+        ensure!(
+            Self::validate_public_key(&y16).is_err(),
+            SelfTestFailed,
+            "modp-2048"
+        );
+        let mut theirs = [0u8; 256];
+        <Self as KeyAgreement>::agree(&x4, &y5, &mut got)?;
+        <Self as KeyAgreement>::agree(&x5, &y4, &mut theirs)?;
+        ensure!(ct::verify(&got, &theirs), SelfTestFailed, "modp-2048");
+        got.zeroize();
+        theirs.zeroize();
+        pairwise(&M2048)
+    }
+}
+
+pairwise_cast!(Modp3072, M3072);
+pairwise_cast!(Modp4096, M4096);
+pairwise_cast!(Modp6144, M6144);
+pairwise_cast!(Modp8192, M8192);
 
 #[cfg(test)]
 mod tests;

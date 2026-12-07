@@ -1135,7 +1135,8 @@ const FFDH_VALIDATE_PEER: Constraint = Constraint {
 
 const FFDH_ONLY_NAMED_GROUPS: Constraint = Constraint {
     id: "ffdh-named-groups-only",
-    requirement: "Use only the RFC 7919 groups, never a prime or generator a peer supplies.",
+    requirement: "Use only the named groups, RFC 7919's and RFC 3526's, never a prime or \
+                  generator a peer supplies.",
     consequence: "A group that is not a safe prime, or whose generator has small order, makes \
                   the discrete logarithm easy; a prime of 1024 bits has been broken by a \
                   state-level adversary (Logjam).",
@@ -1268,6 +1269,151 @@ const FFDHE8192_P: [Param; 3] = [
         note: "Big-endian, in [2, p - 2]. Generated keys are 64 bytes (512 bits, above \
                RFC 7919's 400) with the top bit set; any length up to the prime's is accepted, \
                and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 1024,
+        max: 1024,
+        recommended: 1024,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 1024,
+        max: 1024,
+        recommended: 1024,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
+const MODP2048_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 256,
+        recommended: 32,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 32 bytes (256 bits, above \
+               twice SP 800-56A's 112 and RFC 3526's 220) with the top bit set; any length up \
+               to the prime's is accepted, and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 256,
+        max: 256,
+        recommended: 256,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 256,
+        max: 256,
+        recommended: 256,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
+const MODP3072_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 384,
+        recommended: 40,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 40 bytes (320 bits, above \
+               twice SP 800-56A's 128 and RFC 3526's 260) with the top bit set; any length up \
+               to the prime's is accepted, and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 384,
+        max: 384,
+        recommended: 384,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 384,
+        max: 384,
+        recommended: 384,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
+const MODP4096_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 512,
+        recommended: 48,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 48 bytes (384 bits, above \
+               twice SP 800-56A's 152 and RFC 3526's 300) with the top bit set; any length up \
+               to the prime's is accepted, and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 512,
+        max: 512,
+        recommended: 512,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 512,
+        max: 512,
+        recommended: 512,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
+const MODP6144_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 768,
+        recommended: 56,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 56 bytes (448 bits, above \
+               twice SP 800-56A's 176 and RFC 3526's 340) with the top bit set; any length up \
+               to the prime's is accepted, and cost follows the length.",
+    },
+    Param {
+        name: "public-key",
+        unit: Unit::Bytes,
+        min: 768,
+        max: 768,
+        recommended: 768,
+        note: "2^x mod p, big-endian, left-padded to the prime's length. A peer's is validated.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 768,
+        max: 768,
+        recommended: 768,
+        note: "y^x mod p, left-padded; a secret to put through a KDF, not a key.",
+    },
+];
+
+const MODP8192_P: [Param; 3] = [
+    Param {
+        name: "private-key",
+        unit: Unit::Bytes,
+        min: 1,
+        max: 1024,
+        recommended: 64,
+        note: "Big-endian, in [2, p - 2]. Generated keys are 64 bytes (512 bits, above \
+               twice SP 800-56A's 200 and RFC 3526's 380) with the top bit set; any length up \
+               to the prime's is accepted, and cost follows the length.",
     },
     Param {
         name: "public-key",
@@ -5338,6 +5484,106 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         rust_path: "ic_rsa::Ffdhe8192",
         example: "use ic_core::traits::KeyAgreement;\nic_rsa::Ffdhe8192::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Ffdhe8192::agree(&sk, &peer_pk, &mut shared)?;",
         notes: "Strength 192 bits is RFC 7919's own estimate (appendix A); SP 800-56A Rev. 3 appendix D and SP 800-57 give 200. Approved there as a safe-prime group. Private keys are 64 bytes with the top bit set (RFC 7919 section 5.2 asks for at least 400 bits). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Beyond the 4096 bits the assembly backends handle, exponentiation is the same constant-time algorithm over the portable Montgomery code, and slow. No published known-answer test exists; see ffdhe2048. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
+        id: "modp-2048",
+        name: "MODP-2048",
+        aliases: &["modp2048", "group14", "dh-group14"],
+        summary: "Finite-field Diffie-Hellman over RFC 3526's 2048-bit MODP group, group 14: SSH's diffie-hellman-group14-sha256, for interoperability.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(103),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 3526", "SP 800-56A"],
+        params: &MODP2048_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Modp2048",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Modp2048::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Modp2048::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 103 bits is the lowest published estimate for a prime of this size: RFC 3526 section 8 gives 110 to 160, RFC 7919 gives 103 for ffdhe2048, and SP 800-56A Rev. 3 appendix D and SP 800-57 give 112. Approved there as a safe-prime group. Private keys are 32 bytes with the top bit set, the same as ffdhe2048's (above twice SP 800-56A's 112, and above the 220 bits RFC 3526 section 8's lower estimate needs). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Exponentiation is the constant-time fixed window RSA signs with, with its fast backends. NIST's ACVP safePrimes samples for MODP-2048 (key generation and key verification) are its known answers: public keys from private keys, and public keys outside the subgroup refused. NIST publishes no shared secret for any MODP group; agreement is checked against Python's pow, a cross-check, not a published vector. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
+        id: "modp-3072",
+        name: "MODP-3072",
+        aliases: &["modp3072", "group15", "dh-group15"],
+        summary: "Finite-field Diffie-Hellman over RFC 3526's 3072-bit MODP group, group 15.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(125),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 3526", "SP 800-56A"],
+        params: &MODP3072_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Modp3072",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Modp3072::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Modp3072::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 125 bits is the lowest published estimate for a prime of this size: RFC 3526 section 8 gives 130 to 210, RFC 7919 gives 125 for ffdhe3072, and SP 800-56A Rev. 3 appendix D and SP 800-57 give 128. Approved there as a safe-prime group. Private keys are 40 bytes with the top bit set, the same as ffdhe3072's (above twice SP 800-56A's 128, and above the 260 bits RFC 3526 section 8's lower estimate needs). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Exponentiation is the constant-time fixed window RSA signs with, with its fast backends. No published known-answer test exists; see modp-2048. Public keys, shared secrets and subgroup verdicts are checked against Python's pow, a cross-check, not a published vector. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
+        id: "modp-4096",
+        name: "MODP-4096",
+        aliases: &["modp4096", "group16", "dh-group16"],
+        summary: "Finite-field Diffie-Hellman over RFC 3526's 4096-bit MODP group, group 16: SSH's diffie-hellman-group16-sha512.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(150),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 3526", "SP 800-56A"],
+        params: &MODP4096_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Modp4096",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Modp4096::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Modp4096::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 150 bits is the lowest published estimate for a prime of this size: RFC 3526 section 8 gives 150 to 240, RFC 7919 gives 150 for ffdhe4096, and SP 800-56A Rev. 3 appendix D and SP 800-57 give 152. Approved there as a safe-prime group. Private keys are 48 bytes with the top bit set, the same as ffdhe4096's (above twice SP 800-56A's 152, and above the 300 bits RFC 3526 section 8's lower estimate needs). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Exponentiation is the constant-time fixed window RSA signs with, with its fast backends. No published known-answer test exists; see modp-2048. Public keys, shared secrets and subgroup verdicts are checked against Python's pow, a cross-check, not a published vector. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
+        id: "modp-6144",
+        name: "MODP-6144",
+        aliases: &["modp6144", "group17", "dh-group17"],
+        summary: "Finite-field Diffie-Hellman over RFC 3526's 6144-bit MODP group, group 17.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(170),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 3526", "SP 800-56A"],
+        params: &MODP6144_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Modp6144",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Modp6144::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Modp6144::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 170 bits is the lowest published estimate for a prime of this size: RFC 3526 section 8 gives 170 to 270, RFC 7919 gives 175 for ffdhe6144, and SP 800-56A Rev. 3 appendix D and SP 800-57 give 176. Approved there as a safe-prime group. Private keys are 56 bytes with the top bit set, the same as ffdhe6144's (above twice SP 800-56A's 176, and above the 340 bits RFC 3526 section 8's lower estimate needs). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Beyond the 4096 bits the assembly backends handle, exponentiation is the same constant-time algorithm over the portable Montgomery code, and slow. No published known-answer test exists; see modp-2048. Public keys, shared secrets and subgroup verdicts are checked against Python's pow, a cross-check, not a published vector. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
+    },
+    Entry {
+        id: "modp-8192",
+        name: "MODP-8192",
+        aliases: &["modp8192", "group18", "dh-group18"],
+        summary: "Finite-field Diffie-Hellman over RFC 3526's 8192-bit MODP group, group 18: SSH's diffie-hellman-group18-sha512.",
+        class: Class::KeyAgreement,
+        family: "FFDH",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength::classical_only(190),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 3526", "SP 800-56A"],
+        params: &MODP8192_P,
+        constraints: &[FFDH_VALIDATE_PEER, FFDH_ONLY_NAMED_GROUPS, HASH_TRANSCRIPT],
+        edges: &[Edge { relation: Relation::PairsWith, target: "hkdf-sha2-256" }],
+        performance: Performance::Slow,
+        rust_path: "ic_rsa::Modp8192",
+        example: "use ic_core::traits::KeyAgreement;\nic_rsa::Modp8192::generate_key_pair(&mut rng, &mut sk, &mut pk)?;\nic_rsa::Modp8192::agree(&sk, &peer_pk, &mut shared)?;",
+        notes: "Strength 190 bits is the lowest published estimate for a prime of this size: RFC 3526 section 8 gives 190 to 310, RFC 7919 gives 192 for ffdhe8192, and SP 800-56A Rev. 3 appendix D and SP 800-57 give 200. Approved there as a safe-prime group. Private keys are 64 bytes with the top bit set, the same as ffdhe8192's (above twice SP 800-56A's 200, and above the 380 bits RFC 3526 section 8's lower estimate needs). A peer key is checked for 2 <= y <= p - 2 and y^q = 1, which costs a second full exponentiation. Beyond the 4096 bits the assembly backends handle, exponentiation is the same constant-time algorithm over the portable Montgomery code, and slow. No published known-answer test exists; see modp-2048. Public keys, shared secrets and subgroup verdicts are checked against Python's pow, a cross-check, not a published vector. The shared secret is a residue, not a key: run it through a KDF with both public keys.",
     },
     Entry {
         id: "ml-kem-768",

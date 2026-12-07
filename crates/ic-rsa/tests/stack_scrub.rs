@@ -226,6 +226,12 @@ fn run() -> Vec<String> {
         ic_rsa::Ffdhe6144::generate_key_pair::<ic_drbg::Rng>,
         &mut failures,
     );
+    // An RFC 3526 group: the same functions over another prime.
+    ffdh::<ic_rsa::Modp2048>(
+        "MODP-2048",
+        ic_rsa::Modp2048::generate_key_pair::<ic_drbg::Rng>,
+        &mut failures,
+    );
     failures
 }
 

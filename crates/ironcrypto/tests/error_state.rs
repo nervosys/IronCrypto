@@ -1421,6 +1421,11 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     ffdh_refuses!("ffdhe4096", rsa::Ffdhe4096);
     ffdh_refuses!("ffdhe6144", rsa::Ffdhe6144);
     ffdh_refuses!("ffdhe8192", rsa::Ffdhe8192);
+    ffdh_refuses!("modp-2048", rsa::Modp2048);
+    ffdh_refuses!("modp-3072", rsa::Modp3072);
+    ffdh_refuses!("modp-4096", rsa::Modp4096);
+    ffdh_refuses!("modp-6144", rsa::Modp6144);
+    ffdh_refuses!("modp-8192", rsa::Modp8192);
     assert_eq!(rsa_out, [0u8; 256], "nothing was signed");
     assert_eq!(
         rsa_public

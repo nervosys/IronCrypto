@@ -80,6 +80,7 @@ pub mod pss;
 pub mod uint;
 
 pub use ffdh::{Ffdhe2048, Ffdhe3072, Ffdhe4096, Ffdhe6144, Ffdhe8192};
+pub use ffdh::{Modp2048, Modp3072, Modp4096, Modp6144, Modp8192};
 pub use key::{generate, RsaPrivateKey, RsaPublicKey, MAX_MODULUS_BITS, MIN_MODULUS_BITS};
 pub use oaep::{OaepSha256, OaepSha384, OaepSha512};
 pub use pkcs1::{Pkcs1Sha256, Pkcs1Sha384, Pkcs1Sha512};

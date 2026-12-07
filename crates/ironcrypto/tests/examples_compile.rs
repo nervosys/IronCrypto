@@ -1735,6 +1735,11 @@ fn ffdh_examples_compile_and_match() -> Result<()> {
     ffdh_example!("ffdhe4096", Ffdhe4096, false);
     ffdh_example!("ffdhe6144", Ffdhe6144, false);
     ffdh_example!("ffdhe8192", Ffdhe8192, false);
+    ffdh_example!("modp-2048", Modp2048, true);
+    ffdh_example!("modp-3072", Modp3072, false);
+    ffdh_example!("modp-4096", Modp4096, false);
+    ffdh_example!("modp-6144", Modp6144, false);
+    ffdh_example!("modp-8192", Modp8192, false);
     Ok(())
 }
 
