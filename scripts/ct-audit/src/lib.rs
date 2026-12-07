@@ -587,6 +587,35 @@ pub fn ct_p256_field_square(a: &[u64; 4]) -> [u64; 4] {
     ic_ec::ct_probes::p256_field::square(a)
 }
 
+// P-384's portable field (`Fp`'s generic Montgomery operations in ic-ec, not
+// its `mul` and `square`, which on x86-64 dispatch to the MULX/ADX
+// assembly), on words below p, on the 64-bit targets: the field P-384 runs
+// on aarch64, compiled everywhere pointers are 64 bits, for IronProof to read
+// in this build's LLVM IR and assembly. Words in, words out.
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p384_field_add(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
+    ic_ec::ct_probes::p384_field::add(a, b)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p384_field_sub(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
+    ic_ec::ct_probes::p384_field::sub(a, b)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p384_field_mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
+    ic_ec::ct_probes::p384_field::mul(a, b)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p384_field_square(a: &[u64; 6]) -> [u64; 6] {
+    ic_ec::ct_probes::p384_field::square(a)
+}
+
 // The x86-64 Curve25519 backends. x86-64 only, which is the only target they
 // compile for; scripts/check-ct.py requires these there and nowhere else.
 #[cfg(target_arch = "x86_64")]
