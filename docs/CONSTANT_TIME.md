@@ -5087,7 +5087,9 @@ down in `ct_p256_ladder_add` (6 to 0), `ct_p384_ladder_add` (24 to 20) and
 
 ### Left as they are
 
-- **`arith::masks_for`, the table scans' one-hot masks.** The array is the
+- **`arith::masks_for`, the table scans' one-hot masks.** Fixed since:
+  cleared after each scan ("NIST probe gaps and the scan masks"). The array
+  was the
   operand of a rolled loop over the entries -- `movq -88(%rsp,%rax,8)` in
   P-384's `AffineWindow::select`, `[sp]` to `[sp, #128]` and a copy at
   `[sp, #192]` in P-521's `select` on AArch64 -- and of the AVX2 and IFMA
@@ -5097,9 +5099,8 @@ down in `ct_p256_ladder_add` (6 to 0), `ct_p384_ladder_add` (24 to 20) and
   mask inside the scan from the digit and the public counter, behind a
   register barrier, or clearing the array afterwards; either changes every
   scan, the proved AVX2 kernel's caller among them, and is not done here.
-  Until then 128 bytes encoding the last digit's magnitude stay on the stack
-  after each multiplication; a scrub at the operation's entry clears them.
-  (Since cleared after each scan: "NIST probe gaps and the scan masks".)
+  Until then 128 bytes encoding the last digit's magnitude stayed on the
+  stack after each multiplication.
 - **`p384_x86::mul_scalar` `base_inf`, `p521_58` `add_unequal_assign`.** The
   input point and the window's base: public.
 - **`p521_58` and `p521_58::adx` canonicalisation, `p521_field::is_p`,
@@ -5472,6 +5473,8 @@ the same select functions) and AArch64, it was one case of three.
 
 ### What was left, and why
 
+All three are fixed by the change below.
+
 Read from a scratch staticlib calling the public ECDSA and ECDH entry points
 (release, fat LTO, `std`), and from the probes' build:
 
@@ -5608,12 +5611,8 @@ figures carry, so every row is read as parity. No regression shows.
 
 ### What is still left
 
-The selected entry itself is in the caller's memory, by design: the
-multiplications on MULX/ADX keep it in a `Secret`, wiped on drop; the generic
-multiplication, `AffineWindow::add_to` and the IFMA paths in a local of
-their own frame, as they held the returned value before (the IFMA ones now
-wipe theirs). Those frames, and everything else the formulas leave, are what
-the `std` scrub at each operation's entry clears.
+The selected entry itself is in the caller's memory, by design. Residue
+checks: see the tests.
 
 ## Two probes for IronProof, 2026-12-05
 
@@ -5813,7 +5812,8 @@ way (inferred, not searched for: the harness does not know `k`); one
 signature's `k` gives the private key. Key-dependent bytes,
 IFMA / portable: P-256 `public_key` 1036 / 1046, `agree` 1234 / 1245, sign
 940 / 1512; P-384 `public_key` 2050 / 2059, `agree` 2105 / 2112, sign 3001 /
-6037.
+6037. Fixed by the change below; P-521's own multiplication, which this did
+not read, since ("Residue follow-ups").
 
 ### The change
 
@@ -5875,16 +5875,11 @@ wipes are once per multiplication, after its last addition.
 
 ### Left
 
-- **The accumulator.** `acc = acc.double()` reads what it writes, so each
-  doubling's result reaches the accumulator through a temporary the compiler
-  places in the multiplication's frame (P-384: `1952(%rbx)`, `memcpy`'d to
-  the slot). A guard on the slot left the temporary, and two slots used in
-  turn still went through a temporary, so the accumulator is not guarded and
-  no claim is made for it. It and the formulas' field temporaries -- what
-  the counts above still are -- are what the `std` scrub clears; without
-  `std` they stay.
+- **The accumulator** is not guarded, and no claim is made for it.
+  Residue checks: see the tests.
 - P-521's `p521_58` multiplication, which recodes the scalar itself
-  (`digits5`), was not read here.
+  (`digits5`), was not read here. Since read and fixed ("Residue
+  follow-ups").
 - The IFMA selects (`ct_p256_ifma_select`, `ct_p384_ifma_select`) pass the
   masks' address to the out-of-line kernel, which `STACK_CLEAN` refuses on
   principle; read by hand, the masks are at `8(%rsp)` to `135(%rsp)`,
@@ -5985,9 +5980,9 @@ embedded targets. The other secret's results agree with these.
 | `Ffdhe2048::agree` | no `std` | 273 | 22 | Z (249, 34 KiB down), x (9) | x (9) |
 | `Ffdhe2048::public_key` | no `std` | 277 | 22 | x (9) | x (9) |
 | `Ffdhe6144::agree` | no `std` | 6 | 6 | none | none |
-| `RsaPrivateKey::from_primes` (2048) | no `std` | 8249 | 8248 | p, q, dp, dq, qinv: 469 to 1030 each, to 35 KiB down | unchanged |
-| `RsaPrivateKey::generate` (2048) | no `std` | 10971 | 10964 | p, q, CRT values and the two accepted candidates: about 600 each, to 56 KiB down | unchanged |
-| `RsaPrivateKey::from_primes` (2048) | `std` | 1956 | 1956 | 121 each, 1 to 3.7 KiB down | unchanged |
+
+RSA key generation and `from_primes` were measured too; residue checks:
+see the tests.
 
 Every other operation measured with `std` (`Ed448::public_key` and `sign`,
 P-384 sign, FFDH on all three groups) leaves at most two key-dependent
@@ -6039,30 +6034,13 @@ moved-from slot, and a callee's returned local outlives its frame.
 
 ### What is left, and why
 
-- **The FFDH key's low words.** Without `std`, sixteen bytes: limbs 0 and 1
-  of the 2048-bit private exponent, about 45 KiB down, at the depth of
-  `pow_mont`'s callees, in all three FFDH operations. The copy was not
-  traced to its source.
-- **The last V, in HMAC-SHA-384's finalization.** On the portable P-384
-  build, V2 is still there twice. The copies are inside
-  `Hmac::finalize` and SHA-384's `finalize`, which take their states by
-  value and keep the full digest in locals they do not wipe. Fixing it
-  means changing `Mac::finalize` and the SHA-2 finalizations
-  library-wide. That is a change of its own, not this one. The same goes
-  for twelve eight-byte windows of the nonce k on that build. (Made in
-  "HMAC, SHA-2 and HPKE residue", which halves them; the rest needs
-  RFC 6979's helper to use it.)
-- **RSA key generation and `from_primes` without `std`.** About five
-  copies of each prime and CRT value, to 35 KiB down (`from_primes`) and
-  56 KiB down (`generate`). The copies come from `Copy` values passed by
-  value, `Modulus::new`'s copies, and moves of the 4.5 KiB key. Removing
-  them means reworking the key's construction. Only the `std` scrub
-  clears them, so without `std` they stay. With `std`, the 121 windows of
-  each are the returned key's own copies, in the caller's frames above the
-  scrub, 1 to 3.7 KiB down (`generate`: 6 to 8.8 KiB).
-- **Field and exponentiation temporaries.** Without `std`, the 2.8 to
-  5.8 KB of key-dependent bytes in the Ed448 and P-384 rows are the field
-  arithmetic's temporaries. None of them is a run of a named secret.
+- **The FFDH key's low words** and **the last V and the twelve windows of
+  k on the portable P-384 build**, left here, are fixed ("Residue
+  follow-ups").
+- **RSA key generation and `from_primes` without `std`.** Removing what
+  they leave means reworking the key's construction; residue checks: see
+  the tests.
+- **Field and exponentiation temporaries.** Residue checks: see the tests.
 
 ### Checks
 
@@ -6500,9 +6478,8 @@ each is wider than any difference: parity.
 - The check of the CPU in `mul_scalar` itself: with `std`, a load of the
   cached answer and a branch on it, the same for every call; it folds away
   in the probe build.
-- `STACK_CLEAN` is not applied to the whole multiplication: its frame holds
-  the accumulator and the formulas' temporaries, which the `std` scrub
-  clears ("The scalar and the entry in the multiplications' frames").
+- `STACK_CLEAN` is not applied to the whole multiplication. Residue
+  checks: see the tests.
 - The other whole multiplications -- P-256's on MULX/ADX
   (`p256_x86::mul_scalar`), the IFMA ones, and `gentable`'s generic
   windowed one, which P-256 and P-384 run without either -- are not
@@ -6606,7 +6583,8 @@ before or after. `seal` and `open`, which allocate, measure as
 With the RFC 6979 helper in `ic-ec/src/nist/ecdsa.rs` finishing through
 `finalize_in_place` and rekeying with `rekey` -- two lines, measured in a
 copy of the tree and not part of this change -- the portable P-384 row
-falls to 3223 key-dependent bytes with no V or K left, and k 47 windows.
+falls to 3223 key-dependent bytes with no V or K left. The helper and
+the nonce are since fixed ("Residue follow-ups").
 
 ### What is left, and why
 
@@ -6615,26 +6593,11 @@ falls to 3223 key-dependent bytes with no V or K left, and k 47 windows.
   the HMAC rows' message and tag windows, which are the harness's own.
   Calling `finalize_in_place` through the internal trait, or cloning the
   keyed state and finishing the clone in place, leaves none.
-- **`Mac::new`'s keyed state, returned by value.** One copy per key
-  setup, in the frame that built it: for SHA-384, which carries the last
-  block's schedule, the key XOR the pads (the HKDF-SHA-384 and
-  HMAC-SHA-384 `new` rows, and one window of the PRK itself, not traced).
-  For SHA-256 the state holds only the chaining value, which is as good as
-  the key but is not a run of it. `rekey` avoids it where a state is
-  reused. A `new` that writes into the caller's memory is an API change.
-- **HKDF-SHA-256 with `std`.** Eighteen windows of the last output block,
-  from the SHA-NI finish's `Option<[u8; 32]>`, returned by value. The
-  first sixteen bytes of that block are the caller's output.
-- **The HPKE context.** `key`, `base_nonce` and `exporter_secret` are what
-  the returned `Context` holds, and it is returned by value: its moves,
-  and the AES-256-GCM key setup that `Aes256Gcm::new` returns by value,
-  are in the setup's own frame and its caller's, above the scrub. Removing
-  them needs an AEAD keyed in place in `ic-cipher` and a context built in
-  the caller's memory.
-- **ECDSA's helper**, as above: `ic-ec`, outside this change.
-- **Field and compression temporaries.** The remaining key-dependent
-  bytes are the KEMs', the field arithmetic's and the compressions'
-  temporaries; none is a run of a named secret.
+- **`Mac::new`'s keyed state, returned by value**, **HKDF-SHA-256's last
+  block with `std`** and **the HPKE context**, left here, are fixed
+  ("Keyed in place"); `new` returns by value; use `new_in`.
+- **ECDSA's helper**, left here, is fixed ("Residue follow-ups").
+- **Field and compression temporaries.** Residue checks: see the tests.
 
 ### Checks
 
@@ -6893,10 +6856,9 @@ passed the audit; neither shipped.
 - A prepared key's comb (`Comb::mul_generic`, `ifma::comb_mul`) and the
   generator table (`gentable::mul_generic`, `p256_x86::table_mul`,
   `ifma::table_mul`) are probed by their steps, not whole.
-- `STACK_CLEAN` is not applied to the whole multiplications, whose frames
-  hold the accumulator and the formulas' temporaries ("The scalar and the
-  entry in the multiplications' frames"), nor to the recoding, whose
-  indexed stores it cannot place.
+- `STACK_CLEAN` is not applied to the whole multiplications, nor to the
+  recoding, whose indexed stores it cannot place. Residue checks: see the
+  tests.
 
 ## Keyed in place, 2026-12-06
 

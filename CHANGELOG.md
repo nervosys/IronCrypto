@@ -242,8 +242,7 @@ all of them.
   reads its entry into the caller's slot; `scalar_from_slice` wipes its
   copy of the key, and `from_bytes` the limbs it decodes the key into, on
   every curve. A paint-and-diff harness finds no run of the key or
-  its digits afterwards; the accumulator and the formulas' temporaries
-  remain, cleared only by the `std` scrub. `check-ct.py`'s `STACK_CLEAN`
+  its digits afterwards; residue checks: see the tests. `check-ct.py`'s `STACK_CLEAN`
   now also holds the vector scans the masks go to by address
   (`ct_p256_scan_avx2` and two new probes, `ct_p256_ifma_scan` and
   `ct_p384_ifma_scan`). ECDSA and ECDH on P-256 and P-384 measured at
@@ -265,11 +264,9 @@ all of them.
   `FixedUint::from_be_bytes` builds its result in place. RFC 6979's
   `hmac` helper writes each K and V into a wiped buffer of
   `rfc6979_nonce`'s, where four tags had been left side by side on the
-  portable P-384 build. What remains is listed in docs/CONSTANT_TIME.md:
-  the field and exponentiation temporaries, 16 bytes of the FFDH key, two
-  copies of the last V inside HMAC-SHA-384's finalization, and RSA key
-  generation's many copies of the primes and CRT values, which only the
-  `std` scrub clears. New tests `ic-ec/tests/no_std_residue.rs` and
+  portable P-384 build. The FFDH key's low words and the last V, left
+  then, have since been fixed ("Residue follow-ups"); residue checks: see
+  the tests. New tests `ic-ec/tests/no_std_residue.rs` and
   `ic-rsa/tests/no_std_residue.rs`, run without `std` and, by
   `scripts/check.sh`, optimised. Signatures, keys and shared secrets are
   unchanged (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without
@@ -290,10 +287,10 @@ all of them.
   without `std`, setting up a receiver no longer leaves the ML-KEM or P-384
   private key, z or the shared secret. With `std`, the setups,
   `seal_in_place` and `open_in_place` scrub 32 KiB on return, measured:
-  after a seal or open no named secret is left. What remains, listed in
-  docs/CONSTANT_TIME.md, is the key schedule's output carried by the
-  returned context, `Mac::new`'s by-value keyed state, and RFC 6979's
-  helper in `ic-ec`, which needs a two-line change to use the new methods.
+  after a seal or open no named secret is left. The key schedule's output
+  carried by the returned context, `Mac::new`'s by-value keyed state and
+  RFC 6979's helper in `ic-ec`, left then, have since been fixed ("Keyed
+  in place", "Residue follow-ups").
   New tests `ic-kdf/tests/no_std_residue.rs`, run optimised by
   `scripts/check.sh` too, and `ic-hpke/tests/stack_scrub.rs`. Outputs are
   unchanged. HKDF is faster, since expand keys once per call rather than
