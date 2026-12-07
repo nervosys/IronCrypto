@@ -11,13 +11,21 @@
 //! operation here leaves key-dependent bytes in it without the scrub, in
 //! debug and release builds alike (on x86-64; 2026-12-05); with it, none.
 //!
-//! What it does not check is whether each scrub is deep enough. That depends
-//! on the optimiser, and this runs in whatever profile the tests are built in
-//! (unoptimised by default, where frames are larger than in a release build);
-//! the sizes were measured on release builds. The window stops short of the
-//! scrub's size by 1 KiB, for the frames between the probe and the scrub's
-//! caller, and starts at 1 KiB so that the probe's own frames, which hold
-//! the output, are not counted.
+//! The window runs to 1 KiB short of the scrub's size, for the frames
+//! between the probe and the scrub's caller, and starts at 1 KiB so that the
+//! probe's own frames, which hold the output, are not counted. The sizes
+//! are the library's for the profile the tests are built in: debug builds
+//! (`debug_assertions`) scrub deeper, to match their larger frames, and the
+//! window follows them, so an unoptimised run checks each operation as deep
+//! as its scrub reaches.
+//!
+//! That first KiB also holds the frame of the operation itself, which its
+//! scrub does not reach. Where the operation returns a key, a copy of it
+//! left there is invisible to the window, or not, as the frame sizes fall:
+//! `Ed448Key::from_seed` left one that showed in an unoptimised build only
+//! without debug information, which changes the frame sizes at `opt-level`
+//! 0. The second test looks for the returned keys' scalar and prefix
+//! themselves, in the whole region, with the caller holding no copy.
 
 #![cfg(all(feature = "std", not(miri)))]
 
@@ -26,18 +34,22 @@ use std::hint::black_box;
 
 /// Bytes painted and read back below the probe: more than the largest
 /// scrub checked.
-const REGION: usize = 40 * 1024;
+const REGION: usize = 56 * 1024;
 const PAINT: u8 = 0xA5;
 /// Where the window checked starts, in bytes below the probe's frame, and how
 /// far short of the scrub's size it stops.
 const MARGIN: usize = 1024;
 
-/// The scrub sizes in the library: X448 and the Edwards curves; ECDH and
-/// ECDSA on curves of 256 bits; on the wider curves.
+/// The scrub sizes in the library, release and debug: X448; Ed25519 and
+/// Ed448; ECDH, and ECDSA's public key and signing, on curves of 256 bits;
+/// ECDH and ECDSA's public key on the wider curves; ECDSA signing on them.
 #[cfg(not(ic_approved_only))]
-const SCRUB_8K: usize = 8192;
-const SCRUB_16K: usize = 16384;
-const SCRUB_32K: usize = 32768;
+const SCRUB_X448: usize = 8192;
+#[cfg(not(ic_approved_only))]
+const SCRUB_EDWARDS: usize = if cfg!(debug_assertions) { 16384 } else { 8192 };
+const SCRUB_256: usize = if cfg!(debug_assertions) { 32768 } else { 16384 };
+const SCRUB_WIDE: usize = 32768;
+const SCRUB_SIGN_WIDE: usize = if cfg!(debug_assertions) { 49152 } else { 32768 };
 
 #[inline(never)]
 fn paint() {
@@ -137,12 +149,17 @@ fn key_agreement<K: KeyAgreement>(name: &str, scrub: usize, failures: &mut Vec<S
     );
 }
 
-fn signature<S: SignatureScheme>(name: &str, scrub: usize, failures: &mut Vec<String>) {
+fn signature<S: SignatureScheme>(
+    name: &str,
+    key_scrub: usize,
+    sign_scrub: usize,
+    failures: &mut Vec<String>,
+) {
     let keys = [key(S::PRIVATE_KEY_LEN, 0x11), key(S::PRIVATE_KEY_LEN, 0x5a)];
     let mut out = vec![0u8; S::PUBLIC_KEY_LEN.max(S::SIGNATURE_LEN)];
     check(
         &format!("{name} public_key"),
-        scrub,
+        key_scrub,
         &mut |w| {
             S::public_key(black_box(&keys[w]), &mut out[..S::PUBLIC_KEY_LEN]).unwrap();
         },
@@ -150,7 +167,7 @@ fn signature<S: SignatureScheme>(name: &str, scrub: usize, failures: &mut Vec<St
     );
     check(
         &format!("{name} sign"),
-        scrub,
+        sign_scrub,
         &mut |w| {
             S::sign(
                 black_box(&keys[w]),
@@ -192,46 +209,46 @@ fn run() -> Vec<String> {
 /// ECDH and ECDSA on the NIST curves, which every build has.
 fn prime_curves(failures: &mut Vec<String>) {
     use ic_ec::*;
-    key_agreement::<EcdhP256>("ECDH P-256", SCRUB_16K, failures);
-    key_agreement::<EcdhP384>("ECDH P-384", SCRUB_32K, failures);
-    key_agreement::<p521::EcdhP521>("ECDH P-521", SCRUB_32K, failures);
+    key_agreement::<EcdhP256>("ECDH P-256", SCRUB_256, failures);
+    key_agreement::<EcdhP384>("ECDH P-384", SCRUB_WIDE, failures);
+    key_agreement::<p521::EcdhP521>("ECDH P-521", SCRUB_WIDE, failures);
     prepared!(
         "P-256",
         EcdhP256,
         p256::PreparedPublicKey,
-        SCRUB_16K,
+        SCRUB_256,
         failures
     );
     prepared!(
         "P-384",
         EcdhP384,
         p384::PreparedPublicKey,
-        SCRUB_32K,
+        SCRUB_WIDE,
         failures
     );
     prepared!(
         "P-521",
         p521::EcdhP521,
         p521::PreparedPublicKey,
-        SCRUB_32K,
+        SCRUB_WIDE,
         failures
     );
-    signature::<EcdsaP256Sha256>("ECDSA P-256", SCRUB_16K, failures);
-    signature::<EcdsaP384Sha384>("ECDSA P-384", SCRUB_32K, failures);
-    signature::<p521::EcdsaP521Sha512>("ECDSA P-521", SCRUB_32K, failures);
+    signature::<EcdsaP256Sha256>("ECDSA P-256", SCRUB_256, SCRUB_256, failures);
+    signature::<EcdsaP384Sha384>("ECDSA P-384", SCRUB_WIDE, SCRUB_SIGN_WIDE, failures);
+    signature::<p521::EcdsaP521Sha512>("ECDSA P-521", SCRUB_WIDE, SCRUB_SIGN_WIDE, failures);
 }
 
 /// X448, Ed25519 and Ed448, which FIPS approved-only builds leave out.
 #[cfg(not(ic_approved_only))]
 fn other_curves(failures: &mut Vec<String>) {
     use ic_ec::*;
-    key_agreement::<X448>("X448", SCRUB_8K, failures);
-    signature::<Ed25519>("Ed25519", SCRUB_8K, failures);
+    key_agreement::<X448>("X448", SCRUB_X448, failures);
+    signature::<Ed25519>("Ed25519", SCRUB_EDWARDS, SCRUB_EDWARDS, failures);
 
     let seeds = [[0x11u8; 32], [0x5au8; 32]];
     check(
         "Ed25519Key::from_seed",
-        SCRUB_8K,
+        SCRUB_EDWARDS,
         &mut |w| {
             black_box(Ed25519Key::from_seed(black_box(&seeds[w])).unwrap());
         },
@@ -244,7 +261,7 @@ fn other_curves(failures: &mut Vec<String>) {
     let mut sig = [0u8; 64];
     check(
         "Ed25519Key::sign",
-        SCRUB_8K,
+        SCRUB_EDWARDS,
         &mut |w| ed[w].sign(b"stack scrub", &mut sig).unwrap(),
         failures,
     );
@@ -254,19 +271,19 @@ fn other_curves(failures: &mut Vec<String>) {
     let mut pk = [0u8; 57];
     check(
         "Ed448 public_key",
-        SCRUB_8K,
+        SCRUB_EDWARDS,
         &mut |w| Ed448::public_key(black_box(&ed448[w]), &mut pk).unwrap(),
         failures,
     );
     check(
         "Ed448 sign",
-        SCRUB_8K,
+        SCRUB_EDWARDS,
         &mut |w| Ed448::sign(black_box(&ed448[w]), b"stack scrub", &mut sig).unwrap(),
         failures,
     );
     check(
         "Ed448Key::from_seed",
-        SCRUB_8K,
+        SCRUB_EDWARDS,
         &mut |w| {
             black_box(Ed448Key::from_seed(black_box(&ed448[w])).unwrap());
         },
@@ -278,10 +295,97 @@ fn other_curves(failures: &mut Vec<String>) {
     ];
     check(
         "Ed448Key::sign",
-        SCRUB_8K,
+        SCRUB_EDWARDS,
         &mut |w| ed[w].sign(b"stack scrub", &mut sig).unwrap(),
         failures,
     );
+}
+
+/// Whether any eight-byte run of `secret` is in `img`.
+#[cfg(not(ic_approved_only))]
+fn holds(img: &[u8], secret: &[u8]) -> bool {
+    secret
+        .windows(8)
+        .any(|run| img.windows(8).any(|w| w == run))
+}
+
+/// `Ed25519Key::from_seed` and `Ed448Key::from_seed` return the key by value.
+/// The caller here drops it where it was returned, which wipes its scalar
+/// and prefix, so any other copy of them in the painted region is one the
+/// function left. Before 2026-12-06 each held the key in a local and then
+/// returned it: the local stayed in its own frame, which its scrub does not
+/// reach, in an unoptimised build for both and in a release build for Ed448.
+#[cfg(not(ic_approved_only))]
+fn from_seed_copies() -> Vec<String> {
+    use ic_core::traits::{Digest, Xof};
+    use ic_ec::{Ed25519Key, Ed448Key};
+    let mut failures = Vec::new();
+    let mut look = |name: &str, img: &[u8], secrets: &[(&str, &[u8])]| {
+        for (what, value) in secrets {
+            if holds(img, value) {
+                failures.push(format!("{name}: a copy of the {what}"));
+            }
+        }
+    };
+    for fill in [0x11u8, 0x5a] {
+        // RFC 8032 section 5.1.5: the clamped first half of SHA-512(seed)
+        // and the second half.
+        let seed = [fill; 32];
+        let h = ic_hash::Sha512::digest(&seed).unwrap();
+        let mut scalar = [0u8; 32];
+        scalar.copy_from_slice(&h[..32]);
+        scalar[0] &= 248;
+        scalar[31] &= 127;
+        scalar[31] |= 64;
+        let mut f = |_: usize| {
+            let key = Ed25519Key::from_seed(black_box(&seed));
+            black_box(&key);
+        };
+        f(0);
+        let img = image(&mut f, 0);
+        look(
+            "Ed25519Key::from_seed",
+            &img,
+            &[("scalar", &scalar), ("prefix", &h[32..])],
+        );
+
+        // RFC 8032 section 5.2.5: the pruned first half of SHAKE256(seed,
+        // 114) and the second half.
+        let seed = [fill; 57];
+        let mut h = [0u8; 114];
+        let mut x = ic_hash::Shake256::default();
+        Xof::update(&mut x, &seed);
+        Xof::finalize_xof(x, &mut h).unwrap();
+        let mut scalar = [0u8; 57];
+        scalar.copy_from_slice(&h[..57]);
+        scalar[0] &= 0xfc;
+        scalar[55] |= 0x80;
+        scalar[56] = 0;
+        let mut f = |_: usize| {
+            let key = Ed448Key::from_seed(black_box(&seed));
+            black_box(&key);
+        };
+        f(0);
+        let img = image(&mut f, 0);
+        look(
+            "Ed448Key::from_seed",
+            &img,
+            &[("scalar", &scalar), ("prefix", &h[57..])],
+        );
+    }
+    failures
+}
+
+#[cfg(not(ic_approved_only))]
+#[test]
+fn from_seed_leaves_no_copy_of_the_key() {
+    let failures = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(from_seed_copies)
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]

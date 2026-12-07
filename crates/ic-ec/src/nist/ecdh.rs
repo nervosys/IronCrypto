@@ -17,8 +17,13 @@ use ic_core::{ensure, Result, Zeroize};
 /// bytes (`agree` on P-256); 8 KiB does not clear it and 16 KiB does
 /// (docs/CONSTANT_TIME.md, "Stack scrubbing after the other elliptic-curve
 /// operations").
-#[cfg(feature = "std")]
+/// Debug builds (`debug_assertions`, unoptimised by default) scrub 32 KiB
+/// instead, to match their larger frames (docs/CONSTANT_TIME.md, "Debug
+/// builds scrub deeper").
+#[cfg(all(feature = "std", not(debug_assertions)))]
 const STACK_SCRUB_256: usize = 16384;
+#[cfg(all(feature = "std", debug_assertions))]
+const STACK_SCRUB_256: usize = 32768;
 
 /// As [`STACK_SCRUB_256`], for the wider curves: P-384, P-521 and
 /// brainpoolP384r1 and P512r1. The deepest byte measured was 21487 (`agree`

@@ -1174,16 +1174,28 @@ impl Ed448Key {
     pub fn from_seed(seed: &[u8]) -> Result<Self> {
         ic_core::module::operational()?;
         ensure!(seed.len() == LEN, InvalidLength, "ed448 seed");
-        // Derived where it is returned: a key built in a local and then
-        // moved out leaves the local's bytes, the scalar and the prefix, in
-        // this frame, above what `scrub_stack` reaches and with no drop to
-        // wipe them (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue
-        // without `std`").
+        // The key is written straight into this function's return place by
+        // the tail call, and the scrub runs from a guard once it is there.
+        // A key held in a local here and returned leaves the local's bytes,
+        // the scalar and the prefix, in this frame, above what the scrub
+        // reaches and with no drop to wipe them; an unoptimised build keeps
+        // that local even where it is the value returned
+        // (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left in its
+        // own frame").
+        let _scrub = crate::ScrubOnDrop::<FROM_SEED_SCRUB>;
+        Self::from_seed_unscrubbed(seed)
+    }
+
+    /// `from_seed` after its checks, derived where it is returned. The key
+    /// it moves out leaves a copy in this frame, and [`Self::derive`]'s
+    /// frames lie below it; both are below `from_seed`'s, where the scrub
+    /// reaches. `seed` is `LEN` bytes.
+    #[inline(never)]
+    fn from_seed_unscrubbed(seed: &[u8]) -> Result<Self> {
         let mut key = Ok(Self::empty());
         if let Ok(k) = &mut key {
             k.derive(seed);
         }
-        scrub_stack();
         key
     }
 
@@ -1287,8 +1299,26 @@ impl SignatureScheme for Ed448 {
 /// (`Ed448::sign`); 4 KiB does not clear it and 8 KiB does
 /// (docs/CONSTANT_TIME.md, "Stack scrubbing after the other elliptic-curve
 /// operations").
-#[cfg(feature = "std")]
+/// Debug builds (`debug_assertions`, unoptimised by default) scrub 16 KiB
+/// instead, to match their larger frames (docs/CONSTANT_TIME.md, "Debug
+/// builds scrub deeper").
+#[cfg(all(feature = "std", not(debug_assertions)))]
 const STACK_SCRUB: usize = 8192;
+#[cfg(all(feature = "std", debug_assertions))]
+const STACK_SCRUB: usize = 16384;
+
+/// Bytes `from_seed` scrubs below itself once the key is in its caller's
+/// hands: in hosted builds the whole [`STACK_SCRUB`]. Without `std` only
+/// the frame of `from_seed_unscrubbed`, which holds the copy of the key
+/// left when it is moved out, at most a few hundred bytes on x86-64
+/// unoptimised (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left
+/// in its own frame"). That is far less than the key derivation itself has
+/// just used below `from_seed`, so it adds nothing to the deepest stack the
+/// call reaches.
+#[cfg(feature = "std")]
+const FROM_SEED_SCRUB: usize = STACK_SCRUB;
+#[cfg(not(feature = "std"))]
+const FROM_SEED_SCRUB: usize = 1024;
 
 /// Overwrite the dead frames a signing or key-derivation entry point left,
 /// in hosted builds; nothing without `std`, as for X25519.

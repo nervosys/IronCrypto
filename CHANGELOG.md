@@ -416,6 +416,43 @@ all of them.
   permutations, ML-KEM-768 key generation and the clear itself measured at
   parity (docs/CONSTANT_TIME.md, "AVX-512 writes the compiler was not told
   about").
+- **`Ed25519Key::from_seed` and `Ed448Key::from_seed`: no copy of the key is
+  left in dead stack.** Each now builds the key in an `#[inline(never)]`
+  inner function that returns it straight into the caller's return place,
+  and scrubs from a guard that drops once it is there, as ML-KEM's prepared
+  keys do. A new test in `ic-ec/tests/stack_scrub.rs`,
+  `from_seed_leaves_no_copy_of_the_key`, looks for the scalar and the nonce
+  prefix anywhere in the painted stack after the caller has dropped the key
+  (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left in its own
+  frame").
+- **Without `std`, too: no copy of the key is left in dead stack by
+  `Ed25519Key::from_seed` or `Ed448Key::from_seed`.** Their guard now
+  scrubs in every build, 1 KiB without `std`, which is less than the key
+  derivation has already used and so adds nothing to the deepest stack the
+  call reaches. Ed25519's seed expansion writes the scalar and the prefix
+  into the key's own fields rather than returning them, as Ed448's does,
+  which `Ed25519::public_key` and `Ed25519::sign` share.
+  `ic-ec/tests/no_std_residue.rs` now looks for the scalar and the prefix
+  after both, with the caller dropping the key where it was returned
+  (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left in its own
+  frame").
+- **Debug builds scrub deeper, to match their larger frames.** With
+  `debug_assertions` on, the stack scrub after Ed25519 and Ed448 is 16 KiB
+  rather than 8, after ECDH and ECDSA on curves of 256 bits 32 KiB rather
+  than 16, and after ECDSA signing on the wider curves 48 KiB rather than
+  32. Release builds are unchanged. `ic-ec/tests/stack_scrub.rs` checks each
+  operation to the depth its scrub reaches in the profile it is built in
+  (docs/CONSTANT_TIME.md, "Debug builds scrub deeper").
+- **SHA-384 and SHA-512 leave no copy of the message's last block in dead
+  stack.** The copy of the block taken out of the buffer to compress it is
+  wiped, and the one-shot `digest`, where it does not take the x86-64 `std`
+  path, finishes its state in place and drops it rather than moving it into
+  `finalize`. `ic-ec/tests/no_std_residue.rs` now looks for the seed after
+  `Ed25519Key::from_seed` as well (docs/CONSTANT_TIME.md, "SHA-512's copies
+  of the message without `std`").
+- **`ic-ffi` without default features no longer declares a dependency it
+  does not use.** `ic-drbg` is optional and enabled by `std`, the only
+  build that draws from the OS; the tests keep it as a dev-dependency.
 
 ## 0.7.0
 

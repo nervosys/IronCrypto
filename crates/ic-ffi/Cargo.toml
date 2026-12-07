@@ -25,7 +25,14 @@ default = ["std"]
 # OS entropy for hedged signing and key generation, and catch_unwind at every
 # entry point. Without it the core still builds (no_std), and the calls that
 # need randomness return IC_ERR_RANDOM.
-std = ["ic-core/std", "ic-ec/std", "ic-mldsa/std", "ic-sig/std", "ic-drbg/std"]
+std = [
+    "ic-core/std",
+    "ic-ec/std",
+    "ic-mldsa/std",
+    "ic-sig/std",
+    "dep:ic-drbg",
+    "ic-drbg/std",
+]
 # The JNI entry points for the React Native module's Android side, declared
 # by hand. They need std, for the copies of Java arrays.
 jni = ["std"]
@@ -41,9 +48,12 @@ ic-core = { workspace = true }
 ic-ec = { workspace = true }
 ic-mldsa = { workspace = true }
 ic-sig = { workspace = true }
-ic-drbg = { workspace = true }
+# Only the std build draws from the OS, so only it links the generator.
+ic-drbg = { workspace = true, optional = true }
 
-# For reading the repository's cited vector files through the C ABI.
+# For reading the repository's cited vector files through the C ABI, and
+# for the tests' own draws from the OS generator.
 [dev-dependencies]
+ic-drbg = { workspace = true }
 ic-vectors = { workspace = true }
 ic-json = { workspace = true }
