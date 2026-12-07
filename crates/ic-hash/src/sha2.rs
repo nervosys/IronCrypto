@@ -1007,9 +1007,13 @@ macro_rules! sha2_32 {
                     h.zeroize();
                     return out;
                 }
+                // Finished in place: moved into `finalize`, the state was
+                // copied, and the copy, the end of the message in its buffer,
+                // was left where nothing dropped it (docs/CONSTANT_TIME.md,
+                // "Residue follow-ups").
                 let mut h = Self::default();
                 h.update(data);
-                h.finalize()
+                h.finalize_in_place()
             }
         }
 
@@ -1080,9 +1084,13 @@ macro_rules! sha2_64 {
                 }
                 #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
                 {
+                    // Finished in place: moved into `finalize`, the state was
+                    // copied, and the copy, the end of the message in its buffer,
+                    // was left where nothing dropped it (docs/CONSTANT_TIME.md,
+                    // "Residue follow-ups").
                     let mut h = Self::default();
                     h.update(data);
-                    h.finalize()
+                    h.finalize_in_place()
                 }
             }
         }

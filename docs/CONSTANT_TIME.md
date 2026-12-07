@@ -7163,3 +7163,25 @@ the shared secret, any sixteen-byte run in either byte order, after
 key, little-endian, about 24 KiB below its probe. Speed, measured with the
 ECDSA change above: FFDH-2048 `public_key` and `agree` at parity, 0.998x to
 1.010x, with and without `std`.
+
+### SHA-2's one-shot digest
+
+A copy of SHA-256's block taken out of the buffer before compressing it,
+as SHA-512's once was, was looked for and is not there: `compress_buffer`
+passes the chaining value and the buffer as separate fields. What a test
+did find was the one-shot `digest` on every path without SHA-NI (SHA-224
+and SHA-256) or SHA-512's x86-64 one-shot (SHA-384 and SHA-512), so on
+every target without `std`: it built a hasher, absorbed the message and
+finished it with `finalize`, which takes the state by value. The state it
+was moved from, with the message's last partial block in its buffer, was
+left where nothing dropped it. `digest` now finishes in place
+(`finalize_in_place`), and the hasher drops, wiped, where it lies.
+
+`ic-hash/tests/no_std_residue.rs` (new) hashes a secret of three lengths
+per hash, ending mid-block (short of the length field, past it, and after
+a whole block), with `digest` on a painted stack, and fails on any
+eight-byte run of it, as bytes, reversed, or as four-byte words. Without
+`std` and before the change it fails for all four hashes (SHA-256, 17 to
+41 runs of the tail; SHA-512, 49 to 105, and 16 reversed); after it, it
+passes with and without `std`. `scripts/check.sh` runs it optimised, with
+and without `std`.

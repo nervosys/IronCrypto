@@ -370,6 +370,15 @@ all of them.
   no run of the private key. `ic-rsa/tests/no_std_residue.rs` searches for
   the private key too. Outputs are unchanged; FFDH measured at parity
   (docs/CONSTANT_TIME.md, "Residue follow-ups").
+- **SHA-2's one-shot `digest` no longer leaves the end of the message in
+  dead stack.** Where it has no SHA-NI (SHA-224, SHA-256) or x86-64
+  one-shot (SHA-384, SHA-512) path, so on every target without `std`,
+  `digest` finished its hasher by value, and the state it was moved from,
+  the message's last partial block in its buffer, was left where nothing
+  dropped it. It now finishes in place. New test
+  `ic-hash/tests/no_std_residue.rs`, run optimised by `scripts/check.sh`
+  with and without `std`. Outputs are unchanged (docs/CONSTANT_TIME.md,
+  "Residue follow-ups").
 - The compiled-code probe build is pinned to rustc 1.100.0, in
   `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
   stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where
