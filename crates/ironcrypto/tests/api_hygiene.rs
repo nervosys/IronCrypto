@@ -314,6 +314,7 @@ const KEY_HOLDING: &[&str] = &[
     "Share",           // ic-cipher::shamir: a share of a secret
     "Sealer",          // ic-cipher::sealer: an AEAD key
     "Opener",          // ic-cipher::sealer: an AEAD key
+    "WindowedOpener",  // ic-cipher::sealer: an AEAD key
 ];
 
 /// No secret-bearing or key-holding type derives `Debug` or `PartialEq`.

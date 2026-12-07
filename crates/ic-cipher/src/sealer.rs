@@ -35,6 +35,126 @@
 //! # Ok::<(), ic_core::Error>(())
 //! ```
 //!
+//! ## Datagrams: a window, not a floor
+//!
+//! `Opener` suits a stream, where messages arrive in the order they were sent.
+//! Over UDP they do not, and a receiver that refuses whatever arrives after a
+//! later counter drops good datagrams. [`WindowedOpener`] keeps RFC 4303
+//! section 3.4.3's anti-replay window instead, as a bitmap in RFC 6479's form
+//! over the [`WINDOW`](WindowedOpener::WINDOW) counters ending at the highest
+//! it has accepted (1984 by default; a const generic sets it): any counter
+//! above the highest, and any within the window not yet seen, is accepted
+//! once; anything older is refused. It checks the window
+//! before the AEAD runs and changes it only after the AEAD has authenticated
+//! the datagram, so a forgery cannot slide the window or use up a counter.
+//!
+//! The sender is the same [`Sealer`]. A datagram needs the counter, and it
+//! need not carry the fixed field, which both sides already know: send the
+//! eight bytes [`counter_of`] the nonce, and open with
+//! [`WindowedOpener::open_counter`], which builds the nonce from the
+//! receiver's own fixed field. That is as safe as sending the whole nonce:
+//!
+//! - The counter is public either way. It is authenticated because it is in
+//!   the nonce: an altered counter opens under a different nonce and fails
+//!   the tag, exactly as an altered ciphertext does.
+//! - A datagram the other direction sealed under the same key, with the other
+//!   fixed field, is opened under this side's fixed field, and fails.
+//! - The window is checked from the counter as received and updated only
+//!   from one that authenticated, so a counter the attacker chose gains
+//!   nothing until it opens.
+//!
+//! ```
+//! use ic_cipher::{Aes256Gcm, sealer::{counter_of, Sealer, WindowedOpener}};
+//!
+//! let key = [0x2a; 32]; // per session, from a key exchange and a KDF
+//! let mut tx = Sealer::<Aes256Gcm>::new(&key, *b"c->s")?;
+//! let mut rx = WindowedOpener::<Aes256Gcm>::new(&key, *b"c->s")?;
+//!
+//! let mut sent = Vec::new();
+//! for msg in [*b"one", *b"two"] {
+//!     let (mut buf, mut tag) = (msg, [0u8; 16]);
+//!     let nonce = tx.seal(b"hdr", &mut buf, &mut tag)?;
+//!     sent.push((counter_of(&nonce).to_be_bytes(), buf, tag)); // the datagram
+//! }
+//! // They arrive reversed: both open, once each.
+//! for (counter, mut buf, tag) in sent.iter().rev().copied() {
+//!     rx.open_counter(u64::from_be_bytes(counter), b"hdr", &mut buf, &tag)?;
+//! }
+//! let (counter, mut buf, tag) = sent[0];
+//! assert!(rx.open_counter(u64::from_be_bytes(counter), b"hdr", &mut buf, &tag).is_err());
+//! # Ok::<(), ic_core::Error>(())
+//! ```
+//!
+//! ### Rekeying: one window per key, and keep the old one for a grace period
+//!
+//! The rule is never to reuse a *(key, nonce)* pair. A protocol that rekeys,
+//! or starts a new epoch when a client roams, gives each epoch fresh keys, a
+//! new `Sealer` and a new `WindowedOpener`, and both count from zero again.
+//! That is correct: counter 0 under the new key is a different pair from
+//! counter 0 under the old one. The window belongs to its key, so nothing
+//! carries from one opener to the next, and the new one accepts counter 0.
+//!
+//! Datagrams sealed under the old key are still in flight when the new one
+//! starts. Keep the old *opener*, not just the old key, for a grace period;
+//! try the current opener first and the old one second. The old opener's
+//! window is what still refuses a replay of an old-key datagram: rebuilding
+//! an opener for the old key, or opening old-key datagrams with the bare AEAD,
+//! would accept every one of them again. When the grace period ends, drop it.
+//!
+//! ```
+//! use ic_cipher::{Aes256Gcm, sealer::{counter_of, Sealer, WindowedOpener}};
+//!
+//! struct Receiver {
+//!     current: WindowedOpener<Aes256Gcm>,
+//!     /// The previous epoch's opener, window and all, until its grace period
+//!     /// ends. Moved here at rotation, never rebuilt.
+//!     previous: Option<WindowedOpener<Aes256Gcm>>,
+//! }
+//!
+//! impl Receiver {
+//!     fn rotate(&mut self, new_key: &[u8]) -> ic_core::Result<()> {
+//!         let next = WindowedOpener::new(new_key, *b"c->s")?;
+//!         self.previous = Some(core::mem::replace(&mut self.current, next));
+//!         Ok(())
+//!     }
+//!     fn end_grace(&mut self) {
+//!         self.previous = None;
+//!     }
+//!     fn open(&mut self, counter: u64, buf: &mut [u8], tag: &[u8]) -> ic_core::Result<()> {
+//!         // A failed open changes neither window, so trying both is safe.
+//!         match self.current.open_counter(counter, b"hdr", buf, tag) {
+//!             Ok(()) => Ok(()),
+//!             Err(e) => match &mut self.previous {
+//!                 Some(old) => old.open_counter(counter, b"hdr", buf, tag),
+//!                 None => Err(e),
+//!             },
+//!         }
+//!     }
+//! }
+//!
+//! let (old_key, new_key) = ([1u8; 32], [2u8; 32]); // from the key schedule
+//! let mut old_tx = Sealer::<Aes256Gcm>::new(&old_key, *b"c->s")?;
+//! let mut rx = Receiver { current: WindowedOpener::new(&old_key, *b"c->s")?, previous: None };
+//!
+//! let (mut late, mut late_tag) = (*b"late", [0u8; 16]);
+//! let late_ctr = counter_of(&old_tx.seal(b"hdr", &mut late, &mut late_tag)?);
+//!
+//! rx.rotate(&new_key)?;
+//! let mut new_tx = Sealer::<Aes256Gcm>::new(&new_key, *b"c->s")?; // counter 0 again
+//! let (mut m, mut t) = (*b"new!", [0u8; 16]);
+//! let c = counter_of(&new_tx.seal(b"hdr", &mut m, &mut t)?);
+//! rx.open(c, &mut m, &t)?;
+//!
+//! // The old-key datagram arrives late: it opens once, through the old window.
+//! let (mut buf, tag) = (late, late_tag);
+//! rx.open(late_ctr, &mut buf, &tag)?;
+//! assert_eq!(&buf, b"late");
+//! let (mut buf, tag) = (late, late_tag);
+//! assert!(rx.open(late_ctr, &mut buf, &tag).is_err());
+//! rx.end_grace();
+//! # Ok::<(), ic_core::Error>(())
+//! ```
+//!
 //! ## What the counter cannot know
 //!
 //! A counter is unique only within the object that holds it. Two `Sealer`s on
@@ -377,6 +497,257 @@ impl<A: Aead> fmt::Debug for Opener<A> {
         f.debug_struct("Opener")
             .field("fixed", &self.fixed)
             .field("next", &self.next)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The counter in a nonce a [`Sealer`] returned: its last eight bytes,
+/// big-endian. It is what a datagram carries for
+/// [`WindowedOpener::open_counter`].
+pub fn counter_of(nonce: &[u8; NONCE_LEN]) -> u64 {
+    let mut c = [0u8; 8];
+    c.copy_from_slice(&nonce[FIXED_LEN..]);
+    u64::from_be_bytes(c)
+}
+
+/// The default number of 64-bit words in a [`WindowedOpener`]'s bitmap: 32,
+/// which is 2048 bits, RFC 6479's ring of blocks at the size WireGuard uses,
+/// and a window of 1984 counters.
+///
+/// RFC 4303 section 3.4.3 asks for a window of at least 32 and a default of
+/// 64, sized for packets reordered by one network path. A VPN or roaming shell
+/// sending from several cores or over several paths reorders by more than
+/// that, and a window wider than the reordering costs nothing in security: a
+/// counter is still accepted once. So the default is WireGuard's, at 256 bytes
+/// of state per receiver and one load and test per datagram. A protocol that
+/// fixes its own window picks the words: `WindowedOpener<A, 3>` has a window
+/// of 128 counters.
+pub const DEFAULT_WINDOW_WORDS: usize = 32;
+
+/// Opens datagrams from one [`Sealer`], accepting each counter at most once and
+/// in any order within a sliding window.
+///
+/// [`Opener`] refuses anything at or below the last counter it opened, which
+/// is right for a stream and wrong for UDP: a datagram overtaken by a later
+/// one would be refused. This keeps RFC 4303 section 3.4.3's anti-replay
+/// window, with RFC 6479's bitmap, over the [`WINDOW`](Self::WINDOW) counters
+/// ending at the highest it has accepted. A counter above the highest is
+/// fresh, one within the window is accepted once, and one below the window is
+/// refused.
+///
+/// `WORDS` is the bitmap's size in 64-bit words, at least 2. RFC 6479 section
+/// 2 keeps the bitmap as a ring of blocks and gives one block up so the window
+/// slides by clearing whole blocks rather than shifting bits, so the window is
+/// `(WORDS - 1) * 64` counters: 1984 by [default](DEFAULT_WINDOW_WORDS), 128
+/// for `WORDS = 3`.
+///
+/// The order is RFC 4303's: the window is checked from the counter, which is
+/// public, before the AEAD runs; the window moves and the counter is marked
+/// seen only after the AEAD has authenticated the datagram. A forgery, even
+/// one naming a counter far ahead, neither slides the window nor uses up its
+/// counter, and the genuine datagram with that counter still opens.
+///
+/// The nonce is [`Sealer`]'s, `fixed || counter`. A datagram can carry the
+/// whole nonce, for [`WindowedOpener::open`], or the eight counter bytes alone,
+/// for [`WindowedOpener::open_counter`], which builds the nonce from this
+/// receiver's own fixed field; the module documentation explains why the
+/// second is as safe.
+///
+/// The window belongs to the key. One `WindowedOpener` serves one key, and a
+/// rekey starts a new one at counter zero beside a new `Sealer`; see the
+/// module documentation for keeping the previous key's opener for a grace
+/// period.
+pub struct WindowedOpener<A: Aead, const WORDS: usize = DEFAULT_WINDOW_WORDS> {
+    aead: A,
+    fixed: [u8; FIXED_LEN],
+    /// One more than the highest counter accepted; zero before the first.
+    next: u64,
+    /// Bit `c % 64` of word `(c / 64) % WORDS` is set once counter `c` has
+    /// been accepted. The words hold the block of the highest counter and the
+    /// `WORDS - 1` before it; a block is cleared as the window slides onto it.
+    seen: [u64; WORDS],
+}
+
+impl<A: Aead, const WORDS: usize> WindowedOpener<A, WORDS> {
+    /// How many counters the window spans, ending at the highest accepted:
+    /// `highest - (WINDOW - 1) ..= highest`.
+    pub const WINDOW: u64 = (WORDS as u64).saturating_sub(1) * 64;
+
+    /// A windowed opener for the sender whose fixed field is `fixed`.
+    ///
+    /// Refuses a `WORDS` below 2, which would leave no window.
+    pub fn new(key: &[u8], fixed: [u8; FIXED_LEN]) -> Result<Self> {
+        check_nonce_len::<A>()?;
+        ensure!(
+            WORDS >= 2,
+            Unsupported,
+            "windowed opener needs a bitmap of at least two words"
+        );
+        Ok(Self {
+            aead: A::new(key)?,
+            fixed,
+            next: 0,
+            seen: [0; WORDS],
+        })
+    }
+
+    /// The bitmap word and bit for `counter`.
+    fn slot(counter: u64) -> (usize, u64) {
+        let word = ((counter >> 6) % WORDS as u64) as usize;
+        (word, 1u64 << (counter & 63))
+    }
+
+    /// A windowed opener for the session key that [`Sealer::derive`] made from
+    /// `master_key`, `salt` and `label`, as [`Opener::derive`].
+    pub fn derive<K: Kdf>(master_key: &[u8], salt: &Salt, label: &[u8]) -> Result<Self> {
+        let key = derive_key::<A, K>(master_key, salt, label)?;
+        Self::new(&key[..A::KEY_LEN], DERIVED_FIXED)
+    }
+
+    /// The highest counter accepted so far, or `None` before the first.
+    pub fn highest(&self) -> Option<u64> {
+        self.next.checked_sub(1)
+    }
+
+    /// Whether [`WindowedOpener::open_counter`] with `counter` would pass the
+    /// window check: the counter is not the last value, which no sealer uses,
+    /// is not below the window, and has not been accepted already.
+    ///
+    /// `true` does not mean a datagram with this counter is authentic. Nothing
+    /// is authenticated here: the answer reads only the window and a public
+    /// value, so it is a diagnostic, telling a replay or a stale counter from
+    /// a datagram that failed authentication, and a pre-filter, dropping such
+    /// a datagram before the AEAD runs. Only `open` or `open_counter` decides
+    /// whether a datagram is genuine. Nothing changes: the window moves only
+    /// when one of them accepts a datagram.
+    ///
+    /// The open functions run this same check, and report its refusals as
+    /// [`AuthenticationFailed`](ic_core::ErrorKind::AuthenticationFailed) like
+    /// any other, so their errors do not say which check failed.
+    #[must_use]
+    pub fn would_accept(&self, counter: u64) -> bool {
+        self.check(counter).is_ok()
+    }
+
+    /// Verify and decrypt `in_out` in place, under the nonce a [`Sealer`]
+    /// returned.
+    ///
+    /// Refuses a nonce with another sender's fixed field, a counter already
+    /// accepted, one below the window, and the last counter value, which no
+    /// sealer uses, all before the AEAD runs. On any failure nothing about the
+    /// window changes, and `in_out` holds no unauthenticated plaintext.
+    pub fn open(&mut self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Result<()> {
+        ensure!(
+            nonce.len() == NONCE_LEN,
+            InvalidLength,
+            "sealer nonce must be 12 bytes"
+        );
+        let mut n = [0u8; NONCE_LEN];
+        n.copy_from_slice(nonce);
+        // Neither the fixed field nor the counter is secret.
+        ensure!(
+            n[..FIXED_LEN] == self.fixed,
+            AuthenticationFailed,
+            "sealer nonce is from another sender"
+        );
+        self.open_at(&n, aad, in_out, tag)
+    }
+
+    /// Verify and decrypt `in_out` in place, given only the counter: the
+    /// datagram form, where the wire carries [`counter_of`] the sealer's nonce
+    /// and not its fixed field.
+    ///
+    /// The nonce is rebuilt as this receiver's fixed field followed by
+    /// `counter`. The counter needs no protection of its own: it is part of
+    /// the nonce the AEAD authenticates under, so a changed counter fails
+    /// authentication like a changed tag. The same checks as
+    /// [`WindowedOpener::open`] run before the AEAD.
+    pub fn open_counter(
+        &mut self,
+        counter: u64,
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &[u8],
+    ) -> Result<()> {
+        let mut n = [0u8; NONCE_LEN];
+        n[..FIXED_LEN].copy_from_slice(&self.fixed);
+        n[FIXED_LEN..].copy_from_slice(&counter.to_be_bytes());
+        self.open_at(&n, aad, in_out, tag)
+    }
+
+    /// Check the window, authenticate, and only then mark the counter seen.
+    fn open_at(
+        &mut self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &[u8],
+    ) -> Result<()> {
+        let counter = counter_of(nonce);
+        self.check(counter)?;
+        self.aead.open_detached(nonce, aad, in_out, tag)?;
+        self.accept(counter);
+        Ok(())
+    }
+
+    /// Whether `counter` may be opened: RFC 4303 section 3.4.3's check, which
+    /// reads the window and changes nothing. The counter is public, so
+    /// branching on it leaks nothing. The one check behind both
+    /// [`WindowedOpener::would_accept`] and the open functions, so the two
+    /// cannot disagree.
+    fn check(&self, counter: u64) -> Result<()> {
+        // A sealer refuses to use the last value, so it cannot be genuine,
+        // and refusing it keeps `counter + 1` below from overflowing.
+        ensure!(
+            counter != u64::MAX,
+            AuthenticationFailed,
+            "sealer counter is past the last one a sealer uses"
+        );
+        if counter >= self.next {
+            return Ok(());
+        }
+        ensure!(
+            self.next - counter <= Self::WINDOW,
+            AuthenticationFailed,
+            "sealer counter is older than the replay window"
+        );
+        let (word, bit) = Self::slot(counter);
+        ensure!(
+            self.seen[word] & bit == 0,
+            AuthenticationFailed,
+            "sealer counter replayed"
+        );
+        Ok(())
+    }
+
+    /// Record an authenticated `counter`, sliding the window if it is the new
+    /// highest. Called only after [`WindowedOpener::check`] passed.
+    fn accept(&mut self, counter: u64) {
+        if counter >= self.next {
+            // Before the first counter the bitmap is all zero, and there is no
+            // highest block to slide from.
+            if let Some(highest) = self.highest() {
+                // Clear the blocks after the highest one, up to and including
+                // the new counter's: RFC 6479's slide. Past a whole ring's
+                // worth every block is cleared, once.
+                let from = highest >> 6;
+                let blocks = core::cmp::min((counter >> 6) - from, WORDS as u64);
+                for i in 1..=blocks {
+                    self.seen[((from + i) % WORDS as u64) as usize] = 0;
+                }
+            }
+            self.next = counter + 1;
+        }
+        let (word, bit) = Self::slot(counter);
+        self.seen[word] |= bit;
+    }
+}
+
+impl<A: Aead, const WORDS: usize> fmt::Debug for WindowedOpener<A, WORDS> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WindowedOpener")
+            .field("fixed", &self.fixed)
+            .field("highest", &self.highest())
             .finish_non_exhaustive()
     }
 }
@@ -746,5 +1117,514 @@ mod tests {
             }
         }
         assert!(Sealer::<Aes256Gcm>::derive::<H384>(&KEY, &mut Dead, b"l").is_err());
+    }
+
+    // ---- the windowed opener --------------------------------------------
+    //
+    // No published vectors exist for an anti-replay window: RFC 4303 and RFC
+    // 6479 give the rule, not test data. These tests check the rule directly,
+    // and `the_window_agrees_with_a_model` compares it, over random traffic,
+    // with a reference that is only a set of accepted counters and their
+    // maximum.
+
+    mod windowed {
+        use super::*;
+        use crate::{Aes128Ccm, Aes192Ccm, Aes192Gcm, Aes256Ccm};
+        #[cfg(not(ic_approved_only))]
+        use crate::{Aes128GcmSiv, Aes128Ocb3, Aes192Ocb3, Aes256Ocb3, XChaCha20Poly1305};
+        use std::collections::HashSet;
+
+        const FIX: [u8; FIXED_LEN] = *b"c->s";
+
+        /// A datagram sealed under `fixed || counter` with the bare AEAD, so a
+        /// test can name any counter, the last value included, without going
+        /// through a `Sealer`. The plaintext is the counter's bytes.
+        struct Dgram {
+            nonce: [u8; NONCE_LEN],
+            ct: [u8; 8],
+            tag: [u8; 16],
+        }
+
+        fn seal_at<A: Aead>(key: &[u8], fixed: [u8; FIXED_LEN], counter: u64) -> Dgram {
+            let mut nonce = [0u8; NONCE_LEN];
+            nonce[..FIXED_LEN].copy_from_slice(&fixed);
+            nonce[FIXED_LEN..].copy_from_slice(&counter.to_be_bytes());
+            let mut ct = counter.to_be_bytes();
+            let mut tag = [0u8; 16];
+            A::new(key)
+                .unwrap()
+                .seal_detached(&nonce, b"aad", &mut ct, &mut tag[..A::TAG_LEN])
+                .unwrap();
+            Dgram { nonce, ct, tag }
+        }
+
+        /// Open `d` through `open`, checking the plaintext when it opens.
+        fn open<A: Aead, const W: usize>(rx: &mut WindowedOpener<A, W>, d: &Dgram) -> Result<()> {
+            let mut buf = d.ct;
+            rx.open(&d.nonce, b"aad", &mut buf, &d.tag[..A::TAG_LEN])?;
+            assert_eq!(buf, d.nonce[FIXED_LEN..], "opened to the wrong plaintext");
+            Ok(())
+        }
+
+        /// The same through `open_counter`, the datagram form.
+        fn open_ctr<A: Aead, const W: usize>(
+            rx: &mut WindowedOpener<A, W>,
+            d: &Dgram,
+        ) -> Result<()> {
+            let mut buf = d.ct;
+            let c = counter_of(&d.nonce);
+            rx.open_counter(c, b"aad", &mut buf, &d.tag[..A::TAG_LEN])?;
+            assert_eq!(buf, c.to_be_bytes(), "opened to the wrong plaintext");
+            Ok(())
+        }
+
+        fn kind(r: Result<()>) -> ErrorKind {
+            r.unwrap_err().kind()
+        }
+
+        #[test]
+        fn the_window_size_is_the_ring_less_one_block() {
+            assert_eq!(WindowedOpener::<Aes256Gcm>::WINDOW, 1984);
+            assert_eq!(WindowedOpener::<Aes256Gcm, 3>::WINDOW, 128);
+            assert_eq!(WindowedOpener::<Aes256Gcm, 2>::WINDOW, 64);
+            // A bitmap of one word has no window, and is refused.
+            let e = WindowedOpener::<Aes256Gcm, 1>::new(&KEY, FIX).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Unsupported);
+            let e = WindowedOpener::<Aes256Gcm, 0>::new(&KEY, FIX).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Unsupported);
+        }
+
+        #[test]
+        fn in_order_and_out_of_order_each_open_once() {
+            let mut rx = WindowedOpener::<Aes256Gcm>::new(&KEY, FIX).unwrap();
+            assert_eq!(rx.highest(), None);
+            let order = [3u64, 0, 1, 7, 2, 9, 8, 4, 6, 5, 10, 11];
+            for &c in &order {
+                open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, c)).unwrap();
+            }
+            assert_eq!(rx.highest(), Some(11));
+            for &c in &order {
+                let d = seal_at::<Aes256Gcm>(&KEY, FIX, c);
+                assert_eq!(kind(open(&mut rx, &d)), ErrorKind::AuthenticationFailed);
+                assert_eq!(kind(open_ctr(&mut rx, &d)), ErrorKind::AuthenticationFailed);
+            }
+            assert_eq!(rx.highest(), Some(11));
+        }
+
+        /// The left edge is `highest - (WINDOW - 1)`, and the counter one
+        /// below it is refused though it is authentic, so the refusal is the
+        /// window's. The right edge: the highest itself is a duplicate, and
+        /// the one above it is fresh.
+        fn edges<const W: usize>(high: u64) {
+            let w = WindowedOpener::<Aes256Gcm, W>::WINDOW;
+            let mut rx = WindowedOpener::<Aes256Gcm, W>::new(&KEY, FIX).unwrap();
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, high)).unwrap();
+            let below = seal_at::<Aes256Gcm>(&KEY, FIX, high - w);
+            assert_eq!(kind(open(&mut rx, &below)), ErrorKind::AuthenticationFailed);
+            assert_eq!(
+                kind(open_ctr(&mut rx, &below)),
+                ErrorKind::AuthenticationFailed
+            );
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, high - (w - 1))).unwrap();
+            let top = seal_at::<Aes256Gcm>(&KEY, FIX, high);
+            assert_eq!(kind(open(&mut rx, &top)), ErrorKind::AuthenticationFailed);
+            open_ctr(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, high + 1)).unwrap();
+            assert_eq!(rx.highest(), Some(high + 1));
+            // The window moved up by one with it.
+            let old_edge = seal_at::<Aes256Gcm>(&KEY, FIX, high + 1 - w);
+            assert_eq!(
+                kind(open(&mut rx, &old_edge)),
+                ErrorKind::AuthenticationFailed
+            );
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, high + 2 - w)).unwrap();
+        }
+
+        #[test]
+        fn both_edges_of_the_window() {
+            // The highest at each position in its block, so the left edge
+            // falls at each position too.
+            for high in [5000u64, 5000 + 63, 64 * 100, 64 * 100 + 1, 64 * 100 - 1] {
+                edges::<DEFAULT_WINDOW_WORDS>(high);
+                edges::<3>(high);
+                edges::<2>(high);
+            }
+        }
+
+        #[test]
+        fn a_forged_datagram_neither_uses_its_counter_nor_slides_the_window() {
+            let mut rx = WindowedOpener::<Aes256Gcm>::new(&KEY, FIX).unwrap();
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, 0)).unwrap();
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, 2)).unwrap();
+            // A forgery with a fresh counter in the window, and one far ahead.
+            for c in [1u64, 5, 1_000_000] {
+                let mut d = seal_at::<Aes256Gcm>(&KEY, FIX, c);
+                d.tag[0] ^= 1;
+                assert_eq!(kind(open(&mut rx, &d)), ErrorKind::AuthenticationFailed);
+                assert_eq!(kind(open_ctr(&mut rx, &d)), ErrorKind::AuthenticationFailed);
+                assert_eq!(rx.highest(), Some(2), "a forgery moved the window");
+            }
+            // The genuine datagrams with those counters still open: 1 would be
+            // below the window had the far forgery slid it.
+            for c in [1u64, 5, 1_000_000] {
+                open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, c)).unwrap();
+            }
+            assert_eq!(rx.highest(), Some(1_000_000));
+        }
+
+        /// Altering only the counter of an authentic datagram is a forgery:
+        /// the counter is in the nonce the tag covers.
+        #[test]
+        fn an_altered_counter_does_not_open() {
+            let mut rx = WindowedOpener::<Aes256Gcm>::new(&KEY, FIX).unwrap();
+            let d = seal_at::<Aes256Gcm>(&KEY, FIX, 7);
+            let mut buf = d.ct;
+            assert!(rx.open_counter(8, b"aad", &mut buf, &d.tag).is_err());
+            assert_eq!(rx.highest(), None);
+            open_ctr(&mut rx, &d).unwrap();
+        }
+
+        #[test]
+        fn another_senders_datagram_is_refused_both_ways() {
+            let mut rx = WindowedOpener::<Aes256Gcm>::new(&KEY, *b"c->s").unwrap();
+            let d = seal_at::<Aes256Gcm>(&KEY, *b"s->c", 0);
+            // The whole nonce names the other sender.
+            assert_eq!(kind(open(&mut rx, &d)), ErrorKind::AuthenticationFailed);
+            // The counter alone opens under this side's fixed field, and fails.
+            assert_eq!(kind(open_ctr(&mut rx, &d)), ErrorKind::AuthenticationFailed);
+            assert_eq!(rx.highest(), None);
+            let mut buf = d.ct;
+            let e = rx
+                .open(&d.nonce[..11], b"aad", &mut buf, &d.tag)
+                .unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::InvalidLength);
+        }
+
+        /// A jump of many rings clears every block, so a counter whose bit
+        /// was set long ago, in the same word and position, opens.
+        #[test]
+        fn a_large_jump_slides_the_whole_window() {
+            let mut rx = WindowedOpener::<Aes256Gcm>::new(&KEY, FIX).unwrap();
+            for c in 0..70u64 {
+                open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, c)).unwrap();
+            }
+            let ring = 64 * DEFAULT_WINDOW_WORDS as u64;
+            let far = ring * 1000 + 100;
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, far)).unwrap();
+            // Same word and bit as counters 1 and 65, both accepted before.
+            for c in [ring * 1000 + 1, ring * 1000 + 65] {
+                open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, c)).unwrap();
+            }
+            // The old counters are now below the window.
+            let d = seal_at::<Aes256Gcm>(&KEY, FIX, 69);
+            assert_eq!(kind(open(&mut rx, &d)), ErrorKind::AuthenticationFailed);
+            // A slide of one block, from the last counter of a block, clears
+            // the block entered: its slot still holds counter 65, from a
+            // ring before. Only a counter below the highest reads the bitmap,
+            // so the stale bit is probed after the highest has passed it.
+            let mut rx = WindowedOpener::<Aes256Gcm>::new(&KEY, FIX).unwrap();
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, 65)).unwrap();
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, ring + 63)).unwrap();
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, ring + 70)).unwrap();
+            open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, ring + 65)).unwrap();
+        }
+
+        /// The sealer refuses its last counter, and the opener refuses it
+        /// even when it is authentic, before the AEAD: no counter wraps.
+        #[test]
+        fn exhaustion_refuses_at_the_limit() {
+            let mut tx = Sealer::<Aes256Gcm>::resume(&KEY, FIX, u64::MAX - 2).unwrap();
+            let (n1, c1, t1) = seal_one(&mut tx, b"a");
+            let (n2, c2, t2) = seal_one(&mut tx, b"b");
+            let e = tx.seal(b"aad", &mut [0u8; 1], &mut [0u8; 16]).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::CounterExhausted);
+            let mut rx = WindowedOpener::<Aes256Gcm>::new(&KEY, FIX).unwrap();
+            let mut b = c2;
+            rx.open(&n2, b"aad", &mut b[..1], &t2).unwrap();
+            let mut b = c1;
+            rx.open(&n1, b"aad", &mut b[..1], &t1).unwrap();
+            assert_eq!(rx.highest(), Some(u64::MAX - 1));
+            let last = seal_at::<Aes256Gcm>(&KEY, FIX, u64::MAX);
+            assert_eq!(kind(open(&mut rx, &last)), ErrorKind::AuthenticationFailed);
+            assert_eq!(
+                kind(open_ctr(&mut rx, &last)),
+                ErrorKind::AuthenticationFailed
+            );
+            // On a fresh opener too, where it would be above the highest.
+            let mut rx = WindowedOpener::<Aes256Gcm>::new(&KEY, FIX).unwrap();
+            assert_eq!(kind(open(&mut rx, &last)), ErrorKind::AuthenticationFailed);
+            assert_eq!(rx.highest(), None);
+        }
+
+        /// A `Sealer` pairs with a `WindowedOpener` under every AEAD a sealer
+        /// takes, by whole nonce and by counter alone, in reverse order.
+        #[test]
+        fn pairs_with_a_sealer_under_every_aead_it_takes() {
+            fn round<A: Aead>() {
+                let key = [9u8; 32];
+                let key = &key[..A::KEY_LEN];
+                let mut tx = Sealer::<A>::new(key, FIX).unwrap();
+                let mut rx = WindowedOpener::<A>::new(key, FIX).unwrap();
+                let sent: Vec<_> = (0..6).map(|_| seal_one(&mut tx, b"hello")).collect();
+                for (i, (n, ct, tag)) in sent.iter().enumerate().rev() {
+                    let mut buf = *ct;
+                    let tag = &tag[..A::TAG_LEN];
+                    if i % 2 == 0 {
+                        rx.open(n, b"aad", &mut buf[..5], tag).unwrap();
+                    } else {
+                        rx.open_counter(counter_of(n), b"aad", &mut buf[..5], tag)
+                            .unwrap();
+                    }
+                    assert_eq!(&buf[..5], b"hello", "{}", A::ID);
+                    let mut again = *ct;
+                    assert!(rx.open(n, b"aad", &mut again[..5], tag).is_err());
+                }
+                assert_eq!(rx.highest(), Some(5));
+            }
+            round::<Aes128Gcm>();
+            round::<Aes192Gcm>();
+            round::<Aes256Gcm>();
+            round::<Aes128Ccm>();
+            round::<Aes192Ccm>();
+            round::<Aes256Ccm>();
+            #[cfg(not(ic_approved_only))]
+            {
+                round::<ChaCha20Poly1305>();
+                round::<Aes128GcmSiv>();
+                round::<Aes256GcmSiv>();
+                round::<Aes128Ocb3>();
+                round::<Aes192Ocb3>();
+                round::<Aes256Ocb3>();
+                // What a sealer refuses, the opener refuses too.
+                let e = WindowedOpener::<XChaCha20Poly1305>::new(&KEY, FIX).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Unsupported);
+            }
+        }
+
+        #[test]
+        fn a_derived_pair_round_trips() {
+            let master = [3u8; 48];
+            let (mut tx, salt) =
+                Sealer::<Aes256Gcm>::derive::<H384>(&master, &mut Stream(1), b"l").unwrap();
+            let mut rx = WindowedOpener::<Aes256Gcm>::derive::<H384>(&master, &salt, b"l").unwrap();
+            let a = seal_one(&mut tx, b"hi");
+            let b = seal_one(&mut tx, b"hi");
+            for (n, ct, t) in [b, a] {
+                let mut buf = ct;
+                rx.open(&n, b"aad", &mut buf[..2], &t).unwrap();
+                assert_eq!(&buf[..2], b"hi");
+            }
+        }
+
+        /// TUNDRA's epochs: a new key starts a new opener whose window is
+        /// empty, so counter 0 opens again; the retired opener, kept for the
+        /// grace period, still opens a fresh old-key datagram once and still
+        /// refuses a replay of one it has opened.
+        #[test]
+        fn each_key_has_its_own_window_and_a_retired_one_keeps_checking() {
+            let (old_key, new_key) = ([1u8; 32], [2u8; 32]);
+            let mut old_rx = WindowedOpener::<Aes256Gcm, 3>::new(&old_key, FIX).unwrap();
+            for c in 0..=1000u64 {
+                open(&mut old_rx, &seal_at::<Aes256Gcm>(&old_key, FIX, c)).unwrap();
+            }
+            let in_flight = seal_at::<Aes256Gcm>(&old_key, FIX, 1002);
+            let replay = seal_at::<Aes256Gcm>(&old_key, FIX, 999);
+
+            // Rotation: a new opener on the new key. Nothing carries over.
+            let mut new_rx = WindowedOpener::<Aes256Gcm, 3>::new(&new_key, FIX).unwrap();
+            assert_eq!(new_rx.highest(), None);
+            for c in 0..3u64 {
+                open(&mut new_rx, &seal_at::<Aes256Gcm>(&new_key, FIX, c)).unwrap();
+            }
+            open_ctr(&mut new_rx, &seal_at::<Aes256Gcm>(&new_key, FIX, 1000)).unwrap();
+            // An old-key datagram does not open under the new key.
+            assert!(open(&mut new_rx, &in_flight).is_err());
+            assert_eq!(new_rx.highest(), Some(1000));
+
+            // The retired opener: a replay is refused, not merely decrypted,
+            // and the in-flight datagram opens once.
+            assert_eq!(
+                kind(open(&mut old_rx, &replay)),
+                ErrorKind::AuthenticationFailed
+            );
+            assert_eq!(
+                kind(open_ctr(&mut old_rx, &replay)),
+                ErrorKind::AuthenticationFailed
+            );
+            open_ctr(&mut old_rx, &in_flight).unwrap();
+            assert_eq!(
+                kind(open(&mut old_rx, &in_flight)),
+                ErrorKind::AuthenticationFailed
+            );
+            // A new-key datagram does not open under the old key.
+            let fresh_new = seal_at::<Aes256Gcm>(&new_key, FIX, 1001);
+            assert!(open(&mut old_rx, &fresh_new).is_err());
+            open(&mut new_rx, &fresh_new).unwrap();
+        }
+
+        /// `would_accept` refuses what the window refuses, accepts what it
+        /// accepts, and changes nothing, however often it is asked.
+        #[test]
+        fn would_accept_reads_the_window_and_changes_nothing() {
+            let w = WindowedOpener::<Aes256Gcm, 3>::WINDOW;
+            let mut rx = WindowedOpener::<Aes256Gcm, 3>::new(&KEY, FIX).unwrap();
+            // Before the first datagram, every counter but the last is fresh.
+            for c in [0u64, 1, 1000, u64::MAX - 1] {
+                assert!(rx.would_accept(c), "{c}");
+            }
+            assert!(!rx.would_accept(u64::MAX));
+            let high = 1000u64;
+            for c in [high - 5, high - 3, high] {
+                open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, c)).unwrap();
+            }
+            let before = (rx.next, rx.seen);
+            for _ in 0..3 {
+                // Seen.
+                for c in [high - 5, high - 3, high] {
+                    assert!(!rx.would_accept(c), "seen {c}");
+                }
+                // Too old: below the left edge, though never seen.
+                for c in [high - w, high - w - 1, 0] {
+                    assert!(!rx.would_accept(c), "old {c}");
+                }
+                // The last value, which no sealer uses.
+                assert!(!rx.would_accept(u64::MAX));
+                // Fresh: unseen in the window, at its left edge, and ahead.
+                for c in [high - 4, high - 1, high - (w - 1), high + 1, high + 10 * w] {
+                    assert!(rx.would_accept(c), "fresh {c}");
+                }
+            }
+            assert_eq!((rx.next, rx.seen), before, "would_accept changed state");
+            assert_eq!(rx.highest(), Some(high));
+            // Asking did not use up a counter: each fresh one still opens,
+            // and once opened is no longer accepted.
+            for c in [high - 4, high - (w - 1), high + 1] {
+                open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, c)).unwrap();
+                assert!(!rx.would_accept(c), "opened {c}");
+            }
+            // A forgery passes the window check yet does not open: `true` is
+            // not authenticity.
+            let mut d = seal_at::<Aes256Gcm>(&KEY, FIX, high + 2);
+            d.tag[0] ^= 1;
+            assert!(rx.would_accept(high + 2));
+            assert_eq!(kind(open(&mut rx, &d)), ErrorKind::AuthenticationFailed);
+            assert!(rx.would_accept(high + 2));
+        }
+
+        /// The window against a reference that knows nothing of bitmaps: the
+        /// set of counters accepted and their maximum. A datagram opens iff it
+        /// is authentic, not the last counter value, not in the set, and
+        /// above the maximum or fewer than WINDOW below it.
+        fn against_model<const W: usize>(seed: u64, base: u64, steps: usize) {
+            let w = WindowedOpener::<Aes256Gcm, W>::WINDOW;
+            let mut rx = WindowedOpener::<Aes256Gcm, W>::new(&KEY, FIX).unwrap();
+            let mut seen: HashSet<u64> = HashSet::new();
+            let mut accepted: Vec<u64> = Vec::new();
+            let mut max: Option<u64> = None;
+            let mut rng = Stream(seed);
+            let mut draw = || {
+                let mut b = [0u8; 8];
+                rng.fill(&mut b).unwrap();
+                u64::from_le_bytes(b)
+            };
+            // Opened, refused as old, as a duplicate, as forged, as the last.
+            let mut outcomes = [0usize; 5];
+            for step in 0..steps {
+                let h = max.unwrap_or(base);
+                let (r, x) = (draw(), draw());
+                let c = match r % 100 {
+                    // Behind, across the left edge.
+                    0..=29 => h.saturating_sub(x % (w + w / 2)),
+                    // At the left edge, give or take two.
+                    30..=39 => h.saturating_sub(w - 2 + x % 5),
+                    // Just ahead.
+                    40..=58 => h.saturating_add(1 + x % 70),
+                    // The last counter of the highest's block, so the next
+                    // slide starts from a block's end.
+                    59..=64 => h | 63,
+                    // A duplicate of something accepted, or the highest.
+                    65..=74 => accepted
+                        .get((x as usize) % accepted.len().max(1))
+                        .copied()
+                        .unwrap_or(h),
+                    // Jumps of up to several rings.
+                    75..=82 => h.saturating_add(x % (w * 40)),
+                    // A huge jump.
+                    83 => h.saturating_add(1 << 40),
+                    // The last values.
+                    84 => u64::MAX - x % 3,
+                    // A forgery somewhere near.
+                    _ => h.saturating_sub(w).saturating_add(x % (2 * w + 70)),
+                };
+                let forged = r % 100 >= 85;
+                let mut d = seal_at::<Aes256Gcm>(&KEY, FIX, c);
+                if forged {
+                    d.tag[(x % 16) as usize] ^= 1 << (x % 8);
+                }
+                // What the window alone says, before the datagram is tried.
+                let window_ok =
+                    c != u64::MAX && !seen.contains(&c) && max.is_none_or(|m| c > m || m - c < w);
+                let before = (rx.next, rx.seen);
+                let would = rx.would_accept(c);
+                assert_eq!((rx.next, rx.seen), before, "would_accept changed state");
+                assert_eq!(
+                    would, window_ok,
+                    "would_accept: W={W} seed={seed} step={step} c={c} max={max:?}"
+                );
+                let got = if (r >> 32) & 1 == 0 {
+                    open(&mut rx, &d)
+                } else {
+                    open_ctr(&mut rx, &d)
+                }
+                .is_ok();
+                let want = !forged && window_ok;
+                assert_eq!(got, want, "W={W} seed={seed} step={step} c={c} max={max:?}");
+                // On an authentic datagram the window decides, so
+                // `would_accept` foretold the outcome.
+                if !forged {
+                    assert_eq!(would, got, "W={W} seed={seed} step={step} c={c}");
+                }
+                outcomes[if got {
+                    0
+                } else if forged {
+                    3
+                } else if c == u64::MAX {
+                    4
+                } else if seen.contains(&c) {
+                    2
+                } else {
+                    1
+                }] += 1;
+                if got {
+                    seen.insert(c);
+                    accepted.push(c);
+                    max = Some(max.map_or(c, |m| m.max(c)));
+                }
+                assert_eq!(rx.highest(), max, "step {step}");
+            }
+            // Every outcome happened, so the agreement covered each.
+            assert!(
+                outcomes.iter().all(|&n| n > 0),
+                "W={W} seed={seed}: {outcomes:?}"
+            );
+        }
+
+        #[test]
+        fn the_window_agrees_with_a_model() {
+            for seed in [1u64, 0x9e37_79b9_7f4a_7c15, 0xdead_beef_cafe_f00d] {
+                against_model::<DEFAULT_WINDOW_WORDS>(seed, 0, 3000);
+                against_model::<3>(seed, 0, 3000);
+                against_model::<2>(seed, 0, 3000);
+                // Near the end of the counter space.
+                against_model::<DEFAULT_WINDOW_WORDS>(seed, u64::MAX - 5000, 1500);
+                against_model::<3>(seed, u64::MAX - 300, 1500);
+            }
+        }
+
+        #[test]
+        fn debug_shows_no_key() {
+            let rx = WindowedOpener::<Aes256Gcm>::new(&KEY, FIX).unwrap();
+            let s = format!("{rx:?}");
+            assert!(s.contains("highest") && !s.contains("aead"), "{s}");
+        }
     }
 }

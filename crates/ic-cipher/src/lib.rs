@@ -19,8 +19,9 @@
 //! # Ok::<(), ic_core::Error>(())
 //! ```
 //!
-//! [`Sealer`] chooses every nonce itself and [`Opener`] refuses replays; see
-//! [`sealer`] for when that is enough. The AEAD types underneath take a nonce
+//! [`Sealer`] chooses every nonce itself and [`Opener`] refuses replays; for
+//! datagrams, which arrive reordered, [`WindowedOpener`] accepts each counter
+//! once within an anti-replay window. See [`sealer`] for when that is enough. The AEAD types underneath take a nonce
 //! from the caller, which is what protocols with their own nonce rules (TLS,
 //! QUIC, HPKE) need, and which is where nonce reuse comes from.
 //!
@@ -165,7 +166,7 @@ pub use keywrap::{Aes128Kw, Aes128Kwp, Aes192Kw, Aes192Kwp, Aes256Kw, Aes256Kwp}
 pub use modes::{cbc_decrypt, cbc_encrypt, ctr_xor, pkcs7_pad, pkcs7_unpad};
 #[cfg(not(ic_approved_only))]
 pub use ocb3::{Aes128Ocb3, Aes192Ocb3, Aes256Ocb3};
-pub use sealer::{Opener, Sealer};
+pub use sealer::{Opener, Sealer, WindowedOpener};
 #[cfg(not(ic_approved_only))]
 pub use siv::{AesSiv256, AesSiv384, AesSiv512};
 pub use xts::{Aes128Xts, Aes256Xts};

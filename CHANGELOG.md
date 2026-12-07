@@ -42,6 +42,32 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Added
 
+- **`ic_cipher::WindowedOpener`: a `Sealer`'s receiver for datagrams.**
+  `Opener` refuses any counter at or below the last it opened, which drops
+  good packets when UDP reorders them. `WindowedOpener<A, WORDS = 32>` keeps
+  RFC 4303 section 3.4.3's anti-replay window as RFC 6479's ring bitmap: each
+  counter opens at most once, in any order, within the `(WORDS - 1) * 64`
+  counters ending at the highest accepted (1984 by default, WireGuard's size;
+  `WORDS = 3` gives 128). The window is checked from the public counter
+  before the AEAD runs and changed only after it authenticates, so a forgery
+  neither slides the window nor uses up its counter. `open` takes the
+  sealer's whole nonce; `open_counter` takes the counter alone, for a
+  datagram that carries just those eight bytes, and builds the nonce from the
+  receiver's own fixed field, so the counter is authenticated as part of the
+  nonce. `sealer::counter_of` reads it from a nonce. The last counter value
+  is refused as `Sealer` refuses it. One opener per key: the sealer
+  documentation shows a rekey starting a new one at counter 0 and keeping the
+  previous key's opener, window and all, through a grace period. No vectors
+  exist for a replay window; tests check the rule at both edges, across
+  jumps, at exhaustion and across epochs, pair it with `Sealer` under all
+  twelve AEADs a sealer takes, and compare it over random traffic with a
+  reference that is only a set of accepted counters and their maximum. The
+  `no-nonce-reuse` rule now names it for datagrams.
+  `would_accept(counter)` answers whether the window would let a counter
+  through, without authenticating anything or changing state, so a caller can
+  tell a replay or stale counter from a forgery in its diagnostics, or drop
+  one before the AEAD; `true` is not authenticity. The open functions run the
+  same check, and their errors stay `AuthenticationFailed` whichever failed.
 - **HPKE with post-quantum and hybrid KEMs** (`ic_hpke::pq`), from
   draft-ietf-hpke-pq-05, an Internet-Draft, not an RFC: base mode with KEM
   0x0051 MLKEM1024-P384, 0x0042 ML-KEM-1024 and 0x647A X-Wing, over RFC
