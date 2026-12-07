@@ -262,6 +262,27 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   load, alternating builds: 45.9 to 28.1 us with AVX-512 (parity with
   verified-garbage, from 1.6-1.9x slower), 53.8 to 36.2 us without.
 
+- **ChaCha20 without AVX-512: about 1.2 times faster, ChaCha20-Poly1305
+  sealing about 1.15 times, from 1 KiB up.** The eight-block AVX2 kernel
+  (`chacha::avx2::eight_blocks`) took its keystream back to block order
+  by gathering it from its scratch array a word at a time, which the
+  compiler made 512 one-byte read-modify-writes per 512-byte group: about
+  as many instructions as the twenty rounds. It now reads the rows back
+  four at a time and transposes them in registers (`vpunpck*`,
+  `vperm2i128`), XORing 32 bytes at a time. Fixed shuffles at fixed
+  addresses; the keystream still passes only through the wiped scratch.
+  Split first under `--cfg ic_no_avx512`: the keystream alone was 1.4 to
+  1.5 times slower than verified-garbage's AVX2 path, Poly1305 alone at
+  parity, the AEAD about the sum of the two. Best of 25 batches, base and
+  change alternated eight times on a loaded machine: keystream 2654 to
+  3255 MiB/s at 16 KiB, 2687 to 3283 at 1 MiB; seal 1856 to 2142 and 1943
+  to 2244; ranges apart; 64 B unchanged. The AVX-512 path does not use
+  this kernel for its bulk. New test
+  `the_avx2_keystream_matches_the_portable_one_at_random_lengths`. The
+  remaining gap to verified-garbage's AVX2 AEAD, which runs faster than
+  its two halves added and so appears to interleave them in one pass, is
+  not closed here.
+
 - **Three branches on public values gone from the NIST curves' windowed
   multiplications.** `gentable::signed_digits_w`, every windowed
   recoding's, reads the next scalar word

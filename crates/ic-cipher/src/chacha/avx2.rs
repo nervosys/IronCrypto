@@ -15,10 +15,14 @@
 //! values.
 //!
 //! The cost is moved to the end, where the sixteen by-word registers have to
-//! become eight by-block outputs. That is done here by storing each register
-//! and gathering, rather than by a register transpose. A transpose would be
-//! faster and is where this kind of code goes wrong; the rounds dominate either
-//! way, so the simpler form is worth more than the last few percent.
+//! become eight by-block outputs. Each register is stored to a wiped scratch
+//! array, read back four rows at a time, and transposed in registers
+//! (`xor_transposed`), so the keystream reaches the message 32 bytes at a
+//! time. It used to be gathered from that array a word at a time, on the
+//! belief that the rounds dominate either way; the compiler made the gather
+//! 512 one-byte read-modify-writes per group, about as many instructions as
+//! the twenty rounds, and the transpose made the keystream about 1.2 times
+//! faster without AVX-512 (`CHANGELOG.md`).
 //!
 //! # Safety
 //!
@@ -82,7 +86,8 @@ fn rotl(x: __m256i, n: i32) -> __m256i {
 /// form -- a byte array, gathered from by byte slices and wiped eight bytes
 /// at a time -- measured 4 to 7 percent slower on 1 KiB messages without
 /// AVX-512; this one, the original layout and gather with a wider wipe,
-/// measured at parity.
+/// measured at parity. The rows are now read back whole and transposed
+/// (`xor_transposed`) rather than gathered.
 #[repr(C, align(32))]
 pub(crate) struct Words(pub(crate) [[u32; LANES]; 16]);
 
@@ -106,8 +111,8 @@ impl ic_core::Zeroize for Words {
 
 /// XOR `data` with the keystream for `LANES` blocks starting at `counter`.
 ///
-/// `words` is where the keystream is stored word by word and gathered from
-/// (see the module note): it is left holding the keystream, and the caller
+/// `words` is where the keystream is stored word by word and read back
+/// from to be transposed (see the module note): it is left holding the keystream, and the caller
 /// wipes it once its last group is done (`chacha::xor_keystream` holds it
 /// in a `Scratch`), rather than every call paying for a wipe.
 ///
@@ -224,8 +229,8 @@ pub unsafe fn eight_blocks(
         quarter!(3, 4, 9, 14);
     }
 
-    // Feed-forward, then back to block order. See the module note: stored and
-    // gathered rather than transposed in registers.
+    // Feed-forward, then back to block order. See the module note: stored,
+    // then read back half a block's words at a time and transposed.
     let words = &mut words.0;
     for i in 0..16 {
         let sum = _mm256_add_epi32(v[i], start[i]);
@@ -233,12 +238,63 @@ pub unsafe fn eight_blocks(
         unsafe { _mm256_storeu_si256(words[i].as_mut_ptr() as *mut __m256i, sum) };
     }
 
-    for (lane, block) in data.chunks_exact_mut(64).enumerate() {
-        for (word, out) in block.chunks_exact_mut(4).enumerate() {
-            let ks = words[word][lane].to_le_bytes();
-            for (d, k) in out.iter_mut().zip(ks) {
-                *d ^= k;
-            }
+    // Every caller passes exactly STRIDE bytes; the raw-pointer accesses
+    // below are bounded by this, not by that promise alone.
+    let Some(data) = data.first_chunk_mut::<STRIDE>() else {
+        return;
+    };
+    // SAFETY: `data` is STRIDE bytes.
+    unsafe { xor_transposed(words, data, 0) };
+    // SAFETY: as above.
+    unsafe { xor_transposed(words, data, 1) };
+}
+
+/// XOR words `8 * half` to `8 * half + 7` of each of the eight blocks in
+/// `words` -- bytes `32 * half` to `32 * half + 31` of each block -- into
+/// `data`, which holds the eight blocks in order.
+///
+/// Row `w` of `words` is word `w` of blocks 0 to 7. A 4x4 transpose of 32-bit
+/// words inside each 128-bit lane (`vpunpck[lh]dq`, then `vpunpck[lh]qdq`)
+/// turns rows `w..w+4` into four registers, register `j` holding those four
+/// words of block `j` in its low lane and of block `j + 4` in its high one;
+/// `vperm2i128` then joins the two groups of four, low lanes and high lanes,
+/// into the 32 bytes of one block. Fixed shuffles at fixed addresses.
+///
+/// # Safety
+///
+/// The CPU must support AVX2, and `half` must be 0 or 1.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn xor_transposed(words: &[[u32; LANES]; 16], data: &mut [u8; STRIDE], half: usize) {
+    debug_assert!(half < 2);
+    let data = data.as_mut_ptr();
+    // SAFETY: each row is 32 bytes, the width of the load.
+    let row = |w: usize| unsafe { _mm256_loadu_si256(words[w].as_ptr() as *const __m256i) };
+    let quad = |w: usize| -> [__m256i; 4] {
+        let (a, b, c, d) = (row(w), row(w + 1), row(w + 2), row(w + 3));
+        let ab_lo = _mm256_unpacklo_epi32(a, b);
+        let ab_hi = _mm256_unpackhi_epi32(a, b);
+        let cd_lo = _mm256_unpacklo_epi32(c, d);
+        let cd_hi = _mm256_unpackhi_epi32(c, d);
+        [
+            _mm256_unpacklo_epi64(ab_lo, cd_lo),
+            _mm256_unpackhi_epi64(ab_lo, cd_lo),
+            _mm256_unpacklo_epi64(ab_hi, cd_hi),
+            _mm256_unpackhi_epi64(ab_hi, cd_hi),
+        ]
+    };
+    let lo = quad(8 * half);
+    let hi = quad(8 * half + 4);
+    for j in 0..4 {
+        // SAFETY: blocks `j` and `j + 4` start at `64 * j` and `64 * j + 256`;
+        // with `32 * half` added, each 32-byte access ends inside STRIDE.
+        unsafe {
+            let p = data.add(64 * j + 32 * half) as *mut __m256i;
+            let q = data.add(64 * (j + 4) + 32 * half) as *mut __m256i;
+            let kp = _mm256_permute2x128_si256(lo[j], hi[j], 0x20);
+            let kq = _mm256_permute2x128_si256(lo[j], hi[j], 0x31);
+            _mm256_storeu_si256(p, _mm256_xor_si256(_mm256_loadu_si256(p), kp));
+            _mm256_storeu_si256(q, _mm256_xor_si256(_mm256_loadu_si256(q), kq));
         }
     }
 }

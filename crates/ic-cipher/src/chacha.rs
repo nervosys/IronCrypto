@@ -1691,6 +1691,69 @@ mod tests {
         }
     }
 
+    /// The AVX2 backend, whose eight-block kernel transposes its keystream
+    /// in registers (`avx2::xor_transposed`), against the portable one: every
+    /// length either side of each multiple of 16 up to 4096 -- which includes
+    /// each multiple of 64 and of the kernel's 512-byte stride -- and random
+    /// lengths below 4096, under random keys, nonces and counters and random
+    /// data, from a random offset into the buffer, checking the bytes either
+    /// side are untouched. A transpose that swapped two words, two blocks or
+    /// the two halves of a block shows at any length of a group or more.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_avx2_keystream_matches_the_portable_one_at_random_lengths() {
+        if !avx2() {
+            println!("no AVX2; the eight-block kernel was not exercised");
+            return;
+        }
+        let mut rng = Mix(0x6a09_e667_f3bc_c908);
+        let mut lengths: Vec<usize> = (1..=256)
+            .flat_map(|k| [16 * k - 1, 16 * k, 16 * k + 1])
+            .filter(|&l| l <= 4096)
+            .collect();
+        lengths.push(0);
+        for _ in 0..1000 {
+            lengths.push(rng.below(4097));
+        }
+        let mut checked = 0;
+        for &len in &lengths {
+            let mut key = [0u8; 32];
+            let mut nonce = [0u8; 12];
+            rng.bytes(&mut key);
+            rng.bytes(&mut nonce);
+            // Far enough from the end that no length runs the counter out.
+            let counter = (rng.next() as u32) & 0x7fff_ffff;
+            let offset = rng.below(32);
+            let mut source = std::vec![0u8; offset + len + 8];
+            rng.bytes(&mut source);
+            let mut expect = source.clone();
+            xor_keystream(
+                Backend::Portable,
+                &key,
+                &nonce,
+                counter,
+                &mut expect[offset..offset + len],
+            )
+            .unwrap();
+            let mut actual = source.clone();
+            xor_keystream(
+                Backend::Avx2,
+                &key,
+                &nonce,
+                counter,
+                &mut actual[offset..offset + len],
+            )
+            .unwrap();
+            assert!(
+                actual == expect,
+                "AVX2 and portable differ at {len} bytes, offset {offset}, counter {counter}"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, lengths.len(), "the comparison did not run");
+        assert!(checked > 1700, "too few lengths: {checked}");
+    }
+
     /// The counter is 32 bits and must not wrap: a message whose blocks would
     /// run past the last counter is refused whole, on every backend, before
     /// anything is written; one that ends on the last counter is accepted.
