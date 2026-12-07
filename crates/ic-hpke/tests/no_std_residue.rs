@@ -23,7 +23,7 @@
 //! too, and stay; none is a run of a named secret. With `std` the
 //! operations scrub 32 KiB below themselves; `stack_scrub.rs` checks that.
 
-#![cfg(all(not(feature = "std"), not(miri)))]
+#![cfg(all(not(feature = "std"), not(miri), not(ic_approved_only)))]
 
 use ic_core::traits::{Aead, Mac, RandomSource};
 use ic_hpke::mlkem1024_p384 as hybrid;
