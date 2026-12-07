@@ -393,10 +393,13 @@ all of them.
   modulus those are a prime's: the scratch they share now overwrites 1 KiB
   below the frame that drops it, in every build. With `std`, `generate`
   scrubbed before moving the key out and left a whole copy of it; the scrub
-  now runs after. Measured (x86-64, 2048-bit, without `std`): no run of
-  `p`, `q`, `d`, `dP`, `dQ` or `qInv` after `from_primes`, `generate` or
-  `raw_private`. `ic-rsa/tests/no_std_residue.rs` searches for all six
-  after those, `exponent_bytes` and the primality test. Keys are unchanged:
+  now runs after; and the IFMA exponentiation, which returned its result
+  by value, writes into the caller's, so the primality test leaves no
+  copy of its last power. Measured (x86-64, 2048-bit, without `std`): no
+  run of `p`, `q`, `d`, `dP`, `dQ` or `qInv` after `from_primes`,
+  `generate` or `raw_private`. `ic-rsa/tests/no_std_residue.rs` searches
+  for all six, and `p - 1` and `q - 1`, after those, `exponent_bytes` and
+  the primality test, optimised, with and without `std`. Keys are unchanged:
   a seeded generator gives the same key. Key generation is 2 to 9 percent
   faster, since trial division now starts at the candidate's top word; the
   private operation and `from_primes` measured at parity

@@ -7397,10 +7397,19 @@ Four causes:
   value's top word rather than at the capacity's: two divisions a word
   where there was one, over a quarter of the words.
 
+With `std`, on a CPU with AVX-512 IFMA, the exponentiation takes the IFMA
+path, which returned its result in an `Option`: built in a local of its
+own frame and moved through its caller's. The primality test has no
+scrub, and left two copies of its last power, which for a prime is
+`n - 1`. The path now writes into the caller's value (`ifma::pow_into`),
+and the test leaves 778 key-dependent bytes where it left 1033.
+
 `ic-rsa/tests/no_std_residue.rs` now generates two keys and fails on any
-eight-byte run of `p`, `q`, `d`, `dP`, `dQ` or `qInv`, in either byte
-order, after `from_primes`, `generate`, `raw_private`, `exponent_bytes`
-and the primality test on a prime, each result held where it is returned.
+eight-byte run of `p`, `q`, `p - 1`, `q - 1`, `d`, `dP`, `dQ` or `qInv`,
+in either byte order, after `from_primes`, `generate`, `raw_private`,
+`exponent_bytes` and the primality test on each prime, each result held
+where it is returned. `scripts/check.sh` runs it optimised with and
+without `std`.
 
 Break-checks, each change undone alone, the test run without `std`:
 
@@ -7414,9 +7423,13 @@ Break-checks, each change undone alone, the test run without `std`:
   `probable_prime_be`'s candidate not wiped (`p`, after the primality
   test); and `mul_vartime_into` without its barrier (`q`, after
   `generate`).
-- The scrub's order with `std` is outside the test, which runs without
-  it. Measured instead: with the scrub before the return again, `generate`
-  leaves the whole key, kd 1962, as before.
+- With the IFMA exponentiation returning its `Option` again, it fails
+  with `std` (`p` and `p - 1`, `q` and `q - 1`, after the primality
+  tests, 21.8 KiB down).
+- The scrub's order with `std` is outside what the test sees, since the
+  scrub covers the key either way. Measured instead: with the scrub
+  before the return again, `generate` leaves the whole key, kd 1962, as
+  before.
 - `set_r2`'s and `invert_vartime_into`'s wipes leave no run of a named
   value either way, since what they wipe are powers of two and the GCD's
   working values; without them `from_primes` measures kd 2096 and 1954
