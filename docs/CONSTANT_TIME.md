@@ -6168,6 +6168,30 @@ it would find to be the caller's own copies. Three changes:
   fails on both unoptimised and in release. With them, it passes
   unoptimised with and without debug information, and in release.
 
+### SHA-512's copies of the message without `std`
+
+With the scalar and prefix gone, a 32-byte run of the Ed25519 seed was still
+left after `Ed25519Key::from_seed` in a release build without `std`: two
+copies, both of SHA-512's last block (the seed, the 0x80 pad byte and the
+bit length), not the test's own seed, which lies above the region read. One
+had SHA-512's initial chaining value and a zero schedule beside it, the
+layout of a whole state that had absorbed the message but not yet been
+compressed: the hasher `Sha512::digest` built and then moved into
+`finalize`, which consumes it by value and so leaves the moved-from bytes
+where no drop reaches. The other was the copy of the block `Core512::update`
+takes out of `buf` before compressing, because the round function borrows
+the whole state. Each change below removes one of them and leaves the other;
+the test fails with either alone and passes with both.
+
+- `Core512::update` wipes its copy of the block after compressing it.
+- `Core512::finish` is `finalize` in place, and SHA-384 and SHA-512's
+  one-shot `digest`, where it does not take the `std` x86-64 path, finishes
+  its own state with it and lets it drop, which wipes it, rather than moving
+  it into `finalize`.
+
+`tests/no_std_residue.rs` now looks for the seed after
+`Ed25519Key::from_seed` too. The cost is one 128-byte wipe per final block.
+
 ## Debug builds scrub deeper, 2026-12-06
 
 The scrub sizes after the elliptic-curve operations were measured on release

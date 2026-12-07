@@ -1,11 +1,11 @@
 //! Without `std`, nothing scrubs the stack after Ed448's key derivation, so
 //! what its frames hold when they die is what stays. This checks the named
-//! secrets are not among it: after `Ed448::public_key`, `Ed448::sign` and
-//! `Ed448Key::from_seed`, no eight-byte run of the seed, the scalar or the
-//! nonce prefix is left in the painted stack below the caller, and after
-//! `Ed25519Key::from_seed`, none of the scalar or the prefix
-//! (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without `std`", and
-//! "The key `from_seed` returned, left in its own frame"). The caller drops
+//! secrets are not among it: after `Ed448::public_key`, `Ed448::sign`,
+//! `Ed448Key::from_seed` and `Ed25519Key::from_seed`, no eight-byte run of
+//! the seed, the scalar or the nonce prefix is left in the painted stack
+//! below the caller (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue
+//! without `std`", and "The key `from_seed` returned, left in its own
+//! frame"). The caller drops
 //! each key `from_seed` returns where it was returned, which wipes it, so
 //! that a copy found is one the library left.
 //!
@@ -154,7 +154,7 @@ fn ed448_leaves_no_seed_scalar_or_prefix() {
 }
 
 #[test]
-fn ed25519_from_seed_leaves_no_scalar_or_prefix() {
+fn ed25519_from_seed_leaves_no_seed_scalar_or_prefix() {
     let mut failures = Vec::new();
     for fill in [0x3c, 0xd2] {
         let seed: [u8; 32] = core::array::from_fn(|i| fill ^ (i as u8).wrapping_mul(29));
@@ -165,7 +165,7 @@ fn ed25519_from_seed_leaves_no_scalar_or_prefix() {
         };
         f();
         let img = image(&mut f);
-        let hits = found(&img, secrets_25519(&seed), &["scalar", "prefix"]);
+        let hits = found(&img, secrets_25519(&seed), &["seed", "scalar", "prefix"]);
         if !hits.is_empty() {
             failures.push(format!("from_seed, seed {fill:#x}: {hits:?}"));
         }

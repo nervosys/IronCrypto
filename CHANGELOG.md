@@ -266,6 +266,13 @@ all of them.
   32. Release builds are unchanged. `ic-ec/tests/stack_scrub.rs` checks each
   operation to the depth its scrub reaches in the profile it is built in
   (docs/CONSTANT_TIME.md, "Debug builds scrub deeper").
+- **SHA-384 and SHA-512 leave no copy of the message's last block in dead
+  stack.** The copy of the block taken out of the buffer to compress it is
+  wiped, and the one-shot `digest`, where it does not take the x86-64 `std`
+  path, finishes its state in place and drops it rather than moving it into
+  `finalize`. `ic-ec/tests/no_std_residue.rs` now looks for the seed after
+  `Ed25519Key::from_seed` as well (docs/CONSTANT_TIME.md, "SHA-512's copies
+  of the message without `std`").
 
 ## 0.7.0
 

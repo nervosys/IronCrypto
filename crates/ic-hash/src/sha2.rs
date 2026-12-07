@@ -845,8 +845,13 @@ impl Core512 {
                 // The whole input fit in the partial block; nothing to compress.
                 return;
             }
-            let block = self.buf;
+            // The round function borrows the whole core, so the block is
+            // copied out of `buf` first, and the copy is wiped: it is the end
+            // of the message, and the frame it is in dies with nothing to
+            // clear it. Without `std`, an Ed25519 seed was found there.
+            let mut block = self.buf;
             self.compress(&block);
+            block.zeroize();
             self.buffered = 0;
         }
         let whole = data.len() - data.len() % 128;
@@ -857,6 +862,14 @@ impl Core512 {
     }
 
     fn finalize(mut self) -> [u64; 8] {
+        self.finish()
+    }
+
+    /// [`Self::finalize`] in place, for a caller that holds the state and
+    /// lets it drop: consuming it by value can copy the whole state, the end
+    /// of the message in `buf` included, and leave the copy it was moved
+    /// from where nothing drops it.
+    fn finish(&mut self) -> [u64; 8] {
         let bit_len = self.len.wrapping_mul(8);
         let mut pad = [0u8; 145];
         pad[0] = 0x80;
@@ -998,14 +1011,7 @@ macro_rules! sha2_64 {
             }
 
             fn finalize(self) -> Self::Output {
-                let h = self.0.finalize();
-                let mut full = [0u8; 64];
-                for i in 0..8 {
-                    full[i * 8..i * 8 + 8].copy_from_slice(&h[i].to_be_bytes());
-                }
-                let mut out = [0u8; $out];
-                out.copy_from_slice(&full[..$out]);
-                out
+                Self::output(self.0.finalize())
             }
 
             fn digest(data: &[u8]) -> Self::Output {
@@ -1019,12 +1025,27 @@ macro_rules! sha2_64 {
                     h.zeroize();
                     out
                 }
+                // Finished in place and dropped here, which wipes it, rather
+                // than moved into `finalize`: see `Core512::finish`.
                 #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
                 {
                     let mut h = Self::default();
                     h.update(data);
-                    h.finalize()
+                    Self::output(h.0.finish())
                 }
+            }
+        }
+
+        impl $name {
+            /// The digest from the final chaining value.
+            fn output(h: [u64; 8]) -> [u8; $out] {
+                let mut full = [0u8; 64];
+                for i in 0..8 {
+                    full[i * 8..i * 8 + 8].copy_from_slice(&h[i].to_be_bytes());
+                }
+                let mut out = [0u8; $out];
+                out.copy_from_slice(&full[..$out]);
+                out
             }
         }
 
