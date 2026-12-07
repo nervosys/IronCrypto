@@ -168,10 +168,15 @@ fn clear_avx512() {
 /// Never inlined, and that is what makes it sound (module documentation):
 /// compiled on its own, without AVX-512F, it runs in a frame where the
 /// compiler holds nothing in these registers, and every caller, with
-/// AVX-512F or without, treats the call as destroying them, the calling
-/// conventions making them all caller-saved. Inlined into a caller that has
-/// the feature it would write registers that caller's allocator may be
-/// using. `crates/ic-core/tests/avx512_clobbers.rs` fails if this, or any
+/// AVX-512F or without, treats the call as destroying them: `zmm16`..`zmm31`
+/// and `k0`..`k7` are caller-saved under both System V and Win64, and the
+/// caller's register allocation assumes a call clobbers them. Inlined into a
+/// caller that has the feature it would write registers that caller's
+/// allocator may be using. The argument holds only without interprocedural
+/// register allocation, which can let a caller keep a value across a call in
+/// a register the callee does not visibly write: building with
+/// `-C llvm-args=-enable-ipra`, off by default in rustc, would void it.
+/// `crates/ic-core/tests/avx512_clobbers.rs` fails if this, or any
 /// other function whose `asm!` writes an AVX-512 register undeclared, loses
 /// `#[inline(never)]`. Its symbol is also an IronProof target, reached
 /// through the `ct_vregs_wipe` probe.
