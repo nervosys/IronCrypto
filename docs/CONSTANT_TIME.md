@@ -1491,7 +1491,8 @@ both short probes with `je`. The round loops of `encrypt8`, `ctr8` and
 
 Not probed: AES-128 and AES-192, which the same source compiles with other
 round counts; other message lengths, which change only which blocks exist; and
-`compute_powers`, at key setup, whose use of `H` is read only in `ct_gcm_twist`.
+the powers of `H` at key setup (`compute_powers`, since 2026-12-07 `compute_eager`
+and the lazy `double`), whose use of `H` is read only in `ct_gcm_twist`.
 
 ## ML-KEM, P-256's table scan and SHA-512 on AVX2
 
@@ -3893,7 +3894,7 @@ of the scope it guards.
 | POLYVAL on `VPCLMULQDQ`, 512-bit (`polyval_groups`) | powers of H, the accumulator; the powers and tables are first computed, lazily, inside the same scope | `polyval::Clmul::update_padded` | once per call |
 | POLYVAL on `PCLMULQDQ` (AES-GCM-SIV) | powers of the secret key H, the accumulator | `polyval::Clmul::new` and `update_padded`; `Polyval::finish`, which moves the powers by value (found in the `x86-64-v4` build) | once per key, per call, per message |
 | AES key setup on AES-NI (`AESENCLAST` as the S-box, merged 2026-12-03) | the schedule's words | `aes::expand`, see below | once per key |
-| AES-GCM's H-power table, built as a tree with `PCLMULQDQ` | powers of the secret H | `gcm::fast_for`, around `HashKey::new`, see below | once per key |
+| AES-GCM's H-power table, built as a tree with `PCLMULQDQ` | powers of the secret H | `gcm::fast_into`, around `HashKey::new_in`, for `H^1..H^8`; `HashKey::fill` for the later powers, which the first message to need them computes (2026-12-07) | once per key, and once per lazy tier |
 | Argon2 on AVX2 | block words | `fill_segment` (each thread) and `run` (the final block and hash) | once per segment and per hash |
 | ML-KEM, AVX2 and portable | polynomial coefficients | `scheme::mcdt_and_wipe` | once per operation |
 | ML-DSA key generation and signing | polynomial coefficients | `keygen`, `keygen_inner`, `sign_mu_core` | once per operation |
