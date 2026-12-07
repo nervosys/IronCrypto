@@ -154,6 +154,19 @@ all of them.
 
 ### Changed
 
+- **P-384's scalar ring inverts by divsteps**, on 64-bit targets, as its
+  field and P-256's and P-521's scalar rings already did: ECDSA signing's
+  nonce inverse `k^-1`, which was Fermat's `k^(n-2)` in the generic ring.
+  The same constant-time `safegcd::invert_384` as the field's, eighteen
+  fixed batches, with the order as the modulus; verification already ran it
+  on `s` through `EcdsaCurve::invert_public_scalar`, which goes, since the
+  ring's own inversion is now the same thing. Signatures are byte-identical
+  (RFC 6979 vectors, Wycheproof, and a test recomputing `s` by Fermat over
+  200 keys and messages). A new compiled-code probe, `ct_p384_fn_invert`,
+  on every 64-bit target. 32-bit targets keep Fermat. P-384 signing, under
+  load, alternating builds: 45.9 to 28.1 us with AVX-512 (parity with
+  verified-garbage, from 1.6-1.9x slower), 53.8 to 36.2 us without.
+
 - **Three branches on public values gone from the NIST curves' windowed
   multiplications.** `gentable::signed_digits_w`, every windowed
   recoding's, reads the next scalar word

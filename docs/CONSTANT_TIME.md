@@ -161,8 +161,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
   and ECDH's multiplication on it (`ct_p521_58_mul`, `ct_p521_58_square`,
   `ct_p521_58_double`, `ct_p521_58_add_affine`, `ct_p521_58_mul_scalar`)
   are read on both 64-bit targets; see "P-521 on a 58-bit field" below.
-- On both 64-bit targets, the divsteps inversions of P-384's field
-  (`ct_p384_fp_invert`) and P-256's field and scalar ring
+- On both 64-bit targets, the divsteps inversions of P-384's field and
+  scalar ring (`ct_p384_fp_invert`, `ct_p384_fn_invert`, the last the ECDSA
+  nonce's since 2026-12-07) and P-256's field and scalar ring
   (`ct_p256_fp_invert`, `ct_p256_fn_invert`, the last the ECDSA nonce's),
   on the integer as the field or ring gives it to them: on x86-64 the steps
   are assembly (`safegcd_x86`), on aarch64 `safegcd`'s Rust `divstep` and
@@ -7457,3 +7458,41 @@ v1.5 signing, OAEP decryption) 0.995x to 1.008x, parity; `from_primes`
 `std` and 0.907x to 0.948x with, faster, from trial division. Measured
 before trial division started at the top word, `generate` was 1.01x to
 1.04x: the half-word divisions alone cost that much.
+
+## P-384's scalar ring by divsteps, 2026-12-07
+
+ECDSA signing on P-384 inverted its secret nonce by Fermat, `k^(n-2)` in
+the generic Montgomery ring, while verification already inverted its public
+`s` by divsteps (`safegcd::invert_384::<FnModulus>`, through
+`EcdsaCurve::invert_public_scalar`). Split on the Zen 5 under load, a
+signature was 38.8 us: the inverse 17.4, `kG` 17.1, the RFC 6979 nonce 3.7,
+the rest under 0.7. The same divsteps took 2.1.
+
+`Fn::invert` on 64-bit targets is now those divsteps, as P-256's and
+P-521's scalar rings and P-384's field were already; 32-bit targets keep
+Fermat. The code is the field's inversion, unchanged: eighteen fixed
+batches of 62 steps, each step a conditional move on x86-64 and a mask
+behind `value_barrier` elsewhere, monomorphised with the order's limbs as
+constants. Since that copy now runs on a secret, it has a probe of its own,
+`ct_p384_fn_invert` (`NIST_64`, every 64-bit target), beside
+`ct_p384_fp_invert`. No existing probe's code changed.
+
+Its state (`f`, `g`, `d`, `e` in signed 62-bit limbs) is not wiped, as
+P-256's and P-521's nonce inversions' are not: it lives in `sign`'s frames,
+which `scrub_sign_stack` clears with `std`. `ecdsa_residue` passes with and
+without `std`; Fermat's window table, which held `k R` and its powers, was
+not wiped either.
+
+`check-ct.py` passes on all nine targets: x86-64 and x86_64-linux-android
+271 probes each, aarch64 92. Broken on purpose -- a branch on the input's
+low bit put into the probe's wrapper -- `ct_p384_fn_invert` failed on
+x86-64 (`jne`) and aarch64 (`tbnz`), and was restored.
+
+Speed, `ic-bench vg-ec` from e57bb13 and this tree, six rounds alternating
+which ran first, the machine at 97-100% CPU from other builds: P-384 ECDSA
+signing's median of round medians 45.9 to 28.1 us on the AVX-512 build
+(1.63x; against verified-garbage, parity in all six rounds, where e57bb13
+was 1.60-1.91x slower), and 53.8 to 36.2 us under `--cfg ic_no_avx512`
+(1.49x; against verified-garbage 1.34-1.43x slower, parity in three rounds,
+where e57bb13 was 2.03-2.15x). What remains there is `kG`: split again
+without AVX-512, 26.5 of 34.3 us, the nonce 3.4 and the inverse 2.1.

@@ -129,6 +129,8 @@ fn fp_invert_chain(a: [u64; 6]) -> [u64; 6] {
     t.square_n(2).mul(&x1).0
 }
 
+// The scalar ring inverts by divsteps on 64-bit targets, as the field does,
+// and by Fermat elsewhere: see [`fn_invert`].
 #[cfg(target_arch = "x86_64")]
 mont_field!(
     Fn,
@@ -138,7 +140,7 @@ mont_field!(
     "The P-384 scalar ring, Z/nZ where n is the order of the base point.",
     mul = fn_mul,
     square = |a| fn_mul(a, a),
-    invert = Self::invert_raw,
+    invert = fn_invert,
     add = Self::add_raw,
     sub = Self::sub_raw
 );
@@ -149,8 +151,34 @@ mont_field!(
     6,
     48,
     N,
-    "The P-384 scalar ring, Z/nZ where n is the order of the base point."
+    "The P-384 scalar ring, Z/nZ where n is the order of the base point.",
+    mul = Self::mont_mul_raw,
+    square = Self::mont_square_raw,
+    invert = fn_invert,
+    add = Self::add_raw,
+    sub = Self::sub_raw
 );
+
+/// `a^-1` in the scalar ring, Montgomery form in and out: the signing
+/// nonce's inverse, and verification's `s^-1`. By divsteps on 64-bit
+/// targets (`nist::safegcd`), as [`fp_invert`] and as P-256's and P-521's
+/// scalar rings: about 2 microseconds where Fermat's `a^(n-2)` in the
+/// generic ring took 14 to 17, near half of a signature (Zen 5, MULX/ADX).
+/// Constant time, as the nonce requires: the same fixed eighteen batches as
+/// the field's, with the order's limbs as the constants.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+fn fn_invert(a: [u64; 6]) -> [u64; 6] {
+    const R3: [u64; 6] = Fn::mont_mul_const(Fn::R2, Fn::R2);
+    Fn(crate::nist::safegcd::invert_384::<FnModulus>(&a))
+        .mul(&Fn(R3))
+        .0
+}
+
+/// Fermat, `a^(n-2)`, where there are no divsteps: 32-bit targets.
+#[cfg(not(all(target_pointer_width = "64", not(ic_limb32))))]
+fn fn_invert(a: [u64; 6]) -> [u64; 6] {
+    Fn::invert_raw(a)
+}
 
 /// The coordinate field's generic operations, on Montgomery words below p:
 /// what `Fp` runs on every target but x86-64 (on x86-64, `mul` and `square`
@@ -409,18 +437,9 @@ impl Curve for P384 {
 impl ecdsa::EcdsaCurve for P384 {
     type Digest = ic_hash::Sha384;
     type Hmac = ic_mac::HmacSha384;
-
-    /// By divsteps, as the field inverts, on 64-bit targets: 13 us by Fermat
-    /// in the generic ring against about 2 here (Zen 5, MULX/ADX). Constant
-    /// time, though verification's `s` does not need it to be.
-    #[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
-    fn invert_public_scalar(s: &Fn) -> Fn {
-        const R3: [u64; 6] = Fn::mont_mul_const(Fn::R2, Fn::R2);
-        Fn(crate::nist::safegcd::invert_384::<FnModulus>(&s.0)).mul(&Fn(R3))
-    }
 }
 
-/// The order, for verification's divsteps.
+/// The order, for the scalar ring's divsteps.
 #[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
 pub(crate) struct FnModulus;
 
@@ -665,6 +684,57 @@ mod tests {
             assert_eq!(Fp(fp_invert_chain(v.0)), inv, "{v:x?}");
             if v != Fp::ZERO {
                 assert_eq!(v.mul(&inv), Fp::ONE, "{v:x?}");
+            }
+        }
+    }
+
+    /// The scalar ring's inversion -- divsteps on 64-bit targets, which
+    /// signing runs on its secret nonce -- against `a^(n-2)` by the generic
+    /// windowed exponentiation (`invert_raw`, what it inverted by before):
+    /// on zero, one, `n - 1`, `n - 2`, `(n -+ 1) / 2`, the values near
+    /// `2^384` (`2^384 - j` reduced, which wrap to just above zero, and
+    /// `n - 2^k`), powers of two across the width, and twenty thousand
+    /// pseudo-random scalars; and against `a * a^-1 = 1` on all but zero.
+    #[test]
+    fn the_scalar_inversion_agrees_with_fermat() {
+        let minus = |k: u64| Fn::ZERO.sub(&scalar(k));
+        let mut values = std::vec![Fn::ZERO, Fn::ONE, minus(1), minus(2), minus(3)];
+        // (n - 1) / 2 and (n + 1) / 2: n is odd.
+        let half = Fn::to_mont(core::array::from_fn(|i| {
+            N[i] >> 1 | N.get(i + 1).map_or(0, |w| w << 63)
+        }));
+        values.push(half);
+        values.push(half.add(&Fn::ONE));
+        for j in 1u8..=4 {
+            let mut bytes = [0xffu8; 48];
+            bytes[47] = 0u8.wrapping_sub(j);
+            values.push(Fn::from_bytes_reduced(&bytes));
+        }
+        for k in [
+            0usize, 1, 63, 64, 127, 128, 191, 192, 255, 256, 319, 320, 382, 383,
+        ] {
+            let mut x = [0u64; 6];
+            x[k / 64] = 1 << (k % 64);
+            values.push(Fn::to_mont(x));
+            values.push(Fn::ZERO.sub(&Fn::to_mont(x)));
+        }
+        let mut state = 0x0384_f00d_u64;
+        while values.len() < 20_000 {
+            let mut bytes = [0u8; 48];
+            for chunk in bytes.chunks_mut(8) {
+                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                chunk.copy_from_slice(&(z ^ (z >> 31)).to_be_bytes());
+            }
+            values.push(Fn::from_bytes_reduced(&bytes));
+        }
+        for v in values {
+            let inv = v.invert();
+            assert_eq!(inv.0, Fn::invert_raw(v.0), "{v:x?}");
+            if v != Fn::ZERO {
+                assert_eq!(v.mul(&inv), Fn::ONE, "{v:x?}");
             }
         }
     }

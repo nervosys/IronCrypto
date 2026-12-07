@@ -88,7 +88,7 @@ SYMBOLS += P521_58
 # result by two identity masks behind register barriers (`Point::add_unequal`,
 # the generic multiplication's; `Point::add_affine_unequal_or_keep`, the
 # generator table's and a prepared key's), and the divsteps inversions of
-# P-256's two rings and P-384's field: in assembly on x86-64, `safegcd`'s Rust
+# P-256's and P-384's two rings: in assembly on x86-64, `safegcd`'s Rust
 # steps (`hdstep`, `divstep`) elsewhere. The divsteps are 64-bit only; the
 # additions' field on the 32-bit targets is the generic Montgomery word loop
 # the P-256 probes above already read, so, like Ed448's, these are required
@@ -96,6 +96,7 @@ SYMBOLS += P521_58
 NIST_64 = (
     "ct_p256_add_unequal", "ct_p256_add_affine_or_keep",
     "ct_p256_fp_invert", "ct_p256_fn_invert", "ct_p384_fp_invert",
+    "ct_p384_fn_invert",
     # The secret digit's read of a window, into the caller's entry: a
     # prepared P-384 key's (ECDH), the P-256 generator table's (signing), and
     # the Jacobian windows of P-256 and P-384. Each loop over the entries is
@@ -153,7 +154,7 @@ X86_ONLY = (
     # `std`, compile to the baseline sequence, so these name the others.
     # P-384's field multiplication and squaring specialised to its prime, its
     # scalar ring's multiplication and its point formulas exist only here.
-    # (The divsteps inversions of P-256's two rings and P-384's field, 64-bit
+    # (The divsteps inversions of P-256's and P-384's two rings, 64-bit
     # only, are NIST_64 below.)
     "ct_p256_fp_mul_adx", "ct_p256_fp_square_adx",
     # The field's addition and subtraction on words: the assembly that
