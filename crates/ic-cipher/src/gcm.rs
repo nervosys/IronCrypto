@@ -751,6 +751,25 @@ mod tests {
                             }
                         }),
                     ));
+                    // A key set up for the message, as HPKE and TLS set
+                    // them up: its first long message computes the powers
+                    // of `H` past the eighth in the middle of the call
+                    // (`gcm_x86::HashKey::fill`), which must not save the
+                    // nonce anywhere either.
+                    if kernel.is_some() {
+                        let n = nonce.clone();
+                        paths.push((
+                            std::format!("{kernel:?}, a fresh key"),
+                            std::boxed::Box::new(move |m, t, seal| {
+                                let c = Aes256Gcm::with_kernel(&key, kernel).unwrap();
+                                if seal {
+                                    c.seal_detached(&n[..], b"aad", m, t).unwrap();
+                                } else {
+                                    c.open_detached(&n[..], b"aad", m, t).unwrap();
+                                }
+                            }),
+                        ));
+                    }
                 }
             }
             let mut left = std::vec::Vec::new();
@@ -782,6 +801,93 @@ mod tests {
         assert!(
             left.is_empty(),
             "the nonce was left in dead stack: {left:?}"
+        );
+    }
+
+    /// No eight-byte run of any power of `H`, its twist or its Karatsuba
+    /// factor, in either byte order, is left in the dead stack below a key's
+    /// first 512-byte message, which fills `H^9..H^16`, or below its second,
+    /// of 4 KiB, which fills `H^17..H^32` on the 512-bit kernel. Each fill
+    /// runs mid-seal in frames of its own (`HashKey::fill`, `double`), and on
+    /// Windows x64 the clear of the vector registers inside it makes it save
+    /// the caller's `xmm6..xmm15`. Optimised builds only, as above.
+    #[cfg(all(not(debug_assertions), target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn filling_the_powers_leaves_none_of_them_in_dead_stack() {
+        use crate::gcm_x86::Kernel;
+        use std::hint::black_box;
+        const REGION: usize = 32 * 1024;
+        #[inline(never)]
+        fn paint() {
+            let mut b = [0xA5u8; REGION + 4096];
+            black_box(&mut b);
+        }
+        #[inline(never)]
+        fn here() -> usize {
+            let m = 0u8;
+            black_box(&m) as *const u8 as usize
+        }
+        #[inline(never)]
+        fn call(f: &mut dyn FnMut()) {
+            f();
+        }
+        #[inline(never)]
+        fn image(f: &mut dyn FnMut()) -> std::vec::Vec<u8> {
+            let mut out = std::vec![0u8; REGION];
+            let top = here();
+            paint();
+            call(f);
+            for (i, o) in out.iter_mut().enumerate() {
+                // SAFETY: below this frame, inside what `paint` wrote, so
+                // mapped and readable; nothing else writes it meanwhile.
+                *o = unsafe { core::ptr::read_volatile((top - REGION + i) as *const u8) };
+            }
+            out
+        }
+        fn run() -> std::vec::Vec<std::string::String> {
+            let mut left = std::vec::Vec::new();
+            for kernel in [Kernel::Clmul8, Kernel::Vaes256, Kernel::Vaes512] {
+                let c = Aes256Gcm::with_kernel(&[0x5du8; 32], Some(kernel)).unwrap();
+                if c.kernel() != Some(kernel) {
+                    continue;
+                }
+                let nonce = [0x42u8; 12];
+                let mut images = std::vec::Vec::new();
+                for len in [512usize, 4096] {
+                    let mut m = std::vec![0x33u8; len];
+                    let mut t = [0u8; 16];
+                    images.push((
+                        len,
+                        image(&mut || {
+                            c.seal_detached(&nonce, b"", &mut m, &mut t).unwrap();
+                        }),
+                    ));
+                }
+                let entries = c.fast.as_ref().unwrap().all_entries();
+                for (len, img) in &images {
+                    let hit = entries.iter().any(|e| {
+                        let mut r = *e;
+                        r.reverse();
+                        [e, &r]
+                            .iter()
+                            .any(|v| v.windows(8).any(|run| img.windows(8).any(|w| w == run)))
+                    });
+                    if hit {
+                        left.push(std::format!("{kernel:?}, after {len} bytes"));
+                    }
+                }
+            }
+            left
+        }
+        let left = std::thread::Builder::new()
+            .stack_size(4 << 20)
+            .spawn(run)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(
+            left.is_empty(),
+            "a power of H was left in dead stack: {left:?}"
         );
     }
 
@@ -1489,6 +1595,19 @@ mod fused_tests {
                 let mut ct = pt.to_vec();
                 let mut tag = [0u8; BLOCK_LEN];
                 c.seal_detached(nonce, aad, &mut ct, &mut tag).unwrap();
+                // Again under the same key. On the 512-bit kernel a key's
+                // first message of 512 bytes or more runs the sixteen-block
+                // loop and its second the thirty-two-block one
+                // (`gcm_x86::HashKey::thirty_two`), so this compares both.
+                let mut again = pt.to_vec();
+                let mut again_tag = [0u8; BLOCK_LEN];
+                c.seal_detached(nonce, aad, &mut again, &mut again_tag)
+                    .unwrap();
+                assert!(
+                    again == ct && again_tag == tag,
+                    "{path:?}: a second seal under one key differs, {} bytes",
+                    pt.len()
+                );
                 let mut opened = ct.clone();
                 c.open_detached(nonce, aad, &mut opened, &tag).unwrap();
                 let mut bad_tag = tag;
@@ -1688,6 +1807,161 @@ mod fused_tests {
         assert!(checked >= 3 * 16 * 9, "only {checked} cases ran");
     }
 
+    /// One key per kernel used for message after message, of lengths in a
+    /// random order, against the reference: the powers of `H` past the eager
+    /// eight are computed by whichever message first needs them
+    /// (`gcm_x86::HashKey`), so each sequence fills them at a different
+    /// point, and every later message reads what an earlier one wrote.
+    /// Every length from 0 to 600 occurs for each key size, with longer
+    /// messages among them so that the 512-bit kernel's thirty-two-block
+    /// loop is reached, by the first and by a later long message alike.
+    #[test]
+    fn a_reused_key_fills_its_powers_as_messages_need_them() {
+        let mut rng = Xs(0x1f83_d9ab_fb41_bd6b);
+        let mut checked = 0;
+        for kernel in paths().into_iter().flatten() {
+            for key_len in [16usize, 24, 32] {
+                for _ in 0..4 {
+                    let key = rng.bytes(key_len);
+                    let mut lens: Vec<usize> = (0..=600).collect();
+                    lens.extend([1024, 1100, 2048 + 255, 4096 + 17]);
+                    // Fisher-Yates, so each key sees its lengths in its own order.
+                    for i in (1..lens.len()).rev() {
+                        lens.swap(i, (rng.next() % (i as u64 + 1)) as usize);
+                    }
+                    macro_rules! go {
+                        ($ty:ty) => {{
+                            let c = <$ty>::with_kernel(&key, Some(kernel)).unwrap();
+                            assert_eq!(c.kernel(), Some(kernel));
+                            for &len in &lens {
+                                let nonce = rng.bytes(12);
+                                let aad_len = (rng.next() % 40) as usize;
+                                let aad = rng.bytes(aad_len);
+                                let pt = rng.bytes(len);
+                                let j0 = reference_j0_of(&key, &nonce);
+                                let (want_ct, want_tag) = reference_j0(&key, j0, &aad, &pt, true);
+                                let what = std::format!("{kernel:?}, key {key_len}, {len} bytes");
+                                let mut buf = pt.clone();
+                                let mut tag = [0u8; BLOCK_LEN];
+                                c.seal_detached(&nonce, &aad, &mut buf, &mut tag).unwrap();
+                                assert!(buf == want_ct, "ciphertext: {what}");
+                                assert_eq!(tag, want_tag, "tag: {what}");
+                                c.open_detached(&nonce, &aad, &mut buf, &tag).unwrap();
+                                assert!(buf == pt, "opened: {what}");
+                                checked += 1;
+                            }
+                        }};
+                    }
+                    match key_len {
+                        16 => go!(Aes128Gcm),
+                        24 => go!(Aes192Gcm),
+                        _ => go!(Aes256Gcm),
+                    }
+                }
+            }
+        }
+        if crate::aes::aesni_available() && ghash_accelerated() {
+            assert!(checked >= 3 * 4 * 601, "only {checked} cases ran");
+        }
+    }
+
+    /// A lazy tier left [`gcm_x86::FILLING`], as another thread mid-fill or
+    /// a fill that never finished leaves it: a message that needs it runs
+    /// the next narrower loop, without waiting and without touching the
+    /// tier, and its output is the reference's.
+    #[test]
+    fn a_tier_being_filled_elsewhere_is_not_waited_for() {
+        use gcm_x86::{EMPTY, FILLING, FULL};
+        let mut rng = Xs(0x9b05_688c_2b3e_6c1f);
+        let mut checked = 0;
+        for kernel in paths().into_iter().flatten() {
+            for key_len in [16usize, 32] {
+                for len in [256usize, 300, 511, 512, 600, 1024, 4096 + 17] {
+                    let key = rng.bytes(key_len);
+                    let nonce = rng.bytes(12);
+                    let aad = rng.bytes(len % 19);
+                    let pt = rng.bytes(len);
+                    let j0 = reference_j0_of(&key, &nonce);
+                    let (want_ct, want_tag) = reference_j0(&key, j0, &aad, &pt, true);
+                    for tier in [0usize, 1] {
+                        macro_rules! go {
+                            ($ty:ty) => {{
+                                let c = <$ty>::with_kernel(&key, Some(kernel)).unwrap();
+                                let hk = c.fast.as_ref().unwrap();
+                                let want_states = if tier == 0 {
+                                    hk.force_tier(0, FILLING);
+                                    [FILLING, EMPTY]
+                                } else {
+                                    // Tier 1 is filled only after tier 0.
+                                    let mut m = rng.bytes(256);
+                                    let mut t = [0u8; BLOCK_LEN];
+                                    c.seal_detached(&nonce, &aad, &mut m, &mut t).unwrap();
+                                    hk.force_tier(1, FILLING);
+                                    let s0 = if kernel == Kernel::Clmul8 { EMPTY } else { FULL };
+                                    [s0, FILLING]
+                                };
+                                let what = std::format!("{kernel:?}, key {key_len}, tier {tier} filling, {len} bytes");
+                                let mut buf = pt.clone();
+                                let mut tag = [0u8; BLOCK_LEN];
+                                c.seal_detached(&nonce, &aad, &mut buf, &mut tag).unwrap();
+                                assert!(buf == want_ct, "ciphertext: {what}");
+                                assert_eq!(tag, want_tag, "tag: {what}");
+                                c.open_detached(&nonce, &aad, &mut buf, &tag).unwrap();
+                                assert!(buf == pt, "opened: {what}");
+                                assert_eq!(hk.tier_states(), want_states, "states: {what}");
+                                checked += 1;
+                            }};
+                        }
+                        match key_len {
+                            16 => go!(Aes128Gcm),
+                            _ => go!(Aes256Gcm),
+                        }
+                    }
+                }
+            }
+        }
+        if crate::aes::aesni_available() && ghash_accelerated() {
+            assert!(checked >= 2 * 7 * 2, "only {checked} cases ran");
+        }
+    }
+
+    /// Threads sharing a key that has not yet filled its later powers, all
+    /// sealing messages long enough to need them at once: one fills each
+    /// tier, the others run the narrower loop meanwhile rather than wait,
+    /// and every result matches the reference.
+    #[test]
+    fn threads_sharing_a_fresh_key_agree() {
+        let mut rng = Xs(0x5be0_cd19_137e_2179);
+        for kernel in paths().into_iter().flatten() {
+            for _ in 0..32 {
+                let key = rng.bytes(32);
+                let c = Aes256Gcm::with_kernel(&key, Some(kernel)).unwrap();
+                let jobs: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> =
+                    [256usize, 512, 600, 1024, 64, 2048, 513, 300]
+                        .iter()
+                        .map(|&len| (rng.bytes(12), rng.bytes(len % 29), rng.bytes(len)))
+                        .collect();
+                // All start together, so that they reach the fill together.
+                let start = std::sync::Barrier::new(jobs.len());
+                std::thread::scope(|s| {
+                    for (nonce, aad, pt) in &jobs {
+                        let (c, key, start) = (&c, &key, &start);
+                        s.spawn(move || {
+                            let mut buf = pt.clone();
+                            start.wait();
+                            let mut tag = [0u8; BLOCK_LEN];
+                            c.seal_detached(nonce, aad, &mut buf, &mut tag).unwrap();
+                            let j0 = reference_j0_of(key, nonce);
+                            let (want_ct, want_tag) = reference_j0(key, j0, aad, pt, true);
+                            assert!(buf == want_ct, "{kernel:?}: ciphertext, {} bytes", pt.len());
+                            assert_eq!(tag, want_tag, "{kernel:?}: tag, {} bytes", pt.len());
+                        });
+                    }
+                });
+            }
+        }
+    }
+
     /// Past what the reference can do quickly in a debug build: every path
     /// against [`gcm_core`].
     #[test]
@@ -1765,9 +2039,18 @@ mod fused_tests {
                             // features were detected, AES-NI included.
                             let hk = unsafe { gcm_x86::HashKey::new(keys, kernel) };
                             assert_eq!(hk.kernel(), kernel);
+                            // Twice: the second run of a long message takes the
+                            // 512-bit kernel's thirty-two-block loop, the first
+                            // its sixteen-block one (`HashKey::thirty_two`).
+                            let mut first = pt.clone();
                             // SAFETY: `hk` was made by `HashKey::new` on this same `kernel` in this arm,
                             // after `paths()` confirmed its features, and `keys` is the schedule `hk` was
                             // built from.
+                            let t = unsafe {
+                                gcm_x86::seal_or_open(keys, &hk, &j0, &aad, &mut first, true)
+                            };
+                            assert_eq!((&first, t), (&want_ct, want_tag), "first run, {kernel:?}");
+                            // SAFETY: as above.
                             unsafe { gcm_x86::seal_or_open(keys, &hk, &j0, &aad, &mut got, true) }
                         } else {
                             let c = keys!(crate::aes::Aes256);
@@ -1775,6 +2058,13 @@ mod fused_tests {
                             // SAFETY: as above.
                             let hk = unsafe { gcm_x86::HashKey::new(keys, kernel) };
                             assert_eq!(hk.kernel(), kernel);
+                            let mut first = pt.clone();
+                            // SAFETY: as above.
+                            let t = unsafe {
+                                gcm_x86::seal_or_open(keys, &hk, &j0, &aad, &mut first, true)
+                            };
+                            assert_eq!((&first, t), (&want_ct, want_tag), "first run, {kernel:?}");
+                            // SAFETY: as above.
                             unsafe { gcm_x86::seal_or_open(keys, &hk, &j0, &aad, &mut got, true) }
                         };
                         let what = std::format!(

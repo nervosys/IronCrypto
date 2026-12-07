@@ -188,7 +188,7 @@ impl Wide {
 
     /// The tables for the GHASH key `hg`, GCM's byte order, written in
     /// place (no copy of them is left in a returned temporary):
-    /// `compute_powers` in `gcm_x86`, for sixteen powers.
+    /// as `gcm_x86` builds its powers of `H` (`double`), for sixteen.
     #[target_feature(enable = "pclmulqdq,ssse3")]
     fn make(&mut self, hg: &[u8; BLOCK_LEN]) {
         use core::arch::x86_64::*;

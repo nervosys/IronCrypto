@@ -10,8 +10,9 @@
 //!
 //! Here:
 //!
-//! - `H` and its powers `H^1..H^32` are computed once, when the key is set
-//!   ([`HashKey`]), and wiped when it is dropped.
+//! - `H` and its powers `H^1..H^32` are computed once per key and wiped when
+//!   it is dropped ([`HashKey`]): `H^1..H^8` when the key is set, the rest
+//!   by the first message long enough to need them.
 //! - Each iteration encrypts a group of counter blocks and, between the AES
 //!   rounds, multiplies the previous group's ciphertext into the GHASH
 //!   accumulator. The AES unit and the carry-less multiplier work in the same
@@ -104,6 +105,9 @@
 //! [`crate::gcm_x86_asm`].
 
 use core::arch::x86_64::*;
+use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::aes::x86::Keys;
 use crate::clmul::{product, reduce};
@@ -212,21 +216,62 @@ enum Path {
     Wide512(Wide512),
 }
 
-/// The per-key GHASH state: powers of `H`, computed once.
+/// The per-key GHASH state: `H` and its powers, each computed once.
+///
+/// # Filled as messages need it
+///
+/// The powers come in three tiers. `H^1..H^8` are computed with the key:
+/// every message's AAD, tail and length block multiply by them, and so does
+/// the eight-block kernel. `H^9..H^16`, which only the sixteen-block loops
+/// read, and `H^17..H^32`, which only the 512-bit kernel's thirty-two-block
+/// loop reads, are computed by the first message that reaches such a loop,
+/// and kept. A key set up for one short message, as HPKE and a TLS handshake
+/// set them up, computed all thirty-two and wiped them again: about 130 ns
+/// of the 280 that `Aes256Gcm::new` and its drop took, where the eager eight
+/// take about 36 (2026-12-07, Zen 5, AES-256).
+///
+/// Whether a tier is filled depends on the lengths of the messages a key has
+/// sealed or opened, which are public, and on nothing else. The powers
+/// themselves are not branched on or indexed by.
+///
+/// A message is sealed through `&self`, so a tier is filled through shared
+/// references: the tables are in an [`UnsafeCell`], and each lazy tier has a
+/// state, [`EMPTY`] (or [`WANTED`]), [`FILLING`] or [`FULL`]. One thread
+/// moves it to filling, writes the tier, and publishes it with a release
+/// store; a reader uses a tier only after an acquire load has seen it full,
+/// and a thread that finds it filling does not wait but runs the narrower
+/// loop ([`HashKey::fill`]). Nothing writes a tier once it is full, so
+/// readers never race a writer. Outside the tests every access is through a
+/// raw pointer to the entry it touches, so a reader's view of the filled
+/// entries does not overlap a writer's; the tests' `all_tables` makes a
+/// reference to the whole tables, but only after both tiers are full, when
+/// nothing writes them again.
 ///
 /// Aligned, and `repr(C)` so that each table starts at a multiple of sixteen
 /// bytes: the eight-block kernel's legacy-encoded `PCLMULQDQ` takes `twisted`
 /// and `kara` as memory operands, which must be 16-byte aligned.
 #[repr(C, align(64))]
 pub(crate) struct HashKey {
-    /// `powers[i]` is `H^(32-i)`, byte-reversed: the form `clmul::product`
-    /// multiplies, for the AAD, the tail and the length block (`Pending`).
-    /// Descending, so a group of `n` blocks takes the last `n` entries in
-    /// order.
-    powers: [[u8; BLOCK]; NPOW],
+    /// The tables, entries of a tier that is not filled left uninitialised:
+    /// they are never read, and dropping wipes only what was filled.
+    tables: UnsafeCell<MaybeUninit<Tables>>,
     /// `H` in GCM byte order, for deriving `J0` from a nonce that is not 96
     /// bits long.
     h: [u8; BLOCK],
+    /// The states of the lazy tiers: `tiers[0]` for `H^9..H^16`, `tiers[1]`
+    /// for `H^17..H^32`. The second is filled only after the first.
+    tiers: [AtomicU8; 2],
+    path: Path,
+}
+
+/// The tables of [`HashKey`], entry `i` of each for `H^(32-i)`: descending,
+/// so a group of `n` blocks takes the last `n` entries in order, and the
+/// eager tier is the last eight.
+#[repr(C)]
+struct Tables {
+    /// `powers[i]` is `H^(32-i)`, byte-reversed: the form `clmul::product`
+    /// multiplies, for the AAD, the tail and the length block (`Pending`).
+    powers: [[u8; BLOCK]; NPOW],
     /// `twisted[i]` is `powers[i]` multiplied by `x^-1` in the field
     /// ([`twist`]), the form the assembly kernels multiply: their products
     /// need no one-bit correction, and are reduced with two carry-less
@@ -237,11 +282,28 @@ pub(crate) struct HashKey {
     /// halves: the second factor of Karatsuba's middle product, with which
     /// the kernels multiply with three carry-less multiplies instead of four.
     kara: [[u8; BLOCK]; NPOW],
-    path: Path,
 }
 
+/// How many powers are computed with the key: what `Pending` and the
+/// eight-block kernel read.
+const EAGER: usize = 8;
+/// A lazy tier's states. Only the last tier is ever [`WANTED`]: see
+/// [`HashKey::thirty_two`].
+pub(crate) const EMPTY: u8 = 0;
+pub(crate) const FILLING: u8 = 1;
+pub(crate) const FULL: u8 = 2;
+pub(crate) const WANTED: u8 = 3;
+
+// SAFETY: the tables are the only state written through `&self`, and only
+// by `HashKey::fill`, under the protocol on `HashKey`: a lazy tier is written
+// by the one thread that moved its state to `FILLING`, and read
+// only after an acquire load has seen it `FULL`, which the writer's release
+// store makes after its last write. The eager tier and `h` are written only
+// through `&mut` before the key is shared. Everything else is immutable.
+unsafe impl Sync for HashKey {}
+
 impl HashKey {
-    /// Compute `H` and its powers under `keys`, for `kernel`.
+    /// Compute `H` and its first powers under `keys`, for `kernel`.
     ///
     /// # Safety
     ///
@@ -255,7 +317,30 @@ impl HashKey {
     pub(crate) unsafe fn new(keys: &Keys, kernel: Kernel) -> HashKey {
         let mut hk = HashKey::empty(Self::path_for(kernel));
         // SAFETY: the caller guarantees `aes`, `pclmulqdq` and `ssse3`.
-        unsafe { compute_powers(keys, &mut hk) };
+        unsafe { compute_eager(keys, &mut hk) };
+        hk
+    }
+
+    /// [`HashKey::new`] with every byte of the tables first set to `paint`,
+    /// so that a test can tell an entry never written from one wiped.
+    ///
+    /// # Safety
+    ///
+    /// As [`HashKey::new`]: the CPU must have `aes`, `pclmulqdq` and `ssse3`.
+    #[cfg(test)]
+    unsafe fn new_painted(keys: &Keys, kernel: Kernel, paint: u8) -> HashKey {
+        let mut hk = HashKey::empty(Self::path_for(kernel));
+        // SAFETY: the tables are `size_of::<Tables>()` bytes, exclusively
+        // borrowed through `&mut hk`.
+        unsafe {
+            core::ptr::write_bytes(
+                hk.tables().cast::<u8>(),
+                paint,
+                core::mem::size_of::<Tables>(),
+            )
+        };
+        // SAFETY: the caller guarantees `aes`, `pclmulqdq` and `ssse3`.
+        unsafe { compute_eager(keys, &mut hk) };
         hk
     }
 
@@ -274,17 +359,16 @@ impl HashKey {
     ) -> &'a mut HashKey {
         let hk = slot.insert(HashKey::empty(Self::path_for(kernel)));
         // SAFETY: the caller guarantees `aes`, `pclmulqdq` and `ssse3`.
-        unsafe { compute_powers(keys, hk) };
+        unsafe { compute_eager(keys, hk) };
         hk
     }
 
-    /// A table of zeros on `path`, before its powers are computed.
+    /// A key on `path` with no powers yet.
     fn empty(path: Path) -> HashKey {
         HashKey {
-            powers: [[0u8; BLOCK]; NPOW],
+            tables: UnsafeCell::new(MaybeUninit::uninit()),
             h: [0u8; BLOCK],
-            twisted: [[0u8; BLOCK]; NPOW],
-            kara: [[0u8; BLOCK]; NPOW],
+            tiers: [AtomicU8::new(EMPTY), AtomicU8::new(EMPTY)],
             path,
         }
     }
@@ -322,29 +406,209 @@ impl HashKey {
         &self.h
     }
 
-    /// `H^(32-i)`, byte-reversed.
+    /// The tables, as a raw pointer: see the protocol on [`HashKey`].
+    #[inline(always)]
+    fn tables(&self) -> *mut Tables {
+        self.tables.get().cast()
+    }
+
+    /// `H^(32-i)`, byte-reversed, for `i` in the eager tier.
     #[inline]
     #[target_feature(enable = "sse2")]
     fn power(&self, i: usize) -> __m128i {
-        // SAFETY: `powers[i]` is 16 bytes (an out-of-range `i` panics on the
-        // index, it does not read past the array); the load is unaligned.
-        unsafe { _mm_loadu_si128(self.powers[i].as_ptr() as *const __m128i) }
+        // An index past the table panics here, as indexing it did; one below
+        // the eager tier is a bug in this file, not a caller's input.
+        assert!(i < NPOW);
+        debug_assert!(i >= NPOW - EAGER);
+        // SAFETY: entry `i < NPOW` of `powers` is in bounds, and in the
+        // eager tier, written before `self` could be shared; the load is
+        // unaligned and through a raw pointer, so no reference is made.
+        unsafe {
+            let p = core::ptr::addr_of!((*self.tables()).powers).cast::<[u8; BLOCK]>();
+            _mm_loadu_si128(p.add(i).cast())
+        }
     }
 
     /// The last `n` entries of `twisted` and of `kara`, `H^n..H^1`, as the
-    /// assembly kernels take them. Both are 16-byte aligned (`HashKey`'s
-    /// layout).
+    /// assembly kernels take them. Every tier they reach must already be
+    /// [`FULL`] ([`HashKey::sixteen`], [`HashKey::thirty_two`]): checked,
+    /// since reading one that is not would read entries never written.
+    /// Both are 16-byte aligned (`HashKey`'s layout).
+    #[inline]
     fn last_powers(&self, n: usize) -> (*const u8, *const u8) {
-        let pw = self.twisted[NPOW - n..].as_ptr() as *const u8;
-        let pk = self.kara[NPOW - n..].as_ptr() as *const u8;
+        assert!(n <= NPOW);
+        assert!(n <= EAGER || self.tiers[0].load(Ordering::Acquire) == FULL);
+        assert!(n <= 2 * EAGER || self.tiers[1].load(Ordering::Acquire) == FULL);
+        let t = self.tables();
+        // SAFETY: `NPOW - n` is in bounds, and nothing is dereferenced.
+        let (pw, pk) = unsafe {
+            (
+                core::ptr::addr_of!((*t).twisted)
+                    .cast::<[u8; BLOCK]>()
+                    .add(NPOW - n),
+                core::ptr::addr_of!((*t).kara)
+                    .cast::<[u8; BLOCK]>()
+                    .add(NPOW - n),
+            )
+        };
         debug_assert!((pw as usize | pk as usize) & 15 == 0);
-        (pw, pk)
+        (pw.cast(), pk.cast())
+    }
+
+    /// Whether a sixteen-block loop may run: `H^9..H^16` filled, now if
+    /// need be. False only while another thread is filling them, or if a
+    /// fill never finished; the message then runs the eight-block loop,
+    /// which gives the same tag.
+    #[inline]
+    fn sixteen(&self) -> bool {
+        self.ensure(0)
+    }
+
+    /// Whether the 512-bit kernel's thirty-two-block loop is to run, for
+    /// a message long enough for it: once `H^17..H^32` are filled, or
+    /// filled now because an earlier message also wanted them. The first
+    /// such message runs the sixteen-block loop instead and only marks the
+    /// tier [`WANTED`]; so does one that finds another thread filling it.
+    /// `H^9..H^16` must be [`FULL`].
+    ///
+    /// Those sixteen powers cost about as much as all the eager ones and the
+    /// next eight together, and a key set up for one message of a few
+    /// hundred bytes to a few KiB, as TLS and HPKE set them up, would compute
+    /// them to save less than that on the message. The sixteen-block loop
+    /// produces the same tag, so which loop runs depends only on how many
+    /// long messages the key has seen, and on other threads' timing, both
+    /// public.
+    #[inline]
+    fn thirty_two(&self) -> bool {
+        let state = &self.tiers[1];
+        match state.load(Ordering::Acquire) {
+            FULL => true,
+            EMPTY => {
+                // Losing this exchange means another message got there
+                // first, which the next one will see.
+                let _ = state.compare_exchange(EMPTY, WANTED, Ordering::Relaxed, Ordering::Relaxed);
+                false
+            }
+            _ => self.ensure(1),
+        }
+    }
+
+    /// Whether lazy tier `tier` is [`FULL`], filling it if no thread has
+    /// claimed it. `true` means an acquire load (or this thread's own fill)
+    /// has seen it full, so its entries may be read.
+    #[inline]
+    fn ensure(&self, tier: usize) -> bool {
+        // Acquire, pairing with the release store at the end of `fill`: it
+        // is what makes the entries written before that store visible here.
+        // On x86-64 every load is an acquire and every store a release, so
+        // no test on this machine can catch either weakened to `Relaxed`;
+        // only review protects them.
+        self.tiers[tier].load(Ordering::Acquire) == FULL || self.fill(tier)
+    }
+
+    /// Fill lazy tier `tier` if this thread can claim it; whether it is
+    /// now [`FULL`].
+    ///
+    /// Never waits. A thread that finds the tier being filled reports it
+    /// not full, and its message runs the narrower loop. Waiting would
+    /// spin for a whole time slice behind a preempted filler, livelock
+    /// under strict priorities on one core, and deadlock a signal handler
+    /// sealing with this key on the thread it interrupted mid-fill. For the
+    /// same reason a fill that never finishes (a panic in it) leaves the
+    /// tier [`FILLING`] for good rather than going back to empty: the key
+    /// keeps working on the narrower loops, and dropping it still wipes the
+    /// entries the fill may have written.
+    #[cold]
+    #[inline(never)]
+    fn fill(&self, tier: usize) -> bool {
+        debug_assert!(tier == 0 || self.tiers[0].load(Ordering::Acquire) == FULL);
+        let state = &self.tiers[tier];
+        let now = match state.load(Ordering::Acquire) {
+            FULL => return true,
+            FILLING => return false,
+            now => now,
+        };
+        // `EMPTY` or `WANTED`: claim it. Losing means another thread
+        // claimed it, or marked it wanted, since the load above.
+        if state
+            .compare_exchange(now, FILLING, Ordering::Acquire, Ordering::Acquire)
+            .is_err()
+        {
+            return state.load(Ordering::Acquire) == FULL;
+        }
+        // The powers pass through the vector registers; cleared on every way
+        // out, as `gcm::fast_into` clears them after the eager tier.
+        let _wipe = ic_core::vregs::Wipe::new();
+        // SAFETY: a `HashKey` exists only on a CPU with `pclmulqdq` and
+        // `ssse3` (its constructors' contract). This thread alone moved the
+        // state to `FILLING`, so it alone writes this tier, which no reader
+        // touches until the store below. Tier 1 is filled only from tier 0,
+        // which is `FULL` (the assertion above; `thirty_two`'s contract).
+        unsafe {
+            match tier {
+                0 => double::<8>(self.tables()),
+                _ => double::<16>(self.tables()),
+            }
+        }
+        // Release, pairing with `ensure`'s acquire load; see there.
+        state.store(FULL, Ordering::Release);
+        true
+    }
+
+    /// Every tier filled, and the tables: safe to read through a reference
+    /// once nothing is left to write them.
+    #[cfg(test)]
+    fn all_tables(&self) -> &Tables {
+        assert!(self.ensure(0) && self.ensure(1));
+        // SAFETY: every tier is `FULL`, so every entry is initialised and
+        // nothing writes the tables again.
+        unsafe { &*self.tables() }
+    }
+
+    /// Every power, twist and Karatsuba factor, `H^32..H^1` of each table,
+    /// after filling them all. For the dead-stack test, which runs only in
+    /// optimised builds.
+    #[cfg(all(test, not(debug_assertions), feature = "std"))]
+    pub(crate) fn all_entries(&self) -> std::vec::Vec<[u8; BLOCK]> {
+        let t = self.all_tables();
+        [t.powers, t.twisted, t.kara].concat()
+    }
+
+    /// Force lazy tier `tier` into `state`, as another thread's unfinished
+    /// fill would leave it.
+    #[cfg(test)]
+    pub(crate) fn force_tier(&self, tier: usize, state: u8) {
+        self.tiers[tier].store(state, Ordering::Release);
+    }
+
+    /// The lazy tiers' states.
+    #[cfg(test)]
+    pub(crate) fn tier_states(&self) -> [u8; 2] {
+        [
+            self.tiers[0].load(Ordering::Acquire),
+            self.tiers[1].load(Ordering::Acquire),
+        ]
+    }
+
+    /// How many entries, from the end, hold powers: what dropping wipes.
+    fn filled(&mut self) -> usize {
+        // `FILLING` too: it cannot be seen through `&mut`, but if it were,
+        // its entries could hold powers.
+        let written = |s: u8| s == FULL || s == FILLING;
+        if written(*self.tiers[1].get_mut()) {
+            NPOW
+        } else if written(*self.tiers[0].get_mut()) {
+            2 * EAGER
+        } else {
+            EAGER
+        }
     }
 }
 
 impl Drop for HashKey {
     fn drop(&mut self) {
-        // As key-derived as `H` itself.
+        // As key-derived as `H` itself: every entry that was filled, and
+        // only those, since the others were never written.
         //
         // One sixteen-byte volatile store per block and one fence for the
         // lot. Each block's `zeroize` was a loop and a fence of its own,
@@ -355,73 +619,132 @@ impl Drop for HashKey {
         // tag and a pointer, public, but not the key object's bytes, so the
         // AES-NI residue test passed only while the struct's padding
         // happened to match it (docs/CONSTANT_TIME.md, "Keyed in place").
-        fn clear(blocks: &mut [[u8; BLOCK]]) {
-            for p in blocks {
-                // SAFETY: `p` is a valid, exclusive reference to sixteen
-                // bytes, and `[u8; 16]` has alignment 1. Volatile, so that the
-                // stores are not removed as dead.
-                unsafe { core::ptr::write_volatile(p, [0u8; BLOCK]) };
+        //
+        /// Zero `n` blocks from `p`.
+        ///
+        /// # Safety
+        ///
+        /// `p` must be valid for writes of `n` blocks.
+        unsafe fn clear(p: *mut [u8; BLOCK], n: usize) {
+            for i in 0..n {
+                // SAFETY: as the caller guarantees, block `i < n` is
+                // writable, and `[u8; 16]` has alignment 1. Volatile, so
+                // that the stores are not removed as dead.
+                unsafe { core::ptr::write_volatile(p.add(i), [0u8; BLOCK]) };
             }
         }
-        clear(&mut self.powers);
-        clear(&mut self.twisted);
-        clear(&mut self.kara);
-        clear(core::slice::from_mut(&mut self.h));
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        let from = NPOW - self.filled();
+        let t = self.tables();
+        // SAFETY: `from < NPOW`, so entries `from..NPOW` of each table are in
+        // bounds; `&mut self` excludes every other access.
+        unsafe {
+            clear(
+                core::ptr::addr_of_mut!((*t).powers)
+                    .cast::<[u8; BLOCK]>()
+                    .add(from),
+                NPOW - from,
+            );
+            clear(
+                core::ptr::addr_of_mut!((*t).twisted)
+                    .cast::<[u8; BLOCK]>()
+                    .add(from),
+                NPOW - from,
+            );
+            clear(
+                core::ptr::addr_of_mut!((*t).kara)
+                    .cast::<[u8; BLOCK]>()
+                    .add(from),
+                NPOW - from,
+            );
+            clear(&mut self.h, 1);
+        }
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
     }
 }
 
+/// Store `p`, byte-reversed `H^k`, as entry `i` of the tables, with its twist
+/// and Karatsuba factor; return the twist.
+///
+/// # Safety
+///
+/// `t` must be valid for writes of entry `i < NPOW` of each table, and no
+/// other thread may access those entries meanwhile.
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn put(t: *mut Tables, i: usize, p: __m128i) -> __m128i {
+    let tw = twist(p);
+    let k = _mm_xor_si128(tw, _mm_shuffle_epi32::<0x4e>(tw));
+    // SAFETY: as the caller guarantees; the stores are unaligned and through
+    // raw pointers.
+    unsafe {
+        _mm_storeu_si128(core::ptr::addr_of_mut!((*t).powers[i]).cast(), p);
+        _mm_storeu_si128(core::ptr::addr_of_mut!((*t).twisted[i]).cast(), tw);
+        _mm_storeu_si128(core::ptr::addr_of_mut!((*t).kara[i]).cast(), k);
+    }
+    tw
+}
+
+/// One doubling of the table: `H^(N+j+1) = H^N * H^(j+1)` for `j < N`, from
+/// `H^N` and the twists of `H^1..H^N`, which must already be in it.
+///
+/// A tree, not a chain. Multiplying by `H` thirty-one times in a row made
+/// every product wait for the one before it, and a key used for one short
+/// message paid for that chain in full. The `N` products of one doubling are
+/// independent of each other, so the eight eager powers are a chain three
+/// products deep and all thirty-two five. Field multiplication is exact and
+/// commutative, so each entry is the same element whichever way it was
+/// reached; `the_power_tree_matches_the_chain` checks the table against
+/// repeated multiplication by `H`.
+///
+/// Each power goes from a register straight into the tables, which the key's
+/// drop wipes, not through a local array that would need wiping too.
+///
+/// # Safety
+///
+/// The CPU must have `pclmulqdq` and `ssse3`. `t` must hold `H^1..H^N`
+/// (entries `NPOW - N..NPOW`), and be valid for writes of entries
+/// `NPOW - 2N..NPOW - N`, which no other thread may access meanwhile.
+#[target_feature(enable = "pclmulqdq,ssse3")]
+unsafe fn double<const N: usize>(t: *mut Tables) {
+    const { assert!(N >= 1 && 2 * N <= NPOW) };
+    // SAFETY: as the caller guarantees, entries `NPOW - N..NPOW` hold
+    // `H^N..H^1`; the loads are unaligned and through raw pointers.
+    unsafe {
+        let top = _mm_loadu_si128(core::ptr::addr_of!((*t).powers[NPOW - N]).cast());
+        let fold = _mm_xor_si128(top, _mm_shuffle_epi32::<0x4e>(top));
+        for j in 0..N {
+            let i = NPOW - 1 - j;
+            let tw = _mm_loadu_si128(core::ptr::addr_of!((*t).twisted[i]).cast());
+            let k = _mm_loadu_si128(core::ptr::addr_of!((*t).kara[i]).cast());
+            put(t, i - N, mul_twisted(top, fold, tw, k));
+        }
+    }
+}
+
+/// `H = E_K(0)` under `keys` into `hk`, and the eager tier, `H^1..H^8`.
 #[target_feature(enable = "aes,pclmulqdq,ssse3")]
-fn compute_powers(keys: &Keys, hk: &mut HashKey) {
+fn compute_eager(keys: &Keys, hk: &mut HashKey) {
+    const { assert!(EAGER == 8 && NPOW == 4 * EAGER) };
     let (rk, rounds) = keys.enc_round_keys();
     let h = aes1(rk, rounds, _mm_setzero_si128());
     // SAFETY: `hk.h` is 16 bytes; the store is unaligned.
     unsafe { _mm_storeu_si128(hk.h.as_mut_ptr() as *mut __m128i, h) };
-    // `pw[k]` is `H^(k+1)` and `tw[k]` its twist, both byte-reversed.
-    //
-    // Built as a tree, not a chain. Multiplying by `H` thirty-one times in a
-    // row made every product wait for the one before it, and a key used for
-    // one short message paid for that chain in full. Doubling the table
-    // instead -- `H^(n+j+1) = H^n * H^(j+1)` for `j < n` -- takes the same
-    // thirty-one multiplies, but those in one doubling are independent of
-    // each other, so the chain is five products deep. Field multiplication is
-    // exact and commutative, so each entry is the same element whichever way
-    // it was reached; `the_power_tree_matches_the_chain` checks the table
-    // against repeated multiplication by `H`.
-    const { assert!(NPOW.is_power_of_two() && NPOW >= 2) };
-    let mut pw = [_mm_setzero_si128(); NPOW];
-    let mut tw = [_mm_setzero_si128(); NPOW];
-    pw[0] = _mm_shuffle_epi8(h, bswap());
-    tw[0] = twist(pw[0]);
-    pw[1] = mul_twisted(pw[0], tw[0]);
-    tw[1] = twist(pw[1]);
-    let mut n = 2;
-    while n < NPOW {
-        let top = pw[n - 1];
-        for j in 0..n {
-            pw[n + j] = mul_twisted(top, tw[j]);
-            tw[n + j] = twist(pw[n + j]);
-        }
-        n *= 2;
+    let t = hk.tables();
+    // SAFETY: `&mut hk` excludes every other access, and the tables are
+    // `NPOW` entries long. Each doubling reads what the one before wrote.
+    unsafe {
+        put(t, NPOW - 1, _mm_shuffle_epi8(h, bswap()));
+        double::<1>(t);
+        double::<2>(t);
+        double::<4>(t);
     }
-    for i in 0..NPOW {
-        let (p, t) = (pw[NPOW - 1 - i], tw[NPOW - 1 - i]);
-        let k = _mm_xor_si128(t, _mm_shuffle_epi32::<0x4e>(t));
-        // SAFETY: each destination is 16 bytes; the stores are unaligned.
-        unsafe {
-            _mm_storeu_si128(hk.powers[i].as_mut_ptr() as *mut __m128i, p);
-            _mm_storeu_si128(hk.twisted[i].as_mut_ptr() as *mut __m128i, t);
-            _mm_storeu_si128(hk.kara[i].as_mut_ptr() as *mut __m128i, k);
-        }
-    }
-    // As key-derived as the table they were copied into.
-    wipe(&mut pw);
-    wipe(&mut tw);
 }
 
 /// `a * b` in GCM's field, for `a` byte-reversed and `tb` the twist of `b`
 /// ([`twist`]), with the result byte-reversed: the multiply the assembly
-/// kernels do, here for one block.
+/// kernels do, here for one block. `fa` is the XOR of `a`'s two halves and
+/// `kb` that of `tb`'s, each in both halves, so that the middle product is
+/// Karatsuba's, one carry-less multiply rather than two, as in the kernels.
 ///
 /// Against a twisted factor the carry-less product is the 256-bit product
 /// already aligned, and it reduces with two carry-less multiplies by the high
@@ -430,8 +753,10 @@ fn compute_powers(keys: &Keys, hk: &mut HashKey) {
 /// than with the shifts `clmul::reduce` needs to realign an untwisted product.
 #[inline]
 #[target_feature(enable = "pclmulqdq,ssse3")]
-fn mul_twisted(a: __m128i, tb: __m128i) -> __m128i {
-    let (lo, mid, hi) = product(a, tb);
+fn mul_twisted(a: __m128i, fa: __m128i, tb: __m128i, kb: __m128i) -> __m128i {
+    let lo = _mm_clmulepi64_si128::<0x00>(a, tb);
+    let hi = _mm_clmulepi64_si128::<0x11>(a, tb);
+    let mid = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128::<0x00>(fa, kb), lo), hi);
     let lo = _mm_xor_si128(lo, _mm_slli_si128::<8>(mid));
     let hi = _mm_xor_si128(hi, _mm_srli_si128::<8>(mid));
     // `x^-1`, byte-reversed: `0xc2000000_00000000` is its high half.
@@ -1044,11 +1369,22 @@ fn run_wide(
     data: &mut [u8],
     encrypting: bool,
 ) -> [u8; BLOCK] {
+    let data_len = data.len();
+    // Which loops this message runs, and any powers they need filled, first:
+    // before anything of the nonce or the message is in a register for a
+    // fill's frame to save. Without `H^9..H^16` (another thread is filling
+    // them) the eight-block loop takes the whole body.
+    let sixteen = data_len >= WIDE && hk.sixteen();
+    let thirty_two =
+        sixteen && matches!(bulk, Bulk::Zmm(_)) && data_len >= WIDE32 && hk.thirty_two();
     let mut g = Pending::new();
     g.push_padded(hk, aad);
     let mut ctr = Counter::after(load(j0));
-    let data_len = data.len();
-    let wide = data_len - data_len % WIDE;
+    let wide = if sixteen {
+        data_len - data_len % WIDE
+    } else {
+        0
+    };
     let (body, rest) = data.split_at_mut(wide);
     let narrow = rest.len() - rest.len() % NARROW;
     let (mid, tail) = rest.split_at_mut(narrow);
@@ -1063,7 +1399,7 @@ fn run_wide(
     if !body.is_empty() {
         g.y = match bulk {
             Bulk::Ymm(w) => bulk_wide(w, keys, hk, &mut ctr, body, g.y, encrypting),
-            Bulk::Zmm(w) => bulk_zmm(w, keys, hk, &mut ctr, body, g.y, encrypting),
+            Bulk::Zmm(w) => bulk_zmm(w, keys, hk, &mut ctr, body, g.y, encrypting, thirty_two),
         };
     }
     if !mid.is_empty() {
@@ -1083,9 +1419,11 @@ fn run_wide(
     )
 }
 
-/// [`bulk_narrow`], thirty-two blocks at a time in 512-bit registers, then
-/// sixteen for a remaining 256 bytes.
+/// [`bulk_narrow`], thirty-two blocks at a time in 512-bit registers where
+/// `thirty_two` allows (`HashKey::thirty_two` returned true), then sixteen
+/// for what is left.
 #[target_feature(enable = "sse2")]
+#[allow(clippy::too_many_arguments)]
 fn bulk_zmm(
     _w: Wide512,
     keys: &Keys,
@@ -1094,6 +1432,7 @@ fn bulk_zmm(
     data: &mut [u8],
     y: __m128i,
     encrypting: bool,
+    thirty_two: bool,
 ) -> __m128i {
     debug_assert_eq!(data.len() % WIDE, 0);
     if data.is_empty() {
@@ -1110,7 +1449,9 @@ fn bulk_zmm(
     let rk_last = rk[rounds..].as_ptr() as *const u8;
     let st = state.as_mut_ptr();
 
-    let big = data.len() / WIDE32;
+    // Thirty-two blocks at a time only where the key has its thirty-two
+    // powers (`HashKey::thirty_two`, asked in `run_wide`).
+    let big = if thirty_two { data.len() / WIDE32 } else { 0 };
     let (head, rest) = data.split_at_mut(big * WIDE32);
     if big > 0 {
         // All 32 powers.
@@ -1194,10 +1535,10 @@ mod tests {
     use crate::gcm::portable_ghash_mul;
     use ic_core::traits::BlockCipher;
 
-    /// Every entry of the table [`compute_powers`] builds by doubling is the
-    /// power of `H` that multiplying by `H` again and again, in the portable
-    /// field arithmetic, reaches; and `twisted` and `kara` are derived from
-    /// it. Over many keys, so that `H` is not one lucky value.
+    /// Every entry of the table the doublings build, eager tier and lazy
+    /// ones, is the power of `H` that multiplying by `H` again and again, in
+    /// the portable field arithmetic, reaches; and `twisted` and `kara` are
+    /// derived from it. Over many keys, so that `H` is not one lucky value.
     #[test]
     fn the_power_tree_matches_the_chain() {
         if !(std::arch::is_x86_feature_detected!("aes")
@@ -1216,18 +1557,21 @@ mod tests {
             };
             // SAFETY: AES-NI, PCLMULQDQ and SSSE3 were detected above.
             let hk = unsafe { HashKey::new(keys, Kernel::Clmul8) };
+            assert_eq!(hk.tier_states(), [EMPTY, EMPTY]);
             let mut h = [0u8; BLOCK];
             cipher.encrypt_block(&mut h).unwrap();
             assert_eq!(hk.h, h);
+            let tables = hk.all_tables();
+            assert_eq!(hk.tier_states(), [FULL, FULL]);
             let mut want = h;
             for i in (0..NPOW).rev() {
                 // `powers[i]` is `H^(NPOW-i)`, byte-reversed.
-                let mut got = hk.powers[i];
+                let mut got = tables.powers[i];
                 got.reverse();
                 assert_eq!(got, want, "seed {seed}: H^{}", NPOW - i);
                 // SAFETY: SSE2 is part of x86-64.
                 let (t, k) = unsafe {
-                    let p = _mm_loadu_si128(hk.powers[i].as_ptr() as *const __m128i);
+                    let p = _mm_loadu_si128(tables.powers[i].as_ptr() as *const __m128i);
                     let t = twist(p);
                     (t, _mm_xor_si128(t, _mm_shuffle_epi32::<0x4e>(t)))
                 };
@@ -1237,10 +1581,220 @@ mod tests {
                     _mm_storeu_si128(tb.as_mut_ptr() as *mut __m128i, t);
                     _mm_storeu_si128(kb.as_mut_ptr() as *mut __m128i, k);
                 }
-                assert_eq!(hk.twisted[i], tb);
-                assert_eq!(hk.kara[i], kb);
+                assert_eq!(tables.twisted[i], tb);
+                assert_eq!(tables.kara[i], kb);
                 portable_ghash_mul(&mut want, &h);
             }
+        }
+    }
+
+    /// The keys every available kernel would use, for `key`.
+    fn hash_keys(keys: &Keys) -> std::vec::Vec<HashKey> {
+        let mut out = std::vec::Vec::new();
+        for kernel in [Kernel::Clmul8, Kernel::Vaes256, Kernel::Vaes512] {
+            // SAFETY: the callers detected AES-NI, PCLMULQDQ and SSSE3, and
+            // `new` grants a wide kernel only where its own detection does.
+            let hk = unsafe { HashKey::new(keys, kernel) };
+            if hk.kernel() == kernel {
+                out.push(hk);
+            }
+        }
+        out
+    }
+
+    fn have_narrow() -> bool {
+        std::arch::is_x86_feature_detected!("aes")
+            && std::arch::is_x86_feature_detected!("pclmulqdq")
+            && std::arch::is_x86_feature_detected!("ssse3")
+    }
+
+    /// Entries `from..NPOW` of each table, and `H`, read through raw
+    /// pointers: what a test may read of a key that `ManuallyDrop` keeps.
+    fn entries_from(hk: &HashKey, from: usize) -> std::vec::Vec<[u8; BLOCK]> {
+        let t = hk.tables();
+        let mut out = std::vec![hk.h];
+        for i in from..NPOW {
+            // SAFETY: the callers read only entries that were written: filled,
+            // painted, or wiped; no other thread writes them meanwhile.
+            unsafe {
+                out.push(core::ptr::read(core::ptr::addr_of!((*t).powers[i])));
+                out.push(core::ptr::read(core::ptr::addr_of!((*t).twisted[i])));
+                out.push(core::ptr::read(core::ptr::addr_of!((*t).kara[i])));
+            }
+        }
+        out
+    }
+
+    /// A key whose lazy tiers another thread filled is wiped whole by its
+    /// drop on this one: the release store that published each tier is
+    /// what `Drop`'s `&mut` access sees, through the join.
+    #[test]
+    fn a_key_filled_on_another_thread_is_wiped_by_its_drop() {
+        if !have_narrow() {
+            return;
+        }
+        let cipher = crate::aes::Aes256::new(&[0x77u8; 32]).unwrap();
+        let Some(keys) = cipher.aesni_keys() else {
+            return;
+        };
+        // SAFETY: as `have_narrow` found.
+        let hk = unsafe { HashKey::new_painted(keys, Kernel::Clmul8, 0xa5) };
+        std::thread::scope(|s| {
+            s.spawn(|| assert!(hk.ensure(0) && hk.ensure(1)));
+        });
+        assert_eq!(hk.tier_states(), [FULL, FULL]);
+        let mut hk = core::mem::ManuallyDrop::new(hk);
+        assert!(entries_from(&hk, 0)
+            .iter()
+            .all(|e| e.iter().any(|&b| b != 0)));
+        // SAFETY: dropped exactly once, here; only its plain fields are
+        // read afterwards, which the drop leaves in place.
+        unsafe { core::mem::ManuallyDrop::drop(&mut hk) };
+        assert!(
+            entries_from(&hk, 0).iter().all(|e| *e == [0u8; BLOCK]),
+            "an entry filled on another thread survived the drop"
+        );
+    }
+
+    /// The same with `H^17..H^32` only wanted, never filled: the drop wipes
+    /// `H` and the twenty-four powers that were filled, and does not write
+    /// the sixteen that never held anything.
+    #[test]
+    fn a_wanted_tier_is_never_written() {
+        if !have_narrow() {
+            return;
+        }
+        let cipher = crate::aes::Aes256::new(&[0x78u8; 32]).unwrap();
+        let Some(keys) = cipher.aesni_keys() else {
+            return;
+        };
+        // SAFETY: as `have_narrow` found.
+        let hk = unsafe { HashKey::new_painted(keys, Kernel::Clmul8, 0xa5) };
+        std::thread::scope(|s| {
+            s.spawn(|| assert!(hk.sixteen() && !hk.thirty_two()));
+        });
+        assert_eq!(hk.tier_states(), [FULL, WANTED]);
+        let mut hk = core::mem::ManuallyDrop::new(hk);
+        // SAFETY: dropped exactly once, here, as above.
+        unsafe { core::mem::ManuallyDrop::drop(&mut hk) };
+        assert!(
+            entries_from(&hk, 2 * EAGER)
+                .iter()
+                .all(|e| *e == [0u8; BLOCK]),
+            "a filled entry survived the drop"
+        );
+        let unfilled = entries_from(&hk, 0);
+        // `H`, then three entries for each of the first sixteen powers.
+        assert!(
+            unfilled[1..1 + 3 * 2 * EAGER]
+                .iter()
+                .all(|e| *e == [0xa5u8; BLOCK]),
+            "a tier only wanted was written"
+        );
+    }
+
+    /// The lazy tiers are filled by the messages that need them and no
+    /// others: none by a message any kernel takes in eight-block groups or
+    /// fewer, `H^9..H^16` by the first that reaches a sixteen-block loop,
+    /// `H^17..H^32` by the second that reaches the thirty-two-block one,
+    /// and neither ever on the eight-block kernel. A rule over lengths, not
+    /// a value: the differential tests pass whichever tier a length fills,
+    /// as long as it is filled before it is read.
+    #[test]
+    fn tiers_are_filled_only_by_messages_that_need_them() {
+        if !have_narrow() {
+            return;
+        }
+        let cipher = crate::aes::Aes256::new(&[0x5au8; 32]).unwrap();
+        let Some(keys) = cipher.aesni_keys() else {
+            return;
+        };
+        let j0 = [0x11u8; BLOCK];
+        let seal = |hk: &HashKey, len: usize| {
+            let mut m = std::vec![0x3cu8; len];
+            // SAFETY: `hk` was made on this CPU from `keys`.
+            unsafe { seal_or_open(keys, hk, &j0, b"aad", &mut m, true) };
+        };
+        for hk in hash_keys(keys) {
+            let k = hk.kernel();
+            assert_eq!(hk.tier_states(), [EMPTY, EMPTY], "{k:?}: new");
+            for len in [0, 1, 64, 127, 128, 255] {
+                seal(&hk, len);
+            }
+            assert_eq!(hk.tier_states(), [EMPTY, EMPTY], "{k:?}: under 256 bytes");
+            seal(&hk, 256);
+            let after_256 = match k {
+                Kernel::Clmul8 => [EMPTY, EMPTY],
+                _ => [FULL, EMPTY],
+            };
+            assert_eq!(hk.tier_states(), after_256, "{k:?}: 256 bytes");
+            seal(&hk, 511);
+            assert_eq!(hk.tier_states(), after_256, "{k:?}: 511 bytes");
+            seal(&hk, 512);
+            let after_512 = match k {
+                Kernel::Vaes512 => [FULL, WANTED],
+                _ => after_256,
+            };
+            assert_eq!(hk.tier_states(), after_512, "{k:?}: one of 512 bytes");
+            seal(&hk, 4096);
+            let after_two = match k {
+                Kernel::Vaes512 => [FULL, FULL],
+                _ => after_256,
+            };
+            assert_eq!(
+                hk.tier_states(),
+                after_two,
+                "{k:?}: two of 512 bytes or more"
+            );
+        }
+    }
+
+    /// Dropping a key wipes `H` and every power it had filled, at each of
+    /// the three levels a key can reach.
+    #[test]
+    fn dropping_a_hash_key_wipes_every_power_it_filled() {
+        if !have_narrow() {
+            return;
+        }
+        let cipher = crate::aes::Aes256::new(&[0xc3u8; 32]).unwrap();
+        let Some(keys) = cipher.aesni_keys() else {
+            return;
+        };
+        for n in [EAGER, 2 * EAGER, NPOW] {
+            // SAFETY: as `have_narrow` found.
+            let hk = unsafe { HashKey::new(keys, Kernel::Clmul8) };
+            assert!(n <= EAGER || hk.ensure(0));
+            assert!(n <= 2 * EAGER || hk.ensure(1));
+            let mut hk = core::mem::ManuallyDrop::new(hk);
+            // Entries `NPOW - n..NPOW` of each table, and `H`.
+            let read = |hk: &HashKey| -> std::vec::Vec<u8> {
+                let t = hk.tables();
+                let mut out = hk.h.to_vec();
+                for i in NPOW - n..NPOW {
+                    // SAFETY: entry `i` was filled above (and, after the
+                    // drop, wiped rather than freed: the value is still in
+                    // `ManuallyDrop`); no thread writes it.
+                    unsafe {
+                        out.extend_from_slice(&core::ptr::read(core::ptr::addr_of!(
+                            (*t).powers[i]
+                        )));
+                        out.extend_from_slice(&core::ptr::read(core::ptr::addr_of!(
+                            (*t).twisted[i]
+                        )));
+                        out.extend_from_slice(&core::ptr::read(core::ptr::addr_of!((*t).kara[i])));
+                    }
+                }
+                out
+            };
+            let before = read(&hk);
+            assert!(
+                before.chunks(BLOCK).all(|b| b.iter().any(|&x| x != 0)),
+                "{n} powers: an entry was zero before the drop"
+            );
+            // SAFETY: dropped exactly once, here; only its plain fields are
+            // read afterwards, which the drop leaves in place.
+            unsafe { core::mem::ManuallyDrop::drop(&mut hk) };
+            assert!(read(&hk).iter().all(|&b| b == 0), "{n} powers: not wiped");
         }
     }
 }
