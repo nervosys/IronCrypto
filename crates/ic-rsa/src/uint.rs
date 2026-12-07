@@ -477,14 +477,16 @@ pub trait Capacity<const L: usize>: sealed::Sealed {
     /// 16 words up: a 32-entry table, 16 KiB at this capacity.
     #[doc(hidden)]
     const WIDE_WINDOW: bool;
-    /// The IFMA exponentiation, where this class and the CPU have it.
+    /// The IFMA exponentiation, into `out`, where this class and the CPU
+    /// have it; `false`, with `out` untouched, where they do not.
     #[doc(hidden)]
-    fn ifma_pow(
+    fn ifma_pow_into(
         m: &FixedModulus<L>,
         base: &FixedUint<L>,
         exp: &FixedUint<L>,
         exp_bits: usize,
-    ) -> Option<FixedUint<L>>;
+        out: &mut FixedUint<L>,
+    ) -> bool;
     /// The IFMA public-exponent path, where this class and the CPU have it.
     #[doc(hidden)]
     fn ifma_pow_public(m: &FixedModulus<L>, base: &FixedUint<L>, e: u64) -> Option<FixedUint<L>>;
@@ -508,15 +510,21 @@ impl Capacity<MAX_LIMBS> for Cap {
     }
     const WIDE_WINDOW: bool = true;
     #[inline(always)]
-    fn ifma_pow(m: &Modulus, base: &Uint, exp: &Uint, exp_bits: usize) -> Option<Uint> {
+    fn ifma_pow_into(
+        m: &Modulus,
+        base: &Uint,
+        exp: &Uint,
+        exp_bits: usize,
+        out: &mut Uint,
+    ) -> bool {
         #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
         {
-            ifma::pow(m, base, exp, exp_bits)
+            ifma::pow_into(m, base, exp, exp_bits, out)
         }
         #[cfg(not(all(target_arch = "x86_64", feature = "std", not(ic_limb32))))]
         {
-            let _ = (m, base, exp, exp_bits);
-            None
+            let _ = (m, base, exp, exp_bits, out);
+            false
         }
     }
     #[inline(always)]
@@ -570,8 +578,14 @@ impl Capacity<WIDE_LIMBS> for Cap {
     // 32-entry table takes, and not twice it.
     const WIDE_WINDOW: bool = false;
     #[inline(always)]
-    fn ifma_pow(_: &WideModulus, _: &WideUint, _: &WideUint, _: usize) -> Option<WideUint> {
-        None
+    fn ifma_pow_into(
+        _: &WideModulus,
+        _: &WideUint,
+        _: &WideUint,
+        _: usize,
+        _: &mut WideUint,
+    ) -> bool {
+        false
     }
     #[inline(always)]
     fn ifma_pow_public(_: &WideModulus, _: &WideUint, _: u64) -> Option<WideUint> {
@@ -1409,11 +1423,12 @@ where
         out: &mut FixedUint<L>,
     ) {
         #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
-        if !force_portable() {
-            if let Some(value) = <Cap as Capacity<L>>::ifma_pow(self, base, exp, exp_bits) {
-                *out = value;
-                return;
-            }
+        // Into `out`, as the portable path writes: returned in an `Option`,
+        // the result was built in a local of the IFMA path's frame and moved
+        // through another, and both copies were left.
+        if !force_portable() && <Cap as Capacity<L>>::ifma_pow_into(self, base, exp, exp_bits, out)
+        {
+            return;
         }
         self.pow_mont(base, exp, exp_bits, out);
     }

@@ -155,7 +155,8 @@ done
 # tests without std keep ic-cipher without it, the portable path, and with
 # std the AES-NI path, whose fused kernels ic-cipher's own test checks.
 # ECDSA signing, scalar decoding and SHA-2's one-shot digest run only
-# optimised, with and without std ("Residue follow-ups").
+# optimised, with and without std ("Residue follow-ups"); the ic-rsa one
+# with std too, for the IFMA exponentiation ("RSA keys built in place").
 echo "-- no_std residue, release"
 cargo test --release -p ic-hash --no-default-features --test no_std_residue
 cargo test --release -p ic-hash --test no_std_residue
@@ -171,6 +172,7 @@ cargo test --release -p ic-hpke --no-default-features --test no_std_residue
 cargo test --release -p ic-kdf --no-default-features --test no_std_residue
 cargo test --release -p ic-kdf --test no_std_residue
 cargo test --release -p ic-rsa --no-default-features --test no_std_residue
+cargo test --release -p ic-rsa --test no_std_residue
 
 step "no_std cross-compilation"
 # The same five CI builds. `wasm32-unknown-unknown` used to be in CI's list and

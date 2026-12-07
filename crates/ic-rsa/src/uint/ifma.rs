@@ -155,7 +155,10 @@ pub(crate) fn handles(limbs: usize) -> bool {
 }
 
 /// `base^exp mod m` over the low `exp_bits` bits of `exp`, as
-/// [`Modulus::pow`] defines it; `None` where [`handles`] says no.
+/// [`Modulus::pow`] defines it, written into `out`; `false`, with `out`
+/// untouched, where [`handles`] says no. Into the caller's, because the
+/// result may be secret: built in a local and returned, it was left in this
+/// frame and in the caller's.
 ///
 /// The width is matched here, once, and each arm is a copy of the whole
 /// exponentiation compiled for that width: every loop bound, offset and
@@ -165,22 +168,28 @@ pub(crate) fn handles(limbs: usize) -> bool {
 /// `vpmadd52luq` and `vpmadd52huq` are on its list. Here, around the
 /// exponentiation, and not in its kernel, which IronProof has proved;
 /// `pow_fixed` clears the vector registers at its end.
-pub(crate) fn pow(m: &Modulus, base: &Uint, exp: &Uint, exp_bits: usize) -> Option<Uint> {
+pub(crate) fn pow_into(
+    m: &Modulus,
+    base: &Uint,
+    exp: &Uint,
+    exp_bits: usize,
+    out: &mut Uint,
+) -> bool {
     if !handles(m.limbs) {
-        return None;
+        return false;
     }
     let _mcdt = ic_core::mcdt::Guard::enter();
-    let mut out = Uint::ZERO;
+    *out = Uint::ZERO;
     // SAFETY: `handles` asked the CPU for AVX-512F, IFMA and BMI2, and
     // matched the width each arm is compiled for.
     unsafe {
         match m.limbs {
-            16 => pow_fixed::<24>(m, base, exp, exp_bits, prefix(&mut out)),
-            24 => pow_fixed::<32>(m, base, exp, exp_bits, prefix(&mut out)),
-            _ => pow_fixed::<40>(m, base, exp, exp_bits, prefix(&mut out)),
+            16 => pow_fixed::<24>(m, base, exp, exp_bits, prefix(out)),
+            24 => pow_fixed::<32>(m, base, exp, exp_bits, prefix(out)),
+            _ => pow_fixed::<40>(m, base, exp, exp_bits, prefix(out)),
         }
     }
-    Some(out)
+    true
 }
 
 /// `base^e mod m` for a non-zero public `e`, as [`Modulus::pow_public`]

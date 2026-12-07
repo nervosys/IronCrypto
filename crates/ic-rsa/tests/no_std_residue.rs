@@ -7,9 +7,12 @@
 //!   run of the private key or the shared secret (docs/CONSTANT_TIME.md,
 //!   "Ed448, RSA and FFDH residue without `std`" and "Residue follow-ups");
 //! - after `RsaPrivateKey::from_primes`, `generate`, `raw_private`,
-//!   `exponent_bytes` and the primality test on a prime, no eight-byte run
-//!   of `p`, `q`, `d`, `dP`, `dQ` or `qInv` (docs/CONSTANT_TIME.md, "RSA
-//!   keys built in place").
+//!   `exponent_bytes` and the primality test on each prime, no eight-byte
+//!   run of `p`, `q`, `p - 1`, `q - 1`, `d`, `dP`, `dQ` or `qInv`
+//!   (docs/CONSTANT_TIME.md, "RSA keys built in place").
+//!
+//! With `std` it runs too: the scrubs cover the key operations, and the
+//! primality test, which has none, runs the IFMA exponentiation there.
 //!
 //! Before 2026-12-06 the exponentiation built its result in a local and
 //! returned a copy, twice over (`pow_mont`, then `pow`), and `ffdh`'s wipe
@@ -24,7 +27,9 @@
 //! ten copies of each prime and four of each CRT value, and `generate` and
 //! the private operation left all of `q`. The primality test left words of
 //! the prime it accepted, from its trial division's `u128` remainders and
-//! from its squarings' products.
+//! from its squarings' products; with `std`, the IFMA exponentiation
+//! returned its last power, `n - 1` for a prime, by value, and two copies
+//! of it were left.
 //!
 //! It checks the named values only: the exponentiations' temporaries depend
 //! on the private key too. Sixteen bytes, two words, for FFDH: the copies it
@@ -35,7 +40,7 @@
 //! unoptimised build keeps the result in temporaries of its own, 40 KiB
 //! down on x86-64, that no release build has.
 
-#![cfg(all(not(feature = "std"), not(miri), not(debug_assertions)))]
+#![cfg(all(not(miri), not(debug_assertions)))]
 
 use ic_core::traits::KeyAgreement;
 use ic_rsa::{Ffdhe2048, RsaPrivateKey};
@@ -169,7 +174,18 @@ fn rng(seed: u8) -> ic_drbg::Rng {
     ic_drbg::Rng::from_entropy(&[seed; 48], b"ic-rsa no_std residue").unwrap()
 }
 
-/// `p`, `q`, `d`, `dP`, `dQ` and `qInv` of a key, big-endian.
+/// `x - 1` for an odd `x`, big-endian: the low byte's bit cleared.
+fn minus_one(x: &[u8]) -> Vec<u8> {
+    let mut v = x.to_vec();
+    if let Some(last) = v.last_mut() {
+        *last &= !1;
+    }
+    v
+}
+
+/// `p`, `q`, `d`, `dP`, `dQ` and `qInv` of a key, big-endian, and `p - 1`
+/// and `q - 1`: Miller-Rabin's `n - 1`, which its last power equals when
+/// the candidate is prime.
 fn rsa_secrets(key: &RsaPrivateKey) -> Vec<(&'static str, Vec<u8>)> {
     let half = key.size() / 2;
     let (mut p, mut q) = (vec![0u8; half], vec![0u8; half]);
@@ -178,9 +194,12 @@ fn rsa_secrets(key: &RsaPrivateKey) -> Vec<(&'static str, Vec<u8>)> {
     key.crt_exponent_bytes(&mut dp, &mut dq, &mut qinv).unwrap();
     let mut d = vec![0u8; key.size()];
     key.exponent_bytes(&mut d).unwrap();
+    let (p1, q1) = (minus_one(&p), minus_one(&q));
     vec![
         ("p", p),
         ("q", q),
+        ("p - 1", p1),
+        ("q - 1", q1),
         ("d", d),
         ("dP", dp),
         ("dQ", dq),
@@ -202,7 +221,8 @@ fn rsa_check() {
             "generate",
             "raw_private",
             "exponent_bytes",
-            "primality",
+            "primality of p",
+            "primality of q",
         ] {
             let mut f = || match op {
                 // Each result is held where it is returned and dropped
@@ -220,7 +240,8 @@ fn rsa_check() {
                 "exponent_bytes" => key.exponent_bytes(black_box(&mut out)).unwrap(),
                 _ => {
                     let mut bases = rng(0x77);
-                    let prime = ic_rsa::key::probable_prime_be(black_box(p), &mut bases);
+                    let candidate = if op == "primality of p" { p } else { q };
+                    let prime = ic_rsa::key::probable_prime_be(black_box(candidate), &mut bases);
                     assert_eq!(prime, Some(true));
                 }
             };
