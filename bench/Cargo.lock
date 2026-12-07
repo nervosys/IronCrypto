@@ -551,6 +551,7 @@ version = "0.7.0"
 dependencies = [
  "ic-core",
  "ic-hash",
+ "ic-mac",
 ]
 
 [[package]]

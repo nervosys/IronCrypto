@@ -14,7 +14,7 @@ publish.workspace = true
 
 [features]
 default = ["std"]
-std = ["ic-core/std", "ic-hash/std"]
+std = ["ic-core/std", "ic-hash/std", "ic-mac/std"]
 # Internals for `scripts/ct-audit` and `ctgrind`: a table-read probe, and a
 # switch that takes the MULX/ADX backend under Valgrind. Not API, not covered
 # by semver.
@@ -28,6 +28,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ic_limb32)", "cfg(ic_no_av
 [dependencies]
 ic-core = { workspace = true }
 ic-hash = { workspace = true }
+# HMAC-SHA-256, for the CRT exponent blinding factors (`src/key.rs`).
+ic-mac = { workspace = true }
 
 # Signing and key generation take any `ic_core::traits::RandomSource`, so the
 # DRBG is needed only to run the tests and the doc examples.

@@ -64,6 +64,14 @@ pub const WIDE_LIMBS: usize = 128;
 /// The 128-word capacity, in bytes.
 pub const WIDE_BYTES: usize = WIDE_LIMBS * 8;
 
+/// The capacity of an exponent one word wider than the 64-word capacity:
+/// a CRT exponent `dP + k (p - 1)` blinded by a 64-bit `k`, which for a
+/// 4096-bit prime is 4160 bits ([`FixedModulus::pow_into_exp`]).
+pub(crate) const BLINDED_LIMBS: usize = MAX_LIMBS + 1;
+
+/// An exponent of [`BLINDED_LIMBS`] words.
+pub(crate) type BlindedUint = FixedUint<BLINDED_LIMBS>;
+
 /// A fixed-capacity unsigned big integer of `L` words, little-endian by limb.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FixedUint<const L: usize>(pub [u64; L]);
@@ -649,18 +657,20 @@ where
 }
 
 /// `base^exp` in the engine's domain, constant-time in `exp`, over its low
-/// `exp_bits` bits; `one` and `base` are already in the domain.
+/// `exp_bits` bits; `one` and `base` are already in the domain. `exp` is of
+/// any capacity `X`, the modulus's or another: a blinded CRT exponent is a
+/// word wider than its prime ([`FixedModulus::pow_into_exp`]).
 ///
 /// A fixed window of four bits, or on x86-64 with `std` of five from
 /// [`WIDE_WINDOW_LIMBS`] words up at the 64-word capacity, where a
 /// multiplication costs enough more than reading the larger table that the
 /// fifth bit pays; the width and the capacity are public. See
 /// [`pow_window`].
-fn pow_windowed<const L: usize, E: Engine<L>>(
+fn pow_windowed<const L: usize, const X: usize, E: Engine<L>>(
     e: &mut E,
     one: &[u64; L],
     base: &[u64; L],
-    exp: &FixedUint<L>,
+    exp: &FixedUint<X>,
     exp_bits: usize,
     acc: &mut [u64; L],
 ) where
@@ -668,10 +678,10 @@ fn pow_windowed<const L: usize, E: Engine<L>>(
 {
     #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
     if <Cap as Capacity<L>>::WIDE_WINDOW && e.width() >= WIDE_WINDOW_LIMBS {
-        pow_window::<L, E, 5, 32>(e, one, base, exp, exp_bits, acc);
+        pow_window::<L, X, E, 5, 32>(e, one, base, exp, exp_bits, acc);
         return;
     }
-    pow_window::<L, E, 4, 16>(e, one, base, exp, exp_bits, acc);
+    pow_window::<L, X, E, 4, 16>(e, one, base, exp, exp_bits, acc);
 }
 
 /// The width from which [`pow_windowed`] reads the exponent five bits at a
@@ -689,11 +699,11 @@ const WIDE_WINDOW_LIMBS: usize = 16;
 /// `exp_bits`; the window's value reaches only [`select`], which reads every
 /// entry and keeps one by masking. A zero window multiplies by one rather
 /// than skipping.
-fn pow_window<const L: usize, E: Engine<L>, const B: usize, const N: usize>(
+fn pow_window<const L: usize, const X: usize, E: Engine<L>, const B: usize, const N: usize>(
     e: &mut E,
     one: &[u64; L],
     base: &[u64; L],
-    exp: &FixedUint<L>,
+    exp: &FixedUint<X>,
     exp_bits: usize,
     acc: &mut [u64; L],
 ) where
@@ -724,7 +734,7 @@ fn pow_window<const L: usize, E: Engine<L>, const B: usize, const N: usize>(
     let mut swapped = false;
     let windows = exp_bits.div_ceil(B);
     for i in (0..windows).rev() {
-        let mut digit = window::<L, B>(exp, i);
+        let mut digit = window::<X, B>(exp, i);
         if i == windows - 1 {
             // The top window may run past exp_bits; those bits are not part of
             // the exponent. Which ones they are is public.
@@ -941,7 +951,7 @@ pub(crate) fn sqr(t: &mut [u64], a: &[u64], n: &[u64], n0inv: u64, out: &mut [u6
 /// below 64. Which words are read depends only on `w` and `B`, which are
 /// public.
 #[inline(always)]
-fn window<const L: usize, const B: usize>(exp: &FixedUint<L>, w: usize) -> u64 {
+fn window<const X: usize, const B: usize>(exp: &FixedUint<X>, w: usize) -> u64 {
     let bit = B * w;
     let (k, s) = (bit / 64, bit % 64);
     let lo = exp.0.get(k).map_or(0, |&word| word >> s);
@@ -1433,6 +1443,37 @@ where
         self.pow_mont(base, exp, exp_bits, out);
     }
 
+    /// [`FixedModulus::pow_into`] with an exponent of another capacity, `X`
+    /// words, over its low `exp_bits` bits: for an exponent wider than the
+    /// modulus's capacity, as a CRT exponent blinded by a 64-bit multiple of
+    /// `p - 1` is at a 4096-bit prime.
+    ///
+    /// Constant-time in `exp`, as [`FixedModulus::pow`] is: the sequence of
+    /// operations depends only on `exp_bits`, the width and the CPU. Where
+    /// the exponent fits the modulus's capacity, which `exp_bits` says and
+    /// is public, its low words are copied into one of that capacity for the
+    /// IFMA exponentiation, which takes no other; that copy is wiped. The
+    /// 64-bit Montgomery path reads the exponent where it lies.
+    pub(crate) fn pow_into_exp<const X: usize>(
+        &self,
+        base: &FixedUint<L>,
+        exp: &FixedUint<X>,
+        exp_bits: usize,
+        out: &mut FixedUint<L>,
+    ) {
+        #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
+        if !force_portable() && exp_bits <= 64 * L {
+            let mut short = ic_core::Zeroizing::new(FixedUint::<L>::ZERO);
+            for (s, &w) in short.0.iter_mut().zip(&exp.0) {
+                *s = w;
+            }
+            if <Cap as Capacity<L>>::ifma_pow_into(self, base, &short, exp_bits, out) {
+                return;
+            }
+        }
+        self.pow_mont(base, exp, exp_bits, out);
+    }
+
     /// [`FixedModulus::pow`] on the 64-bit Montgomery multiplication.
     ///
     /// Out of line, so that its frame -- the window table, 16 KiB -- and the
@@ -1440,10 +1481,10 @@ where
     /// [`FixedModulus::pow`], the two did not share their space, and a
     /// signature on IFMA paid for both.
     #[inline(never)]
-    fn pow_mont(
+    fn pow_mont<const X: usize>(
         &self,
         base: &FixedUint<L>,
-        exp: &FixedUint<L>,
+        exp: &FixedUint<X>,
         exp_bits: usize,
         out: &mut FixedUint<L>,
     ) {
@@ -2504,6 +2545,58 @@ mod tests {
                 let m = Modulus::new(n).unwrap();
                 for a in operands(&mut g, &n, limbs) {
                     with_portable(|| assert_eq!(m.mont_sqr(&a), m.mont_mul(&a, &a), "{limbs}"));
+                }
+            }
+        }
+    }
+
+    /// [`FixedModulus::pow_into_exp`] with an exponent of
+    /// [`BLINDED_LIMBS`] words, one more than the modulus's: against the
+    /// split `x^(hi 2^(64 l) + lo) = (x^(2^(64 l)))^hi x^lo`, the power of two
+    /// by `64 l` squarings, each part by [`FixedModulus::pow`]. At 64 words
+    /// the exponent does not fit the modulus's capacity, and only the 64-bit
+    /// Montgomery path can take it; below that, the IFMA path takes it where
+    /// the CPU has it. On the default backend and the portable one.
+    #[test]
+    fn an_exponent_a_word_wider_than_the_modulus() {
+        let mut g = Gen(11);
+        let widths: &[usize] = if cfg!(debug_assertions) {
+            &[4, 16, 17, 64]
+        } else {
+            &[4, 16, 17, 24, 32, 48, 64]
+        };
+        for &limbs in widths {
+            for n in moduli::<MAX_LIMBS>(&mut g, limbs).into_iter().take(2) {
+                let m = Modulus::new(n).unwrap();
+                let base = g.below(&n, limbs);
+                let lo = g.below(&n, limbs);
+                for hi in [0u64, 1, g.next(), u64::MAX] {
+                    let mut exp = BlindedUint::ZERO;
+                    exp.0[..limbs].copy_from_slice(&lo.0[..limbs]);
+                    exp.0[limbs] = hi;
+                    let mut shifted = base;
+                    for _ in 0..64 * limbs {
+                        shifted = m.mul_mod(&shifted, &shifted);
+                    }
+                    let want = with_portable(|| {
+                        m.mul_mod(
+                            &m.pow(&shifted, &Uint::from_u64(hi), 64),
+                            &m.pow(&base, &lo, 64 * limbs),
+                        )
+                    });
+                    for portable in [false, true] {
+                        let mut got = Uint::ZERO;
+                        let mut run = || m.pow_into_exp(&base, &exp, 64 * limbs + 64, &mut got);
+                        if portable {
+                            with_portable(run);
+                        } else {
+                            run();
+                        }
+                        assert_eq!(
+                            got, want,
+                            "{limbs} limbs, hi = {hi:#x}, portable {portable}"
+                        );
+                    }
                 }
             }
         }
