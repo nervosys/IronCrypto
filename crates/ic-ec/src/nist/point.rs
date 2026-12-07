@@ -609,6 +609,14 @@ impl<C: Curve> Point<C> {
     }
 
     /// The point with these Jacobian coordinates, for a table scan.
+    ///
+    /// Gated on its callers: the x86-64 backends, P-521's 58-bit field on
+    /// 64-bit targets, and the probes. A 32-bit build has none of them.
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_pointer_width = "64", not(ic_limb32)),
+        feature = "ct-probes"
+    ))]
     #[inline]
     pub(crate) fn from_coordinates(x: C::Field, y: C::Field, z: C::Field) -> Self {
         Point { x, y, z }
