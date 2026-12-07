@@ -605,6 +605,11 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("ffdhe4096", &[Assumption::FfDiscreteLog]),
     ("ffdhe6144", &[Assumption::FfDiscreteLog]),
     ("ffdhe8192", &[Assumption::FfDiscreteLog]),
+    ("modp-2048", &[Assumption::FfDiscreteLog]),
+    ("modp-3072", &[Assumption::FfDiscreteLog]),
+    ("modp-4096", &[Assumption::FfDiscreteLog]),
+    ("modp-6144", &[Assumption::FfDiscreteLog]),
+    ("modp-8192", &[Assumption::FfDiscreteLog]),
     ("dsa", &[Assumption::FfDiscreteLog]),
     // OPAQUE only pairs with its key stretching function in the registry, but
     // a real one is required (opaque-real-ksf): Argon2id rests on BLAKE2, and

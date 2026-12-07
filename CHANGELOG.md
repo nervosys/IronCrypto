@@ -68,6 +68,28 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   tell a replay or stale counter from a forgery in its diagnostics, or drop
   one before the AEAD; `true` is not authenticity. The open functions run the
   same check, and their errors stay `AuthenticationFailed` whichever failed.
+
+- **Finite-field Diffie-Hellman over the RFC 3526 MODP groups**,
+  MODP-2048 to MODP-8192 (groups 14 to 18), as
+  `ic_rsa::{Modp2048, Modp3072, Modp4096, Modp6144, Modp8192}` beside the
+  RFC 7919 groups, with the same API (`KeyAgreement`, `generate_key_pair`,
+  `validate_public_key`), the same constant-time exponentiation and stack
+  scrub, the same peer-key checks (`2 <= y <= p - 2` and `y^q = 1`) and the
+  same private-key lengths by size (32 to 64 bytes, twice SP 800-56A Rev. 3
+  appendix D's strength). They are what SSH's
+  `diffie-hellman-group14-sha256` (RFC 9142's MUST), `group16-sha512` and
+  `group18-sha512` use, and SP 800-56A appendix D approves them. The primes
+  are copied from RFC 3526's text and re-derived from its formula with `pi`,
+  in Python and in a Rust test, and are safe primes. MODP-2048 is checked
+  against NIST's ACVP `safePrimes` key-generation and key-verification
+  samples (13 cases); NIST publishes no MODP shared secret, so agreement,
+  and the four wider groups, are checked against CPython's own `pow`
+  (`scripts/gen_modp_vectors.py`), a cross-check rather than a published
+  vector (docs/FIPS.md). Five CASTs (`modp-2048` with the ACVP values, the
+  others pairwise): `TEST_COUNT` 153, 94 approved-only, both integrity tags
+  recomputed. Ontology entries `modp-2048` to `modp-8192` (aliases
+  `group14` and so on), approved, with RFC 3526 as a new standard;
+  `ffdh-named-groups-only` now names both RFCs.
 - **HPKE with post-quantum and hybrid KEMs** (`ic_hpke::pq`), from
   draft-ietf-hpke-pq-05, an Internet-Draft, not an RFC: base mode with KEM
   0x0051 MLKEM1024-P384, 0x0042 ML-KEM-1024 and 0x647A X-Wing, over RFC

@@ -891,6 +891,11 @@ const SP80056A_REQS: [Requirement; 1] = [Requirement {
         "ffdhe4096",
         "ffdhe6144",
         "ffdhe8192",
+        "modp-2048",
+        "modp-3072",
+        "modp-4096",
+        "modp-6144",
+        "modp-8192",
     ],
     compliance: Compliance::Met {
         file: "crates/ic-rsa/src/ffdh.rs",
@@ -1154,7 +1159,7 @@ pub static STANDARDS: &[Standard] = &[
         url: "https://doi.org/10.6028/NIST.SP.800-56A",
         summary: "Diffie-Hellman and ECDH key establishment, including the public-key \
                   validation an implementation must perform on a peer's contribution, and \
-                  the safe-prime groups of appendix D that RFC 7919 names.",
+                  the safe-prime groups of appendix D that RFC 7919 and RFC 3526 name.",
         requirements: &SP80056A_REQS,
     },
     Standard {
@@ -1460,6 +1465,21 @@ pub static STANDARDS: &[Standard] = &[
         url: "https://www.rfc-editor.org/rfc/rfc3394",
         summary: "AES-KW, with the published test vectors this library checks against. Those \
                   vectors are bundled in `testvectors/aes-kw.json`.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 3526",
+        title: "More Modular Exponential (MODP) Diffie-Hellman groups for Internet Key \
+                Exchange (IKE)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2003,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc3526",
+        summary: "The MODP safe-prime groups 14 to 18, 2048 to 8192 bits, derived from the \
+                  digits of pi, with generator 2: IKE's, and SSH's diffie-hellman-group14, \
+                  group16 and group18 key exchanges.",
         requirements: &NO_REQS,
     },
     Standard {

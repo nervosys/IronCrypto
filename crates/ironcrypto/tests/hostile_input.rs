@@ -464,10 +464,11 @@ fn rsa_oaep_decryption_is_total_and_uniform() {
 ///
 /// Every group takes the structured keys that fail the cheap range and length
 /// checks, and one in range and outside the subgroup, which only `y^q = 1`
-/// catches. ffdhe2048 and ffdhe3072 also take random keys, which are in the
-/// subgroup half the time and so cannot all be refused; the wider groups do not,
-/// since a debug build takes seconds for each exponentiation. The three narrower groups
-/// are also shown to accept a genuine key.
+/// catches. The 2048- and 3072-bit groups of each family, RFC 7919's and
+/// RFC 3526's, also take random keys, which are in the subgroup half the time
+/// and so cannot all be refused; the wider groups do not, since a debug build
+/// takes seconds for each exponentiation. The three narrower groups of each
+/// family are also shown to accept a genuine key.
 #[test]
 fn ffdh_peer_keys_are_total_on_hostile_input() {
     use ironcrypto::prelude::{Algorithm, KeyAgreement};
@@ -562,6 +563,13 @@ fn ffdh_peer_keys_are_total_on_hostile_input() {
     hammer!(rsa::Ffdhe4096, 0, 7, true);
     hammer!(rsa::Ffdhe6144, 0, 5, false);
     hammer!(rsa::Ffdhe8192, 0, 5, false);
+    // The RFC 3526 groups. In MODP-2048, 3, 5 and 7 are all residues; 11 is
+    // the least that is not.
+    hammer!(rsa::Modp2048, 10, 11, true);
+    hammer!(rsa::Modp3072, 1, 5, true);
+    hammer!(rsa::Modp4096, 0, 5, true);
+    hammer!(rsa::Modp6144, 0, 5, false);
+    hammer!(rsa::Modp8192, 0, 19, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1093,6 +1101,11 @@ fn hammered_here() -> Vec<&'static str> {
         "ffdhe4096",
         "ffdhe6144",
         "ffdhe8192",
+        "modp-2048",
+        "modp-3072",
+        "modp-4096",
+        "modp-6144",
+        "modp-8192",
         "x25519",
         "x448",
         "ml-kem-768",

@@ -3155,7 +3155,10 @@ ffdhe2048 rows and the two wide groups and leaves 413 to 540 bytes of the
 others; 64 KiB clears every row. So `public_key_of` and `agree_with`, behind
 `public_key`, `agree` and `generate_key_pair`, do their work in an
 `#[inline(never)]` inner function and scrub 64 KiB on return, for every
-group: 9.5 KiB over 55823.
+group: 9.5 KiB over 55823. The RFC 3526 MODP groups, added 2026-12-07,
+run the same functions at the same widths, so the same depths apply; they
+were not measured separately. `tests/stack_scrub.rs` and
+`tests/no_std_residue.rs` run MODP-2048 beside ffdhe2048.
 
 **After.** With the scrubs in the library and the harness scrubbing
 nothing, on all three builds: FFDH `public_key` and `agree`, 3 or 4 bytes

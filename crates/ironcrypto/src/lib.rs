@@ -250,6 +250,7 @@ pub mod prelude {
     pub use ic_mac::{CmacAes256, HmacSha256, HmacSha384, HmacSha512};
     pub use ic_mac::{Kmac128, Kmac256};
     pub use ic_rsa::{Ffdhe2048, Ffdhe3072, Ffdhe4096, Ffdhe6144, Ffdhe8192};
+    pub use ic_rsa::{Modp2048, Modp3072, Modp4096, Modp6144, Modp8192};
     pub use ic_rsa::{OaepSha256, OaepSha384, OaepSha512};
     pub use ic_rsa::{Pkcs1Sha256, Pkcs1Sha384, Pkcs1Sha512, PssSha256, PssSha384, PssSha512};
     pub use ic_rsa::{RsaPrivateKey, RsaPublicKey};

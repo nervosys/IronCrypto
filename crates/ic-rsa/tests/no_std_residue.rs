@@ -3,9 +3,10 @@
 //! stays. This checks that the named secrets are not among it, in the
 //! painted stack below the caller, in either byte order:
 //!
-//! - after `Ffdhe2048::public_key` and `Ffdhe2048::agree`, no sixteen-byte
-//!   run of the private key or the shared secret (docs/CONSTANT_TIME.md,
-//!   "Ed448, RSA and FFDH residue without `std`" and "Residue follow-ups");
+//! - after `Ffdhe2048::public_key` and `Ffdhe2048::agree`, and the same two
+//!   on `Modp2048`, no sixteen-byte run of the private key or the shared
+//!   secret (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without
+//!   `std`" and "Residue follow-ups");
 //! - after `RsaPrivateKey::from_primes`, `generate`, `raw_private`,
 //!   `exponent_bytes` and the primality test on each prime, no eight-byte
 //!   run of `p`, `q`, `p - 1`, `q - 1`, `d`, `dP`, `dQ` or `qInv`
@@ -43,7 +44,7 @@
 #![cfg(all(not(miri), not(debug_assertions)))]
 
 use ic_core::traits::KeyAgreement;
-use ic_rsa::{Ffdhe2048, RsaPrivateKey};
+use ic_rsa::{Ffdhe2048, Modp2048, RsaPrivateKey};
 use std::hint::black_box;
 
 /// Bytes painted and read back below the probe: deeper than the
@@ -90,8 +91,8 @@ fn image(f: &mut dyn FnMut()) -> Vec<u8> {
     out
 }
 
-fn key(fill: u8) -> Vec<u8> {
-    let mut k: Vec<u8> = (0..Ffdhe2048::PRIVATE_KEY_LEN)
+fn key<K: KeyAgreement>(fill: u8) -> Vec<u8> {
+    let mut k: Vec<u8> = (0..K::PRIVATE_KEY_LEN)
         .map(|i| fill ^ (i as u8).wrapping_mul(53))
         .collect();
     k[0] |= 0x80;
@@ -124,21 +125,20 @@ fn find(img: &[u8], value: &[u8]) -> Option<(&'static str, usize)> {
     find_run(img, value, RUN)
 }
 
-fn check() {
-    let mut peer = vec![0u8; Ffdhe2048::PUBLIC_KEY_LEN];
-    Ffdhe2048::public_key(&key(0x17), &mut peer).unwrap();
-    let mut failures = Vec::new();
+fn check_group<K: KeyAgreement>(failures: &mut Vec<String>) {
+    let mut peer = vec![0u8; K::PUBLIC_KEY_LEN];
+    K::public_key(&key::<K>(0x17), &mut peer).unwrap();
     for fill in [0x3c, 0xd2] {
-        let private = key(fill);
-        let mut z = vec![0u8; Ffdhe2048::SHARED_SECRET_LEN];
-        Ffdhe2048::agree(&private, &peer, &mut z).unwrap();
-        let mut out = vec![0u8; Ffdhe2048::PUBLIC_KEY_LEN];
+        let private = key::<K>(fill);
+        let mut z = vec![0u8; K::SHARED_SECRET_LEN];
+        K::agree(&private, &peer, &mut z).unwrap();
+        let mut out = vec![0u8; K::PUBLIC_KEY_LEN];
         for op in ["public_key", "agree"] {
             let mut f = || {
                 if op == "agree" {
-                    Ffdhe2048::agree(black_box(&private), &peer, &mut out).unwrap();
+                    K::agree(black_box(&private), &peer, &mut out).unwrap();
                 } else {
-                    Ffdhe2048::public_key(black_box(&private), &mut out).unwrap();
+                    K::public_key(black_box(&private), &mut out).unwrap();
                 }
             };
             f();
@@ -146,12 +146,20 @@ fn check() {
             for (name, value) in [("private key", &private), ("shared secret", &z)] {
                 if let Some((form, depth)) = find(&img, value) {
                     failures.push(format!(
-                        "{op}, key {fill:#x}: {name}, {form}, {depth} bytes down"
+                        "{} {op}, key {fill:#x}: {name}, {form}, {depth} bytes down",
+                        K::NAME
                     ));
                 }
             }
         }
     }
+}
+
+fn check() {
+    let mut failures = Vec::new();
+    check_group::<Ffdhe2048>(&mut failures);
+    // An RFC 3526 group: the same code over a different prime.
+    check_group::<Modp2048>(&mut failures);
     assert!(failures.is_empty(), "left in dead stack: {failures:?}");
 }
 
