@@ -37,7 +37,7 @@
 //! Behind `std`, in a `static` per curve: one `OnceLock` per window, filled in
 //! order on first use, or earlier through [`crate::prepare`]. `no_std`
 //! multiplies the generator with [`Point::mul_scalar`], which uses this
-//! module's [`Window`] and [`signed_digits_w`] against the point it is given,
+//! module's [`Window`] and [`signed_digits_into`] against the point it is given,
 //! one window built per call: five bits per addition, without the storage.
 //!
 //! The storage is static, not heap. It used to be a `Vec`, and a caller that
@@ -223,7 +223,8 @@ impl<C: Curve> Comb<C> {
     pub(crate) fn mul_generic(&self, scalar: &C::Scalar) -> Point<C> {
         let bytes = Secret::new(Encoded(scalar.to_bytes()));
         debug_assert_eq!(bytes.as_ref().len(), C::SCALAR_BYTES);
-        let digits = Secret::new(signed_digits_w(bytes.as_ref(), WIDTH));
+        let mut digits = Secret::new([0i8; MAX_DIGITS_W]);
+        signed_digits_into(bytes.as_ref(), WIDTH, &mut digits);
         let n = digit_count(C::SCALAR_BYTES, WIDTH);
         let m = comb_span::<C>();
 
@@ -498,7 +499,8 @@ pub(crate) fn mul_generic<C: Curve, const E: usize>(
 ) -> Point<C> {
     let w = width::<E>();
     let bytes = Secret::new(Encoded(scalar.to_bytes()));
-    let digits = Secret::new(signed_digits_w(bytes.as_ref(), w));
+    let mut digits = Secret::new([0i8; MAX_DIGITS_W]);
+    signed_digits_into(bytes.as_ref(), w, &mut digits);
     let n = digit_count(bytes.as_ref().len(), w);
     debug_assert!(n <= windows.len());
 
@@ -540,28 +542,46 @@ pub(crate) const fn digit_count(len: usize, w: usize) -> usize {
     8 * len / w + 1
 }
 
-/// The widest digit expansion [`signed_digits_w`] produces: P-521's 66 bytes
-/// at four bits.
-const MAX_DIGITS_W: usize = 8 * 66 / 4 + 1;
+/// The widest digit expansion [`signed_digits_into`] produces: P-521's 66
+/// bytes at four bits.
+pub(crate) const MAX_DIGITS_W: usize = 8 * 66 / 4 + 1;
+
+/// [`signed_digits_into`] as a value, for a public scalar (`mul_vartime`)
+/// and the tests. A secret scalar's digits go straight into the caller's
+/// guarded slot instead: returned by value, out of line, they would be
+/// built in this frame and copied out, the copy here left behind.
+#[cfg(any(test, feature = "std"))]
+pub(crate) fn signed_digits_w(bytes: &[u8], w: usize) -> [i8; MAX_DIGITS_W] {
+    let mut digits = [0i8; MAX_DIGITS_W];
+    signed_digits_into(bytes, w, &mut digits);
+    digits
+}
 
 /// The scalar as signed digits of `w` bits, each in `[-2^(w-1), 2^(w-1))`
-/// but the top one, in `[0, 2^(w-1)]`, least significant first; `bytes` is
-/// big-endian.
+/// but the top one, in `[0, 2^(w-1)]`, least significant first, into
+/// `digits`, every entry above the last digit zero; `bytes` is big-endian.
 ///
 /// Branch-free in the scalar: each window's bits are read at a public
 /// position, the carry is `(v + 2^(w-1)) >> w`, and the digit is `v` less the
 /// carry shifted back. The top window absorbs the last carry.
-pub(crate) fn signed_digits_w(bytes: &[u8], w: usize) -> [i8; MAX_DIGITS_W] {
+///
+/// Into the caller's memory, and the scalar's words in a [`Secret`] wiped
+/// as this returns: called from many places, this is compiled out of line,
+/// and its frame held both the scalar, as words, and every digit, which it
+/// then copied out with `memcpy`; nothing cleared either
+/// (docs/CONSTANT_TIME.md, "The NIST curves' whole multiplications,
+/// probed").
+pub(crate) fn signed_digits_into(bytes: &[u8], w: usize, digits: &mut [i8; MAX_DIGITS_W]) {
     // Little-endian words, with room above the top for windows that run past
     // it.
-    let mut limbs = [0u64; 10];
+    let mut limbs = Secret::new([0u64; 10]);
     for (i, byte) in bytes.iter().rev().enumerate() {
         limbs[i / 8] |= (*byte as u64) << (8 * (i % 8));
     }
     let n = digit_count(bytes.len(), w);
     let mask = (1u64 << w) - 1;
     let half = 1i16 << (w - 1);
-    let mut digits = [0i8; MAX_DIGITS_W];
+    *digits = [0i8; MAX_DIGITS_W];
     let mut carry = 0i16;
     for (i, digit) in digits.iter_mut().take(n).enumerate() {
         let bit = w * i;
@@ -589,7 +609,6 @@ pub(crate) fn signed_digits_w(bytes: &[u8], w: usize) -> [i8; MAX_DIGITS_W] {
             *digit = (v - (carry << w)) as i8;
         }
     }
-    digits
 }
 
 /// A curve that knows how to multiply its own generator.

@@ -607,16 +607,34 @@ pub(crate) fn mul_scalar(
     p: &crate::nist::point::Point<crate::p256::P256>,
     scalar: &<crate::p256::P256 as crate::nist::point::Curve>::Scalar,
 ) -> Option<crate::nist::point::Point<crate::p256::P256>> {
-    use super::gentable::{digit_count, signed_digits_w, Window, WIDTH};
-    use crate::nist::arith::Field;
-    use crate::nist::point::Point;
-    use crate::p256::Fp;
     if !has_adx() {
         return None;
     }
+    // SAFETY: the CPU has BMI2 and ADX.
+    Some(unsafe { mul_scalar_unchecked(p, scalar) })
+}
+
+/// [`mul_scalar`] without the check of the CPU, which is the only branch
+/// `mul_scalar` adds: what the `ct_p256_mul_scalar` probe reads, in a probe
+/// build with BMI2 and ADX on, where every check inside this (the field's,
+/// the point formulas') is a constant `true`, as it is at run time here.
+///
+/// # Safety
+///
+/// The CPU must support BMI2 and ADX.
+#[inline(always)]
+pub(crate) unsafe fn mul_scalar_unchecked(
+    p: &crate::nist::point::Point<crate::p256::P256>,
+    scalar: &<crate::p256::P256 as crate::nist::point::Curve>::Scalar,
+) -> crate::nist::point::Point<crate::p256::P256> {
+    use super::gentable::{digit_count, signed_digits_into, Window, MAX_DIGITS_W, WIDTH};
+    use crate::nist::arith::Field;
+    use crate::nist::point::Point;
+    use crate::p256::Fp;
     let secret_bytes = Secret::new(Encoded(scalar.to_bytes()));
     let bytes = secret_bytes.as_ref();
-    let digits = Secret::new(signed_digits_w(bytes, WIDTH));
+    let mut digits = Secret::new([0i8; MAX_DIGITS_W]);
+    signed_digits_into(bytes, WIDTH, &mut digits);
     let n = digit_count(bytes.len(), WIDTH);
     let window = Window::new(p);
     // The selected entry, one guarded slot for every digit: assigned, not
@@ -656,7 +674,7 @@ pub(crate) fn mul_scalar(
     let [x, y, z] = unsafe { read::<LADDER, 3>(&buf, super::p256_x86_point::DOUBLE_IN_PLACE_X) };
     let acc = Point::from_coordinates(Fp(x), Fp(y), Fp(z));
     window.select_into(digits[0], &mut entry);
-    Some(acc.add(&entry))
+    acc.add(&entry)
 }
 
 /// Words of the buffer [`table_mul`] keeps: the mixed addition's slots.
@@ -680,7 +698,7 @@ pub(crate) fn table_mul<const E: usize>(
     windows: &crate::nist::gentable::Windows<crate::p256::P256, E>,
     scalar: &<crate::p256::P256 as crate::nist::point::Curve>::Scalar,
 ) -> Option<crate::nist::point::Point<crate::p256::P256>> {
-    use super::gentable::{digit_count, signed_digits_w, width, window};
+    use super::gentable::{digit_count, signed_digits_into, width, window, MAX_DIGITS_W};
     use crate::nist::arith::Field;
     use crate::nist::point::{Curve, Point};
     use crate::p256::{Fp, P256};
@@ -689,7 +707,8 @@ pub(crate) fn table_mul<const E: usize>(
     }
     let w = width::<E>();
     let secret_bytes = Secret::new(Encoded(scalar.to_bytes()));
-    let digits = Secret::new(signed_digits_w(secret_bytes.as_ref(), w));
+    let mut digits = Secret::new([0i8; MAX_DIGITS_W]);
+    signed_digits_into(secret_bytes.as_ref(), w, &mut digits);
     let n = digit_count(secret_bytes.as_ref().len(), w);
     // The first window whose addition must be complete: public, from the
     // curve and the width.
@@ -1449,6 +1468,26 @@ pub(crate) fn sub(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
     [r0, r1, r2, r3]
 }
 
+/// [`mul_scalar_unchecked`] on words, for `crate::ct_probes`.
+#[cfg(feature = "ct-probes")]
+pub(crate) mod probes {
+    use crate::p256::{Fn, Fp, P256};
+
+    /// `k * p`: `k` the scalar ring's Montgomery-form words, `p` and the
+    /// result Jacobian `Fp` words.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support BMI2 and ADX.
+    #[inline(always)]
+    pub(crate) unsafe fn mul_scalar(p: &[[u64; 4]; 3], k: &[u64; 4]) -> [[u64; 4]; 3] {
+        let p = crate::nist::point::Point::<P256>::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]));
+        // SAFETY: the caller guarantees the instructions exist.
+        let r = unsafe { super::mul_scalar_unchecked(&p, &Fn(*k)) };
+        [r.x().0, r.y().0, r.z().0]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1892,12 +1931,12 @@ mod tests {
         secret_probe::reset();
         mul_scalar(&Point::<P256>::generator(), k).expect("BMI2 and ADX");
         assert_eq!(probe::snapshot(), (1, 0), "mul_scalar");
-        assert_eq!(secret_probe::snapshot(), (3, 0), "mul_scalar's temporaries");
+        assert_eq!(secret_probe::snapshot(), (4, 0), "mul_scalar's temporaries");
         probe::reset();
         secret_probe::reset();
         crate::p256::table_mul_adx_for_tests(k).expect("BMI2 and ADX");
         assert_eq!(probe::snapshot(), (1, 0), "table_mul");
-        assert_eq!(secret_probe::snapshot(), (3, 0), "table_mul's temporaries");
+        assert_eq!(secret_probe::snapshot(), (4, 0), "table_mul's temporaries");
     }
 
     #[test]

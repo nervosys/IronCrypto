@@ -6453,4 +6453,223 @@ each is wider than any difference: parity.
   (`p256_x86::mul_scalar`), the IFMA ones, and `gentable`'s generic
   windowed one, which P-256 and P-384 run without either -- are not
   probes yet. The two rules here are what they would need for the same
-  copies and spilled counters; each would need its loops read.
+  copies and spilled counters; each would need its loops read. (Now
+  probes: "The NIST curves' whole multiplications, probed".)
+
+## The NIST curves' whole multiplications, probed, 2026-12-06
+
+"P-384's whole multiplication on MULX/ADX, probed" left three whole
+multiplications by a secret scalar without a probe: P-256's on MULX/ADX
+(`p256_x86::mul_scalar`), the two on AVX-512 IFMA (`ifma::mul_scalar`, P-256
+and P-384), and the generic windowed one (`Point::mul_scalar_generic`), which
+P-256 and P-384 run wherever neither assembly path applies: on aarch64 and
+every other target, and on x86-64 without BMI2 and ADX. All three are probes
+now. Reading them found one leak of the scalar into dead stack, fixed below,
+and nothing secret-dependent in the control flow.
+
+### The probes, and the builds they are read in
+
+- `ct_p256_mul_scalar` is `p256_x86::mul_scalar_unchecked`, split off from
+  `mul_scalar` as P-384's was: `mul_scalar` is now its CPU check and a
+  call. Read in the BMI2+ADX build (`X86_ADX_BUILD`), as `ct_p384_mul_scalar`.
+- `ct_p256_ifma_mul_scalar` and `ct_p384_ifma_mul_scalar` are
+  `ifma::mul_scalar_unguarded`, the multiplication inside its two guards,
+  with the vector clear (`Cleared`) and without Intel's MCDT guard, whose two
+  branches are on the CPU's `MCDT_NO` and on MXCSR as the caller left it.
+  `mul_scalar` is now the guards and a call, inlined; the locals drop before
+  the guards as they did. The probe holds no `Ifma` token and makes one, as
+  the kernel probes call the kernels unchecked.
+- `ct_p256_mul_scalar_generic` and `ct_p384_mul_scalar_generic` are
+  `Point::mul_scalar_generic` on each curve, in the default build of every
+  64-bit target (`NIST_64`).
+
+The build the IFMA probes are read in. They choose IFMA at run time, by
+CPUID, on any build (`avx512::ifma`); no `cfg` they compile under names an
+AVX-512 feature. What a build's features do decide inside them is the `Fp`
+arithmetic -- the conversion out of lanes, the complete addition of the last
+digit -- which `has_adx` selects, and every CPU with IFMA has BMI2 and ADX.
+So they are read in the BMI2+ADX build, beside the MULX/ADX ones, where that
+arithmetic is the assembly such a CPU runs. As a check, not kept, all four
+were also built and read once with BMI2, ADX, AVX2, AVX-512F, -DQ, -VL and
+IFMA all on: no failure, the same counts of loops, and fewer copies (2, 2,
+1 and 4), since LLVM then inlines the smaller ones as `zmm` moves. That
+build compiles the Rust around the kernels as no released binary does, so
+the audit does not read it.
+
+### What the probes found
+
+**The scalar in the recoding's dead frame (fixed).** `signed_digits_w`,
+which every windowed NIST multiplication calls first -- the generic one,
+both MULX/ADX ones, the three IFMA ones, a prepared key's comb and the
+generator table -- returned the digits by value. Called from that many
+places it is compiled out of line, its length a parameter, and its frame
+held the secret scalar twice: as little-endian words, built in place
+(`orq %r10, (%rsp,%rdi,8)`, 80 bytes from `(%rsp)`), and as its signed
+digits (`movb %dil, 80(%rsp,%rdx)`, 133 bytes), which it then copied to the
+caller (`leaq 80(%rsp), %rsi; movl $133, %edx; callq
+*memcpy@GOTPCREL(%rip)`) and returned (`addq $216, %rsp; ...; retq`) with
+neither cleared. That is the `ic-ec` library itself, release, with `std`,
+at 855725a; the probe build compiled it the same way. The callers had held the digits in a
+`Secret` since "The scalar and the entry in the multiplications' frames",
+but that wipes the caller's copy, not this one. In a build with `std` the
+stack scrub that ECDH and ECDSA run on return clears it; without `std`, and
+in every other caller (the OPRF's evaluation, `Point::mul_scalar` called
+directly), the private key or the signing nonce stayed in dead stack below
+the caller until something overwrote it. Whether later calls at that depth
+always did was not measured; the stores are in the compiled code, and
+nothing cleared them.
+
+Now `signed_digits_into` writes the digits into the caller's slot -- every
+caller passes its `Secret` -- and holds the words in a `Secret` of its own,
+wiped as it returns: ten `movq $0` (x86-64; `str xzr` on aarch64) after the
+recoding, no copy. `signed_digits_w` remains, returning a value, for the
+public scalar of `gentable::mul_vartime` and the tests.
+
+`STACK_CLEAN` does not hold the recoding: it builds the words by an index
+into its frame, `orq %r11, -88(%rsp,%r10)` on x86-64 and `str x13, [x10,
+x15]` on aarch64, and the check cannot place an indexed store. A probe of
+it under `STACK_CLEAN` was tried here and dropped: it passed with the
+words' guard removed, because the check did not see the `orq` at all (next
+section). What guards the wipe is the reading above and the multiplications'
+`Secret` drop counts, which count the words' guard.
+
+**Three branches and a loop shape on public values, gone from the library
+rather than excused**, as before:
+
+- `ifma::Pair::wipe` iterated `self.v.iter_mut().flatten()`, which compiled
+  to a loop over pointers testing the inner iterator's state (`testq %rbx,
+  %rbx; je`, `cmpq %rax, %rbx; jne`, `testq %rcx, %rcx; je`, `jmp` back):
+  addresses in the frame, but branches the rules cannot tell from branches
+  on values. It is now one loop over both sets' vectors as one slice
+  (`as_flattened_mut`); the same stores. Two other forms passed the audit
+  and measured slower: nested loops, P-384's signing on IFMA about 15%,
+  and one loop per set, P-256's ECDH on IFMA about 40% (below).
+- `Point::mul_scalar_generic`'s digit loop, `for i in (1..n - 1).rev()`,
+  compiled on aarch64 to a test of `i + 1` in another register (`add x8,
+  x21, #1; cmp x8, #2; b.hi`), which the aarch64 counter rule does not read.
+  A `while` that decremented first compiled the same. It now steps its
+  counter last and tests it against zero, `subs x21, x21, #1; b.ne`; the
+  same digits in the same order.
+
+### One rule, for reviewers
+
+**"Spilled counters" reads a one-operand multiply as a read.** P-384's
+generic field product and square, out of line in
+`ct_p384_mul_scalar_generic`, and the scalar's conversion out of Montgomery
+form, each keep their row counter in a stack slot (`movq %rcx, -8(%rsp)`,
+the red zone; `112(%rsp)` in the probe's own body) and take multiplicands
+from the frame with one-operand `mulq`, `mulq -24(%rsp)`. `_writes_slot`
+took any instruction whose last operand names the stack as a store there,
+as wide as a vector store, so every `mulq` from the frame cleared the slot's
+claim to the counter and the loop failed. A one-operand `mul` or `imul`
+reads its operand and writes rdx:rax; it is now read as storing nothing.
+Any other one-operand instruction naming the slot (`inc`, `neg`, `not`,
+`dec`, `shl`, `set<cc>`) still overwrites it.
+
+`SpilledCounterTests` tests it both ways: the product's row shape passes
+with `mulq` and `imulq` reading the frame, the counter's own slot among
+them; the same row with each of those six instructions in the `mulq`'s
+place fails; and a real store into the counter's slot -- a move of eight,
+four or one byte, or a vector -- among the same multiplies still fails.
+Three mutations of the change each fail a test: the exemption removed,
+every one-operand instruction exempted, and the pattern matching any
+mnemonic; any mnemonic with any operand count, and every instruction taken
+as a read, fail the real-store test too.
+
+**`STACK_CLEAN` sees arithmetic into the frame.** On x86-64 it counted a
+store only from a move or a `set<cc>`, so `orq %r11, -88(%rsp)` -- the
+recoding's words, built a byte at a time -- was not a store to it at all;
+and its memory pattern required a scale with an index, so `-88(%rsp,%r10)`
+was not memory to it either. Both are stricter now: arithmetic with a
+memory destination in the frame (`add`, `sub`, `and`, `or`, `xor`, `adc`,
+`sbb`, the shifts and rotates; one-operand `inc`, `dec`, `neg`, `not`) is
+a store and never a clear, exempt only with an immediate source, as a
+move's constant is; an index with or without a scale fails as indexed.
+`_writes_slot` keeps its own widths. `StackResidueTests` tests it both
+ways; four mutations each fail a test: the arithmetic ignored, the scale
+required, a zero register's `or` taken as a clear, the one-operand forms
+ignored.
+
+`AdxBuildProbeTests` now requires all four probes in the BMI2+ADX build,
+each with ceilings, and each missing one by name.
+
+### Ceilings
+
+Each read in the assembly, rustc 1.100.0; the full reasons are beside each
+in `check-ct.py`.
+
+- `gentable::signed_digits_into`, out of line in every build here, is three
+  loops in each probe that reaches it: the bytes into words in pairs (`addq
+  $-2; jne`) with the odd one's exit (`cmpq $1; je`), and the windows,
+  counted from the length (`cmpq %rcx, %rsi`). `ct_p384_mul_scalar` rises
+  from eight loops to nine for that, and falls from twenty copies to
+  nineteen: the 133-byte digit copy is gone, and the identity's copies into
+  the multiples are fifteen.
+- `ct_p256_mul_scalar`: six loops (the recoding's three, the multiples
+  `addq $2; cmpq $13; jb`, the digits `decq; cmpq $2; ja`, the window read's
+  sixteen entries) and one copy, the sixteen multiples into the window (1536
+  bytes).
+- `ct_p256_ifma_mul_scalar`, `ct_p384_ifma_mul_scalar`: six and seven loops
+  (the recoding's three, the digits, the wipe of the window, the scan's
+  sixteen entries; on P-384 also `Fn::from_mont`'s six words) and five
+  copies each (memsets of the spill space, fifteen window entries and the
+  accumulator pair; two memcpys of one lane vector).
+- `ct_p256_mul_scalar_generic`: five loops on x86-64 (the recoding's three,
+  the digits `decq; jne`, the window read) and four on aarch64, where the
+  bytes become words in one loop. `ct_p384_mul_scalar_generic`: eight and
+  six, adding the scalar's conversion and the field's product, and on
+  x86-64 the square, out of line; and on x86-64 42 copies of one 144-byte
+  point through memcpy's GOT entry, the accumulator through each formula.
+
+No branch on a secret, no secret-indexed copy, no division in any of them.
+
+### Break-checks
+
+Each probe was broken in the library by a branch on the digit, `if
+digits[i] != 0` around the doubling (MULX/ADX, IFMA) or the addition
+(generic), audited, and restored: each failed at that branch, `je` and the
+`jmp`s around it on x86-64, `cbz w20` on aarch64 -- `ct_p256_mul_scalar`,
+`ct_p256_ifma_mul_scalar` and `ct_p384_ifma_mul_scalar` in the BMI2+ADX
+build, both generic probes on x86-64 and aarch64.
+
+### Speed
+
+Parity. 855725a against this, fat LTO, best of five batches of 200, ten
+rounds alternating, medians in microseconds, on one x86-64 CPU with BMI2,
+ADX and AVX-512 IFMA. The default build runs P-256's and P-384's ECDH on
+IFMA; `--cfg ic_no_avx512` on MULX/ADX. The generic multiplication and the
+recoding are measured through secp256k1 and brainpoolP384r1, which run
+them on every CPU; this one cannot take P-256 or P-384 to it.
+
+| | default, before | after | `ic_no_avx512`, before | after |
+|---|---|---|---|---|
+| ECDH P-256 | 24.0 | 24.4 | 30.0 | 29.8 |
+| ECDH P-384 | 72.3 | 76.0 | 102.5 | 104.0 |
+| ECDH secp256k1 | 81.3 | 82.8 | 81.6 | 82.7 |
+| ECDH brainpoolP384r1 | 293.6 | 301.4 | 290.3 | 293.3 |
+| ECDSA sign P-256 | 7.7 | 8.2 | 8.9 | 9.1 |
+| ECDSA sign P-384 | 42.5 | 39.8 | 47.6 | 48.2 |
+| ECDSA sign secp256k1 | 32.2 | 31.7 | 32.7 | 33.0 |
+
+Every difference is inside the spread of its own runs (P-384's ECDH on
+MULX/ADX: 95.8 to 112.9 before, 98.9 to 122.7 after), and the three that
+leaned slower in the default build did not repeat: a second run of it gave
+ECDH P-256 23.9 and 23.8, P-384 72.4 and 72.1, signing P-256 7.9 and 7.8. The `Pair::wipe`
+forms above that did not ship were not: with nested loops P-384's signing
+on IFMA measured 38.1 before and 44.2 after, in three runs; with one loop
+per set P-256's ECDH on IFMA measured 24.7 and 35.6, in three runs. Each
+passed the audit; neither shipped.
+
+### Left
+
+- The CPU checks themselves: `mul_scalar`'s `has_adx()` in P-256's and
+  P-384's MULX/ADX paths, and `Ifma::get` with the MCDT guard on the IFMA
+  ones. With `std` each is a load of a cached answer and a branch on it, the
+  same for every call; the probes start inside them.
+- A prepared key's comb (`Comb::mul_generic`, `ifma::comb_mul`) and the
+  generator table (`gentable::mul_generic`, `p256_x86::table_mul`,
+  `ifma::table_mul`) are probed by their steps, not whole.
+- `STACK_CLEAN` is not applied to the whole multiplications, whose frames
+  hold the accumulator and the formulas' temporaries ("The scalar and the
+  entry in the multiplications' frames"), nor to the recoding, whose
+  indexed stores it cannot place.

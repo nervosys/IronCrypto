@@ -698,23 +698,33 @@ impl<C: Curve> Point<C> {
     /// as much (docs/CONSTANT_TIME.md, "The scalar and the entry in the
     /// multiplications' frames").
     pub(crate) fn mul_scalar_generic(&self, scalar: &C::Scalar) -> Self {
-        use super::gentable::{digit_count, signed_digits_w, Window, WIDTH};
+        use super::gentable::{digit_count, signed_digits_into, Window, MAX_DIGITS_W, WIDTH};
 
         let secret_bytes = Secret::new(Encoded(scalar.to_bytes()));
         let bytes = secret_bytes.as_ref();
-        let digits = Secret::new(signed_digits_w(bytes, WIDTH));
+        let mut digits = Secret::new([0i8; MAX_DIGITS_W]);
+        signed_digits_into(bytes, WIDTH, &mut digits);
         let n = digit_count(bytes.len(), WIDTH);
         let window = Window::new(self);
 
         let mut acc = Self::zero();
         window.select_into(digits[n - 1], &mut acc);
         let mut entry = Secret::new(Self::zero());
-        for i in (1..n - 1).rev() {
+        // Digits `n - 2` down to 1, the counter stepped last and tested
+        // against zero: written as `(1..n - 1).rev()`, the loop compiled on
+        // aarch64 to a test of `i + 1` computed into another register (`add
+        // x8, x21, #1; cmp x8, #2; b.hi`), which `scripts/check-ct.py` cannot
+        // read as a counter, in a multiplication the
+        // `ct_p256_mul_scalar_generic` probe reads whole. The same digits, in
+        // the same order; `n` is at least 3 on every curve.
+        let mut i = n - 2;
+        while i != 0 {
             for _ in 0..WIDTH {
                 acc = acc.double();
             }
             window.select_into(digits[i], &mut entry);
             acc = acc.add_unequal(&entry);
+            i -= 1;
         }
         for _ in 0..WIDTH {
             acc = acc.double();
@@ -1200,6 +1210,21 @@ pub(crate) mod probes {
     ) -> [[u64; 4]; 3] {
         words(&point(p).add_affine_unequal_or_keep(&Fp(q[0]), &Fp(q[1]), keep))
     }
+
+    /// [`Point::mul_scalar_generic`] on P-256, `k * p`, the scalar secret:
+    /// what P-256's ECDH runs wherever neither assembly multiplication
+    /// applies. `k` the scalar ring's Montgomery-form words.
+    pub(crate) fn mul_scalar_generic(p: &[[u64; 4]; 3], k: &[u64; 4]) -> [[u64; 4]; 3] {
+        words(&point(p).mul_scalar_generic(&crate::p256::Fn(*k)))
+    }
+
+    /// The same on P-384.
+    pub(crate) fn p384_mul_scalar_generic(p: &[[u64; 6]; 3], k: &[u64; 6]) -> [[u64; 6]; 3] {
+        use crate::p384::{Fn, Fp, P384};
+        let p = Point::<P384>::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]));
+        let r = p.mul_scalar_generic(&Fn(*k));
+        [r.x().0, r.y().0, r.z().0]
+    }
 }
 
 #[cfg(test)]
@@ -1670,7 +1695,9 @@ mod tests {
 
     /// The portable multiplication and the prepared key's hold the scalar's
     /// bytes, its digits and the selected entry in [`Secret`] slots, wiped as
-    /// each returns: three drops each, every one clear, on every curve. Fails with the wipe removed from `Secret`'s
+    /// each returns, and the recoding its words of the scalar
+    /// (`gentable::signed_digits_into`): four drops each, every one clear, on
+    /// every curve. Fails with the wipe removed from `Secret`'s
     /// `Drop` (the second count), or with a guard removed (the first).
     #[cfg(feature = "std")]
     #[test]
@@ -1685,7 +1712,7 @@ mod tests {
                 let got = p.mul_scalar_generic(&k);
                 assert_eq!(
                     secret_probe::snapshot(),
-                    (3, 0),
+                    (4, 0),
                     "{} mul_scalar_generic",
                     C::NAME
                 );
@@ -1693,7 +1720,7 @@ mod tests {
                 let comb_got = comb.mul_generic(&k);
                 assert_eq!(
                     secret_probe::snapshot(),
-                    (3, 0),
+                    (4, 0),
                     "{} Comb::mul_generic",
                     C::NAME
                 );

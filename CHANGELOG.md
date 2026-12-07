@@ -78,6 +78,27 @@ all of them.
   of the 264 default-build probes are unchanged. `test-check-ct.py` tests
   each rule both ways (docs/CONSTANT_TIME.md, "P-384's whole multiplication
   on MULX/ADX, probed").
+- **Probes of the NIST curves' other whole multiplications.**
+  `ct_p256_mul_scalar` is P-256's on MULX/ADX without its CPU check
+  (`p256_x86::mul_scalar_unchecked`); `ct_p256_ifma_mul_scalar` and
+  `ct_p384_ifma_mul_scalar` are the AVX-512 IFMA ones inside their MCDT
+  guard (`ifma::mul_scalar_unguarded`), with the vector clear. All three
+  are read in the BMI2+ADX build beside `ct_p384_mul_scalar`: IFMA is chosen
+  at run time on any build, but the `Fp` arithmetic inside is chosen by
+  `has_adx`. `ct_p256_mul_scalar_generic` and `ct_p384_mul_scalar_generic`
+  are the generic windowed multiplication (`Point::mul_scalar_generic`),
+  what P-256 and P-384 run on aarch64 and on x86-64 without BMI2 and ADX, in
+  the default build of every 64-bit target (`NIST_64`). For reviewers, one
+  rule of `check-ct.py` is wider: **"spilled
+  counters"** reads a one-operand `mul` or `imul` from the frame as a read,
+  not a store into the counter's slot (it writes rdx:rax); any other
+  instruction naming the slot, and any real store into it, still overwrites
+  it. `test-check-ct.py` tests it both ways (docs/CONSTANT_TIME.md, "The
+  NIST curves' whole multiplications, probed"). And one is stricter: **`STACK_CLEAN`** on
+  x86-64 reads arithmetic into the frame (`orq %r11, -88(%rsp)`, `negq
+  -8(%rsp)`) as a store, never a clear, and an index without a scale
+  (`-88(%rsp,%r10)`) as an index; before, it saw neither. Tested both
+  ways, and each change break-checked by mutation.
 
 ### Changed
 
@@ -208,6 +229,27 @@ all of them.
 
 ### Fixed
 
+- **The NIST curves' recoding no longer leaves the secret scalar in its
+  dead frame.** `gentable::signed_digits_w`, which every windowed
+  multiplication in `nist` calls first -- P-256 and P-384 on every path,
+  and the other curves on the generic group law -- for ECDH, ECDSA
+  signing's nonce and the OPRF, is compiled out of line, and
+  built the scalar's words and its signed digits in its own frame, copied
+  the digits out with `memcpy` and returned without clearing either: the
+  private key or the nonce stayed in dead stack below the caller until
+  overwritten. With `std`, ECDH's and ECDSA's stack scrub cleared it; nothing
+  did without `std`, or for other callers. It is now `signed_digits_into`,
+  which writes the digits into the caller's guarded slot and wipes the words
+  as it returns (ten `movq $0` on x86-64, `str xzr` on aarch64, read in
+  the compiled code). Found by the new whole-multiplication probes; outputs
+  unchanged.
+  Two more public-value branches are gone in the same way as before: the
+  IFMA multiplications' wipe of their accumulator pair (a `flatten`
+  iterator's pointer tests) and the generic multiplication's digit loop on
+  aarch64 (a test of `i + 1`), each with the same operations in the same
+  order. ECDH and ECDSA signing on P-256 and P-384 measured at parity on
+  IFMA and MULX/ADX (docs/CONSTANT_TIME.md, "The NIST curves' whole
+  multiplications, probed").
 - **AVX-512 registers written undeclared can no longer be inlined into a
   caller compiled with AVX-512.** A correctness fix, not a secrecy one:
   where the build does not enable AVX-512F, the workspace's minimum Rust
