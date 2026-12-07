@@ -609,6 +609,26 @@ impl<A: Aead, const WORDS: usize> WindowedOpener<A, WORDS> {
         self.next.checked_sub(1)
     }
 
+    /// Whether [`WindowedOpener::open_counter`] with `counter` would pass the
+    /// window check: the counter is not the last value, which no sealer uses,
+    /// is not below the window, and has not been accepted already.
+    ///
+    /// `true` does not mean a datagram with this counter is authentic. Nothing
+    /// is authenticated here: the answer reads only the window and a public
+    /// value, so it is a diagnostic, telling a replay or a stale counter from
+    /// a datagram that failed authentication, and a pre-filter, dropping such
+    /// a datagram before the AEAD runs. Only `open` or `open_counter` decides
+    /// whether a datagram is genuine. Nothing changes: the window moves only
+    /// when one of them accepts a datagram.
+    ///
+    /// The open functions run this same check, and report its refusals as
+    /// [`AuthenticationFailed`](ic_core::ErrorKind::AuthenticationFailed) like
+    /// any other, so their errors do not say which check failed.
+    #[must_use]
+    pub fn would_accept(&self, counter: u64) -> bool {
+        self.check(counter).is_ok()
+    }
+
     /// Verify and decrypt `in_out` in place, under the nonce a [`Sealer`]
     /// returned.
     ///
@@ -672,7 +692,9 @@ impl<A: Aead, const WORDS: usize> WindowedOpener<A, WORDS> {
 
     /// Whether `counter` may be opened: RFC 4303 section 3.4.3's check, which
     /// reads the window and changes nothing. The counter is public, so
-    /// branching on it leaks nothing.
+    /// branching on it leaks nothing. The one check behind both
+    /// [`WindowedOpener::would_accept`] and the open functions, so the two
+    /// cannot disagree.
     fn check(&self, counter: u64) -> Result<()> {
         // A sealer refuses to use the last value, so it cannot be genuine,
         // and refusing it keeps `counter + 1` below from overflowing.
@@ -1439,6 +1461,55 @@ mod tests {
             open(&mut new_rx, &fresh_new).unwrap();
         }
 
+        /// `would_accept` refuses what the window refuses, accepts what it
+        /// accepts, and changes nothing, however often it is asked.
+        #[test]
+        fn would_accept_reads_the_window_and_changes_nothing() {
+            let w = WindowedOpener::<Aes256Gcm, 3>::WINDOW;
+            let mut rx = WindowedOpener::<Aes256Gcm, 3>::new(&KEY, FIX).unwrap();
+            // Before the first datagram, every counter but the last is fresh.
+            for c in [0u64, 1, 1000, u64::MAX - 1] {
+                assert!(rx.would_accept(c), "{c}");
+            }
+            assert!(!rx.would_accept(u64::MAX));
+            let high = 1000u64;
+            for c in [high - 5, high - 3, high] {
+                open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, c)).unwrap();
+            }
+            let before = (rx.next, rx.seen);
+            for _ in 0..3 {
+                // Seen.
+                for c in [high - 5, high - 3, high] {
+                    assert!(!rx.would_accept(c), "seen {c}");
+                }
+                // Too old: below the left edge, though never seen.
+                for c in [high - w, high - w - 1, 0] {
+                    assert!(!rx.would_accept(c), "old {c}");
+                }
+                // The last value, which no sealer uses.
+                assert!(!rx.would_accept(u64::MAX));
+                // Fresh: unseen in the window, at its left edge, and ahead.
+                for c in [high - 4, high - 1, high - (w - 1), high + 1, high + 10 * w] {
+                    assert!(rx.would_accept(c), "fresh {c}");
+                }
+            }
+            assert_eq!((rx.next, rx.seen), before, "would_accept changed state");
+            assert_eq!(rx.highest(), Some(high));
+            // Asking did not use up a counter: each fresh one still opens,
+            // and once opened is no longer accepted.
+            for c in [high - 4, high - (w - 1), high + 1] {
+                open(&mut rx, &seal_at::<Aes256Gcm>(&KEY, FIX, c)).unwrap();
+                assert!(!rx.would_accept(c), "opened {c}");
+            }
+            // A forgery passes the window check yet does not open: `true` is
+            // not authenticity.
+            let mut d = seal_at::<Aes256Gcm>(&KEY, FIX, high + 2);
+            d.tag[0] ^= 1;
+            assert!(rx.would_accept(high + 2));
+            assert_eq!(kind(open(&mut rx, &d)), ErrorKind::AuthenticationFailed);
+            assert!(rx.would_accept(high + 2));
+        }
+
         /// The window against a reference that knows nothing of bitmaps: the
         /// set of counters accepted and their maximum. A datagram opens iff it
         /// is authentic, not the last counter value, not in the set, and
@@ -1489,17 +1560,29 @@ mod tests {
                 if forged {
                     d.tag[(x % 16) as usize] ^= 1 << (x % 8);
                 }
+                // What the window alone says, before the datagram is tried.
+                let window_ok =
+                    c != u64::MAX && !seen.contains(&c) && max.is_none_or(|m| c > m || m - c < w);
+                let before = (rx.next, rx.seen);
+                let would = rx.would_accept(c);
+                assert_eq!((rx.next, rx.seen), before, "would_accept changed state");
+                assert_eq!(
+                    would, window_ok,
+                    "would_accept: W={W} seed={seed} step={step} c={c} max={max:?}"
+                );
                 let got = if (r >> 32) & 1 == 0 {
                     open(&mut rx, &d)
                 } else {
                     open_ctr(&mut rx, &d)
                 }
                 .is_ok();
-                let want = !forged
-                    && c != u64::MAX
-                    && !seen.contains(&c)
-                    && max.is_none_or(|m| c > m || m - c < w);
+                let want = !forged && window_ok;
                 assert_eq!(got, want, "W={W} seed={seed} step={step} c={c} max={max:?}");
+                // On an authentic datagram the window decides, so
+                // `would_accept` foretold the outcome.
+                if !forged {
+                    assert_eq!(would, got, "W={W} seed={seed} step={step} c={c}");
+                }
                 outcomes[if got {
                     0
                 } else if forged {
