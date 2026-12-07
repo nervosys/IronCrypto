@@ -585,7 +585,7 @@ fn encapsulate_with(
     let mut ss_pq = Zeroizing::new([0u8; 32]);
     pq.encapsulate(m, ek_pq, ct_pq, &mut ss_pq)?;
     ct_t_out.copy_from_slice(ct_t);
-    *shared = c2pri_combine(&ss_pq, ss_t, ct_t, ek_t, alg.label());
+    c2pri_combine(&ss_pq, ss_t, ct_t, ek_t, alg.label(), shared);
     Ok(())
 }
 
@@ -729,7 +729,7 @@ fn decapsulate_inner(
     let mut ss_t = Zeroizing::new([0u8; MAX_SCALAR]);
     let ss_t = &mut ss_t[..curve.scalar_len()];
     curve.agree(scalar, ct_t, ss_t)?;
-    *shared = c2pri_combine(&ss_pq, ss_t, ct_t, ek_t, alg.label());
+    c2pri_combine(&ss_pq, ss_t, ct_t, ek_t, alg.label(), shared);
     Ok(())
 }
 
@@ -835,7 +835,15 @@ mod tests {
         for (alg, ss_pq, ss_t, ct_t, ek_t, label, ss) in examples {
             assert_eq!(alg.label(), &hex(label)[..], "{}", alg.name());
             let ss_pq: [u8; 32] = hex(ss_pq).try_into().unwrap();
-            let got = c2pri_combine(&ss_pq, &hex(ss_t), &hex(ct_t), &hex(ek_t), alg.label());
+            let mut got = [0u8; 32];
+            c2pri_combine(
+                &ss_pq,
+                &hex(ss_t),
+                &hex(ct_t),
+                &hex(ek_t),
+                alg.label(),
+                &mut got,
+            );
             assert_eq!(got.to_vec(), hex(ss), "{}", alg.name());
         }
     }

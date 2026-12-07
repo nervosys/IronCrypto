@@ -190,6 +190,32 @@ all of them.
   `scripts/check.sh`, optimised. Signatures, keys and shared secrets are
   unchanged (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue without
   `std`").
+- **HMAC, SHA-2, HKDF and post-quantum HPKE leave fewer secrets in dead
+  stack.** SHA-2's and HMAC's finalizations took their states by value, so
+  each call left the moved-from state -- for HMAC-SHA-384 the key XOR the
+  pads, the inner digest and the tag -- in a frame nothing wiped. SHA-2 now
+  finishes in place into the caller's output; the internal `Digest` and
+  `Mac` traits gain `finalize_in_place` and `Mac` gains `rekey` (not API;
+  the public traits and `finalize` are unchanged, and SHA-2, SHA-3 and HMAC
+  implement them); HMAC finishes both states in place, wipes its inner
+  digest and XORs the key out of line; HKDF keys once per expansion, clones
+  per block and wipes each block. Without `std`, HMAC-SHA-384's `mac` left
+  1579 key-dependent bytes and now 111, and HKDF-SHA-256 no block of its
+  output. In `ic_hpke::pq`, MLKEM1024-P384's seed expansion and combiner
+  write into the caller's memory and the AEAD nonce into a wiped slot:
+  without `std`, setting up a receiver no longer leaves the ML-KEM or P-384
+  private key, z or the shared secret. With `std`, the setups,
+  `seal_in_place` and `open_in_place` scrub 32 KiB on return, measured:
+  after a seal or open no named secret is left. What remains, listed in
+  docs/CONSTANT_TIME.md, is the key schedule's output carried by the
+  returned context, `Mac::new`'s by-value keyed state, and RFC 6979's
+  helper in `ic-ec`, which needs a two-line change to use the new methods.
+  New tests `ic-kdf/tests/no_std_residue.rs`, run optimised by
+  `scripts/check.sh` too, and `ic-hpke/tests/stack_scrub.rs`. Outputs are
+  unchanged. HKDF is faster, since expand keys once per call rather than
+  once per block (HKDF-SHA-384, 112 bytes: 3.35 to 2.30 us); the rest
+  measured at parity (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE
+  residue").
 - The compiled-code probe build is pinned to rustc 1.100.0, in
   `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
   stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where

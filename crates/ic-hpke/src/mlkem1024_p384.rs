@@ -102,9 +102,27 @@ pub fn expand_seed(seed: &[u8; DECAPS_KEY_LEN]) -> Zeroizing<[u8; EXPANDED_SEED_
     wide
 }
 
+impl Expanded {
+    /// All zeros, for [`expand`] to fill.
+    fn empty() -> Self {
+        Self {
+            dk_pq: Zeroizing::new([0u8; mlkem::DECAPS_KEY_LEN]),
+            ek_pq: [0u8; mlkem::ENCAPS_KEY_LEN],
+            dk_t: Zeroizing::new([0u8; T_SCALAR]),
+            ek_t: [0u8; T_PUB],
+        }
+    }
+}
+
 /// `expandDecapsulationKey`: [`expand_seed`], split into ML-KEM's `d` and `z`
-/// and the P-384 scalar.
-fn expand(seed: &[u8; DECAPS_KEY_LEN]) -> Result<Expanded> {
+/// and the P-384 scalar, into `out`.
+///
+/// Into the caller's `Expanded`, which wipes its secret halves when it
+/// drops. Built here and returned by value, the 3168-byte ML-KEM
+/// decapsulation key and the P-384 scalar were copied into the caller, and
+/// the copy left in this frame was wiped by nothing (docs/CONSTANT_TIME.md,
+/// "HMAC, SHA-2 and HPKE residue").
+fn expand(seed: &[u8; DECAPS_KEY_LEN], out: &mut Expanded) -> Result<()> {
     let wide = expand_seed(seed);
 
     let mut d = Zeroizing::new([0u8; 32]);
@@ -112,17 +130,10 @@ fn expand(seed: &[u8; DECAPS_KEY_LEN]) -> Result<Expanded> {
     d.copy_from_slice(&wide[0..32]);
     z.copy_from_slice(&wide[32..64]);
 
-    let mut out = Expanded {
-        dk_pq: Zeroizing::new([0u8; mlkem::DECAPS_KEY_LEN]),
-        ek_pq: [0u8; mlkem::ENCAPS_KEY_LEN],
-        dk_t: Zeroizing::new([0u8; T_SCALAR]),
-        ek_t: [0u8; T_PUB],
-    };
     MlKem1024::keygen_deterministic(&d, &z, &mut out.ek_pq, &mut out.dk_pq)?;
     out.dk_t.copy_from_slice(&wide[64..112]);
     // Refuses zero and anything at or above the order: RandomScalar's failure.
-    <EcdhP384 as KeyAgreement>::public_key(&out.dk_t[..], &mut out.ek_t)?;
-    Ok(out)
+    <EcdhP384 as KeyAgreement>::public_key(&out.dk_t[..], &mut out.ek_t)
 }
 
 /// `C2PRICombiner(ss_PQ, ss_T, ct_T, ek_T, label)`:
@@ -137,17 +148,21 @@ pub(crate) fn c2pri_combine(
     ct_t: &[u8],
     ek_t: &[u8],
     label: &[u8],
-) -> [u8; 32] {
+    out: &mut [u8; 32],
+) {
     let mut h = Sha3_256::new();
     h.update(ss_pq);
     h.update(ss_t);
     h.update(ct_t);
     h.update(ek_t);
     h.update(label);
-    let digest = h.finalize();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(digest.as_ref());
-    out
+    // The shared secret, into the caller's buffer: the state finished in
+    // place and wiped as it drops, and this frame's digest wiped. Returned
+    // by value, it was left here twice (docs/CONSTANT_TIME.md, "HMAC, SHA-2
+    // and HPKE residue").
+    let mut digest = h.finalize_in_place();
+    out.copy_from_slice(&digest);
+    digest.zeroize();
 }
 
 /// `GenerateKeyPairDerand(seed)`: the encapsulation key of the seed.
@@ -159,7 +174,8 @@ pub fn generate_key_pair_derand(
     ek: &mut [u8; ENCAPS_KEY_LEN],
 ) -> Result<()> {
     ic_core::module::operational()?;
-    let e = expand(seed)?;
+    let mut e = Expanded::empty();
+    expand(seed, &mut e)?;
     ek[..mlkem::ENCAPS_KEY_LEN].copy_from_slice(&e.ek_pq);
     ek[mlkem::ENCAPS_KEY_LEN..].copy_from_slice(&e.ek_t);
     Ok(())
@@ -208,7 +224,7 @@ pub fn encapsulate_derand(
     let mut ss_pq = Zeroizing::new([0u8; 32]);
     MlKem1024::encapsulate_deterministic(&m, &ek_pq, &mut ct_pq, &mut ss_pq)?;
 
-    *shared = c2pri_combine(&ss_pq, &ss_t[..], &ct_t, &ek_t, &LABEL);
+    c2pri_combine(&ss_pq, &ss_t[..], &ct_t, &ek_t, &LABEL, shared);
     ct[..mlkem::CIPHERTEXT_LEN].copy_from_slice(&ct_pq);
     ct[mlkem::CIPHERTEXT_LEN..].copy_from_slice(&ct_t);
     Ok(())
@@ -237,7 +253,8 @@ pub fn decapsulate(
     shared: &mut [u8; SHARED_SECRET_LEN],
 ) -> Result<()> {
     ic_core::module::operational()?;
-    let e = expand(seed)?;
+    let mut e = Expanded::empty();
+    expand(seed, &mut e)?;
     let mut ct_pq = [0u8; mlkem::CIPHERTEXT_LEN];
     ct_pq.copy_from_slice(&ct[..mlkem::CIPHERTEXT_LEN]);
     let mut ct_t = [0u8; T_PUB];
@@ -248,7 +265,7 @@ pub fn decapsulate(
     let mut ss_t = Zeroizing::new([0u8; T_SCALAR]);
     <EcdhP384 as KeyAgreement>::agree(&e.dk_t[..], &ct_t, &mut ss_t[..])?;
 
-    *shared = c2pri_combine(&ss_pq, &ss_t[..], &ct_t, &e.ek_t, &LABEL);
+    c2pri_combine(&ss_pq, &ss_t[..], &ct_t, &e.ek_t, &LABEL, shared);
     Ok(())
 }
 

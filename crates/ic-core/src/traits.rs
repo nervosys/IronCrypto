@@ -151,6 +151,19 @@ pub mod internal {
         /// Consume the hasher and produce the digest.
         fn finalize(self) -> Self::Output;
 
+        /// Produce the digest without moving the hasher.
+        ///
+        /// The hasher is spent afterwards: drop it, which wipes it, and do
+        /// not absorb into it again. A state moved into [`Self::finalize`]
+        /// can be copied on the way, and the copy left behind is dropped by
+        /// nothing, so a keyed state -- HMAC's two -- is finished through
+        /// this instead (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE
+        /// residue"). SHA-2 and SHA-3 finish in place; the default finishes
+        /// a clone, which gives the same digest.
+        fn finalize_in_place(&mut self) -> Self::Output {
+            self.clone().finalize()
+        }
+
         /// Hash `data` in a single call.
         fn digest(data: &[u8]) -> Self::Output {
             let mut h = Self::new();
@@ -177,6 +190,28 @@ pub mod internal {
 
         /// Consume the instance and produce the tag.
         fn finalize(self) -> Self::Tag;
+
+        /// Produce the tag without moving the instance, as
+        /// [`Digest::finalize_in_place`] does for a hash: the instance is
+        /// spent afterwards, and wiped when it drops. HMAC finishes in place;
+        /// the default finishes a clone, which gives the same tag.
+        fn finalize_in_place(&mut self) -> Self::Tag {
+            self.clone().finalize()
+        }
+
+        /// Key this instance afresh with `key`, in place: what
+        /// `*self = Self::new(key)?` gives, without the copy of the new keyed
+        /// state that returning it by value leaves in the frame that built
+        /// it. The old state is wiped as it is replaced. HMAC keys in place;
+        /// the default assigns a new instance. Refuses as `new` does, and
+        /// leaves `self` as it was if it refuses.
+        fn rekey(&mut self, key: &[u8]) -> crate::Result<()>
+        where
+            Self: Sized,
+        {
+            *self = Self::new(key)?;
+            Ok(())
+        }
 
         /// One-shot authentication.
         fn mac(key: &[u8], data: &[u8]) -> crate::Result<Self::Tag>

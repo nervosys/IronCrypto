@@ -1,0 +1,244 @@
+//! The post-quantum HPKE operations scrub the stack they used.
+//!
+//! In `std` builds `pq::setup_sender`, `setup_receiver`, `seal_in_place` and
+//! `open_in_place` do their work in an inner function and call
+//! `ic_core::stack_scrub` when it returns (docs/CONSTANT_TIME.md, "HMAC,
+//! SHA-2 and HPKE residue"). This checks that the scrub runs, the way the
+//! measurement that sized it did: the stack below the caller is painted, the
+//! operation is called with one secret and then with another, and the two
+//! images are compared, from 1 KiB below the frame that calls the operation
+//! (6 KiB for a setup, see below) to 1 KiB short of the scrub's size.
+//!
+//! What differs: for opening and setting up a receiver, the recipient's key
+//! (and so the encapsulated key and ciphertext, which are the caller's); for
+//! sealing and setting up a sender, the encapsulation randomness. A setup's
+//! own frame, above its scrub, holds the context it returns, which carries
+//! the key schedule's output and is the caller's to drop: in a debug build
+//! that frame and its copies reach 4 KiB below the caller, so for a setup
+//! the window starts at 6 KiB.
+//!
+//! Every operation here leaves secret-dependent bytes in the window without
+//! the scrub (x86-64, 2026-12-06); with it, none. Whether the scrub is deep
+//! enough depends on the optimiser; the size was measured on release builds.
+
+#![cfg(all(feature = "std", not(miri)))]
+
+use ic_core::traits::RandomSource;
+use ic_hpke::pq::{self, KeyPair, PqKem, Suite};
+use std::cell::Cell;
+use std::hint::black_box;
+
+/// Bytes painted and read back below the probe.
+const REGION: usize = 96 * 1024;
+const PAINT: u8 = 0xA5;
+/// The library's scrub size, and how far short of it the window stops.
+const SCRUB: usize = 32768;
+const MARGIN: usize = 1024;
+/// Where the window starts for a setup, in bytes below the caller's frame:
+/// below the setup's own frame and the context it returns (see above).
+const SETUP_FROM: usize = 6 * 1024;
+
+thread_local! {
+    /// The address `mark` saw: just below the frame that calls the operation.
+    static FLOOR: Cell<usize> = const { Cell::new(0) };
+}
+
+#[inline(never)]
+fn paint() {
+    let mut buf = [PAINT; REGION + 4096];
+    black_box(&mut buf);
+}
+
+#[inline(never)]
+fn here() -> usize {
+    let marker = 0u8;
+    black_box(&marker) as *const u8 as usize
+}
+
+/// Called by a probe straight before the operation.
+#[inline(never)]
+fn mark() {
+    let at = here();
+    FLOOR.with(|f| f.set(at));
+}
+
+#[inline(never)]
+fn call(f: &mut dyn FnMut(usize), which: usize) {
+    f(which);
+}
+
+/// Paint, call `f(which)`, and read back the `REGION` bytes below this frame.
+/// Also returns how far below this frame the probe's `mark` was.
+#[inline(never)]
+fn image(f: &mut dyn FnMut(usize), which: usize) -> (Vec<u8>, usize) {
+    let mut out = vec![0u8; REGION];
+    let top = here();
+    FLOOR.with(|f| f.set(0));
+    paint();
+    call(f, which);
+    let floor = FLOOR.with(Cell::get);
+    assert!(
+        floor != 0 && floor < top,
+        "the probe did not mark its frame"
+    );
+    let base = top - REGION;
+    for (i, o) in out.iter_mut().enumerate() {
+        // SAFETY: the address lies in this thread's stack, below the current
+        // frame and inside the `REGION + 4096` bytes `paint` wrote, so it is
+        // mapped and readable; nothing else writes it while this runs.
+        *o = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
+    }
+    (out, top - floor)
+}
+
+/// Bytes in `window` below the caller's frame that differ between the two
+/// secrets and agree between two runs with the same one: the count and the
+/// deepest.
+fn secret_dependent(f: &mut dyn FnMut(usize), window: core::ops::Range<usize>) -> (usize, usize) {
+    // Warm: CPU detection and the module's self-tests.
+    f(0);
+    f(1);
+    let (a, floor) = image(f, 0);
+    let (a2, floor_a2) = image(f, 0);
+    let (b, floor_b) = image(f, 1);
+    let (b2, floor_b2) = image(f, 1);
+    assert!(
+        floor == floor_a2 && floor == floor_b && floor == floor_b2,
+        "the probe's frame moved between runs"
+    );
+    assert!(
+        floor + window.end <= REGION,
+        "the window runs past the paint"
+    );
+    let mut count = 0;
+    let mut deepest = 0;
+    for depth in window {
+        let i = REGION - floor - depth;
+        if a[i] != b[i] && a[i] == a2[i] && b[i] == b2[i] {
+            count += 1;
+            deepest = deepest.max(depth);
+        }
+    }
+    (count, deepest)
+}
+
+fn check(name: &str, from: usize, f: &mut dyn FnMut(usize), failures: &mut Vec<String>) {
+    let window = from..SCRUB - MARGIN;
+    let (count, deepest) = secret_dependent(f, window.clone());
+    if count != 0 {
+        failures.push(format!(
+            "{name}: {count} secret-dependent bytes {window:?} below the caller, deepest {deepest}"
+        ));
+    }
+}
+
+/// A source that gives the same byte every time, so that the encapsulation
+/// randomness is the same on every run with the same source.
+struct Fixed(u8);
+
+impl RandomSource for Fixed {
+    fn fill(&mut self, out: &mut [u8]) -> ic_core::Result<()> {
+        out.fill(self.0);
+        Ok(())
+    }
+}
+
+const INFO: &[u8] = b"stack scrub info";
+const AAD: &[u8] = b"stack scrub aad";
+
+fn run() -> Vec<String> {
+    let mut failures = Vec::new();
+    let suite = Suite::CNSA;
+    let keys = [
+        KeyPair::from_private(PqKem::MlKem1024P384, &[0x31; 32]).unwrap(),
+        KeyPair::from_private(PqKem::MlKem1024P384, &[0xc4; 32]).unwrap(),
+    ];
+    let bytes = [0x5au8, 0xa3];
+
+    check(
+        "setup_sender",
+        SETUP_FROM,
+        &mut |w| {
+            let mut rng = Fixed(bytes[w]);
+            mark();
+            let got = pq::setup_sender(suite, keys[0].public(), INFO, &mut rng);
+            drop(black_box(got.unwrap()));
+        },
+        &mut failures,
+    );
+
+    let mut message = [0u8; 64];
+    let mut tag = [0u8; 16];
+    check(
+        "seal_in_place",
+        MARGIN,
+        &mut |w| {
+            let mut rng = Fixed(bytes[w]);
+            message = [0x77; 64];
+            mark();
+            let got = pq::seal_in_place(
+                suite,
+                keys[0].public(),
+                INFO,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut rng,
+            );
+            black_box(got.unwrap());
+        },
+        &mut failures,
+    );
+
+    // A message sealed to each key, to open with it.
+    let sealed: Vec<_> = keys
+        .iter()
+        .map(|k| {
+            let mut m = [0x77u8; 64];
+            let mut t = [0u8; 16];
+            let enc =
+                pq::seal_in_place(suite, k.public(), INFO, AAD, &mut m, &mut t, &mut Fixed(9))
+                    .unwrap();
+            (enc, m, t)
+        })
+        .collect();
+
+    check(
+        "setup_receiver",
+        SETUP_FROM,
+        &mut |w| {
+            let enc = sealed[w].0.as_bytes();
+            mark();
+            let got = pq::setup_receiver(suite, enc, &keys[w], INFO);
+            drop(black_box(got.unwrap()));
+        },
+        &mut failures,
+    );
+
+    check(
+        "open_in_place",
+        MARGIN,
+        &mut |w| {
+            let (enc, m, t) = &sealed[w];
+            message = *m;
+            mark();
+            pq::open_in_place(suite, &keys[w], enc.as_bytes(), INFO, AAD, &mut message, t).unwrap();
+            black_box(&message);
+        },
+        &mut failures,
+    );
+    failures
+}
+
+#[test]
+fn pq_operations_leave_no_secret_dependent_stack_below_the_caller() {
+    // A thread of its own, so that the stack is large enough whatever the
+    // test runner's default, and nothing else runs on it.
+    let failures = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failures.is_empty(), "{failures:#?}");
+}

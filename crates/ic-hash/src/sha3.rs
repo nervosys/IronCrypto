@@ -403,6 +403,10 @@ macro_rules! sha3_hash {
             }
 
             fn finalize(mut self) -> Self::Output {
+                self.finalize_in_place()
+            }
+
+            fn finalize_in_place(&mut self) -> Self::Output {
                 let mut out = [0u8; $out];
                 self.0.finish();
                 self.0.squeeze(&mut out);
