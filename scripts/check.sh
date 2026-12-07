@@ -151,8 +151,13 @@ done
 # "Ed448, RSA and FFDH residue without `std`", "HMAC, SHA-2 and HPKE
 # residue" and "Keyed in place"). The ic-kdf one runs with `std` too, only
 # optimised, for the SHA-NI finish; the ic-hpke one checks a setup only
-# optimised.
+# optimised. The AES-GCM nonce ones run only optimised: in ic-kdf, whose
+# tests without std keep ic-cipher without it, the portable path, and with
+# std the AES-NI path, whose fused kernels ic-cipher's own test checks.
 echo "-- no_std residue, release"
+cargo test --release -p ic-kdf --no-default-features --test gcm_nonce_residue
+cargo test --release -p ic-kdf --test gcm_nonce_residue
+cargo test --release -p ic-cipher --lib -- gcm::tests::no_path_leaves_the_nonce_in_dead_stack
 cargo test --release -p ic-ec --no-default-features --test no_std_residue
 cargo test --release -p ic-hpke --no-default-features --test no_std_residue
 cargo test --release -p ic-kdf --no-default-features --test no_std_residue

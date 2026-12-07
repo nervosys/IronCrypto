@@ -241,12 +241,27 @@ all of them.
   exporter secret in either build, and AES-256-GCM through `new_in` none of
   its key or H. The GHASH table's drop wipes each table in its own loop.
   New tests `ic-hpke/tests/no_std_residue.rs`, and `ic-kdf`'s now run with
-  `std` too; both run optimised in `scripts/check.sh`. What is left: one
-  eight-byte run of the first nonce in AES-GCM's portable seal and open,
-  and `new` itself, which still returns by value. Outputs are unchanged.
+  `std` too; both run optimised in `scripts/check.sh`. `new` returns by
+  value; use `new_in` to key in place. Outputs are unchanged.
   With `std`, `Aes256Gcm::new` is faster (0.42 to 0.34 us) and so are the
   `Suite::CNSA` one-shots (seal 126 to 105 us, open 140 to 114); the rest
   measured at parity (docs/CONSTANT_TIME.md, "Keyed in place").
+- **AES-GCM no longer leaves part of its nonce in a dead frame.** For HPKE
+  the first message's nonce is the base nonce, a secret. The AES-NI path
+  kept `J0` in a callee-saved vector register across its calls, and the
+  portable path, without `std`, kept eight bytes of the counter block in a
+  callee-saved general register across each block encryption; each callee
+  saved the register in a frame nothing wiped. Both now reload the block
+  where it is used (AES-NI with a volatile read, the portable path through
+  `core::hint::black_box`), and the AES-NI counter block is wiped on drop. `pq::seal_in_place` and `open_in_place`
+  leave no run of the base nonce in either build. New tests:
+  `ic-kdf/tests/gcm_nonce_residue.rs` (`Aes256Gcm`, with and without
+  `std`), `ic-cipher`'s `no_path_leaves_the_nonce_in_dead_stack` (each
+  AES-NI kernel), and the base nonce searched for in
+  `ic-hpke/tests/no_std_residue.rs`; `scripts/check.sh` runs them
+  optimised. Outputs are unchanged; AES-256-GCM over 1 and 16 KiB measured at parity
+  with and without `std`, inside a noisy shared machine's spread
+  (docs/CONSTANT_TIME.md, "Keyed in place").
 - The compiled-code probe build is pinned to rustc 1.100.0, in
   `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
   stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where

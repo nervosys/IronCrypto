@@ -493,8 +493,32 @@ fn ctr_swap() -> __m128i {
     _mm_set_epi8(12, 13, 14, 15, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
 }
 
+/// `J0`, loaded afresh where it is used. It is the nonce, which for HPKE
+/// is secret: its first is the base nonce. Loaded once, it was kept in
+/// `xmm6`, which the Windows x64 convention makes callee-saved, across the
+/// calls that follow, and each callee that used `xmm6` saved it in its
+/// frame, three copies nothing wiped. A volatile read makes each load a new
+/// one, so `J0` lives in a register only from its load to its use
+/// (docs/CONSTANT_TIME.md, "Keyed in place"). Not `black_box`: through it,
+/// `probe_short` stopped inlining into its probe, and the probe's round
+/// count and lengths were no longer constants.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn load(j0: &[u8; BLOCK]) -> __m128i {
+    // SAFETY: `j0` is a reference, so valid for reads of its 16 bytes.
+    let j0: [u8; BLOCK] = unsafe { core::ptr::read_volatile(j0) };
+    // SAFETY: `j0` is 16 bytes; the load is unaligned.
+    unsafe { _mm_loadu_si128(j0.as_ptr() as *const __m128i) }
+}
+
 /// The counter, kept with its last 32 bits native-endian.
 struct Counter(__m128i);
+
+impl Drop for Counter {
+    fn drop(&mut self) {
+        wipe(core::slice::from_mut(&mut self.0));
+    }
+}
 
 impl Counter {
     /// The counter after `j0`: `inc32(j0)`.
@@ -664,7 +688,7 @@ fn finish(
     hk: &HashKey,
     g: &mut Pending,
     ctr: &mut Counter,
-    j0: __m128i,
+    j0: &[u8; BLOCK],
     ekj0: Option<__m128i>,
     tail: &mut [u8],
     aad_len: usize,
@@ -688,7 +712,7 @@ fn finish(
             (&mut s[1..], blocks)
         }
         None => {
-            s[0] = j0;
+            s[0] = load(j0);
             (&mut s[..], blocks + 1)
         }
     };
@@ -877,11 +901,9 @@ fn run_narrow(
     data: &mut [u8],
     encrypting: bool,
 ) -> [u8; BLOCK] {
-    // SAFETY: `j0` is 16 bytes; the load is unaligned.
-    let j0 = unsafe { _mm_loadu_si128(j0.as_ptr() as *const __m128i) };
     let mut g = Pending::new();
     g.push_padded(hk, aad);
-    let mut ctr = Counter::after(j0);
+    let mut ctr = Counter::after(load(j0));
     let data_len = data.len();
     let whole = data_len - data_len % NARROW;
     let (body, tail) = data.split_at_mut(whole);
@@ -889,7 +911,7 @@ fn run_narrow(
     if !body.is_empty() {
         // `E_K(J0)` first, so its latency overlaps the loop's.
         let (rk, rounds) = keys.enc_round_keys();
-        ekj0 = Some(aes1(rk, rounds, j0));
+        ekj0 = Some(aes1(rk, rounds, load(j0)));
         // The bulk loop takes `y` reduced. Without one, the AAD stays queued
         // and shares the tail's reduction.
         g.flush(hk);
@@ -929,11 +951,9 @@ pub(crate) unsafe fn probe_short(
     data: &mut [u8; 31],
     encrypting: bool,
 ) -> [u8; BLOCK] {
-    // SAFETY: `j0` is 16 bytes; the load is unaligned.
-    let j0 = unsafe { _mm_loadu_si128(j0.as_ptr() as *const __m128i) };
     let mut g = Pending::new();
     g.push_padded(hk, aad);
-    let mut ctr = Counter::after(j0);
+    let mut ctr = Counter::after(load(j0));
     finish(
         keys, hk, &mut g, &mut ctr, j0, None, data, 13, 31, encrypting,
     )
@@ -1024,11 +1044,9 @@ fn run_wide(
     data: &mut [u8],
     encrypting: bool,
 ) -> [u8; BLOCK] {
-    // SAFETY: `j0` is 16 bytes; the load is unaligned.
-    let j0 = unsafe { _mm_loadu_si128(j0.as_ptr() as *const __m128i) };
     let mut g = Pending::new();
     g.push_padded(hk, aad);
-    let mut ctr = Counter::after(j0);
+    let mut ctr = Counter::after(load(j0));
     let data_len = data.len();
     let wide = data_len - data_len % WIDE;
     let (body, rest) = data.split_at_mut(wide);
@@ -1039,7 +1057,7 @@ fn run_wide(
         // As in `run_narrow`: `E_K(J0)` first, and only a bulk loop needs `y`
         // reduced first.
         let (rk, rounds) = keys.enc_round_keys();
-        ekj0 = Some(aes1(rk, rounds, j0));
+        ekj0 = Some(aes1(rk, rounds, load(j0)));
         g.flush(hk);
     }
     if !body.is_empty() {

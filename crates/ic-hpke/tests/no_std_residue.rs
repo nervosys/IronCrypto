@@ -3,9 +3,9 @@
 //! checks that the key schedule's outputs are not among it: after
 //! `pq::setup_sender_derand` (its context dropped in place),
 //! `pq::seal_in_place` and `pq::open_in_place` under `Suite::CNSA`, no
-//! eight-byte run of the AEAD key, the exporter secret, or the key
-//! schedule's `secret` (as bytes, as HMAC-SHA-384 schedule words, or XOR
-//! either HMAC pad) is left in the painted stack below the caller
+//! eight-byte run of the AEAD key, the base nonce, the exporter secret, or
+//! the key schedule's `secret` (as bytes, as HMAC-SHA-384 schedule words, or
+//! XOR either HMAC pad) is left in the painted stack below the caller
 //! (docs/CONSTANT_TIME.md, "Keyed in place").
 //!
 //! Until 2026-12-06 the key schedule built the context in its own frame and
@@ -13,12 +13,11 @@
 //! value, and HMAC returned its keyed states by value: each move left a
 //! copy, and these secrets were found 20 to 120 times each.
 //!
-//! The base nonce is computed and checked but not searched for: one
-//! eight-byte run of it, the first message's nonce, is still left by
-//! AES-256-GCM's portable seal and open themselves (the same run is found
-//! sealing with `Aes256Gcm` directly under that nonce), where the counter
-//! blocks pass through the bitsliced AES. Not yet traced; recorded in
-//! docs/CONSTANT_TIME.md.
+//! Until the next change AES-GCM loaded the first message's nonce, the base
+//! nonce, once and kept it in a callee-saved register across the calls
+//! that followed, and each callee saved it in a frame nothing wiped: one
+//! eight-byte run of it was left. `ic-kdf`'s `gcm_nonce_residue.rs` checks
+//! AES-GCM alone, with and without `std`.
 //!
 //! The KEMs' and the field arithmetic's temporaries depend on the secrets
 //! too, and stay; none is a run of a named secret. With `std` the
@@ -178,6 +177,7 @@ fn secrets(kp: &KeyPair, byte: u8) -> Vec<(String, Vec<u8>)> {
         ("secret^opad".into(), pads(&secret, 0x5c)),
         ("secret".into(), secret),
         ("key".into(), key),
+        ("base_nonce".into(), base_nonce),
         ("exporter".into(), exporter),
     ]
 }

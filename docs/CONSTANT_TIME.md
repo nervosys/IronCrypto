@@ -6689,6 +6689,21 @@ with its AES-256-GCM key setup, itself returned by value from
   copy. Without `std` `in_slot` is inlined; scrubbing after the return
   rather than before it is what makes the unoptimised build pass
   `stack_scrub.rs`, whose setups' frames grew to 20 KiB of moves otherwise.
+- **The first nonce in AES-GCM.** For HPKE the first message's nonce is
+  the base nonce, a secret. Two loops kept part of it in a register the
+  Windows x64 convention makes callee-saved (`xmm6` to `xmm15`, `rbx`,
+  `rsi`, `rdi`, `rbp`, `r12` to `r15`) across a call, and each callee that
+  used the register saved it in its frame, which nothing wiped. On the
+  AES-NI path `J0` was loaded once and kept in `xmm6` across the calls that
+  follow (three saved copies); it is now loaded with a volatile read at
+  each use (`gcm_x86::load`), which LLVM cannot merge into one long-lived
+  load, and `Counter`, the running counter block, is wiped on drop.
+  `core::hint::black_box` there, tried first, stopped `probe_short`
+  inlining into its probe, so that the probe's round count and lengths
+  were no longer constants and `scripts/check-ct.py` failed it. On the portable path, without `std`, the CTR loop kept
+  the counter block's first eight bytes in `rbx` across each
+  `encrypt_blocks` call; it now reads the block through `black_box` each
+  time. Neither changes what is computed.
 
 ### Measured
 
@@ -6707,46 +6722,27 @@ harness's own.
 | HKDF-SHA-384, `std` | 2557: PRK pads 188, PRK 1 | 107: none |
 | HMAC-SHA-384 `new_in`, `update`, `finalize_in_place`, no `std` | (`new`: 2552, key pads 116) | 130: none |
 | HMAC-SHA-384 `new_in`, ..., `std` | (`new`: 2481, key pads 116) | 107: none |
-| AES-256-GCM `new` and a 64-byte seal, no `std` | 2061: H 18, key 9 | 1990: key 16 |
-| AES-256-GCM `new_in` and the seal, no `std` | -- | 1729: none |
-| AES-256-GCM `new` and the seal, `std` | 6356: H 40, key 194 | 3276: H 20, key 67 |
-| AES-256-GCM `new_in` and the seal, `std` | -- | 68: none |
+| AES-256-GCM `new_in` and a 64-byte seal, no `std` | (`new`: 2061: H 18, key 9) | 1729: none |
+| AES-256-GCM `new_in` and the seal, `std` | (`new`: 6356: H 40, key 194) | 68: none |
 | `pq::setup_sender`, dropped in place, no `std` | 11738: key 83, base_nonce 15, exporter 115, secret pads 94 | 11199: none |
 | `pq::setup_receiver`, dropped in place, no `std` | 7115: key 33, base_nonce 5, exporter 33, secret pads 94 | 5314: none |
-| `pq::seal_in_place`, no `std` | 16366: key 84, base_nonce 20, exporter 115, secret pads 94 | 14538: base_nonce 1 |
-| `pq::open_in_place`, no `std` | 6560: key 58, base_nonce 15, exporter 74, secret pads 94 | 4476: base_nonce 1 |
+| `pq::seal_in_place`, no `std` | 16366: key 84, base_nonce 20, exporter 115, secret pads 94 | 14535: none |
+| `pq::open_in_place`, no `std` | 6560: key 58, base_nonce 15, exporter 74, secret pads 94 | 4471: none |
 | `pq::setup_sender`, dropped in place, `std` | 5657: key 34, base_nonce 5, exporter 41, secret pads 18 | 1665: none |
 | `pq::setup_receiver`, dropped in place, `std` | 15: secret pads 9 | 7: none |
 | `pq::seal_in_place`, `std` | 3339: none | 3339: none |
 | `pq::open_in_place`, `std` | 7: none | 5: none |
 
-The HMAC rows' `new`/`update`/`finalize` and `mac` paths are unchanged
-(2608 key-dependent bytes for HMAC-SHA-384 `new` without `std`, key pads
-116 windows): `new` still returns by value, and that is the caller's
-choice now, with `new_in` beside it. The setups' rows with the context
-moved into `drop` still show its key, nonce and exporter (`std`: key 68,
-base_nonce 15, exporter 123): those copies are the caller's.
+The `pq::seal_in_place` and `open_in_place` rows without `std` are after
+the nonce change above; the rest were measured before it, and it does not
+change them (`std` rows remeasured: unchanged).
 
-### What is left, and why
+### Usage
 
-- **`new` itself.** `Mac::new` and `Aead::new` still return by value; the
-  copy is the caller's to avoid, through `new_in`. The library's own
-  callers have moved.
-- **One window of the first nonce without `std`.** After `pq::seal_in_place`
-  or `open_in_place`, one eight-byte run of the base nonce is left. It is
-  AES-256-GCM's portable path's own: sealing with `Aes256Gcm` directly
-  under that nonce leaves the same run, and the context's setup leaves
-  none. The counter blocks pass through the bitsliced AES (`transpose_in`
-  reads them as words); a barrier after `J0` and skipping the counter pass
-  did not remove it. Not yet traced. `ic-hpke/tests/no_std_residue.rs`
-  derives and checks the base nonce but does not search for it, and says
-  why.
-- **HMAC-SHA-256's tag with `std`**, through the public `new`, `update`,
-  `finalize`: the tag is returned to the caller by value, which is the
-  API.
-- **Unoptimised builds** move through more copies than any of this
-  removes; the claims are for optimised builds, and the tests that make
-  them say which checks run unoptimised.
+`Mac::new` and `Aead::new` return by value; use `new_in` to key in place.
+The library's own callers have moved. The claims here are for optimised
+builds; residue checks: see the tests below, which say which checks run
+unoptimised.
 
 ### Checks
 
@@ -6758,7 +6754,8 @@ base_nonce 15, exporter 123): those copies are the caller's.
   `secret`, key, base nonce and exporter secret by hand from the hybrid
   KEM's shared secret with HMAC, checks them against the library (a seal
   under the key and base nonce, an export), and fails on any eight-byte run
-  of the secret, its pads, the key or the exporter secret after
+  of the secret, its pads, the key, the base nonce or the exporter secret
+  after
   `setup_sender_derand` (optimised only), `seal_in_place` and
   `open_in_place`. Keying HPKE's AES-256-GCM with `new` again leaves the
   key; building the context in a plain `Option` instead of a `WipedSlot`
@@ -6776,6 +6773,20 @@ base_nonce 15, exporter 123): those copies are the caller's.
   vectors pin `new`, which is now `key_in_place` too.
 - The AES-NI vector-residue test passes again without relaxing it (see
   `HashKey`'s drop above).
+- AES-GCM's nonce, each path on a painted stack, sealing and opening 16,
+  64, 200 and 1024 bytes and failing on any eight-byte run of the nonce,
+  optimised only. `ic-kdf/tests/gcm_nonce_residue.rs` runs `Aes256Gcm`
+  from a crate whose tests keep `ic-cipher` without `std`, so that without
+  `std` it is the portable path and with `std` the AES-NI one. `ic-cipher`'s
+  `no_path_leaves_the_nonce_in_dead_stack` runs the AES-NI path without the
+  fused kernel and each fused kernel the CPU has. Break-checks: reading the
+  counter block without `black_box` again fails the first without `std`
+  (all four lengths); `gcm_x86.rs` as at b3b0b25 fails it with `std`, fails
+  the second for each fused kernel, and fails the HPKE test's base-nonce
+  search for `seal_in_place` and `open_in_place`. `ic-cipher`'s own unit
+  test does not catch the portable change: its build has `std` through its
+  dev-dependencies and inlines the portable path differently.
+  `scripts/check.sh` runs all three optimised.
 
 ### Speed
 
@@ -6794,3 +6805,17 @@ AES-256-GCM `new` there is 1.92 and 1.99 us (1.80-2.01 against
 1.84-2.47), and its seal and open over 64 bytes 1.03x and 1.02x, inside a
 spread of 22.6 to 29.5 us; no regression is separable from the noise
 here.
+
+The nonce change, measured the same way against b3b0b25 with a second
+worktree, six alternating rounds per build (medians, minimum to maximum):
+without `std`, the portable AES-256-GCM seal over 1 KiB 88.4 us
+(75.4-115.8) before and 95.8 (71.7-102.5) after, open 83.7 (75.0-96.5)
+and 93.5 (81.8-103.3); over 16 KiB seal 1500 (1309-1573) and 1579
+(1301-1781), open 1424 (1392-1660) and 1475 (1260-1701); over 8 KiB the
+same run gave 0.91x and 0.94x. With `std`, the final build (the volatile
+`J0` read), two runs of six: seal over 1 KiB 0.95x and 0.97x, open 0.91x
+and 0.98x; over 16 KiB seal 0.96x and 1.06x, open 1.11x (0.760 us,
+0.706-0.974, against 0.843, 0.695-1.145) and 0.96x. Each spread overlaps
+the other's, and the change adds one reload per block on the portable
+path and a few instructions per call on the AES-NI one: parity, on a
+machine another agent's builds shared.

@@ -315,7 +315,13 @@ pub(crate) fn ctr32_xor_generic<C: BlockCipher + ?Sized>(
     for chunk in data.chunks_mut(BLOCK_LEN * CTR_BATCH) {
         let blocks = chunk.len().div_ceil(BLOCK_LEN);
         for i in 0..blocks {
-            keystream[i * BLOCK_LEN..(i + 1) * BLOCK_LEN].copy_from_slice(counter);
+            // Read afresh each time. The first twelve bytes never change, so
+            // they were loaded once and kept in a callee-saved register
+            // across `encrypt_blocks`, which saved it in its frame: eight
+            // bytes of the nonce, for HPKE secret, that nothing wiped
+            // (docs/CONSTANT_TIME.md, "Keyed in place").
+            let block = core::hint::black_box(&*counter);
+            keystream[i * BLOCK_LEN..(i + 1) * BLOCK_LEN].copy_from_slice(block);
             increment_be32(counter);
         }
         cipher.encrypt_blocks(&mut keystream[..blocks * BLOCK_LEN])?;
@@ -652,6 +658,132 @@ aes_gcm!(Aes256Gcm, Aes256, "aes-256-gcm", "AES-256-GCM", 32);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No path of AES-256-GCM leaves an eight-byte run of its nonce in the
+    /// dead stack below it: the portable one (`gcm_core` over the bitsliced
+    /// AES), and on x86-64 the AES-NI one without the fused kernel and each
+    /// fused kernel this CPU has, sealing and opening 16, 64, 200 and 1024
+    /// bytes. For HPKE the first nonce is the base nonce, a secret. Each path
+    /// kept eight or twelve bytes of it in a callee-saved register across a
+    /// call, saved in the callee's frame (docs/CONSTANT_TIME.md, "Keyed in
+    /// place"). Optimised builds only: unoptimised, every local is a stack
+    /// slot of its own.
+    ///
+    /// This build inlines the portable path differently from a build without
+    /// `std`, and passes with its fix undone; `ic-kdf`'s
+    /// `tests/gcm_nonce_residue.rs`, without `std`, is the one that fails
+    /// then. The fused kernels' fix, undone, fails here.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn no_path_leaves_the_nonce_in_dead_stack() {
+        use std::hint::black_box;
+        const REGION: usize = 32 * 1024;
+        #[inline(never)]
+        fn paint() {
+            let mut b = [0xA5u8; REGION + 4096];
+            black_box(&mut b);
+        }
+        #[inline(never)]
+        fn here() -> usize {
+            let m = 0u8;
+            black_box(&m) as *const u8 as usize
+        }
+        #[inline(never)]
+        fn call(f: &mut dyn FnMut()) {
+            f();
+        }
+        /// Paint, call `f`, and read back the `REGION` bytes below.
+        #[inline(never)]
+        fn image(f: &mut dyn FnMut()) -> std::vec::Vec<u8> {
+            let mut out = std::vec![0u8; REGION];
+            let top = here();
+            paint();
+            call(f);
+            for (i, o) in out.iter_mut().enumerate() {
+                // SAFETY: below this frame, inside what `paint` wrote, so
+                // mapped and readable; nothing else writes it meanwhile.
+                *o = unsafe { core::ptr::read_volatile((top - REGION + i) as *const u8) };
+            }
+            out
+        }
+        fn run() -> std::vec::Vec<std::string::String> {
+            // On the heap, so that no copy of it is the test's own.
+            let nonce: std::boxed::Box<[u8; 12]> = black_box(std::boxed::Box::new([
+                0x91, 0x22, 0xb3, 0x44, 0xd5, 0x66, 0xf7, 0x18, 0x29, 0x3a, 0x4b, 0x5c,
+            ]));
+            let key = [0x3cu8; 32];
+            let portable = crate::Aes256::new_portable(&key).unwrap();
+            let mut paths: std::vec::Vec<(
+                std::string::String,
+                std::boxed::Box<dyn Fn(&mut [u8], &mut [u8; 16], bool)>,
+            )> = std::vec::Vec::new();
+            let n = nonce.clone();
+            paths.push((
+                "portable".into(),
+                std::boxed::Box::new(move |m, t, seal| {
+                    let want = gcm_core(&portable, &n[..], b"aad", m, seal).unwrap();
+                    if seal {
+                        *t = want;
+                    }
+                }),
+            ));
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            {
+                use crate::gcm_x86::Kernel;
+                for kernel in [
+                    None,
+                    Some(Kernel::Clmul8),
+                    Some(Kernel::Vaes256),
+                    Some(Kernel::Vaes512),
+                ] {
+                    let c = Aes256Gcm::with_kernel(&key, kernel).unwrap();
+                    if kernel.is_some() && c.kernel() != kernel {
+                        continue;
+                    }
+                    let n = nonce.clone();
+                    paths.push((
+                        std::format!("{kernel:?}"),
+                        std::boxed::Box::new(move |m, t, seal| {
+                            if seal {
+                                c.seal_detached(&n[..], b"aad", m, t).unwrap();
+                            } else {
+                                c.open_detached(&n[..], b"aad", m, t).unwrap();
+                            }
+                        }),
+                    ));
+                }
+            }
+            let mut left = std::vec::Vec::new();
+            for (name, op) in &paths {
+                for len in [16usize, 64, 200, 1024] {
+                    let mut m = std::vec![0x77u8; len];
+                    let mut t = [0u8; 16];
+                    let mut f = || {
+                        m.fill(0x77);
+                        op(&mut m, &mut t, true);
+                        op(&mut m, &mut t, false);
+                    };
+                    f();
+                    let img = image(&mut f);
+                    let hit = nonce.windows(8).any(|run| img.windows(8).any(|w| w == run));
+                    if hit {
+                        left.push(std::format!("{name}, {len} bytes"));
+                    }
+                }
+            }
+            left
+        }
+        let left = std::thread::Builder::new()
+            .stack_size(4 << 20)
+            .spawn(run)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(
+            left.is_empty(),
+            "the nonce was left in dead stack: {left:?}"
+        );
+    }
 
     /// Keyed in place, each AEAD seals and opens as `new`'s instance does;
     /// a key of the wrong length is refused and leaves the slot as it was.
