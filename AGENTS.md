@@ -61,7 +61,12 @@ them with reasons. A test fails if this list and that one disagree.
   `ic_cipher::Sealer`, which chooses each nonce itself, and `Opener`, which
   refuses replays. For a store that can be restored from a backup or cloned,
   use `Sealer::derive` (a fresh salt, so a fresh key, per opening) rather than
-  persisting a counter. Pass a nonce by hand only where a protocol dictates it.
+  persisting a counter. For datagrams, which arrive reordered, open with
+  `ic_cipher::WindowedOpener`, which accepts each counter once within an
+  RFC 4303 anti-replay window: one per key, and keep the previous key's opener
+  through a rekey's grace period. The rule is per `(key, nonce)`: counters
+  restarting at zero under a fresh key are correct. Pass a nonce by hand only
+  where a protocol dictates it.
   Through MCP, omit `crypto_seal`'s nonce and one is drawn for you; a nonce you
   pass is refused unless you also set `protocol_nonce: true`, for a protocol
   that dictates it.
