@@ -111,17 +111,48 @@ impl Keys {
     #[target_feature(enable = "neon")]
     #[target_feature(enable = "aes")]
     pub unsafe fn load(sched: &Schedule) -> Keys {
+        let mut keys = Keys::zeroed();
+        // SAFETY: this function's own contract is `load_into`'s.
+        unsafe { keys.load_into(sched) };
+        keys
+    }
+
+    /// Round keys that hold no key, for storage that [`Keys::load_into`]
+    /// then fills where it lies.
+    pub(crate) fn zeroed() -> Keys {
+        Keys {
+            // SAFETY: all-zero bits are a valid `uint8x16_t`.
+            enc: unsafe { core::mem::zeroed() },
+            // SAFETY: as above.
+            dec: unsafe { core::mem::zeroed() },
+            rounds: 0,
+        }
+    }
+
+    /// [`Keys::load`] into these keys, where they lie, replacing whatever
+    /// they held (docs/CONSTANT_TIME.md, "Keyed in place").
+    ///
+    /// # Safety
+    ///
+    /// As for [`Keys::load`].
+    #[target_feature(enable = "neon")]
+    #[target_feature(enable = "aes")]
+    pub(crate) unsafe fn load_into(&mut self, sched: &Schedule) {
         let rounds = sched.rounds;
         let zero = vdupq_n_u8(0);
-        let mut enc = [zero; 15];
-        let mut dec = [zero; 15];
-
-        for (r, slot) in enc.iter_mut().enumerate().take(rounds + 1) {
-            let rk = sched.round_key(r);
-            // SAFETY: `round_key` always returns exactly BLOCK_LEN bytes, and
-            // `vld1q_u8` has no alignment requirement.
-            *slot = unsafe { vld1q_u8(rk.as_ptr()) };
+        let enc = &mut self.enc;
+        let dec = &mut self.dec;
+        for (r, slot) in enc.iter_mut().enumerate() {
+            *slot = if r <= rounds {
+                let rk = sched.round_key(r);
+                // SAFETY: `round_key` always returns exactly BLOCK_LEN bytes,
+                // and `vld1q_u8` has no alignment requirement.
+                unsafe { vld1q_u8(rk.as_ptr()) }
+            } else {
+                zero
+            };
         }
+        *dec = [zero; 15];
 
         // The equivalent inverse cipher schedule, exactly as the x86 backend
         // builds it: reversed, with InvMixColumns pre-applied to everything
@@ -138,8 +169,7 @@ impl Keys {
             dec[i] = vaesimcq_u8(enc[rounds - i]);
         }
         dec[rounds] = enc[0];
-
-        Keys { enc, dec, rounds }
+        self.rounds = rounds;
     }
 
     /// Encrypt one block in registers.

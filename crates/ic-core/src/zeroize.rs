@@ -179,6 +179,86 @@ pub fn stack_scrub<const N: usize>() {
     // return.
 }
 
+/// An `Option<T>` whose bytes are wiped when it drops: storage for a value
+/// built in place and then moved out.
+///
+/// A move is a copy: [`Option::take`] hands the value on and leaves its bytes
+/// where they were, in memory no drop reaches. A value built here through
+/// [`WipedSlot::slot`] -- an HPKE context keyed in a setup's own frame, say
+/// -- and then returned by value with [`WipedSlot::take`] leaves no copy here:
+/// when the slot drops, after the return value has been written, whatever it
+/// still holds is dropped and every one of its bytes is overwritten (`rep
+/// stosb` on x86-64, volatile stores elsewhere). What the value passes
+/// through on its way to the caller is the compiler's choice, and is
+/// measured, not promised (docs/CONSTANT_TIME.md, "Keyed in place").
+///
+/// ```
+/// use ic_core::WipedSlot;
+/// fn build() -> Option<[u8; 32]> {
+///     let mut slot = WipedSlot::new();
+///     *slot.slot() = Some([0x42; 32]);
+///     // Moved into the return value; the slot's bytes are wiped as it drops.
+///     slot.take()
+/// }
+/// assert_eq!(build(), Some([0x42; 32]));
+/// ```
+pub struct WipedSlot<T>(Option<T>);
+
+impl<T> WipedSlot<T> {
+    /// An empty slot.
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    /// The slot itself, to build a value in place.
+    pub fn slot(&mut self) -> &mut Option<T> {
+        &mut self.0
+    }
+
+    /// The value, moved out and the slot left empty; the bytes it leaves
+    /// are wiped when the slot drops. Inlined even unoptimised, so that the
+    /// move is a copy in the caller's frame: `Option::take` is a chain of
+    /// calls below it there, each holding a copy of the value.
+    #[inline(always)]
+    pub fn take(&mut self) -> Option<T> {
+        let p: *mut Option<T> = &mut self.0;
+        // SAFETY: `p` is valid, aligned and points to an initialised
+        // `Option<T>`, exclusively borrowed. The read moves the value out and
+        // the write puts a valid `None` in its place without dropping it, so
+        // the value is owned once, by the caller.
+        unsafe {
+            let value = core::ptr::read(p);
+            core::ptr::write(p, None);
+            value
+        }
+    }
+}
+
+impl<T> Default for WipedSlot<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Drop for WipedSlot<T> {
+    fn drop(&mut self) {
+        // Drop what is still here first: its own drop wipes it if its type
+        // does. Then the bytes, which still hold whatever was moved out.
+        self.0 = None;
+        let p: *mut Option<T> = &mut self.0;
+        // SAFETY: `p` is valid for writes of `size_of::<Option<T>>()` bytes,
+        // the whole of `self.0`, exclusively borrowed. The bytes are not a
+        // valid `Option<T>` between the wipe and the write below, and nothing
+        // reads them as one in between: the write puts a valid `None` there
+        // without reading or dropping what it replaces, so the field's own
+        // drop, which follows, sees `None`.
+        unsafe {
+            wipe_raw(p.cast::<u8>(), core::mem::size_of::<Option<T>>());
+            core::ptr::write(p, None);
+        }
+    }
+}
+
 /// Writes zeros over `n` bytes at `p`, then fences: with `rep stosb` on
 /// x86-64, with volatile stores elsewhere.
 ///

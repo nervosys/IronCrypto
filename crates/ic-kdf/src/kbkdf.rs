@@ -49,14 +49,19 @@ pub fn kbkdf_counter<M: Mac>(
     let mut scratch = [0u8; MAX_TAG_LEN];
     for (i, chunk) in out.chunks_mut(M::TAG_LEN).enumerate() {
         let counter = (i as u32) + 1;
-        let mut m = M::new(key)?;
+        // Keyed and finished in place, the block written straight into
+        // `scratch`, which is wiped below: keyed by value and finished by
+        // value, the padded key and each block were left in dead frames
+        // (docs/CONSTANT_TIME.md, "Keyed in place"). The slot drops, so the
+        // MAC is wiped, at the end of each iteration.
+        let mut slot = None;
+        let m = M::new_in(&mut slot, key)?;
         m.update(&counter.to_be_bytes());
         m.update(label);
         m.update(&[0u8]);
         m.update(context);
         m.update(&total_bits.to_be_bytes());
-        let t = m.finalize();
-        scratch[..M::TAG_LEN].copy_from_slice(t.as_ref());
+        m.finalize_into(&mut scratch[..M::TAG_LEN]);
         chunk.copy_from_slice(&scratch[..chunk.len()]);
     }
     scratch.zeroize();

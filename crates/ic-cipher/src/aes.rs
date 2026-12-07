@@ -352,6 +352,69 @@ fn expand(key: &[u8]) -> Result<Keys> {
     Ok(Keys::Portable(sched))
 }
 
+/// [`expand`] into `keys`, where they lie: the backend's schedule is written
+/// in place, its variant first set to an unkeyed one if it was another.
+///
+/// `expand` builds the schedule in locals and returns it by value, and the
+/// copies those moves make -- the round keys, the AES-NI ones twice over --
+/// are left in dead frames (docs/CONSTANT_TIME.md, "Keyed in place"). Here
+/// only the portable schedule the AES-NI and Armv8 loads read from is a
+/// local, and it wipes itself as it drops. A key of another length is
+/// refused, and `keys` is then unkeyed or as it was.
+fn expand_into(keys: &mut Keys, key: &[u8]) -> Result<()> {
+    #[cfg(any(
+        all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            not(feature = "std"),
+            target_feature = "aes"
+        )
+    ))]
+    if aesni_available() {
+        // As in `expand`: the key's words pass through the vector registers,
+        // cleared on every way out (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
+        let mut sched = portable::Schedule::zeroed();
+        // SAFETY: `aesni_available()` established the `aes` target feature,
+        // which is all both calls require.
+        unsafe { x86::expand_into(&mut sched, key)? };
+        if !matches!(keys, Keys::Aesni(_)) {
+            *keys = Keys::Aesni(x86::Keys::zeroed());
+        }
+        if let Keys::Aesni(k) = keys {
+            // SAFETY: as above.
+            unsafe { k.load_into(&sched) };
+        }
+        return Ok(());
+    }
+
+    #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
+    if armv8_aes_available() {
+        let mut sched = portable::Schedule::zeroed();
+        sched.expand_into(key)?;
+        // PSTATE.DIT for the kernel, as in `expand`; see ic_core::dit.
+        let _dit = ic_core::dit::Guard::enter();
+        if !matches!(keys, Keys::Armv8(_)) {
+            *keys = Keys::Armv8(aarch64::Keys::zeroed());
+        }
+        if let Keys::Armv8(k) = keys {
+            // SAFETY: `armv8_aes_available()` established the `aes` feature.
+            unsafe { k.load_into(&sched) };
+        }
+        return Ok(());
+    }
+
+    if !matches!(keys, Keys::Portable(_)) {
+        *keys = Keys::Portable(portable::Schedule::zeroed());
+    }
+    // Irrefutable where the portable schedule is the only backend.
+    #[allow(irrefutable_let_patterns)]
+    if let Keys::Portable(sched) = keys {
+        sched.expand_into(key)?;
+    }
+    Ok(())
+}
+
 impl Keys {
     #[inline]
     fn encrypt_block(&self, block: &mut [u8]) -> Result<()> {
@@ -825,6 +888,24 @@ macro_rules! aes_variant {
                 data: &mut [u8],
             ) -> Result<()> {
                 self.0.ctr_le32_xor(counter, data)
+            }
+
+            /// An instance holding no key, for storage that
+            /// [`Self::key_in_place`] then keys where it lies: every round
+            /// key zero. Never used to encrypt.
+            pub(crate) const fn unkeyed() -> Self {
+                Self(Keys::Portable(portable::Schedule::zeroed()))
+            }
+
+            /// Key this instance with `key` where it lies, on the backend
+            /// `new` would choose, replacing whatever key it held. `new`
+            /// returns its schedule by value, and the copy that leaves is in
+            /// a dead frame (docs/CONSTANT_TIME.md, "Keyed in place"). A key
+            /// of another length is refused, and the instance is then unkeyed
+            /// or as it was.
+            pub(crate) fn key_in_place(&mut self, key: &[u8]) -> Result<()> {
+                ensure!(key.len() == $keylen, InvalidLength, $id);
+                expand_into(&mut self.0, key)
             }
 
             /// Force the portable backend, whatever the CPU supports.

@@ -96,8 +96,8 @@
 //!
 //! The kernels are `#[target_feature]` functions and so callable only from an
 //! `unsafe` block, and only after the features were detected; [`HashKey`]
-//! carries the proof, because it can only be built by [`HashKey::new`], whose
-//! contract is that detection has happened. Inside, the raw-pointer loads and
+//! carries the proof, because it can only be built by [`HashKey::new`] or
+//! [`HashKey::new_in`], whose contract is that detection has happened. Inside, the raw-pointer loads and
 //! stores are the only other unsafe operations, each bounded by a
 //! `chunks_exact` or an explicit length -- and the `asm!` blocks, whose
 //! contracts are on [`crate::gcm_x86_asm::zmm_groups`], [`crate::gcm_x86_asm::zmm32_groups`] and the functions of
@@ -248,7 +248,50 @@ impl HashKey {
     /// The CPU must have `aes`, `pclmulqdq` and `ssse3`. A wide `kernel` is
     /// granted only if its own detection succeeds; otherwise this falls back
     /// to the next narrower one, so that choice cannot be made unsafely.
+    ///
+    /// For the tests, the compiled-code probes' among them; AES-GCM keys
+    /// through [`HashKey::new_in`].
+    #[cfg(test)]
     pub(crate) unsafe fn new(keys: &Keys, kernel: Kernel) -> HashKey {
+        let mut hk = HashKey::empty(Self::path_for(kernel));
+        // SAFETY: the caller guarantees `aes`, `pclmulqdq` and `ssse3`.
+        unsafe { compute_powers(keys, &mut hk) };
+        hk
+    }
+
+    /// [`HashKey::new`] in `slot`, where it lies: the table is stored there
+    /// empty and its powers computed into it. Built in a local and returned,
+    /// the 1.5 KiB table of `H`'s powers was copied out and left in a dead
+    /// frame (docs/CONSTANT_TIME.md, "Keyed in place").
+    ///
+    /// # Safety
+    ///
+    /// As for [`HashKey::new`].
+    pub(crate) unsafe fn new_in<'a>(
+        slot: &'a mut Option<HashKey>,
+        keys: &Keys,
+        kernel: Kernel,
+    ) -> &'a mut HashKey {
+        let hk = slot.insert(HashKey::empty(Self::path_for(kernel)));
+        // SAFETY: the caller guarantees `aes`, `pclmulqdq` and `ssse3`.
+        unsafe { compute_powers(keys, hk) };
+        hk
+    }
+
+    /// A table of zeros on `path`, before its powers are computed.
+    fn empty(path: Path) -> HashKey {
+        HashKey {
+            powers: [[0u8; BLOCK]; NPOW],
+            h: [0u8; BLOCK],
+            twisted: [[0u8; BLOCK]; NPOW],
+            kara: [[0u8; BLOCK]; NPOW],
+            path,
+        }
+    }
+
+    /// The path `kernel` runs on here: a wide kernel only where its own
+    /// detection succeeds, otherwise the next narrower one.
+    fn path_for(kernel: Kernel) -> Path {
         let w512 = match kernel {
             Kernel::Vaes512 => Wide512::detect(),
             _ => None,
@@ -257,21 +300,11 @@ impl HashKey {
             Kernel::Vaes512 | Kernel::Vaes256 => Wide::detect(),
             Kernel::Clmul8 => None,
         };
-        let path = match (w512, w256) {
+        match (w512, w256) {
             (Some(t), _) => Path::Wide512(t),
             (None, Some(t)) => Path::Wide(t),
             (None, None) => Path::Narrow,
-        };
-        let mut hk = HashKey {
-            powers: [[0u8; BLOCK]; NPOW],
-            h: [0u8; BLOCK],
-            twisted: [[0u8; BLOCK]; NPOW],
-            kara: [[0u8; BLOCK]; NPOW],
-            path,
-        };
-        // SAFETY: the caller guarantees `aes`, `pclmulqdq` and `ssse3`.
-        unsafe { compute_powers(keys, &mut hk) };
-        hk
+        }
     }
 
     /// Which kernel this key runs.
@@ -316,18 +349,24 @@ impl Drop for HashKey {
         // One sixteen-byte volatile store per block and one fence for the
         // lot. Each block's `zeroize` was a loop and a fence of its own,
         // ninety-seven times, and that cost more than computing the table.
-        let blocks = self
-            .powers
-            .iter_mut()
-            .chain(self.twisted.iter_mut())
-            .chain(self.kara.iter_mut())
-            .chain(core::iter::once(&mut self.h));
-        for p in blocks {
-            // SAFETY: `p` is a valid, exclusive reference to sixteen bytes,
-            // and `[u8; 16]` has alignment 1. Volatile, so that the stores are
-            // not removed as dead.
-            unsafe { core::ptr::write_volatile(p, [0u8; BLOCK]) };
+        //
+        // One loop a table, not a chain of iterators: the chain's state,
+        // built in a vector register, was left there after the drop -- a
+        // tag and a pointer, public, but not the key object's bytes, so the
+        // AES-NI residue test passed only while the struct's padding
+        // happened to match it (docs/CONSTANT_TIME.md, "Keyed in place").
+        fn clear(blocks: &mut [[u8; BLOCK]]) {
+            for p in blocks {
+                // SAFETY: `p` is a valid, exclusive reference to sixteen
+                // bytes, and `[u8; 16]` has alignment 1. Volatile, so that the
+                // stores are not removed as dead.
+                unsafe { core::ptr::write_volatile(p, [0u8; BLOCK]) };
+            }
         }
+        clear(&mut self.powers);
+        clear(&mut self.twisted);
+        clear(&mut self.kara);
+        clear(core::slice::from_mut(&mut self.h));
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -454,8 +493,32 @@ fn ctr_swap() -> __m128i {
     _mm_set_epi8(12, 13, 14, 15, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
 }
 
+/// `J0`, loaded afresh where it is used. It is the nonce, which for HPKE
+/// is secret: its first is the base nonce. Loaded once, it was kept in
+/// `xmm6`, which the Windows x64 convention makes callee-saved, across the
+/// calls that follow, and each callee that used `xmm6` saved it in its
+/// frame, three copies nothing wiped. A volatile read makes each load a new
+/// one, so `J0` lives in a register only from its load to its use
+/// (docs/CONSTANT_TIME.md, "Keyed in place"). Not `black_box`: through it,
+/// `probe_short` stopped inlining into its probe, and the probe's round
+/// count and lengths were no longer constants.
+#[inline]
+#[target_feature(enable = "sse2")]
+fn load(j0: &[u8; BLOCK]) -> __m128i {
+    // SAFETY: `j0` is a reference, so valid for reads of its 16 bytes.
+    let j0: [u8; BLOCK] = unsafe { core::ptr::read_volatile(j0) };
+    // SAFETY: `j0` is 16 bytes; the load is unaligned.
+    unsafe { _mm_loadu_si128(j0.as_ptr() as *const __m128i) }
+}
+
 /// The counter, kept with its last 32 bits native-endian.
 struct Counter(__m128i);
+
+impl Drop for Counter {
+    fn drop(&mut self) {
+        wipe(core::slice::from_mut(&mut self.0));
+    }
+}
 
 impl Counter {
     /// The counter after `j0`: `inc32(j0)`.
@@ -625,7 +688,7 @@ fn finish(
     hk: &HashKey,
     g: &mut Pending,
     ctr: &mut Counter,
-    j0: __m128i,
+    j0: &[u8; BLOCK],
     ekj0: Option<__m128i>,
     tail: &mut [u8],
     aad_len: usize,
@@ -649,7 +712,7 @@ fn finish(
             (&mut s[1..], blocks)
         }
         None => {
-            s[0] = j0;
+            s[0] = load(j0);
             (&mut s[..], blocks + 1)
         }
     };
@@ -838,11 +901,9 @@ fn run_narrow(
     data: &mut [u8],
     encrypting: bool,
 ) -> [u8; BLOCK] {
-    // SAFETY: `j0` is 16 bytes; the load is unaligned.
-    let j0 = unsafe { _mm_loadu_si128(j0.as_ptr() as *const __m128i) };
     let mut g = Pending::new();
     g.push_padded(hk, aad);
-    let mut ctr = Counter::after(j0);
+    let mut ctr = Counter::after(load(j0));
     let data_len = data.len();
     let whole = data_len - data_len % NARROW;
     let (body, tail) = data.split_at_mut(whole);
@@ -850,7 +911,7 @@ fn run_narrow(
     if !body.is_empty() {
         // `E_K(J0)` first, so its latency overlaps the loop's.
         let (rk, rounds) = keys.enc_round_keys();
-        ekj0 = Some(aes1(rk, rounds, j0));
+        ekj0 = Some(aes1(rk, rounds, load(j0)));
         // The bulk loop takes `y` reduced. Without one, the AAD stays queued
         // and shares the tail's reduction.
         g.flush(hk);
@@ -890,11 +951,9 @@ pub(crate) unsafe fn probe_short(
     data: &mut [u8; 31],
     encrypting: bool,
 ) -> [u8; BLOCK] {
-    // SAFETY: `j0` is 16 bytes; the load is unaligned.
-    let j0 = unsafe { _mm_loadu_si128(j0.as_ptr() as *const __m128i) };
     let mut g = Pending::new();
     g.push_padded(hk, aad);
-    let mut ctr = Counter::after(j0);
+    let mut ctr = Counter::after(load(j0));
     finish(
         keys, hk, &mut g, &mut ctr, j0, None, data, 13, 31, encrypting,
     )
@@ -985,11 +1044,9 @@ fn run_wide(
     data: &mut [u8],
     encrypting: bool,
 ) -> [u8; BLOCK] {
-    // SAFETY: `j0` is 16 bytes; the load is unaligned.
-    let j0 = unsafe { _mm_loadu_si128(j0.as_ptr() as *const __m128i) };
     let mut g = Pending::new();
     g.push_padded(hk, aad);
-    let mut ctr = Counter::after(j0);
+    let mut ctr = Counter::after(load(j0));
     let data_len = data.len();
     let wide = data_len - data_len % WIDE;
     let (body, rest) = data.split_at_mut(wide);
@@ -1000,7 +1057,7 @@ fn run_wide(
         // As in `run_narrow`: `E_K(J0)` first, and only a bulk loop needs `y`
         // reduced first.
         let (rk, rounds) = keys.enc_round_keys();
-        ekj0 = Some(aes1(rk, rounds, j0));
+        ekj0 = Some(aes1(rk, rounds, load(j0)));
         g.flush(hk);
     }
     if !body.is_empty() {

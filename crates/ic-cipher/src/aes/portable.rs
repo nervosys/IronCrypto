@@ -50,9 +50,77 @@ impl Drop for Schedule {
 }
 
 impl Schedule {
+    /// A schedule holding no key: every round key zero, no rounds. For
+    /// storage that [`Schedule::expand_into`] then keys where it lies.
+    pub(crate) const fn zeroed() -> Self {
+        Self {
+            round_keys: [0u8; MAX_ROUND_KEYS],
+            rounds: 0,
+        }
+    }
+
     /// Expand a 16, 24, or 32 byte key.
     pub fn expand(key: &[u8]) -> Result<Self> {
         Self::expand_with(key, |w| u32::from_le_bytes(w.to_le_bytes().map(gf::sbox)))
+    }
+
+    /// [`Schedule::expand`] into this schedule, where it lies, replacing
+    /// whatever key it held. A key of another length is refused, and the
+    /// schedule left as it was.
+    pub(crate) fn expand_into(&mut self, key: &[u8]) -> Result<()> {
+        self.expand_into_with(key, |w| u32::from_le_bytes(w.to_le_bytes().map(gf::sbox)))
+    }
+
+    /// [`Schedule::expand_with`] into this schedule, where it lies: the
+    /// words are written straight into the round keys rather than into a
+    /// local array moved into a new schedule, which left the expanded key in
+    /// a dead frame (docs/CONSTANT_TIME.md, "Keyed in place").
+    #[inline]
+    pub(crate) fn expand_into_with(
+        &mut self,
+        key: &[u8],
+        sub_word: impl Fn(u32) -> u32,
+    ) -> Result<()> {
+        match key.len() {
+            16 => self.expand_nk_into::<4>(key, sub_word),
+            24 => self.expand_nk_into::<6>(key, sub_word),
+            32 => self.expand_nk_into::<8>(key, sub_word),
+            _ => {
+                return Err(ic_core::err!(
+                    InvalidLength,
+                    "aes key must be 16, 24, or 32 bytes"
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    /// FIPS 197 §5.2 for a key of `NK` words, into `self`; `key` is
+    /// `4 * NK` bytes.
+    #[inline(always)]
+    fn expand_nk_into<const NK: usize>(&mut self, key: &[u8], sub_word: impl Fn(u32) -> u32) {
+        let rounds = NK + 6;
+        let total_words = (rounds + 1) * 4;
+        let mut w = [0u32; MAX_ROUND_KEYS / 4];
+        for (word, bytes) in w.iter_mut().zip(key.chunks_exact(4)) {
+            *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        for i in NK..total_words {
+            let mut t = w[i - 1];
+            if i % NK == 0 {
+                // RotWord moves the first byte, the least significant here,
+                // to the end.
+                t = sub_word(t.rotate_right(8)) ^ u32::from(rcon(i / NK));
+            } else if NK > 6 && i % NK == 4 {
+                t = sub_word(t);
+            }
+            w[i] = w[i - NK] ^ t;
+        }
+        for (bytes, word) in self.round_keys.chunks_exact_mut(4).zip(w.iter()) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
+        w.zeroize();
+        self.rounds = rounds;
     }
 
     /// [`Schedule::expand`], with `sub_word` as `SubWord`: the AES S-box
@@ -86,32 +154,9 @@ impl Schedule {
     /// FIPS 197 §5.2 for a key of `NK` words; `key` is `4 * NK` bytes.
     #[inline(always)]
     fn expand_nk<const NK: usize>(key: &[u8], sub_word: impl Fn(u32) -> u32) -> Self {
-        let rounds = NK + 6;
-        let total_words = (rounds + 1) * 4;
-        let mut w = [0u32; MAX_ROUND_KEYS / 4];
-        for (word, bytes) in w.iter_mut().zip(key.chunks_exact(4)) {
-            *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        }
-        for i in NK..total_words {
-            let mut t = w[i - 1];
-            if i % NK == 0 {
-                // RotWord moves the first byte, the least significant here,
-                // to the end.
-                t = sub_word(t.rotate_right(8)) ^ u32::from(rcon(i / NK));
-            } else if NK > 6 && i % NK == 4 {
-                t = sub_word(t);
-            }
-            w[i] = w[i - NK] ^ t;
-        }
-        let mut rk = [0u8; MAX_ROUND_KEYS];
-        for (bytes, word) in rk.chunks_exact_mut(4).zip(w.iter()) {
-            bytes.copy_from_slice(&word.to_le_bytes());
-        }
-        w.zeroize();
-        Self {
-            round_keys: rk,
-            rounds,
-        }
+        let mut schedule = Self::zeroed();
+        schedule.expand_nk_into::<NK>(key, sub_word);
+        schedule
     }
 
     /// An AES-256 schedule from its fifteen round keys, as expanded, for

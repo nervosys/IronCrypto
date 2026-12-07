@@ -1,23 +1,36 @@
 //! Without `std`, nothing scrubs the stack after HKDF, so what its frames
 //! hold when they die is what stays. This checks the named secrets are not
 //! among it: after `Hkdf::derive` with HMAC-SHA-256 and HMAC-SHA-384, no
-//! eight-byte run of the input keying material or of any block of output
-//! `T(i)` is left in the painted stack below the caller, in the byte order
-//! it has as bytes or as the hash's message-schedule words; for SHA-256, nor
-//! of the PRK (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue").
+//! eight-byte run of the input keying material, of the PRK, of the PRK XOR
+//! either HMAC pad, or of any block of output `T(i)` is left in the painted
+//! stack below the caller, in the byte order it has as bytes or as the
+//! hash's message-schedule words (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and
+//! HPKE residue" and "Keyed in place").
 //!
 //! Before 2026-12-06 SHA-2's finalization took its state by value and
 //! returned the chaining value by value, HMAC's took the `Hmac` by value and
 //! each hash's state with it, and HKDF kept each `T(i)` in a local it did
 //! not wipe: the input keying material and two blocks of output were left.
+//! Until the next change `Mac::new` returned the keyed `Hmac` by value, and
+//! a SHA-384 state carries the message schedule of the last block it
+//! compressed, here the PRK XOR the pads: the moved-from copy of that key
+//! setup kept the PRK in that form. HKDF now keys in place (`new_in`).
 //!
-//! What it does not check, because it is still there: `Mac::new` returns
-//! the keyed `Hmac` by value, and a SHA-384 state carries the message
-//! schedule of the last block it compressed, here the PRK XOR the pads, so
-//! the moved-from copy of that one key setup keeps the PRK in that form.
-//! The compressions' own temporaries depend on the key too, and stay.
+//! With `std` the same holds, and the SHA-NI finish is what HKDF-SHA-256
+//! runs where the CPU has it: it returned each block of output in an
+//! `Option`, by value, and the last one was left behind.
+//!
+//! The compressions' own temporaries depend on the key too, and stay; none
+//! is a run of a named secret.
+//!
+//! Unoptimised builds check less: without `std` they look for the PRK XOR
+//! the pads only as bytes, not as schedule words, because a SHA-384
+//! compression's unoptimised frame keeps the schedule of the last block it
+//! compressed, the PRK XOR the outer pad, where nothing later overwrites
+//! it; and with `std` they do not run. The claim is for optimised builds,
+//! which is what was measured.
 
-#![cfg(all(not(feature = "std"), not(miri)))]
+#![cfg(all(not(miri), any(not(feature = "std"), not(debug_assertions))))]
 
 use ic_core::traits::{Kdf, Mac};
 use ic_kdf::Hkdf;
@@ -72,6 +85,8 @@ fn reference<M: Mac>(ikm: &[u8], len: usize) -> Vec<(String, Vec<u8>)> {
     let mut out = vec![
         ("ikm".to_string(), ikm.to_vec()),
         ("prk".into(), prk.clone()),
+        ("prk^ipad".into(), prk.iter().map(|b| b ^ 0x36).collect()),
+        ("prk^opad".into(), prk.iter().map(|b| b ^ 0x5c).collect()),
     ];
     let mut previous: Vec<u8> = Vec::new();
     let mut got = 0;
@@ -94,6 +109,10 @@ fn reference<M: Mac>(ikm: &[u8], len: usize) -> Vec<(String, Vec<u8>)> {
 /// schedule holds (`word` bytes, stored little-endian).
 fn forms(name: &str, value: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut out = vec![(name.to_string(), value.to_vec())];
+    // Unoptimised, the pads' schedule words stay (see the top of the file).
+    if cfg!(debug_assertions) && name.contains("pad") {
+        return out;
+    }
     for word in [4usize, 8] {
         let swapped: Vec<u8> = value
             .chunks(word)
@@ -128,11 +147,10 @@ fn ikm(fill: u8) -> [u8; 32] {
     core::array::from_fn(|i| fill ^ (i as u8).wrapping_mul(29))
 }
 
-/// `prk`: whether to look for the PRK too. `derive` is `Hkdf::<M>::derive`,
-/// passed in because `Hkdf`'s bound is not one a test can name.
+/// `derive` is `Hkdf::<M>::derive`, passed in because `Hkdf`'s bound is not
+/// one a test can name.
 fn check<M: Mac>(
     name: &str,
-    prk: bool,
     derive: fn(&[u8], &[u8], &[u8], &mut [u8]) -> ic_core::Result<()>,
     failures: &mut Vec<String>,
 ) {
@@ -152,12 +170,7 @@ fn check<M: Mac>(
             }
         }
         assert_eq!(out[..], want[..len], "{name}: RFC 5869 by hand disagrees");
-        let looked: Vec<_> = secrets
-            .iter()
-            .filter(|(n, _)| prk || n != "prk")
-            .cloned()
-            .collect();
-        let hits = found(&img, &looked);
+        let hits = found(&img, &secrets);
         if !hits.is_empty() {
             failures.push(format!("{name}, ikm {fill:#x}: {hits:?}"));
         }
@@ -167,17 +180,7 @@ fn check<M: Mac>(
 #[test]
 fn hkdf_leaves_no_ikm_or_output() {
     let mut failures = Vec::new();
-    check::<HmacSha256>(
-        "HKDF-SHA-256",
-        true,
-        Hkdf::<HmacSha256>::derive,
-        &mut failures,
-    );
-    check::<HmacSha384>(
-        "HKDF-SHA-384",
-        false,
-        Hkdf::<HmacSha384>::derive,
-        &mut failures,
-    );
+    check::<HmacSha256>("HKDF-SHA-256", Hkdf::<HmacSha256>::derive, &mut failures);
+    check::<HmacSha384>("HKDF-SHA-384", Hkdf::<HmacSha384>::derive, &mut failures);
     assert!(failures.is_empty(), "left in dead stack: {failures:?}");
 }

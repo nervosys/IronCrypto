@@ -1052,6 +1052,17 @@ impl Aead for ChaCha20Poly1305 {
         Ok(Self { key: k })
     }
 
+    /// The key copied straight into `slot`: `new` copies it into a local
+    /// and returns it by value, and those copies are left in dead frames
+    /// (docs/CONSTANT_TIME.md, "Keyed in place").
+    fn new_in<'a>(slot: &'a mut Option<Self>, key: &[u8]) -> Result<&'a mut Self> {
+        ic_core::module::operational()?;
+        ensure!(key.len() == 32, InvalidLength, "chacha20-poly1305 key");
+        let me = slot.insert(Self { key: [0u8; 32] });
+        me.key.copy_from_slice(key);
+        Ok(me)
+    }
+
     fn seal_detached(
         &self,
         nonce: &[u8],

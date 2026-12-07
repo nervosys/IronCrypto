@@ -82,10 +82,10 @@
 //! ChaCha20-Poly1305), end to end, in `tests/hpke_pq.rs`; and A.13's KEM half
 //! (its KDF is TurboSHAKE256). The first encryption of each is a self-test.
 
-use crate::{key_schedule, mlkem1024_p384 as hybrid, xwing, Aead, Context, Kdf, TAG_LEN};
+use crate::{key_schedule_into, mlkem1024_p384 as hybrid, xwing, Aead, Context, Kdf, TAG_LEN};
 use ic_core::traits::internal::Xof;
 use ic_core::traits::{Algorithm, RandomSource, SelfTest};
-use ic_core::{ensure, Error, ErrorKind, Result, Zeroizing};
+use ic_core::{ensure, Error, ErrorKind, Result, WipedSlot, Zeroizing};
 use ic_hash::Shake256;
 use ic_mlkem::kem1024 as mlkem;
 use ic_mlkem::MlKem1024;
@@ -531,25 +531,73 @@ pub fn setup_sender<R: RandomSource + ?Sized>(
     info: &[u8],
     rng: &mut R,
 ) -> Result<(Enc, Context)> {
-    let outcome = setup_sender_unscrubbed(suite, recipient_public, info, rng);
-    scrub_stack();
-    outcome
+    let _scrub = ScrubOnDrop;
+    in_slot(
+        |context| setup_sender_unscrubbed(suite, recipient_public, info, rng, context),
+        |enc, context| (enc, context),
+    )
+}
+
+/// A setup's context, built by `build` in a [`WipedSlot`] in this frame and
+/// moved from there into the return value with `finish`. The slot is wiped
+/// as it drops, once the return value is written: built in place and
+/// returned by value, the context left a whole copy -- key schedule, nonce
+/// and exporter secret -- in the setup's frame, above the scrub
+/// (docs/CONSTANT_TIME.md, "Keyed in place").
+///
+/// With `std` the setup returns what this does, and scrubs as it returns
+/// ([`ScrubOnDrop`]), so that this frame, below the setup's, is cleared
+/// with the rest: unoptimised, every move here is a copy in it. Without
+/// `std` there is no scrub; inlined into the setup, the context is moved
+/// from the slot into the return value with no copy left between, as
+/// measured on x86-64 (docs/CONSTANT_TIME.md, "Keyed in place").
+#[cfg_attr(feature = "std", inline(never))]
+#[cfg_attr(not(feature = "std"), inline(always))]
+fn in_slot<T, U>(
+    build: impl FnOnce(&mut Option<Context>) -> Result<T>,
+    finish: impl FnOnce(T, Context) -> U,
+) -> Result<U> {
+    let mut context = WipedSlot::new();
+    let made = build(context.slot())?;
+    Ok(finish(
+        made,
+        context
+            .take()
+            .ok_or(Error::new(ErrorKind::Internal, "hpke-pq: no context"))?,
+    ))
+}
+
+/// Scrubs the stack when dropped. A setup holds one from its start, so it
+/// drops last, after the return value is written: the scrub then clears
+/// whatever the setup's callees left, the moves that wrote that value
+/// included, and the setup's own frame holds no copy. Without `std`, which
+/// has no scrub, it has no drop either, so that the setup has nothing to
+/// run after its return value is written.
+struct ScrubOnDrop;
+
+#[cfg(feature = "std")]
+impl Drop for ScrubOnDrop {
+    fn drop(&mut self) {
+        scrub_stack();
+    }
 }
 
 /// [`setup_sender`] without the scrub: the randomness, the encapsulation
-/// and the key schedule are in this frame and below it.
+/// and the key schedule are in this frame and below it. The context is
+/// built in `context`, the caller's.
 #[inline(never)]
 fn setup_sender_unscrubbed<R: RandomSource + ?Sized>(
     suite: Suite,
     recipient_public: &[u8],
     info: &[u8],
     rng: &mut R,
-) -> Result<(Enc, Context)> {
+    context: &mut Option<Context>,
+) -> Result<Enc> {
     ic_core::module::operational()?;
     let mut randomness = Zeroizing::new([0u8; MAX_RANDOMNESS_LEN]);
     let randomness = &mut randomness.get_mut()[..suite.kem.randomness_len()];
     rng.fill(randomness)?;
-    setup_sender_derand_unscrubbed(suite, recipient_public, info, randomness)
+    setup_sender_derand_unscrubbed(suite, recipient_public, info, randomness, context)
 }
 
 /// [`setup_sender`] with the encapsulation randomness given rather than
@@ -564,19 +612,25 @@ pub fn setup_sender_derand(
     info: &[u8],
     randomness: &[u8],
 ) -> Result<(Enc, Context)> {
-    let outcome = setup_sender_derand_unscrubbed(suite, recipient_public, info, randomness);
-    scrub_stack();
-    outcome
+    let _scrub = ScrubOnDrop;
+    in_slot(
+        |context| {
+            setup_sender_derand_unscrubbed(suite, recipient_public, info, randomness, context)
+        },
+        |enc, context| (enc, context),
+    )
 }
 
-/// [`setup_sender_derand`] without the scrub.
+/// [`setup_sender_derand`] without the scrub, the context built in
+/// `context`.
 #[inline(never)]
 fn setup_sender_derand_unscrubbed(
     suite: Suite,
     recipient_public: &[u8],
     info: &[u8],
     randomness: &[u8],
-) -> Result<(Enc, Context)> {
+    context: &mut Option<Context>,
+) -> Result<Enc> {
     ic_core::module::operational()?;
     let mut enc = Enc {
         bytes: [0u8; MAX_ENC_LEN],
@@ -590,8 +644,15 @@ fn setup_sender_derand_unscrubbed(
         &mut enc.bytes,
         shared.get_mut(),
     )?;
-    let context = key_schedule(suite.kem.id(), suite.kdf, suite.aead, shared.get(), info)?;
-    Ok((enc, context))
+    key_schedule_into(
+        suite.kem.id(),
+        suite.kdf,
+        suite.aead,
+        shared.get(),
+        info,
+        context,
+    )?;
+    Ok(enc)
 }
 
 /// Set up a recipient's context from the sender's encapsulated key.
@@ -607,20 +668,24 @@ pub fn setup_receiver(
     recipient: &KeyPair,
     info: &[u8],
 ) -> Result<Context> {
-    let outcome = setup_receiver_unscrubbed(suite, enc, recipient, info);
-    scrub_stack();
-    outcome
+    let _scrub = ScrubOnDrop;
+    in_slot(
+        |context| setup_receiver_unscrubbed(suite, enc, recipient, info, context),
+        |(), context| context,
+    )
 }
 
 /// [`setup_receiver`] without the scrub: the decapsulation, which expands
-/// the seed again, and the key schedule are in this frame and below it.
+/// the seed again, and the key schedule are in this frame and below it. The
+/// context is built in `context`, the caller's.
 #[inline(never)]
 fn setup_receiver_unscrubbed(
     suite: Suite,
     enc: &[u8],
     recipient: &KeyPair,
     info: &[u8],
-) -> Result<Context> {
+    context: &mut Option<Context>,
+) -> Result<()> {
     ic_core::module::operational()?;
     ensure!(
         recipient.kem == suite.kem,
@@ -629,7 +694,14 @@ fn setup_receiver_unscrubbed(
     );
     let mut shared = Zeroizing::new([0u8; SHARED_SECRET_LEN]);
     decap(recipient, enc, shared.get_mut())?;
-    key_schedule(suite.kem.id(), suite.kdf, suite.aead, shared.get(), info)
+    key_schedule_into(
+        suite.kem.id(),
+        suite.kdf,
+        suite.aead,
+        shared.get(),
+        info,
+        context,
+    )
 }
 
 /// Single-shot `Seal` in base mode, in place: encrypt `in_out` to
@@ -652,7 +724,8 @@ pub fn seal_in_place<R: RandomSource + ?Sized>(
 }
 
 /// [`seal_in_place`] without the scrub, which runs once, after the context
-/// is dropped.
+/// is dropped. The context is built in this frame and never moved: it is
+/// dropped, so wiped, where it was keyed.
 #[inline(never)]
 fn seal_in_place_unscrubbed<R: RandomSource + ?Sized>(
     suite: Suite,
@@ -663,8 +736,12 @@ fn seal_in_place_unscrubbed<R: RandomSource + ?Sized>(
     tag: &mut [u8; TAG_LEN],
     rng: &mut R,
 ) -> Result<Enc> {
-    let (enc, mut context) = setup_sender_unscrubbed(suite, recipient_public, info, rng)?;
-    context.seal_in_place(aad, in_out, tag)?;
+    let mut context = None;
+    let enc = setup_sender_unscrubbed(suite, recipient_public, info, rng, &mut context)?;
+    context
+        .as_mut()
+        .ok_or(Error::new(ErrorKind::Internal, "hpke-pq: no context"))?
+        .seal_in_place(aad, in_out, tag)?;
     Ok(enc)
 }
 
@@ -697,7 +774,8 @@ pub fn open_in_place(
 }
 
 /// [`open_in_place`] after its checks, without the scrub, which runs once,
-/// after the context is dropped.
+/// after the context is dropped. The context is built in this frame and
+/// never moved.
 #[inline(never)]
 fn open_in_place_unscrubbed(
     suite: Suite,
@@ -708,8 +786,12 @@ fn open_in_place_unscrubbed(
     in_out: &mut [u8],
     tag: &[u8; TAG_LEN],
 ) -> Result<()> {
-    setup_receiver_unscrubbed(suite, enc, recipient, info)
-        .and_then(|mut context| context.open_in_place(aad, in_out, tag))
+    let mut context = None;
+    setup_receiver_unscrubbed(suite, enc, recipient, info, &mut context)?;
+    context
+        .as_mut()
+        .ok_or(Error::new(ErrorKind::Internal, "hpke-pq: no context"))?
+        .open_in_place(aad, in_out, tag)
 }
 
 /// Bytes of stack below the setups, [`seal_in_place`] and

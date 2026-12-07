@@ -199,6 +199,36 @@ pub mod internal {
             self.clone().finalize()
         }
 
+        /// Key a new instance with `key` in `slot`, in place, and return it.
+        ///
+        /// [`Self::new`] returns its keyed state by value, and the copy that
+        /// return makes stays in the frame that built it, where nothing
+        /// wipes it: for HMAC over SHA-384 or SHA-512, whose states carry the
+        /// last block's schedule, that copy holds the key XOR the pads
+        /// (docs/CONSTANT_TIME.md, "Keyed in place"). Here the state is
+        /// built where `slot` lies, which the caller owns and drops. Any
+        /// value already in `slot` is dropped, so wiped, first. Refuses as
+        /// `new` does, and then leaves `slot` as it was. HMAC keys in place;
+        /// the default stores `new`'s result, which gives the same instance.
+        fn new_in<'a>(slot: &'a mut Option<Self>, key: &[u8]) -> crate::Result<&'a mut Self>
+        where
+            Self: Sized,
+        {
+            Ok(slot.insert(Self::new(key)?))
+        }
+
+        /// [`Self::finalize_in_place`], the tag written into `out` rather
+        /// than returned: `out.len()` bytes of it, `TAG_LEN` or fewer, and
+        /// no copy of the whole tag left in a frame on the way. The instance
+        /// is spent afterwards. The default copies the returned tag and
+        /// wipes it.
+        fn finalize_into(&mut self, out: &mut [u8]) {
+            let mut tag = self.finalize_in_place();
+            let n = out.len().min(Self::TAG_LEN);
+            out[..n].copy_from_slice(&tag.as_ref()[..n]);
+            crate::Zeroize::zeroize(tag.as_mut());
+        }
+
         /// Key this instance afresh with `key`, in place: what
         /// `*self = Self::new(key)?` gives, without the copy of the new keyed
         /// state that returning it by value leaves in the frame that built
@@ -262,6 +292,32 @@ pub trait Mac: Algorithm + Clone {
     /// Consume the instance and produce the tag.
     fn finalize(self) -> Result<Self::Tag>;
 
+    /// Key a new instance with `key` in `slot`, in place, and return it.
+    ///
+    /// [`Mac::new`] returns the keyed state by value, and the copy that
+    /// return makes is left in the frame that built it; for HMAC over SHA-384
+    /// and SHA-512 that copy holds the key XOR the pads. Here the state is
+    /// built where `slot` lies. Any value already in `slot` is dropped, which
+    /// wipes it, first. Refuses as `new` does, and then leaves `slot` as it
+    /// was. Finish it with [`Mac::finalize_in_place`], which does not move
+    /// it either.
+    fn new_in<'a>(slot: &'a mut Option<Self>, key: &[u8]) -> Result<&'a mut Self>
+    where
+        Self: Sized,
+    {
+        Ok(slot.insert(Self::new(key)?))
+    }
+
+    /// Produce the tag without moving the instance.
+    ///
+    /// The instance is spent afterwards: drop it, which wipes it, and do not
+    /// absorb into it again. [`Mac::finalize`] takes the instance by value,
+    /// and the moved-from original stays in the caller's frame. Refuses as
+    /// `finalize` does. The default finishes a clone.
+    fn finalize_in_place(&mut self) -> Result<Self::Tag> {
+        self.clone().finalize()
+    }
+
     /// One-shot authentication.
     fn mac(key: &[u8], data: &[u8]) -> Result<Self::Tag>
     where
@@ -304,6 +360,15 @@ impl<T: internal::Mac> Mac for T {
     fn finalize(self) -> Result<Self::Tag> {
         crate::module::operational()?;
         Ok(<T as internal::Mac>::finalize(self))
+    }
+
+    fn new_in<'a>(slot: &'a mut Option<Self>, key: &[u8]) -> Result<&'a mut Self> {
+        <T as internal::Mac>::new_in(slot, key)
+    }
+
+    fn finalize_in_place(&mut self) -> Result<Self::Tag> {
+        crate::module::operational()?;
+        Ok(<T as internal::Mac>::finalize_in_place(self))
     }
 
     /// The implementation's own one-shot path, behind the same refusal.
@@ -512,6 +577,24 @@ pub trait Aead: Algorithm {
     fn new(key: &[u8]) -> Result<Self>
     where
         Self: Sized;
+
+    /// Bind a key to a cipher instance built in `slot`, in place, and return
+    /// it.
+    ///
+    /// [`Aead::new`] returns the keyed instance by value, and the copy that
+    /// return makes -- the expanded key, and for AES-GCM the hash key and its
+    /// powers -- is left in the frame that built it, where nothing wipes it.
+    /// Here the instance is keyed where `slot` lies, which the caller owns
+    /// and drops. Any value already in `slot` is dropped, which wipes it,
+    /// first. Refuses as `new` does, and then leaves `slot` empty or as it
+    /// was. AES-GCM and ChaCha20-Poly1305 key in place; the default stores
+    /// `new`'s result, which gives the same instance.
+    fn new_in<'a>(slot: &'a mut Option<Self>, key: &[u8]) -> Result<&'a mut Self>
+    where
+        Self: Sized,
+    {
+        Ok(slot.insert(Self::new(key)?))
+    }
 
     /// Encrypt `in_out` in place and write the tag to `tag`.
     fn seal_detached(

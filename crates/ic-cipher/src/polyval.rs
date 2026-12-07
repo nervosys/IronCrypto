@@ -402,8 +402,8 @@ impl Polyval {
         // (`ic_core::vregs`).
         let _wipe = ic_core::vregs::Wipe::new();
         match core::mem::replace(&mut self.backend, Backend::Finished) {
-            // `Ghash` wipes itself as `finalize` drops it.
-            Backend::Ghash(g) => byte_reverse(&g.finalize()),
+            // `Ghash` wipes itself as it drops, at the end of this arm.
+            Backend::Ghash(mut g) => byte_reverse(&g.finalize()),
             #[cfg(all(target_arch = "x86_64", feature = "std"))]
             Backend::Clmul(mut c) => {
                 let acc = c.acc;

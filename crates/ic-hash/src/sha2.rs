@@ -583,8 +583,27 @@ pub fn hmac_sha256_one_shot(key: &[u8], data: &[u8]) -> Option<[u8; 32]> {
 /// before this returns.
 #[doc(hidden)]
 pub fn hmac_sha256_finish(inner: &Sha256, outer: &Sha256) -> Option<[u8; 32]> {
+    let mut tag = [0u8; 32];
+    if hmac_sha256_finish_into(inner, outer, &mut tag) {
+        let out = Some(tag);
+        // This frame's copy; the caller has its own.
+        tag.zeroize();
+        return out;
+    }
+    None
+}
+
+/// [`hmac_sha256_finish`], the tag written into `out`, which must be 32
+/// bytes, rather than returned: `false`, having written nothing, where that
+/// returns `None` or `out` is another length. Not API: `ic_mac::HmacSha256`
+/// finishes through it into its caller's buffer. Returned in an `Option`,
+/// the tag -- for HKDF a block of output -- was copied through the frames
+/// that passed it on, and left there (docs/CONSTANT_TIME.md, "Keyed in
+/// place").
+#[doc(hidden)]
+pub fn hmac_sha256_finish_into(inner: &Sha256, outer: &Sha256, out: &mut [u8]) -> bool {
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    if outer.0.buffered == 0 && outer.0.len == 64 && sha_ni() {
+    if out.len() == 32 && outer.0.buffered == 0 && outer.0.len == 64 && sha_ni() {
         let core = &inner.0;
         let mut tail = Scratch::new([0u8; 128]);
         let end = pad256(&core.buf[..core.buffered], core.len, &mut tail);
@@ -592,15 +611,14 @@ pub fn hmac_sha256_finish(inner: &Sha256, outer: &Sha256) -> Option<[u8; 32]> {
         // SAFETY: `sha_ni()` is the feature test this requires; there are no
         // whole blocks, and the tail is one or two.
         unsafe { x86::hmac_tail(&core.h, &[], &tail[..end], &mut h) };
-        let mut tag = [0u8; 32];
-        for (t, w) in tag.chunks_exact_mut(4).zip(*h) {
+        for (t, w) in out.chunks_exact_mut(4).zip(h.iter()) {
             t.copy_from_slice(&w.to_be_bytes());
         }
         // `tail` and `h` are wiped as they drop here.
-        return Some(tag);
+        return true;
     }
-    let _ = (inner, outer);
-    None
+    let _ = (inner, outer, out);
+    false
 }
 
 /// PBKDF2-HMAC-SHA256's iterations after the first (RFC 8018 section 5.2),
@@ -1517,6 +1535,12 @@ mod tests {
                     Some(want),
                     "finish, key {key_len}, message {len}"
                 );
+                // Into a buffer: the same tag, and only into 32 bytes.
+                let mut got = [0u8; 33];
+                assert!(hmac_sha256_finish_into(&inner, &outer, &mut got[..32]));
+                assert_eq!(got[..32], want, "finish_into, key {key_len}, message {len}");
+                assert!(!hmac_sha256_finish_into(&inner, &outer, &mut got[..31]));
+                assert!(!hmac_sha256_finish_into(&inner, &outer, &mut got));
                 checked += 1;
             }
         }

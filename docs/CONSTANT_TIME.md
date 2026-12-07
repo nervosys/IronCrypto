@@ -6897,3 +6897,197 @@ passed the audit; neither shipped.
   hold the accumulator and the formulas' temporaries ("The scalar and the
   entry in the multiplications' frames"), nor to the recoding, whose
   indexed stores it cannot place.
+
+## Keyed in place, 2026-12-06
+
+"HMAC, SHA-2 and HPKE residue" left three things, each a value returned
+by value: `Mac::new`'s keyed state (for HMAC-SHA-384, the key XOR the
+pads), the SHA-NI HMAC finish's `Option<[u8; 32]>` (HKDF-SHA-256's last
+block, with `std`), and the HPKE context, carried out of the key schedule
+with its AES-256-GCM key setup, itself returned by value from
+`Aes256Gcm::new`. This change builds each of them where it is kept.
+
+### What changed
+
+- **New API, all provided methods; nothing existing changes.**
+  `Mac::new_in(slot: &mut Option<Self>, key) -> Result<&mut Self>` keys an
+  instance where `slot` lies, and `Mac::finalize_in_place(&mut self)`
+  finishes it without moving it (the internal trait gains both, and
+  `finalize_into(&mut self, out)`, which writes the tag into `out`).
+  `Aead::new_in(slot, key)` does the same for an AEAD. The defaults store
+  what `new` returns, so every implementation has them and gives the same
+  instance. `ic_core::WipedSlot<T>` is an `Option<T>` whose bytes are
+  overwritten when it drops, after a return value taken from it with its
+  `take` has been written; `take` is `#[inline(always)]`, so that even an
+  unoptimised build moves the value with one copy in the caller's frame
+  rather than through `Option::take`'s chain of calls.
+  `ic_hash::hmac_sha256_finish_into` writes the SHA-NI HMAC tag into the
+  caller's 32 bytes.
+- **HMAC** implements `new_in` by storing two fresh states in the slot and
+  absorbing the pads into them there (out of line for the 1024-bit-block
+  digests, as before). `finalize_into` uses the SHA-NI finish's
+  `finish_into` where there is one, and otherwise copies the tag and wipes
+  it. `hmac_sha256_finish` wipes its local tag before returning.
+- **HKDF** keys its MAC in `expand`'s frame with `new_in` and finishes each
+  block straight into its wiped `previous` buffer with `finalize_into`;
+  there is no `T(i)` local any more. **PBKDF2** and **KBKDF** key with
+  `new_in` too.
+- **AES.** The portable schedule, the AES-NI `Keys` and the ARMv8 `Keys`
+  each gain a `zeroed()` and an expansion into an existing value
+  (`expand_into`, `load_into`), and `Aes*::key_in_place` expands into the
+  instance where it lies; `new` is `unkeyed()` plus `key_in_place`. Round
+  keys are still wiped on drop: the `Drop` impls are unchanged.
+- **AES-GCM** implements `new_in`: the cipher is stored unkeyed, keyed in
+  place, and on x86-64 the GHASH table (`HashKey`, 1.5 KiB of `H`'s powers)
+  is computed into its slot (`HashKey::new_in`) under the vector-register
+  clear. `J0` is derived into the caller's block and wiped with the counter
+  block at the end of every invocation: for HPKE the first nonce is the
+  base nonce. `HashKey`'s drop wipes each table in a loop of its own: the
+  chained iterator it used built its state in `ymm1`, and the AES-NI
+  vector-residue test passed only because the struct's padding happened to
+  hold the same word (`[2, pointer]`, public: a tag and an address).
+- **ChaCha20-Poly1305** implements `new_in` by copying the key into the
+  slot.
+- **HPKE.** The key schedule (`key_schedule_into`) stores the context
+  unkeyed in a slot and writes the base nonce, the exporter secret and the
+  AEAD's keyed state into it; the AEAD key goes through a wiped local. The
+  DHKEM suites' `key_schedule` moves the context out of a `WipedSlot`.
+  `pq::seal_in_place` and `open_in_place` build the context in their own
+  frame and never move it. `pq::setup_sender`, `setup_sender_derand` and
+  `setup_receiver` build it in a `WipedSlot` inside `in_slot`, move it into
+  the return value, and with `std` scrub the stack from a guard
+  (`ScrubOnDrop`) that drops last, after the return value is written, so
+  that `in_slot`'s frame is cleared too and the setup's own frame holds no
+  copy. Without `std` `in_slot` is inlined; scrubbing after the return
+  rather than before it is what makes the unoptimised build pass
+  `stack_scrub.rs`, whose setups' frames grew to 20 KiB of moves otherwise.
+- **The first nonce in AES-GCM.** For HPKE the first message's nonce is
+  the base nonce, a secret. Two loops kept part of it in a register the
+  Windows x64 convention makes callee-saved (`xmm6` to `xmm15`, `rbx`,
+  `rsi`, `rdi`, `rbp`, `r12` to `r15`) across a call, and each callee that
+  used the register saved it in its frame, which nothing wiped. On the
+  AES-NI path `J0` was loaded once and kept in `xmm6` across the calls that
+  follow (three saved copies); it is now loaded with a volatile read at
+  each use (`gcm_x86::load`), which LLVM cannot merge into one long-lived
+  load, and `Counter`, the running counter block, is wiped on drop.
+  `core::hint::black_box` there, tried first, stopped `probe_short`
+  inlining into its probe, so that the probe's round count and lengths
+  were no longer constants and `scripts/check-ct.py` failed it. On the portable path, without `std`, the CTR loop kept
+  the counter block's first eight bytes in `rbx` across each
+  `encrypt_blocks` call; it now reads the block through `black_box` each
+  time. Neither changes what is computed.
+
+### Measured
+
+The method of "HMAC, SHA-2 and HPKE residue", the harness from 61d5e3b
+extended: windows are eight-byte runs of a named secret found for one of
+the two secrets, in the forms listed there. x86-64 (Zen 5), AVX-512.
+"Dropped in place" means the harness lets the returned context drop where
+it lies rather than moving it into `drop`, which is a copy of the
+harness's own.
+
+| Operation, build | Before (61d5e3b): kd, named | After: kd, named |
+| --- | --- | --- |
+| HKDF-SHA-256 (42 bytes), no `std` | 119: none | 56: none |
+| HKDF-SHA-384 (112 bytes), no `std` | 2628: PRK pads 188, PRK 1 | 130: none |
+| HKDF-SHA-256, `std` (SHA-NI) | 155: T3 18 | 34: none |
+| HKDF-SHA-384, `std` | 2557: PRK pads 188, PRK 1 | 107: none |
+| HMAC-SHA-384 `new_in`, `update`, `finalize_in_place`, no `std` | (`new`: 2552, key pads 116) | 130: none |
+| HMAC-SHA-384 `new_in`, ..., `std` | (`new`: 2481, key pads 116) | 107: none |
+| AES-256-GCM `new_in` and a 64-byte seal, no `std` | (`new`: 2061: H 18, key 9) | 1729: none |
+| AES-256-GCM `new_in` and the seal, `std` | (`new`: 6356: H 40, key 194) | 68: none |
+| `pq::setup_sender`, dropped in place, no `std` | 11738: key 83, base_nonce 15, exporter 115, secret pads 94 | 11199: none |
+| `pq::setup_receiver`, dropped in place, no `std` | 7115: key 33, base_nonce 5, exporter 33, secret pads 94 | 5314: none |
+| `pq::seal_in_place`, no `std` | 16366: key 84, base_nonce 20, exporter 115, secret pads 94 | 14535: none |
+| `pq::open_in_place`, no `std` | 6560: key 58, base_nonce 15, exporter 74, secret pads 94 | 4471: none |
+| `pq::setup_sender`, dropped in place, `std` | 5657: key 34, base_nonce 5, exporter 41, secret pads 18 | 1665: none |
+| `pq::setup_receiver`, dropped in place, `std` | 15: secret pads 9 | 7: none |
+| `pq::seal_in_place`, `std` | 3339: none | 3339: none |
+| `pq::open_in_place`, `std` | 7: none | 5: none |
+
+The `pq::seal_in_place` and `open_in_place` rows without `std` are after
+the nonce change above; the rest were measured before it, and it does not
+change them (`std` rows remeasured: unchanged).
+
+### Usage
+
+`Mac::new` and `Aead::new` return by value; use `new_in` to key in place.
+The library's own callers have moved. The claims here are for optimised
+builds; residue checks: see the tests below, which say which checks run
+unoptimised.
+
+### Checks
+
+- `ic-kdf/tests/no_std_residue.rs` now looks for the PRK and the PRK XOR
+  either pad for both hashes, and runs with `std` too (optimised only).
+  Keying HKDF with `new` again leaves the PRK pads as SHA-384 schedule
+  words (release, no `std`); HKDF as at 61d5e3b leaves T3 with `std`.
+- `ic-hpke/tests/no_std_residue.rs` (new) computes the key schedule's
+  `secret`, key, base nonce and exporter secret by hand from the hybrid
+  KEM's shared secret with HMAC, checks them against the library (a seal
+  under the key and base nonce, an export), and fails on any eight-byte run
+  of the secret, its pads, the key, the base nonce or the exporter secret
+  after
+  `setup_sender_derand` (optimised only), `seal_in_place` and
+  `open_in_place`. Keying HPKE's AES-256-GCM with `new` again leaves the
+  key; building the context in a plain `Option` instead of a `WipedSlot`
+  leaves the key and the exporter secret after the setup.
+- `ic-hpke/tests/stack_scrub.rs` passes unchanged; scrubbing before the
+  context is moved out, as the first version of this change did, fails it
+  in a debug build (17 KiB of secret-dependent bytes below the caller).
+- `ic-mac`'s `keyed_in_place_matches_new` compares `new_in` with
+  `finalize_in_place`, and `finalize_into` into ten bytes, against `new`
+  and `finalize` for all eight HMACs and five key lengths; truncating the
+  key in the large-state path fails it. `ic-cipher`'s
+  `keyed_in_place_matches_new` does the same for AES-128/192/256-GCM and
+  ChaCha20-Poly1305, rekeys a slot, and checks a refused key leaves the
+  slot as it was; rekeying `key_in_place` wrongly fails it. The published
+  vectors pin `new`, which is now `key_in_place` too.
+- The AES-NI vector-residue test passes again without relaxing it (see
+  `HashKey`'s drop above).
+- AES-GCM's nonce, each path on a painted stack, sealing and opening 16,
+  64, 200 and 1024 bytes and failing on any eight-byte run of the nonce,
+  optimised only. `ic-kdf/tests/gcm_nonce_residue.rs` runs `Aes256Gcm`
+  from a crate whose tests keep `ic-cipher` without `std`, so that without
+  `std` it is the portable path and with `std` the AES-NI one. `ic-cipher`'s
+  `no_path_leaves_the_nonce_in_dead_stack` runs the AES-NI path without the
+  fused kernel and each fused kernel the CPU has. Break-checks: reading the
+  counter block without `black_box` again fails the first without `std`
+  (all four lengths); `gcm_x86.rs` as at b3b0b25 fails it with `std`, fails
+  the second for each fused kernel, and fails the HPKE test's base-nonce
+  search for `seal_in_place` and `open_in_place`. `ic-cipher`'s own unit
+  test does not catch the portable change: its build has `std` through its
+  dev-dependencies and inlines the portable path differently.
+  `scripts/check.sh` runs all three optimised.
+
+### Speed
+
+The harness's binaries from 61d5e3b and this tree, alternating which ran
+first, six rounds each with and without `std`, each figure the median of
+the rounds' best-of-batch times (minimum to maximum in brackets), on the
+Zen 5 used throughout, with another agent's builds sharing it. With `std`:
+`Aes256Gcm::new` 0.420 us (0.393-0.466) before and 0.336 (0.308-0.370)
+after, no longer copying the 2 KiB instance out; `pq::seal_in_place`
+under `Suite::CNSA` (64 bytes) 126 us (123-133) and 105 (97-112),
+`open_in_place` 140 (133-144) and 114 (104-125); HMAC-SHA-256 and -384, HKDF-SHA-256 and -384, SHA-2,
+AES-256-GCM seal and open over 64 bytes and 8 KiB, and P-384 signing at
+parity (0.94x to 1.02x, each inside the other's spread). Without `std`
+every row lands between 0.92x and 1.04x with overlapping spreads: parity.
+AES-256-GCM `new` there is 1.92 and 1.99 us (1.80-2.01 against
+1.84-2.47), and its seal and open over 64 bytes 1.03x and 1.02x, inside a
+spread of 22.6 to 29.5 us; no regression is separable from the noise
+here.
+
+The nonce change, measured the same way against b3b0b25 with a second
+worktree, six alternating rounds per build (medians, minimum to maximum):
+without `std`, the portable AES-256-GCM seal over 1 KiB 88.4 us
+(75.4-115.8) before and 95.8 (71.7-102.5) after, open 83.7 (75.0-96.5)
+and 93.5 (81.8-103.3); over 16 KiB seal 1500 (1309-1573) and 1579
+(1301-1781), open 1424 (1392-1660) and 1475 (1260-1701); over 8 KiB the
+same run gave 0.91x and 0.94x. With `std`, the final build (the volatile
+`J0` read), two runs of six: seal over 1 KiB 0.95x and 0.97x, open 0.91x
+and 0.98x; over 16 KiB seal 0.96x and 1.06x, open 1.11x (0.760 us,
+0.706-0.974, against 0.843, 0.695-1.145) and 0.96x. Each spread overlaps
+the other's, and the change adds one reload per block on the portable
+path and a few instructions per call on the AES-NI one: parity, on a
+machine another agent's builds shared.
