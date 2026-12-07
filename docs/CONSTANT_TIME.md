@@ -6037,9 +6037,8 @@ moved-from slot, and a callee's returned local outlives its frame.
 - **The FFDH key's low words** and **the last V and the twelve windows of
   k on the portable P-384 build**, left here, are fixed ("Residue
   follow-ups").
-- **RSA key generation and `from_primes` without `std`.** Removing what
-  they leave means reworking the key's construction; residue checks: see
-  the tests.
+- **RSA key generation and `from_primes` without `std`** are fixed
+  ("RSA keys built in place").
 - **Field and exponentiation temporaries.** Residue checks: see the tests.
 
 ### Checks
@@ -7320,3 +7319,128 @@ eight-byte run of it, as bytes, reversed, or as four-byte words. Without
 41 runs of the tail; SHA-512, 49 to 105, and 16 reversed); after it, it
 passes with and without `std`. `scripts/check.sh` runs it optimised, with
 and without `std`.
+
+### RSA keys built in place
+
+"Ed448, RSA and FFDH residue without `std`" left RSA key generation and
+`RsaPrivateKey::from_primes` without `std` as they were. Measured with
+the harness above, extended to RSA: 2048-bit keys, each operation run
+twice with each of two keys, the key held where it is returned and dropped
+there, and every eight-byte run of `p`, `q`, `d`, `dP`, `dQ` and `qInv`,
+in either byte order, searched for. Before is e51ff0c:
+
+| Operation | Build | kd, before | After | Named, before | After |
+| --- | --- | --- | --- | --- | --- |
+| `from_primes` | no `std` | 6827 | 1828 | `p` (614 windows), `q` (909), `dP` (348), `dQ` (355), `qInv` (356) | none |
+| `generate` | no `std` | 9542 | 2851 | `p`, `q`, `dP`, `dQ`, `qInv` (484 to 569 each), and the last candidates | none |
+| `raw_private` | no `std` | 1528 | 1142 | `q` (23) | none |
+| `generate` | `std` | 1962 | 540 | the whole key (121 windows of each) | none |
+| `from_primes` | `std` | 534 | 534 | none | none |
+
+Four causes:
+
+- **Moves.** The key, 4.5 KiB at the 64-word capacity, was built in
+  locals and moved, through four frames, into the caller's; the helpers
+  that derive it returned their results by value; and `from_primes_in`
+  passed five of them by value to `crt_params_if_usable`. Each move is a
+  copy, and nothing wipes the slot moved from: `from_primes` left up to
+  ten copies of each prime and four of each CRT value. Now the key is
+  built where it is returned. `build_in_place` fills a blank key
+  (`RsaPrivateKey::blank`) held in a `WipedSlot`, and takes it out once it
+  is whole: returning a local instead, even as the `Ok` returned, made the
+  compiler build the key in that local and copy it out, since on an unwind
+  the local is the one dropped. The primes are decoded straight into the
+  key's own moduli (`FixedUint::set_be_bytes`), put in order by decoding
+  them again the other way round, and prepared where they lie
+  (`FixedModulus::prepare`, `set_r2`); `n`, `dP`, `dQ` and `qInv` are
+  written into their places (`modinv_even_modulus_into`,
+  `invert_vartime_into`); `p - 1`, `q - 1`, `phi(n)` and `d` are wiped
+  values of `from_primes_in` (`mul_vartime_into`); `crt_usable` reads the
+  CRT parameters where they are. `generate`'s accepted primes are copied
+  into the key, and the rest is derived there by the same code.
+- **With `std`, the scrub ran before the last move.** `generate`
+  scrubbed below itself and then returned the key, a move into the
+  caller's place that left the whole key in its own frame, above the
+  scrub's reach. It and `from_primes` now hold a guard (`KeygenScrub`)
+  across a tail call into the function that builds the key in their
+  return place, so the scrub runs once the key is there.
+- **Miller-Rabin.** The candidates are drawn into two wiped values of
+  `generate_in`, and the test's own values -- the prepared candidate,
+  `n - 1`, `d`, the base, the power and its square -- are wiped values of
+  its frame, each written where it lies (`random_base_into`, `pow_into`,
+  `square_mod_into`). A pair of primes is usable when `e`, which is 65537
+  and prime, divides neither `p - 1` nor `q - 1`: that is now checked
+  directly, where `phi(n)` and `d` were derived for each pair; the same
+  pairs are accepted, so a seeded generator gives the same key.
+  `probable_prime_be` decodes its candidate into a wiped value too.
+- **Spill slots.** At the constant widths `mul_into` and `sqr_into`
+  dispatch to, the portable Montgomery products load every word of the
+  modulus before the first row, more words than there are registers, and
+  keep the rest in their frame's spill slots; the modulus is a secret prime
+  in the CRT halves and in key generation. The products' frames are below
+  the frame that owns their `Scratch`, and its drop now overwrites 1 KiB
+  below that frame (`PRODUCT_SCRUB`, in either build), as `DECODE_SCRUB`
+  does for the NIST curves' scalar decoding. Reading the modulus afresh in
+  each row kept it out of the slots as well, but through `black_box` cost
+  six percent of a portable RSA-2048 signature and through a register-only
+  barrier about two. Miller-Rabin's squaring now runs its two products in
+  a frame of their own (`square_mod_products`), below the scrub: inlined,
+  they spilled into the frame that drops the scratch, above it. Three more
+  spills of the same kind: `mul_vartime_into`, inlined into `generate_in`
+  at a constant width, kept half of the second prime's words in that frame
+  for the whole product, and now reads its second operand through
+  `black_box` on each row; and trial division's `rem_u64` took a `u128`
+  remainder, which is a call to `__umodti3`, whose operands on Windows x64
+  are passed through memory, so the candidate's last two words stayed in
+  the test's frame. For a divisor below 2^32, as all of trial division's
+  are, it now divides `u64` half words, in registers, and starts at the
+  value's top word rather than at the capacity's: two divisions a word
+  where there was one, over a quarter of the words.
+
+`ic-rsa/tests/no_std_residue.rs` now generates two keys and fails on any
+eight-byte run of `p`, `q`, `d`, `dP`, `dQ` or `qInv`, in either byte
+order, after `from_primes`, `generate`, `raw_private`, `exponent_bytes`
+and the primality test on a prime, each result held where it is returned.
+
+Break-checks, each change undone alone, the test run without `std`:
+
+- It fails with the scrub in `Scratch`'s drop removed (`q` after
+  `generate` and `raw_private`, `p` after the primality test);
+  `build_in_place` returning its local (`p`, `q`, `dP`, `dQ` and `qInv`
+  after `from_primes` and `generate`); `dP`, `qInv` or the prepared `p`
+  built by value and copied into the key; Miller-Rabin's power or square
+  built in a local and copied, or its prepared modulus not wiped;
+  `rem_u64`'s `u128` remainder; the squaring's products inlined;
+  `probable_prime_be`'s candidate not wiped (`p`, after the primality
+  test); and `mul_vartime_into` without its barrier (`q`, after
+  `generate`).
+- The scrub's order with `std` is outside the test, which runs without
+  it. Measured instead: with the scrub before the return again, `generate`
+  leaves the whole key, kd 1962, as before.
+- `set_r2`'s and `invert_vartime_into`'s wipes leave no run of a named
+  value either way, since what they wipe are powers of two and the GCD's
+  working values; without them `from_primes` measures kd 2096 and 1954
+  rather than 1826.
+- The rest -- decoding into the key, ordering the primes by decoding
+  again, `d` and `phi(n)` written in place, the candidates and bases drawn
+  in place, and the wiped draw buffer -- change nothing measurable in
+  these builds, the test's or the harness's, with or without `std`: the
+  compiler builds those values in place already, or later frames
+  overwrite them. They are kept, so that the key's construction holds no
+  secret in a slot of its own that nothing wipes. Miller-Rabin's `d`, the
+  odd part of `p - 1`, is not a run of a named value, and its wipe is not
+  measured.
+
+Keys are unchanged: six seeded generations give the same keys, every
+value of each, before and after, and the KATs and Wycheproof's RSA
+vectors pass.
+
+Speed, the harness's binaries from e51ff0c and this tree, alternating
+which ran first, twenty rounds per build, medians of the rounds'
+best-of-batch times, on the Zen 5, with and without `std`, on the default
+build and under `--cfg ic_no_avx512`: the private operation (raw, PKCS#1
+v1.5 signing, OAEP decryption) 0.995x to 1.008x, parity; `from_primes`
+0.967x to 0.991x; `generate`, on four seeds, 0.955x to 0.977x without
+`std` and 0.907x to 0.948x with, faster, from trial division. Measured
+before trial division started at the top word, `generate` was 1.01x to
+1.04x: the half-word divisions alone cost that much.

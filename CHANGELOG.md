@@ -379,6 +379,28 @@ all of them.
   `ic-hash/tests/no_std_residue.rs`, run optimised by `scripts/check.sh`
   with and without `std`. Outputs are unchanged (docs/CONSTANT_TIME.md,
   "Residue follow-ups").
+- **RSA keys are built in place: without `std`, `from_primes`, `generate`
+  and the private operation no longer leave the primes or the private
+  exponents in dead stack.** The key was built in locals and moved, 4.5
+  KiB at a time, through four frames, and the values it is derived from
+  were returned by value: `from_primes` left up to ten copies of each
+  prime and four of each CRT value. Now the key is filled in a wiped slot
+  where it is returned, the primes are decoded and prepared in the key's
+  own moduli, and `dP`, `dQ` and `qInv` are derived into their places;
+  Miller-Rabin's values are wiped values written where they lie, and trial
+  division's remainders stay in registers. The portable Montgomery
+  products spill the modulus's words to their frames, and at a prime
+  modulus those are a prime's: the scratch they share now overwrites 1 KiB
+  below the frame that drops it, in every build. With `std`, `generate`
+  scrubbed before moving the key out and left a whole copy of it; the scrub
+  now runs after. Measured (x86-64, 2048-bit, without `std`): no run of
+  `p`, `q`, `d`, `dP`, `dQ` or `qInv` after `from_primes`, `generate` or
+  `raw_private`. `ic-rsa/tests/no_std_residue.rs` searches for all six
+  after those, `exponent_bytes` and the primality test. Keys are unchanged:
+  a seeded generator gives the same key. Key generation is 2 to 9 percent
+  faster, since trial division now starts at the candidate's top word; the
+  private operation and `from_primes` measured at parity
+  (docs/CONSTANT_TIME.md, "RSA keys built in place").
 - The compiled-code probe build is pinned to rustc 1.100.0, in
   `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
   stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where
