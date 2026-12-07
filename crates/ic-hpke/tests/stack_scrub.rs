@@ -21,7 +21,7 @@
 //! the scrub (x86-64, 2026-12-06); with it, none. Whether the scrub is deep
 //! enough depends on the optimiser; the size was measured on release builds.
 
-#![cfg(all(feature = "std", not(miri)))]
+#![cfg(all(feature = "std", not(miri), not(ic_approved_only)))]
 
 use ic_core::traits::RandomSource;
 use ic_hpke::pq::{self, KeyPair, PqKem, Suite};
