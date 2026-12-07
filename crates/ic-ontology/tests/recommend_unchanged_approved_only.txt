@@ -119,3 +119,14 @@ a e2ee-messaging 1 112 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
 a e2ee-messaging 1 128 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
 a e2ee-messaging 1 192 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
 a e2ee-messaging 1 256 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+# encrypt-to-public-key: added with the intent, after 975fc80, not recorded from it
+a encrypt-to-public-key 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+a encrypt-to-public-key 0 112 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+a encrypt-to-public-key 0 128 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+a encrypt-to-public-key 0 192 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+a encrypt-to-public-key 0 256 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+a encrypt-to-public-key 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+a encrypt-to-public-key 1 112 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+a encrypt-to-public-key 1 128 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+a encrypt-to-public-key 1 192 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+a encrypt-to-public-key 1 256 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1

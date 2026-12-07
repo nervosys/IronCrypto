@@ -47,6 +47,17 @@
 //! there is a choice, and ask an assessor before using the combiner for a
 //! national security system.
 //!
+//! To encrypt to a public key it is HPKE with MLKEM1024-P384
+//! (draft-ietf-hpke-pq-05, KEM 0x0051), as `ic_hpke::pq::Suite::CNSA`:
+//! HKDF-SHA384 and AES-256-GCM, the profile's KDF and AEAD. Its KEM is the
+//! same MLKEM1024-P384, combiner and all, so it is a member on exactly the
+//! same footing and carries the same serious constraint: where a TLS
+//! connection would serve, use SecP384r1MLKEM1024 there, and ask an assessor
+//! before a national security system relies on it. HPKE with ML-KEM-1024
+//! alone is not a member (`no-lattice-alone`), nor HPKE with X-Wing, at
+//! category 3 on X25519, nor any of RFC 9180's DHKEM suites, on a curve
+//! alone.
+//!
 //! Being in the list is not being fit for a national security system.
 //! IronCrypto is not CMVP validated and is not an NSA-approved product, and
 //! nothing here is endorsed by NSA: the advisory itself says it "shall not be
@@ -116,6 +127,7 @@ impl Profile {
             // an approved-only build, and then there is no answer: `None`,
             // not the lattice half.
             ("cnsa-2.0", Intent::AgreeKey) => "mlkem1024-p384",
+            ("cnsa-2.0", Intent::EncryptToPublicKey) => "hpke-mlkem1024-p384",
             ("cnsa-2.0", Intent::SignData) => "mldsa87-ecdsa-p384-sha512",
             _ => return None,
         };
@@ -152,6 +164,17 @@ pub const CNSA_2_0: Profile = Profile {
                    Its combiner is SHA3-256, and Table I allows SHA-3 only for internal hardware \
                    functionality, so in TLS use SecP384r1MLKEM1024 (RFC 10024), whose secret \
                    enters HKDF-SHA-384; ic_rustls::cnsa2_provider offers it alone.",
+        },
+        Member {
+            id: "hpke-mlkem1024-p384",
+            role: "encryption to a public key",
+            note: "HPKE's base mode with MLKEM1024-P384 (draft-ietf-hpke-pq-05), as \
+                   ic_hpke::pq::Suite::CNSA only: HKDF-SHA384 and AES-256-GCM, never \
+                   ChaCha20-Poly1305, AES-128-GCM or HKDF-SHA256. What choose answers. Its KEM \
+                   is MLKEM1024-P384's, combiner and all: SHA3-256, which Table I allows only \
+                   for internal hardware functionality, so where a TLS connection would serve, \
+                   use SecP384r1MLKEM1024 there, and ask an assessor before a national security \
+                   system relies on it.",
         },
         Member {
             id: "mldsa87-ecdsa-p384-sha512",
@@ -230,8 +253,10 @@ pub const CNSA_2_0: Profile = Profile {
                  never answers with either. Nothing classical but P-384, and P-384 only as the \
                  classical half of a hybrid or, for ECDSA, to authenticate TLS and SSH: no RSA \
                  or Diffie-Hellman, though Table II allows them at 3072 bits, no other curve, no \
-                 Ed25519 or X25519, and no HPKE suite, each of which establishes keys on a curve \
-                 alone. No ML-KEM or ML-DSA parameter set below the largest. No SHA-256 or \
+                 Ed25519 or X25519, and none of RFC 9180's HPKE suites, each of which \
+                 establishes keys on a curve alone. Of the post-quantum HPKE suites only \
+                 MLKEM1024-P384's with HKDF-SHA384 and AES-256-GCM: not ML-KEM-1024 alone, and \
+                 not X-Wing. No ML-KEM or ML-DSA parameter set below the largest. No SHA-256 or \
                  SHA-3 as a general-purpose hash: Table I allows SHA3-384 and SHA3-512 for \
                  internal hardware functionality only, such as boot-up integrity checks, which \
                  is a device's to do, and LMS and XMSS use SHA-256 or SHAKE256 inside them, \
@@ -252,10 +277,21 @@ mod tests {
     use super::*;
     use crate::types::FipsStatus;
 
+    /// Members that are a family of suites, each with the parts of the family
+    /// the profile does not use: the registry entry is built on every AEAD
+    /// the family offers, and the member is one suite of it.
+    const SUITE_PARTS_OUTSIDE: &[(&str, &str, &[&str])] = &[(
+        "hpke-mlkem1024-p384",
+        "ic_hpke::pq::Suite::CNSA only",
+        &["chacha20-poly1305"],
+    )];
+
     /// A profile cannot name something the registry does not describe, and
     /// everything CNSA 2.0 names is a FIPS-approved algorithm -- or a hybrid
     /// built from approved algorithms, whose construction is not itself an
-    /// approved scheme.
+    /// approved scheme, or from members that are. A family of suites is held
+    /// to that for the suite the member names: the parts it leaves out are
+    /// outside the profile, and the member's note says which suite.
     #[test]
     fn every_member_is_a_registry_entry_and_approved() {
         use crate::types::Relation;
@@ -272,19 +308,35 @@ mod tests {
                 if approved(e) {
                     continue;
                 }
+                let outside: &[&str] = match SUITE_PARTS_OUTSIDE.iter().find(|s| s.0 == e.id) {
+                    Some((_, suite, parts)) => {
+                        assert!(m.note.contains(suite), "{}'s note names no suite", m.id);
+                        for part in *parts {
+                            assert!(!p.permits(part), "{part} is in {}", p.id);
+                        }
+                        parts
+                    }
+                    None => &[],
+                };
                 let parts: std::vec::Vec<_> = e
                     .edges
                     .iter()
                     .filter(|edge| matches!(edge.relation, Relation::BuiltOn | Relation::Combines))
+                    .filter(|edge| !outside.contains(&edge.target))
                     .map(|edge| get(edge.target).expect("an edge to a registry entry"))
                     .collect();
+                // A part that is a member is held to this test in its own turn.
                 assert!(
-                    parts.len() >= 2 && parts.iter().all(|c| approved(c)),
+                    parts.len() >= 2 && parts.iter().all(|c| approved(c) || p.permits(c.id)),
                     "{} is in {} and is neither approved nor built from approved parts",
                     e.id,
                     p.id
                 );
             }
+        }
+        // Each family listed is a member, so the list cannot go stale.
+        for (id, _, _) in SUITE_PARTS_OUTSIDE {
+            assert!(CNSA_2_0.permits(id), "{id}");
         }
     }
 
@@ -297,6 +349,7 @@ mod tests {
             "ml-kem-1024",
             "ml-dsa-87",
             "mlkem1024-p384",
+            "hpke-mlkem1024-p384",
             "mldsa87-ecdsa-p384-sha512",
             "ecdh-p384",
             "ecdsa-p384-sha384",
@@ -325,11 +378,54 @@ mod tests {
             "sha3-384",
             "sha3-512",
             "chacha20-poly1305",
+            "hpke-x25519-sha256",
             "hpke-p256-sha256",
             "hpke-p384-sha384",
+            // HPKE with ML-KEM-1024 alone (no-lattice-alone), and with X-Wing,
+            // at category 3 on X25519.
+            "hpke-ml-kem-1024",
+            "hpke-x-wing",
         ] {
             assert!(!p.permits(id), "{id} must not be in CNSA 2.0");
         }
+    }
+
+    /// HPKE with MLKEM1024-P384 is a member on exactly the footing of its
+    /// KEM: it carries the same serious constraint on the SHA3-256 combiner,
+    /// and its note says to prefer the TLS group and to ask an assessor.
+    #[test]
+    fn hpke_with_mlkem1024_p384_is_a_member_on_its_kems_footing() {
+        use crate::types::Severity;
+        let p = &CNSA_2_0;
+        let combiner = |id: &str| {
+            *get(id)
+                .unwrap()
+                .constraints
+                .iter()
+                .find(|c| c.id == "sha3-combiner-under-cnsa-2.0")
+                .unwrap_or_else(|| panic!("{id} lacks the combiner constraint"))
+        };
+        let (kem, hpke) = (combiner("mlkem1024-p384"), combiner("hpke-mlkem1024-p384"));
+        assert_eq!(hpke.severity, Severity::Serious);
+        assert_eq!(
+            (hpke.requirement, hpke.consequence, hpke.severity),
+            (kem.requirement, kem.consequence, kem.severity)
+        );
+        let member = p
+            .members
+            .iter()
+            .find(|m| m.id == "hpke-mlkem1024-p384")
+            .unwrap();
+        for words in [
+            "Suite::CNSA",
+            "SecP384r1MLKEM1024",
+            "assessor",
+            "internal hardware functionality",
+        ] {
+            assert!(member.note.contains(words), "{words}: {}", member.note);
+        }
+        // Only the suite's own KDF and AEAD are members.
+        assert!(p.permits("hkdf-sha2-384") && p.permits("aes-256-gcm"));
     }
 
     #[test]
@@ -344,9 +440,14 @@ mod tests {
             // Neither hybrid is in that build, and the lattice half alone
             // is not offered in its place.
             assert_eq!(chosen(Intent::AgreeKey), None);
+            assert_eq!(chosen(Intent::EncryptToPublicKey), None);
             assert_eq!(chosen(Intent::SignData), None);
         } else {
             assert_eq!(chosen(Intent::AgreeKey), Some("mlkem1024-p384"));
+            assert_eq!(
+                chosen(Intent::EncryptToPublicKey),
+                Some("hpke-mlkem1024-p384")
+            );
             assert_eq!(chosen(Intent::SignData), Some("mldsa87-ecdsa-p384-sha512"));
         }
         // The suite names neither, so the profile does not answer.
@@ -360,19 +461,12 @@ mod tests {
     fn a_lattice_member_is_never_the_choice() {
         let p = &CNSA_2_0;
         assert!(p.permits("ml-kem-1024") && p.permits("ml-dsa-87"));
-        for intent in [
-            Intent::EncryptMessage,
-            Intent::HashData,
-            Intent::AuthenticateMessage,
-            Intent::DeriveKey,
-            Intent::HashPassword,
-            Intent::AgreeKey,
-            Intent::SignData,
-            Intent::GenerateRandom,
-        ] {
+        for &intent in Intent::ALL {
             if let Some(e) = p.choose(intent) {
                 assert!(
-                    !e.id.starts_with("ml-kem") && !e.id.starts_with("ml-dsa"),
+                    !e.id.starts_with("ml-kem")
+                        && !e.id.starts_with("ml-dsa")
+                        && e.id != "hpke-ml-kem-1024",
                     "{intent:?} chose {} alone",
                     e.id
                 );

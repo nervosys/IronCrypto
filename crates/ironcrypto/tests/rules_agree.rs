@@ -70,6 +70,25 @@ fn agents_md_lists_the_shipped_rules() {
     );
 }
 
+/// AGENTS.md tells an agent which intents to ask `ic recommend` about: the
+/// list after "Intents:" is `Intent::ALL`, in order, and nothing else.
+#[test]
+fn agents_md_lists_every_intent() {
+    let text = std::fs::read_to_string(workspace_root().join("AGENTS.md")).expect("AGENTS.md");
+    let text = text.replace("\r\n", "\n");
+    let start = text.find("\nIntents: ").expect("an 'Intents:' line") + "\nIntents: ".len();
+    let end = start + text[start..].find("\n\n").expect("a paragraph end");
+    let listed: Vec<String> = text[start..end]
+        .split(',')
+        .map(|s| s.trim().trim_end_matches('.').trim_matches('`').to_string())
+        .collect();
+    let shipped: Vec<&str> = ic_ontology::select::Intent::ALL
+        .iter()
+        .map(|i| i.id())
+        .collect();
+    assert_eq!(listed, shipped);
+}
+
 #[test]
 fn the_crate_documentation_lists_the_shipped_rules() {
     let text = std::fs::read_to_string(workspace_root().join("crates/ironcrypto/src/lib.rs"))

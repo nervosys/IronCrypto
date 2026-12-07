@@ -530,6 +530,7 @@ pub fn profile_json(id: &str) -> Result<Json, String> {
         Intent::DeriveKey,
         Intent::HashPassword,
         Intent::AgreeKey,
+        Intent::EncryptToPublicKey,
         Intent::SignData,
         Intent::GenerateRandom,
     ];

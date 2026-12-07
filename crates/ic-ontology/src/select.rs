@@ -29,14 +29,18 @@
 //! Under [`Preference::Cnsa2`], which [`Policy::DEFAULT`],
 //! [`Policy::POST_QUANTUM`] and [`Policy::FIPS_APPROVED`] carry, each intent
 //! answers from [`crate::profile::CNSA_2_0`]: AES-256-GCM, SHA-384,
-//! HMAC-SHA-384, HKDF-SHA-384, MLKEM1024-P384 for key agreement and the
-//! ML-DSA-87 + ECDSA P-384 composite for signatures. For the two intents the
-//! profile does not name, it answers with the strongest approved option the
-//! registry has: PBKDF2-HMAC-SHA-512 and HMAC_DRBG over SHA-512. The
-//! post-quantum hybrids built on X25519, Ed25519 and Ed448 are the fallback,
-//! named as rejected or as the alternative, never the answer while the CNSA
-//! choice is available. Key agreement and signatures are never answered with a
-//! classical scheme alone, nor with ML-KEM or ML-DSA alone (`no-lattice-alone`).
+//! HMAC-SHA-384, HKDF-SHA-384, MLKEM1024-P384 for key agreement, HPKE with
+//! MLKEM1024-P384 to encrypt to a public key, and the ML-DSA-87 + ECDSA P-384
+//! composite for signatures. For the two intents the profile does not name,
+//! it answers with the strongest approved option the registry has:
+//! PBKDF2-HMAC-SHA-512 and HMAC_DRBG over SHA-512. The post-quantum hybrids
+//! built on X25519, Ed25519 and Ed448 are the fallback, named as rejected or
+//! as the alternative, never the answer while the CNSA choice is available.
+//! Key agreement, encryption to a public key and signatures are never
+//! answered with a classical scheme alone, nor with ML-KEM or ML-DSA alone
+//! (`no-lattice-alone`). No HPKE suite is approved-mode, so under a FIPS
+//! policy encryption to a public key has no answer; [`decline_reason`] says
+//! what to build instead.
 //!
 //! Neither hybrid is approved-mode, and an approved-only build leaves both out,
 //! so under a FIPS policy key agreement and signatures are answered with ECDH
@@ -76,6 +80,10 @@ pub enum Intent {
     /// Encrypt a conversation end to end between people or agents, with
     /// forward secrecy and recovery after compromise.
     E2eeMessaging,
+    /// Encrypt a message to a recipient's public key in one shot, with no
+    /// session and no reply: a push token sealed to a gateway's key, a file
+    /// sealed to a person's.
+    EncryptToPublicKey,
 }
 
 impl Intent {
@@ -91,6 +99,7 @@ impl Intent {
             Self::SignData => "sign-data",
             Self::GenerateRandom => "generate-random",
             Self::E2eeMessaging => "e2ee-messaging",
+            Self::EncryptToPublicKey => "encrypt-to-public-key",
         }
     }
 
@@ -105,6 +114,7 @@ impl Intent {
         Intent::SignData,
         Intent::GenerateRandom,
         Intent::E2eeMessaging,
+        Intent::EncryptToPublicKey,
     ];
 
     /// Parse an intent from its identifier.
@@ -112,22 +122,27 @@ impl Intent {
         Self::ALL.iter().copied().find(|i| i.id() == id)
     }
 
-    /// The class and purpose this intent maps onto.
+    /// The class and purpose this intent maps onto, and the family where the
+    /// two do not pin it down.
     ///
     /// `AgreeKey` deliberately leaves the class open: a Diffie-Hellman scheme
     /// and a KEM are different objects that serve the same goal, and a
     /// post-quantum migration needs the KEM to surface for this intent.
-    const fn shape(self) -> (Option<Class>, Purpose) {
+    /// `EncryptToPublicKey` is HPKE's: a bare KEM establishes a key and
+    /// encrypts nothing, and keying an AEAD from one by hand is a construction
+    /// of the caller's own.
+    const fn shape(self) -> (Option<Class>, Purpose, Option<&'static str>) {
         match self {
-            Self::EncryptMessage => (Some(Class::Aead), Purpose::Confidentiality),
-            Self::HashData => (Some(Class::Hash), Purpose::Integrity),
-            Self::AuthenticateMessage => (Some(Class::Mac), Purpose::Authentication),
-            Self::DeriveKey => (Some(Class::Kdf), Purpose::KeyDerivation),
-            Self::HashPassword => (Some(Class::PasswordKdf), Purpose::PasswordHashing),
-            Self::AgreeKey => (None, Purpose::KeyEstablishment),
-            Self::SignData => (Some(Class::Signature), Purpose::NonRepudiation),
-            Self::GenerateRandom => (Some(Class::Drbg), Purpose::RandomGeneration),
-            Self::E2eeMessaging => (Some(Class::SecureMessaging), Purpose::Confidentiality),
+            Self::EncryptMessage => (Some(Class::Aead), Purpose::Confidentiality, None),
+            Self::HashData => (Some(Class::Hash), Purpose::Integrity, None),
+            Self::AuthenticateMessage => (Some(Class::Mac), Purpose::Authentication, None),
+            Self::DeriveKey => (Some(Class::Kdf), Purpose::KeyDerivation, None),
+            Self::HashPassword => (Some(Class::PasswordKdf), Purpose::PasswordHashing, None),
+            Self::AgreeKey => (None, Purpose::KeyEstablishment, None),
+            Self::SignData => (Some(Class::Signature), Purpose::NonRepudiation, None),
+            Self::GenerateRandom => (Some(Class::Drbg), Purpose::RandomGeneration, None),
+            Self::E2eeMessaging => (Some(Class::SecureMessaging), Purpose::Confidentiality, None),
+            Self::EncryptToPublicKey => (Some(Class::Kem), Purpose::Confidentiality, Some(HPKE)),
         }
     }
 }
@@ -431,11 +446,15 @@ pub fn recommend(intent: Intent, policy: Policy) -> Result<Recommendation, NoRec
         require_fips: policy.require_fips || cfg!(ic_approved_only),
         ..policy
     };
-    let (class, purpose) = intent.shape();
+    let (class, purpose, family) = intent.shape();
 
     let base = Query::new().purpose(purpose).standalone_only();
     let base = match class {
         Some(c) => base.class(c),
+        None => base,
+    };
+    let base = match family {
+        Some(f) => base.family(f),
         None => base,
     };
     let base = base
@@ -497,8 +516,12 @@ fn build_if_any(intent: Intent, policy: Policy, base: Query) -> Option<Recommend
 }
 
 /// Rank the available candidates under the policy's [`Preference`].
+///
+/// Encryption to a public key is ranked in one place for both, by
+/// [`to_public_key`], which can refuse where [`build`] would fall back.
 fn rank(intent: Intent, policy: Policy, base: Query) -> Result<Recommendation, NoRecommendation> {
     match policy.prefer {
+        _ if intent == Intent::EncryptToPublicKey => to_public_key(policy, base),
         Preference::Cnsa2 => cnsa(intent, policy, base),
         Preference::Compat => Ok(build(intent, policy, base)),
     }
@@ -529,9 +552,25 @@ macro_rules! sign_pairing {
     };
 }
 
+/// Why no HPKE suite answers under a FIPS policy, and what to build instead.
+macro_rules! to_public_key_fips {
+    () => {
+        "No HPKE suite is approved-mode: HPKE's key schedule is not SP 800-56C's key \
+         derivation as written, and the hybrid KEMs' combiners are not approved schemes, so \
+         HPKE with MLKEM1024-P384, the CNSA 2.0 answer, is left out of FIPS answers and of an \
+         approved-only build, and nothing is substituted for it. Under a FIPS requirement, \
+         build the encryption from approved parts and have an assessor accept it: ECDH on \
+         P-384 between a fresh ephemeral key and the recipient's static key (ic recommend \
+         agree-key --fips), paired with ML-KEM-1024 to reach CNSA 2.0, a key derived from \
+         both secrets with an approved KDF (SP 800-56C), and AES-256-GCM. That is a \
+         construction of your own, with no standard format to interoperate with."
+    };
+}
+
 /// Why the CNSA 2.0 ranking cannot answer key agreement or signatures with a
 /// hybrid, and how to reach CNSA 2.0 anyway, where that is particular to the
-/// ranking; `None` where there is no more to say.
+/// ranking; why no ranking answers encryption to a public key under FIPS;
+/// `None` where there is no more to say.
 ///
 /// The case it covers: key agreement or signatures under a FIPS policy, or in
 /// an approved-only build. Neither hybrid is approved-mode, and the selector
@@ -541,14 +580,20 @@ macro_rules! sign_pairing {
 /// the policy rules P-384 out too, it declines with
 /// [`NoRecommendation::NothingSatisfiesPolicy`], and this is the reason to
 /// show beside it.
+///
+/// Encryption to a public key under a FIPS policy, from either ranking: no
+/// HPKE suite is approved-mode, so the answer is always
+/// [`NoRecommendation::NothingSatisfiesPolicy`], and this says what to build
+/// from approved parts instead.
 pub fn decline_reason(intent: Intent, policy: Policy) -> Option<&'static str> {
     let fips = policy.require_fips || cfg!(ic_approved_only);
-    if policy.prefer != Preference::Cnsa2 || !fips {
+    if !fips {
         return None;
     }
-    match intent {
-        Intent::AgreeKey => Some(agree_pairing!()),
-        Intent::SignData => Some(sign_pairing!()),
+    match (intent, policy.prefer) {
+        (Intent::EncryptToPublicKey, _) => Some(to_public_key_fips!()),
+        (Intent::AgreeKey, Preference::Cnsa2) => Some(agree_pairing!()),
+        (Intent::SignData, Preference::Cnsa2) => Some(sign_pairing!()),
         _ => None,
     }
 }
@@ -800,6 +845,9 @@ fn cnsa(intent: Intent, policy: Policy, base: Query) -> Result<Recommendation, N
                 ),
             ],
         ),
+        // Ranked for both preferences in one place; `rank` sends it there
+        // first.
+        Intent::EncryptToPublicKey => return to_public_key(policy, base),
         // A messaging protocol, which the profile, a list of algorithms, does
         // not name. ic-ratchet's CNSA 2.0 suite is built from the profile's
         // P-384, ML-KEM-1024, SHA-512 and AES-256-GCM, with MLKEM1024-P384
@@ -973,6 +1021,123 @@ fn cnsa_rationale(id: &str) -> &'static str {
              FIPS-approved, and not wire-compatible with Signal."
         }
         _ => "The next choice in the CNSA 2.0 ranking that satisfies this policy.",
+    }
+}
+
+/// The family [`Intent::EncryptToPublicKey`] answers from.
+const HPKE: &str = "HPKE";
+
+/// HPKE with MLKEM1024-P384: the CNSA 2.0 answer to encrypting to a public
+/// key, as `ic_hpke::pq::Suite::CNSA`.
+const HPKE_CNSA: &str = "hpke-mlkem1024-p384";
+
+/// Encryption to a public key, under either ranking.
+///
+/// The CNSA 2.0 ranking answers HPKE with MLKEM1024-P384, then HPKE with
+/// X-Wing, the post-quantum fallback, and nothing classical: as for key
+/// agreement. The compat ranking answers as key agreement did before CNSA 2.0,
+/// DHKEM on X25519 then P-256, and the hybrids above a quantum floor. Neither
+/// answers HPKE with ML-KEM-1024 alone (`no-lattice-alone`): where nothing
+/// else is left, the answer is [`NoRecommendation::NothingSatisfiesPolicy`],
+/// not a fallback to it. No HPKE suite is approved-mode, so a FIPS policy
+/// never gets this far; [`decline_reason`] says what to build instead.
+fn to_public_key(policy: Policy, base: Query) -> Result<Recommendation, NoRecommendation> {
+    const HYBRIDS: [&str; 2] = [HPKE_CNSA, "hpke-x-wing"];
+    const CLASSICAL: [&str; 2] = ["hpke-x25519-sha256", "hpke-p256-sha256"];
+    let available = |id: &str| {
+        crate::query::get(id).filter(|e| base.matches(e) && e.status == ImplStatus::Available)
+    };
+    let tiers: &[&[&str]] = match policy.prefer {
+        Preference::Compat => &[&CLASSICAL, &HYBRIDS],
+        _ => &[&HYBRIDS],
+    };
+    let (primary, alternative) = tiers
+        .iter()
+        .find_map(|ids| {
+            let mut found = ids.iter().filter_map(|id| available(id));
+            found.next().map(|p| (p, found.next()))
+        })
+        .ok_or(NoRecommendation::NothingSatisfiesPolicy)?;
+    let r = |id: &'static str, reason: &'static str| Some(Rejected { id, reason });
+    let rejected = [
+        if CLASSICAL.contains(&primary.id) {
+            r(
+                HPKE_CNSA,
+                "Post-quantum, and the default's answer: HPKE with ML-KEM-1024 and ECDH on \
+                 P-384, at category 5, as ic_hpke::pq::Suite::CNSA. Drop --compat \
+                 (Policy::compat), or pass --post-quantum, to choose it.",
+            )
+        } else {
+            r(
+                "hpke-x25519-sha256",
+                "RFC 9180's DHKEM suites, on X25519, P-256 or P-384, are classical alone: a \
+                 quantum computer would break the key agreement, and a message sealed now \
+                 could be opened then. Use one only for a recipient that offers nothing else, \
+                 and say so; --compat ranks them first.",
+            )
+        },
+        r(
+            "hpke-ml-kem-1024",
+            "HPKE with ML-KEM-1024 alone (KEM 0x0042) bets everything on Module-LWE \
+             (no-lattice-alone). Only for a recipient that offers nothing else; never the \
+             answer here.",
+        ),
+        r(
+            "mlkem1024-p384",
+            "The KEM without HPKE. Keying an AEAD from its shared secret by hand, through \
+             HKDF, is a construction of your own: no standard, no test vectors, no peer that \
+             interoperates, and the context binding and nonces are yours to get right. HPKE's \
+             key schedule is the standard way to do it.",
+        ),
+    ];
+    Ok(Recommendation {
+        intent: Intent::EncryptToPublicKey,
+        primary,
+        strength: primary.strength,
+        rationale: to_public_key_rationale(primary.id),
+        alternative,
+        rejected,
+        must_observe: primary.constraints,
+    })
+}
+
+/// Why [`to_public_key`] chose `id`.
+fn to_public_key_rationale(id: &str) -> &'static str {
+    match id {
+        HPKE_CNSA => {
+            "HPKE's base mode (draft-ietf-hpke-pq-05) with the MLKEM1024-P384 KEM: ML-KEM-1024 \
+             with ECDH on P-384, so the key holds while either does, at security category 5. \
+             Seal with ic_hpke::pq::Suite::CNSA, which adds HKDF-SHA384 and AES-256-GCM, so \
+             that KEM, KDF and AEAD are all in this library's CNSA 2.0 profile; never key an \
+             AEAD from the KEM by hand. The KEM's combiner is SHA3-256, which CNSA 2.0 allows \
+             only inside hardware: where a TLS connection would serve, use SecP384r1MLKEM1024 \
+             there, and ask an assessor before a national security system relies on this. \
+             Base mode does not authenticate the sender. It is an Internet-Draft, not yet an \
+             RFC: pin revision 05 with your peers. HPKE with X-Wing is the category 3 \
+             fallback, outside CNSA 2.0, for a recipient without this KEM."
+        }
+        "hpke-x-wing" => {
+            "The post-quantum fallback: HPKE's base mode (draft-ietf-hpke-pq-05) with X-Wing, \
+             ML-KEM-768 with X25519, so the key holds while either does. HPKE with \
+             MLKEM1024-P384, the CNSA 2.0 choice, is ruled out by this policy. Category 3, and \
+             outside CNSA 2.0. Base mode does not authenticate the sender. It is an \
+             Internet-Draft, not yet an RFC: pin revision 05 with your peers."
+        }
+        "hpke-x25519-sha256" => {
+            "Not quantum-safe. The rankings before CNSA 2.0: HPKE (RFC 9180) with \
+             DHKEM(X25519, HKDF-SHA256), an RFC, widely interoperable and hard to misuse. A \
+             quantum computer would break its key agreement, and a message sealed now could be \
+             opened then; drop --compat for HPKE with MLKEM1024-P384. Base mode does not \
+             authenticate the sender."
+        }
+        "hpke-p256-sha256" => {
+            "Not quantum-safe. The rankings before CNSA 2.0, with X25519 ruled out by this \
+             policy: HPKE (RFC 9180) with DHKEM(P-256, HKDF-SHA256). A quantum computer would \
+             break its key agreement, and a message sealed now could be opened then; drop \
+             --compat for HPKE with MLKEM1024-P384. Base mode does not authenticate the \
+             sender."
+        }
+        _ => "The next choice in the ranking that satisfies this policy.",
     }
 }
 
@@ -1592,6 +1757,9 @@ fn build(intent: Intent, policy: Policy, base: Query) -> Recommendation {
             ),
             (None, None) => fallback(base),
         },
+        // Not reached: `rank` answers this intent with `to_public_key`, which
+        // refuses where `fallback` could name HPKE with ML-KEM-1024 alone.
+        Intent::EncryptToPublicKey => fallback(base),
     };
 
     Recommendation {
@@ -2156,9 +2324,12 @@ mod tests {
     fn every_intent_resolves_under_the_default_policy() {
         for intent in Intent::ALL {
             let outcome = recommend(*intent, Policy::DEFAULT);
-            // No messaging protocol is approved, so an approved-only build,
-            // which answers every policy as FIPS, has none to offer.
-            if cfg!(ic_approved_only) && *intent == Intent::E2eeMessaging {
+            // No messaging protocol and no HPKE suite is approved, so an
+            // approved-only build, which answers every policy as FIPS, has
+            // none to offer.
+            if cfg!(ic_approved_only)
+                && matches!(intent, Intent::E2eeMessaging | Intent::EncryptToPublicKey)
+            {
                 assert_eq!(
                     outcome.unwrap_err(),
                     NoRecommendation::NothingSatisfiesPolicy
@@ -2174,9 +2345,11 @@ mod tests {
         }
         for intent in Intent::ALL {
             let outcome = recommend(*intent, Policy::DEFAULT.compat());
-            // As above: the compat ranking has no messaging protocol to offer
-            // in an approved-only build either.
-            if cfg!(ic_approved_only) && *intent == Intent::E2eeMessaging {
+            // As above: the compat ranking has no messaging protocol or HPKE
+            // suite to offer in an approved-only build either.
+            if cfg!(ic_approved_only)
+                && matches!(intent, Intent::E2eeMessaging | Intent::EncryptToPublicKey)
+            {
                 assert_eq!(
                     outcome.unwrap_err(),
                     NoRecommendation::NothingSatisfiesPolicy
@@ -2356,6 +2529,155 @@ mod tests {
                 .must_observe
                 .iter()
                 .any(|c| c.id == "ratchet-cnsa2-suite-bound"));
+        }
+    }
+
+    /// Encryption to a public key is HPKE with MLKEM1024-P384, the profile's
+    /// choice, with HPKE with X-Wing as the alternative, from the default
+    /// and above every quantum floor the hybrid meets, whatever the CPU;
+    /// above X-Wing's category, with no alternative. The serious combiner
+    /// constraint comes with it, and the alternatives a caller would reach
+    /// for are named with why not.
+    #[cfg(not(ic_approved_only))]
+    #[test]
+    fn encrypt_to_public_key_is_hpke_with_mlkem1024_p384() {
+        let cnsa = &crate::profile::CNSA_2_0;
+        for policy in [
+            Policy::DEFAULT,
+            Policy::POST_QUANTUM,
+            Policy::detected(),
+            Policy {
+                aes_hardware: true,
+                ..Policy::DEFAULT
+            },
+            Policy {
+                min_quantum_bits: 192,
+                ..Policy::DEFAULT
+            },
+        ] {
+            let r = recommend(Intent::EncryptToPublicKey, policy).unwrap();
+            assert_eq!(r.primary.id, "hpke-mlkem1024-p384", "{policy:?}");
+            assert_eq!(Some(r.primary.id), cnsa.choose(r.intent).map(|e| e.id));
+            assert_eq!(r.intent, Intent::EncryptToPublicKey);
+            assert_eq!(r.alternative.map(|e| e.id), Some("hpke-x-wing"));
+            assert!(r.quantum_safe());
+            assert!(r.rationale.contains("Suite::CNSA"), "{}", r.rationale);
+            assert!(r.rationale.contains("assessor"), "{}", r.rationale);
+            let combiner = r
+                .must_observe
+                .iter()
+                .find(|c| c.id == "sha3-combiner-under-cnsa-2.0")
+                .expect("the combiner constraint");
+            assert_eq!(combiner.severity, Severity::Serious);
+            assert!(r
+                .must_observe
+                .iter()
+                .any(|c| c.id == "hpke-fresh-encapsulation" && c.severity == Severity::Critical));
+            for (id, why) in [
+                ("hpke-x25519-sha256", "classical alone"),
+                ("hpke-ml-kem-1024", "no-lattice-alone"),
+                ("mlkem1024-p384", "construction of your own"),
+            ] {
+                let x = r
+                    .rejected()
+                    .find(|x| x.id == id)
+                    .unwrap_or_else(|| panic!("{id} is not listed"));
+                assert!(x.reason.contains(why), "{id}: {}", x.reason);
+                assert!(crate::query::get(id).is_some(), "{id}");
+            }
+        }
+        // Above X-Wing's category 3, the hybrid alone.
+        for policy in [
+            Policy {
+                min_quantum_bits: 256,
+                ..Policy::DEFAULT
+            },
+            Policy {
+                min_classical_bits: 256,
+                ..Policy::DEFAULT
+            },
+        ] {
+            let r = recommend(Intent::EncryptToPublicKey, policy).unwrap();
+            assert_eq!(r.primary.id, "hpke-mlkem1024-p384");
+            assert!(r.alternative.is_none(), "{:?}", r.alternative.map(|a| a.id));
+        }
+    }
+
+    /// The compat ranking answers as key agreement does there: the DHKEM
+    /// suite on X25519, then P-256, flagged not quantum-safe, with the
+    /// default's answer named; above a quantum floor, the hybrid.
+    #[cfg(not(ic_approved_only))]
+    #[test]
+    fn encrypt_to_public_key_under_compat_follows_agree_key() {
+        for aes_hardware in [false, true] {
+            let compat = Policy {
+                aes_hardware,
+                ..Policy::DEFAULT.compat()
+            };
+            let r = recommend(Intent::EncryptToPublicKey, compat).unwrap();
+            assert_eq!(r.primary.id, "hpke-x25519-sha256");
+            assert_eq!(r.alternative.map(|e| e.id), Some("hpke-p256-sha256"));
+            assert!(!r.quantum_safe());
+            assert!(
+                r.rationale.starts_with("Not quantum-safe."),
+                "{}",
+                r.rationale
+            );
+            assert!(r.rejected().any(|x| x.id == "hpke-mlkem1024-p384"));
+            // As agree-key's compat answer is classical, and X25519.
+            assert_eq!(
+                recommend(Intent::AgreeKey, compat).unwrap().primary.id,
+                "x25519"
+            );
+
+            let r = recommend(Intent::EncryptToPublicKey, Policy::POST_QUANTUM.compat()).unwrap();
+            assert_eq!(r.primary.id, "hpke-mlkem1024-p384");
+            assert_eq!(r.alternative.map(|e| e.id), Some("hpke-x-wing"));
+            assert!(r.rejected().any(|x| x.id == "hpke-x25519-sha256"));
+        }
+    }
+
+    /// No HPKE suite is approved-mode, so under a FIPS policy, from either
+    /// ranking and at any floor, the answer is a refusal, with what to build
+    /// from approved parts instead; never a DHKEM suite, never anything
+    /// unapproved. Outside FIPS there is no such reason to give.
+    #[test]
+    fn encrypt_to_public_key_under_fips_declines_with_the_way_forward() {
+        for policy in [Policy::FIPS_APPROVED, Policy::detected_fips(), Policy::CNSA] {
+            for policy in [
+                policy,
+                policy.compat(),
+                Policy {
+                    min_quantum_bits: 128,
+                    ..policy
+                },
+            ] {
+                assert_eq!(
+                    recommend(Intent::EncryptToPublicKey, policy).unwrap_err(),
+                    NoRecommendation::NothingSatisfiesPolicy,
+                    "{policy:?}"
+                );
+                let why = decline_reason(Intent::EncryptToPublicKey, policy).expect("a reason");
+                assert!(why.starts_with("No HPKE suite is approved-mode"), "{why}");
+                for words in [
+                    "agree-key --fips",
+                    "ML-KEM-1024",
+                    "SP 800-56C",
+                    "AES-256-GCM",
+                ] {
+                    assert!(why.contains(words), "{words}: {why}");
+                }
+                assert!(!why.to_ascii_lowercase().contains("validated"), "{why}");
+            }
+        }
+        if !cfg!(ic_approved_only) {
+            for policy in [
+                Policy::DEFAULT,
+                Policy::DEFAULT.compat(),
+                Policy::POST_QUANTUM,
+            ] {
+                assert!(decline_reason(Intent::EncryptToPublicKey, policy).is_none());
+            }
         }
     }
 
@@ -2831,6 +3153,70 @@ mod exclusion_tests {
         if let Ok(r) = recommend(Intent::SignData, p) {
             assert!(!r.primary.id.starts_with("ml-dsa"), "{}", r.primary.id);
         }
+    }
+
+    /// Encryption to a public key with an assumption excluded. HPKE with
+    /// MLKEM1024-P384 and with X-Wing are built on both their halves, so with
+    /// either excluded neither stands, and the answer is a refusal: never HPKE
+    /// with ML-KEM-1024 alone, which does stand with the curves excluded and
+    /// which `fallback` would have named. Under compat with Module-LWE
+    /// excluded the DHKEM suite answers, as key agreement's compat answer is
+    /// X25519, and the hybrid is named with the assumption it fell to.
+    #[test]
+    fn encrypt_to_public_key_never_falls_back_to_a_lattice_alone() {
+        let to_pk = Intent::EncryptToPublicKey;
+        for base in [
+            Policy::DEFAULT,
+            Policy::POST_QUANTUM,
+            Policy::DEFAULT.compat(),
+            Policy::POST_QUANTUM.compat(),
+        ] {
+            for a in Assumption::ALL {
+                let p = base.without(*a);
+                match recommend(to_pk, p) {
+                    Ok(r) => {
+                        for e in [Some(r.primary), r.alternative].into_iter().flatten() {
+                            assert_ne!(e.id, "hpke-ml-kem-1024", "{} under {p:?}", a.id());
+                        }
+                    }
+                    Err(NoRecommendation::KnownButUnavailable { id }) => {
+                        panic!("{} names {id} to obtain elsewhere", a.id())
+                    }
+                    Err(NoRecommendation::NothingSatisfiesPolicy) => {}
+                }
+            }
+        }
+        if cfg!(ic_approved_only) {
+            return;
+        }
+        // The case the refusal is for: the lattice-alone suite stands.
+        let no_curves = Policy::DEFAULT.without(Assumption::EcDiscreteLog);
+        assert_eq!(stands("hpke-ml-kem-1024", no_curves.excluded), Some(true));
+        for p in [
+            no_curves,
+            Policy::POST_QUANTUM
+                .compat()
+                .without(Assumption::EcDiscreteLog),
+            Policy::DEFAULT.without(Assumption::ModuleLwe),
+            Policy::POST_QUANTUM.without(Assumption::ModuleLwe),
+        ] {
+            assert_eq!(
+                recommend(to_pk, p).unwrap_err(),
+                NoRecommendation::NothingSatisfiesPolicy,
+                "{p:?}"
+            );
+        }
+        let r = recommend(
+            to_pk,
+            Policy::DEFAULT.compat().without(Assumption::ModuleLwe),
+        )
+        .unwrap();
+        assert_eq!(r.primary.id, "hpke-x25519-sha256");
+        let hybrid = r
+            .rejected()
+            .find(|x| x.id == "hpke-mlkem1024-p384")
+            .expect("the hybrid is named");
+        assert!(hybrid.reason.contains("module-lwe"), "{}", hybrid.reason);
     }
 
     /// No recommendation, primary or alternative, falls to an excluded

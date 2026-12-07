@@ -8,7 +8,9 @@
 //! below, which contains every `Policy` constant and its `compat` form. They
 //! are what changing the semantics for excluded assumptions must not touch,
 //! and they are not to be regenerated to make this test pass: a difference is
-//! a changed answer, and the commit that makes one has to say so.
+//! a changed answer, and the commit that makes one has to say so. An intent
+//! added later has its answers appended by the commit that adds it, under a
+//! comment saying so, and they are held from then on like the rest.
 
 use ic_ontology::select::{recommend, Intent, NoRecommendation, Policy, Preference};
 use ic_ontology::Assumptions;

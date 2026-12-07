@@ -22,8 +22,30 @@ all of them.
   end against the draft's appendix A.6, A.3 and A.5, every encryption and
   export on both sides, and A.13's KEM half (docs/FIPS.md). Three CASTs
   (`hpke-mlkem1024-p384`, `hpke-ml-kem-1024`, `hpke-x-wing`) and three
-  ontology entries; `ic recommend` is unchanged, since no intent asks for
-  encryption to a public key. The DHKEM suites are unchanged.
+  ontology entries; the new intent `encrypt-to-public-key`, below, is what
+  `ic recommend` answers with them. The DHKEM suites are unchanged.
+- **A new intent, `encrypt-to-public-key`** (`Intent::EncryptToPublicKey`):
+  encrypt a message to a recipient's public key in one shot, such as a push
+  token sealed to a gateway's key. Through `recommend`, `ic recommend` and
+  MCP's `crypto_recommend`, and in AGENTS.md's list. The CNSA 2.0 default,
+  and `--post-quantum` or `--aes-hardware` with it, answers
+  `hpke-mlkem1024-p384`, as `ic_hpke::pq::Suite::CNSA`, with its constraints
+  (the SHA3-256 combiner's, serious, among them) and `hpke-x-wing` as the
+  alternative; above category 3, with no alternative. Passed over, with
+  reasons: RFC 9180's DHKEM suites (classical alone), HPKE with ML-KEM-1024
+  alone (`no-lattice-alone`), and MLKEM1024-P384 with an AEAD keyed from its
+  secret by hand (a construction of the caller's own). As for `agree-key`,
+  `--compat` answers DHKEM on X25519 (`hpke-x25519-sha256`, P-256 the
+  alternative), flagged not quantum-safe, and the hybrid with
+  `--post-quantum`. Under `--fips` the answer is `impossible` from either
+  ranking, because no HPKE suite is approved-mode; `decline_reason` says to
+  build it from approved parts instead (ECDH P-384 with ML-KEM-1024, an SP
+  800-56C KDF, AES-256-GCM) and have an assessor accept it. With Module-LWE
+  or EC discrete logs excluded it is `impossible` too: neither post-quantum
+  hybrid stands, and HPKE with ML-KEM-1024 alone, which does, is never the
+  answer. The approved-only build has no HPKE suite, and answers
+  `impossible`. `recommend_unchanged.txt` gains the intent's answers, marked
+  as added with it.
 - **Two compiled-code probes for IronProof.** `ct_vregs_wipe` constructs and
   drops `ic_core::vregs::Wipe`, the vector-register clear ML-KEM holds across
   each operation; `check-ct.py` requires every path through it to leave
@@ -94,6 +116,17 @@ all of them.
   None of the three depended on a secret. ECDH on P-256 and P-384 is at
   parity, on the MULX/ADX and the IFMA path.
 
+- **The CNSA 2.0 profile gains a member, `hpke-mlkem1024-p384`**, for
+  encryption to a public key, as `ic_hpke::pq::Suite::CNSA` only (HKDF-SHA384
+  and AES-256-GCM), and `Profile::choose(Intent::EncryptToPublicKey)` answers
+  it. It is on the same footing as `mlkem1024-p384`, whose KEM it is, and
+  carries the same serious constraint: the combiner is a bare SHA3-256, which
+  the advisory's Table I allows only inside hardware, so prefer
+  SecP384r1MLKEM1024 where a TLS connection would serve, and ask an assessor
+  before a national security system relies on it. HPKE with ML-KEM-1024
+  alone, HPKE with X-Wing and the DHKEM suites stay outside it. A member of
+  this library's CNSA 2.0 profile, not an approval of any kind. `ic profile
+  cnsa-2.0` lists the new choice.
 - **The prepared ML-KEM keys scrub the stack they used**, in `std` builds,
   as the one-shot functions do: `PreparedDecapsulationKey::decapsulate` and
   `PreparedEncapsulationKey::encapsulate` and `encapsulate_deterministic`
