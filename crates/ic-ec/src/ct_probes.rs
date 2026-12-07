@@ -94,6 +94,25 @@ pub fn p256_add_affine_or_keep(p: &[[u64; 4]; 3], q: &[[u64; 4]; 2], keep: u64) 
     crate::nist::point::probes::add_affine_or_keep(p, q, keep)
 }
 
+/// The generic windowed multiplication, `k * p`, the scalar secret
+/// (`Point::mul_scalar_generic`), on P-256: the scalar's bytes and their
+/// recoding, the Jacobian window of the public point (`gentable::Window`),
+/// every digit's read of it, the doublings and incomplete additions, and
+/// the complete addition of the last digit. What P-256's ECDH runs where
+/// neither assembly multiplication applies: every target but x86-64, and
+/// x86-64 without BMI2 and ADX. `k` the scalar ring's Montgomery-form
+/// words; `p` and the result Jacobian `Fp` words.
+#[inline(always)]
+pub fn p256_mul_scalar_generic(p: &[[u64; 4]; 3], k: &[u64; 4]) -> [[u64; 4]; 3] {
+    crate::nist::point::probes::mul_scalar_generic(p, k)
+}
+
+/// See [`p256_mul_scalar_generic`]; P-384.
+#[inline(always)]
+pub fn p384_mul_scalar_generic(p: &[[u64; 6]; 3], k: &[u64; 6]) -> [[u64; 6]; 3] {
+    crate::nist::point::probes::p384_mul_scalar_generic(p, k)
+}
+
 /// Ed25519's scalar reduction, `x mod L` for a 512-bit `x`: what turns a hash
 /// into the secret nonce `r`, and finishes `S`.
 #[cfg(not(ic_approved_only))]
@@ -729,11 +748,28 @@ mod adx_steps {
         // SAFETY: the caller's guarantee is `mul_scalar`'s.
         unsafe { crate::nist::p384_x86::probes::mul_scalar(p, k) }
     }
+
+    /// The whole of P-256's multiplication on MULX/ADX, as
+    /// [`p384_mul_scalar`] is P-384's (`nist::p256_x86::mul_scalar_unchecked`):
+    /// the recoding, the public point's Jacobian window, every digit's read
+    /// of it, the doublings in place and the additions on the one buffer,
+    /// the complete addition of the last digit, and the wipes. Read, as
+    /// that one is, only with BMI2 and ADX on for the whole build.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support BMI2 and ADX.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub unsafe fn p256_mul_scalar(p: &[[u64; 4]; 3], k: &[u64; 4]) -> [[u64; 4]; 3] {
+        // SAFETY: the caller's guarantee is `mul_scalar`'s.
+        unsafe { crate::nist::p256_x86::probes::mul_scalar(p, k) }
+    }
 }
 #[cfg(target_arch = "x86_64")]
 pub use adx_steps::{
-    p256_ladder_add, p256_scan_avx2, p256_table_add, p384_ladder_add, p384_mul_scalar,
-    p384_mul_scalar_start,
+    p256_ladder_add, p256_mul_scalar, p256_scan_avx2, p256_table_add, p384_ladder_add,
+    p384_mul_scalar, p384_mul_scalar_start,
 };
 
 /// P-256's two inversions by divsteps, the same way: the field's, on ECDH's

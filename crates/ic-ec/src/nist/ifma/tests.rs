@@ -715,7 +715,8 @@ fn each_multiplication_clears_the_vector_registers() {
 
 /// Each multiplication holds the scalar's bytes and digits in `Secret`
 /// slots, and `mul_scalar` its last entry in the `Fp` form too, each wiped
-/// as it returns: three drops for `mul_scalar`, two for
+/// as it returns, and the recoding its words of the scalar
+/// (`gentable::signed_digits_into`): four drops for `mul_scalar`, three for
 /// `comb_mul` and `table_mul`, every one clear. Fails with the wipe removed
 /// from `Secret`'s `Drop` (the second count), or a guard removed (the
 /// first). The entries the scans write are wiped by their own calls, as
@@ -730,13 +731,13 @@ fn wipes<C: TestCurve>() {
     C::prepare_generator_table();
     secret_probe::reset();
     mul_scalar(t, &g, &k);
-    assert_eq!(secret_probe::snapshot(), (3, 0), "{} mul_scalar", C::NAME);
+    assert_eq!(secret_probe::snapshot(), (4, 0), "{} mul_scalar", C::NAME);
     secret_probe::reset();
     comb_mul(t, comb.windows(), &k);
-    assert_eq!(secret_probe::snapshot(), (2, 0), "{} comb_mul", C::NAME);
+    assert_eq!(secret_probe::snapshot(), (3, 0), "{} comb_mul", C::NAME);
     secret_probe::reset();
     Point::<C>::mul_generator(&k);
-    assert_eq!(secret_probe::snapshot(), (2, 0), "{} table_mul", C::NAME);
+    assert_eq!(secret_probe::snapshot(), (3, 0), "{} table_mul", C::NAME);
 }
 
 #[cfg(feature = "std")]

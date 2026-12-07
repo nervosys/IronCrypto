@@ -230,6 +230,26 @@ pub fn ct_p256_add_affine_or_keep(
     ic_ec::ct_probes::p256_add_affine_or_keep(p, q, keep)
 }
 
+// The generic windowed multiplication, `k * p`, the scalar secret
+// (`Point::mul_scalar_generic`), on P-256 and P-384: what their ECDH runs
+// on every target but x86-64, and on x86-64 without BMI2 and ADX. The
+// recoding, the public point's Jacobian window, every digit's read,
+// doublings and addition, and the complete addition at the end. Its loops
+// over public counts and its copies between frame addresses are excused by
+// rule in check-ct.py, up to a ceiling. 64-bit targets only, as the
+// additions above.
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p256_mul_scalar_generic(p: &[[u64; 4]; 3], k: &[u64; 4]) -> [[u64; 4]; 3] {
+    ic_ec::ct_probes::p256_mul_scalar_generic(p, k)
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p384_mul_scalar_generic(p: &[[u64; 6]; 3], k: &[u64; 6]) -> [[u64; 6]; 3] {
+    ic_ec::ct_probes::p384_mul_scalar_generic(p, k)
+}
+
 // The secret digit's read of a window, on every 64-bit target, each into
 // the caller's entry: every entry under a mask, and `y` negated in place for
 // a negative digit. A prepared P-384 key's affine window (ECDH), the P-256
@@ -1022,6 +1042,19 @@ mod x86_p256 {
         // requires BMI2 and ADX.
         unsafe { ic_ec::ct_probes::p384_mul_scalar(p, k) }
     }
+
+    /// The whole of P-256's multiplication on MULX/ADX, as
+    /// `ct_p384_mul_scalar` is P-384's, read in the same build only.
+    ///
+    /// # Safety
+    /// Requires BMI2 and ADX.
+    #[cfg(all(target_feature = "bmi2", target_feature = "adx"))]
+    #[no_mangle]
+    pub unsafe fn ct_p256_mul_scalar(p: &[[u64; 4]; 3], k: &[u64; 4]) -> [[u64; 4]; 3] {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires BMI2 and ADX.
+        unsafe { ic_ec::ct_probes::p256_mul_scalar(p, k) }
+    }
 }
 
 // x86-64: P-256's and P-384's point formulas on AVX-512 IFMA, each one
@@ -1292,6 +1325,38 @@ mod x86_nist_ifma {
     #[no_mangle]
     pub fn ct_p384_ifma_from_limbs(limbs: &[u64; 8]) -> [u64; 6] {
         p::p384_from_limbs(limbs)
+    }
+
+    /// The whole of P-256's multiplication on AVX-512 IFMA, `k * p`, the
+    /// scalar secret: the recoding, the window of lane vectors built from
+    /// the public point, every digit's read, the kernels, the complete
+    /// addition in the `Fp` form, the wipes and the vector clear; not the
+    /// MCDT guard around it. `k` Montgomery-form words, `p` and the result
+    /// Jacobian. Read only where BMI2 and ADX are on for the whole build
+    /// (check-ct.py's FEATURE_BUILDS), as on every CPU with IFMA: without
+    /// them, a build without `std` has the `Fp` arithmetic inside fall back
+    /// to the generic word loop, which such a CPU never runs here.
+    ///
+    /// # Safety
+    /// Requires AVX-512 IFMA (and what `Ifma::get` asks with it).
+    #[cfg(all(target_feature = "bmi2", target_feature = "adx"))]
+    #[no_mangle]
+    pub unsafe fn ct_p256_ifma_mul_scalar(pt: &[[u64; 4]; 3], k: &[u64; 4]) -> [[u64; 4]; 3] {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512 IFMA.
+        unsafe { p::p256_mul_scalar(pt, k) }
+    }
+
+    /// The same on P-384.
+    ///
+    /// # Safety
+    /// Requires AVX-512 IFMA (and what `Ifma::get` asks with it).
+    #[cfg(all(target_feature = "bmi2", target_feature = "adx"))]
+    #[no_mangle]
+    pub unsafe fn ct_p384_ifma_mul_scalar(pt: &[[u64; 6]; 3], k: &[u64; 6]) -> [[u64; 6]; 3] {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512 IFMA.
+        unsafe { p::p384_mul_scalar(pt, k) }
     }
 }
 

@@ -1007,9 +1007,24 @@ class AdxBuildProbeTests(unittest.TestCase):
             for target in audit.TARGETS:
                 self.assertNotIn(probe, audit.symbols_for(target))
 
+    def test_the_whole_multiplications_are_read_there(self):
+        # P-384's and P-256's on MULX/ADX, and both on AVX-512 IFMA, whose
+        # `Fp` arithmetic is chosen by `has_adx`.
+        self.assertEqual(set(audit.X86_ADX_BUILD), {
+            "ct_p384_mul_scalar", "ct_p256_mul_scalar",
+            "ct_p256_ifma_mul_scalar", "ct_p384_ifma_mul_scalar"})
+        for probe in audit.X86_ADX_BUILD:
+            self.assertIn(probe, audit.X86_EXCUSE_CEILINGS)
+
     def test_a_probe_named_for_reading_is_required(self):
-        with self.assertRaisesRegex(ValueError, "missing probe bodies: ct_p384_mul_scalar"):
+        with self.assertRaisesRegex(ValueError, "missing probe bodies: ct_p256_ifma_mul_scalar, "):
             audit.inspect(assembly(), self.X86, only=audit.X86_ADX_BUILD)
+        for probe in audit.X86_ADX_BUILD:
+            others = "\n".join(f"{n}:\n\tret\n\t.size {n}, .-{n}"
+                               for n in audit.X86_ADX_BUILD if n != probe)
+            with self.subTest(probe), \
+                    self.assertRaisesRegex(ValueError, f"missing probe bodies: {probe}$"):
+                audit.inspect(assembly() + "\n" + others, self.X86, only=audit.X86_ADX_BUILD)
 
     def test_the_build_turns_every_feature_on(self):
         with tempfile.TemporaryDirectory() as directory, \
@@ -1237,6 +1252,55 @@ class SpilledCounterTests(unittest.TestCase):
         failures, excused = self.run_on(self.SHAPE, "ct_reduce_q")
         self.assertIn("ct_reduce_q: jb .LBB0_1", failures)
         self.assertFalse(excused)
+
+    # As the generic Montgomery product's rows compile (P-384's `Fp::mul`
+    # and `Fn::from_mont`, out of line in `ct_p384_mul_scalar_generic`): the
+    # counter spilled to the red zone at the top of the row, the register
+    # used for the carries, multiplicands read from the frame by one-operand
+    # `mulq`, and the counter reloaded before the step.
+    MUL_ROW = [".LBB0_1:", "movq %rcx, -8(%rsp)", "movq -16(%rsp), %rax",
+               "movq (%rax,%rcx,8), %r10", "movq %r10, %rax", "mulq -24(%rsp)",
+               "movq %rax, %rcx", "mulq -8(%rsp)", "addq %rsi, %rcx", "setb %cl",
+               "imulq -32(%rsp)", "movq -8(%rsp), %rcx", "incq %rcx", "cmpq $6, %rcx",
+               "jne .LBB0_1", "retq"]
+
+    def test_a_multiply_reads_the_frame(self):
+        # One-operand `mulq` and `imulq` read their operand, even the
+        # counter's own slot, and store nothing in it.
+        failures, excused = self.run_on(["xorl %ecx, %ecx"] + self.MUL_ROW)
+        self.assertEqual(failures, [])
+        self.assertEqual(excused, collections.Counter({(self.PROBE, "counter loop"): 1}))
+
+    def test_a_one_operand_store_into_the_slot_is_not_a_read(self):
+        # The same single operand, but instructions that write it: the slot no
+        # longer holds the counter, and the reload brings a value back.
+        for op in ("incq", "negq", "notq", "decq", "shlq", "setb"):
+            k = self.MUL_ROW.index("mulq -8(%rsp)")
+            lines = (["xorl %ecx, %ecx"] + self.MUL_ROW[:k] + [f"{op} -8(%rsp)"]
+                     + self.MUL_ROW[k + 1:])
+            with self.subTest(op):
+                failures, excused = self.run_on(lines)
+                self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures, op)
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (op, excused))
+        self.assertFalse(audit._writes_slot("mulq", ["-8(%rsp)"], -8))
+        self.assertFalse(audit._writes_slot("imulq", ["-8(%rsp)"], -8))
+        self.assertTrue(audit._writes_slot("incq", ["-8(%rsp)"], -8))
+
+    def test_a_real_store_into_the_slot_is_still_rejected(self):
+        # The multiplies stay, reading the frame; a move into the counter's
+        # slot, whole or a byte of it, still takes the counter away.
+        for store in ("movq %rax, -8(%rsp)", "movl %eax, -8(%rsp)",
+                      "movb %al, -4(%rsp)", "movdqu %xmm0, -16(%rsp)"):
+            k = self.MUL_ROW.index("addq %rsi, %rcx")
+            lines = (["xorl %ecx, %ecx"] + self.MUL_ROW[:k] + [store]
+                     + self.MUL_ROW[k:])
+            with self.subTest(store):
+                failures, excused = self.run_on(lines)
+                self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures, store)
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (store, excused))
+        self.assertTrue(audit._writes_slot("movq", ["%rax", "-8(%rsp)"], -8))
+        self.assertTrue(audit._writes_slot("movb", ["%al", "-4(%rsp)"], -8))
+        self.assertFalse(audit._writes_slot("movq", ["%rax", "-16(%rsp)"], -8))
 
     def test_a_counter_without_a_spill_is_read_as_before(self):
         # Every write a step: no slot needed, and none looked for.
@@ -1540,7 +1604,47 @@ class StackResidueTests(unittest.TestCase):
 
     def test_an_indexed_store_or_an_unfollowed_stack_pointer_fails(self):
         self.assertIn("indexed", self.residue(["movq %rcx, -96(%rsp,%rax,8)", "retq"])[0])
+        self.assertIn("indexed", self.residue(["movb %cl, -96(%rsp,%rax)", "retq"])[0])
         self.assertIn("not followed", self.residue(["andq $-32, %rsp", "retq"])[0])
+
+    def test_arithmetic_into_the_frame_is_a_store(self):
+        # The NIST recoding's shape: words zeroed, a byte or'd into one,
+        # nothing cleared after (docs/CONSTANT_TIME.md, "The NIST curves'
+        # whole multiplications, probed").
+        found = self.residue(["xorps %xmm0, %xmm0", "movaps %xmm0, -16(%rsp)",
+                              "orq %r11, -16(%rsp)", "retq"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("bytes -16 to -9", found[0])
+        self.assertIn("orq %r11, -16(%rsp)", found[0])
+        for line, where in (("addl %ecx, -4(%rsp)", "bytes -4 to -1"),
+                            ("xorb %al, -1(%rsp)", "bytes -1 to -1"),
+                            ("adcq %rdx, -8(%rsp)", "bytes -8 to -1"),
+                            ("shlq %cl, -8(%rsp)", "bytes -8 to -1"),
+                            ("negq -8(%rsp)", "bytes -8 to -1"),
+                            ("notl -4(%rsp)", "bytes -4 to -1"),
+                            ("incq -8(%rsp)", "bytes -8 to -1")):
+            found = self.residue([line, "retq"])
+            self.assertEqual(len(found), 1, line)
+            self.assertIn(where, found[0])
+        # A zero source does not clear it, and an or of zeros is not a wipe.
+        xor = self.residue(["movq %rcx, -8(%rsp)", "xorl %eax, %eax",
+                            "orq %rax, -8(%rsp)", "retq"])
+        self.assertEqual(len(xor), 1)
+        self.assertEqual(len(self.residue(["movq %rcx, -8(%rsp)", "andq $0, -8(%rsp)",
+                                           "retq"])), 1)
+
+    def test_arithmetic_into_the_frame_cleared_after_is_not(self):
+        self.assertEqual(self.residue(["orq %r11, -16(%rsp)", "subq %rax, -8(%rsp)",
+                                       "movq $0, -16(%rsp)", "movq $0, -8(%rsp)",
+                                       "retq"]), [])
+        # A constant into a slot holding none, and arithmetic elsewhere.
+        self.assertEqual(self.residue(["addq $1, -8(%rsp)", "orq %rax, 8(%rdi)",
+                                       "negq (%rdx)", "retq"]), [])
+
+    def test_indexed_arithmetic_into_the_frame_fails(self):
+        found = self.residue(["orq %r11, -88(%rsp,%r10)", "movq $0, -88(%rsp)", "retq"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("indexed store into the stack: orq %r11, -88(%rsp,%r10)", found[0])
 
     def test_aarch64_spills_and_their_wipes(self):
         found = self.residue(["sub sp, sp, #32", "str x8, [sp, #8]", "add sp, sp, #32",

@@ -70,7 +70,7 @@ use ic_core::Zeroize;
 
 use super::arith::{select_ct, Encoded, Field, ScanMasks, Secret};
 use super::gentable::{
-    comb_span, digit_count, signed_digits_w, AffineWindow, ENTRIES, TEETH, WIDTH,
+    comb_span, digit_count, signed_digits_into, AffineWindow, ENTRIES, MAX_DIGITS_W, TEETH, WIDTH,
 };
 use super::ifma_kernels as k;
 use super::point::{AffinePoint, Curve, Point};
@@ -314,8 +314,19 @@ impl<V: Vector, const N: usize> Pair<V, N> {
         )
     }
 
+    /// One loop over the vectors of both sets as one slice, rather than a
+    /// flattened iterator: nothing here is secret but the words, yet `flatten`
+    /// compiled to a loop over pointers that tests the inner iterator's
+    /// state (`testq; je`, `cmpq; jne`, `jmp` back), branches on addresses
+    /// that `scripts/check-ct.py` cannot tell from branches on values, in
+    /// a body it reads whole (`ct_p256_ifma_mul_scalar`). The same stores.
+    /// Two other forms passed the audit and measured slower in a fat-LTO
+    /// build: nested loops (P-384's ECDSA signing on IFMA, about 15%) and
+    /// one loop per set (P-256's ECDH on IFMA, about 40%); this one
+    /// measured at parity (docs/CONSTANT_TIME.md, "The NIST curves' whole
+    /// multiplications, probed").
     fn wipe(&mut self) {
-        for v in self.v.iter_mut().flatten() {
+        for v in self.v.as_flattened_mut() {
             v.words_mut().zeroize();
         }
     }
@@ -514,9 +525,21 @@ pub(crate) fn mul_scalar<C: LaneCurve>(t: Ifma, p: &Point<C>, scalar: &C::Scalar
     // Intel's MCDT mitigation: the kernels' `vpmadd52luq`, `vpmadd52huq`
     // and `vpmullq` are on its list. Dropped before `_cleared`.
     let _mcdt = ic_core::mcdt::Guard::enter();
+    mul_scalar_unguarded(t, p, scalar)
+}
+
+/// [`mul_scalar`] inside its guards: what the `ct_p256_ifma_mul_scalar`
+/// and `ct_p384_ifma_mul_scalar` probes read, with the vector clear but not
+/// the MCDT guard, whose two branches are on the CPU's `MCDT_NO` and on
+/// MXCSR as the caller left it, neither of them an input of this. The
+/// same code: `mul_scalar` is the guards and this, inlined, its locals
+/// dropped before the guards as they were.
+#[inline(always)]
+fn mul_scalar_unguarded<C: LaneCurve>(t: Ifma, p: &Point<C>, scalar: &C::Scalar) -> Point<C> {
     // The scalar, as bytes and as digits, wiped as this returns (`Secret`).
     let bytes = Secret::new(Encoded(scalar.to_bytes()));
-    let digits = Secret::new(signed_digits_w(bytes.as_ref(), WIDTH));
+    let mut digits = Secret::new([0i8; MAX_DIGITS_W]);
+    signed_digits_into(bytes.as_ref(), WIDTH, &mut digits);
     let n = digit_count(bytes.as_ref().len(), WIDTH);
     let mut s = C::S::zero();
     let base = load(t, p, &mut s);
@@ -645,7 +668,8 @@ pub(crate) fn comb_mul<C: LaneCurve>(
     let _mcdt = ic_core::mcdt::Guard::enter();
     // The scalar, as bytes and as digits, wiped as this returns (`Secret`).
     let bytes = Secret::new(Encoded(scalar.to_bytes()));
-    let digits = Secret::new(signed_digits_w(bytes.as_ref(), WIDTH));
+    let mut digits = Secret::new([0i8; MAX_DIGITS_W]);
+    signed_digits_into(bytes.as_ref(), WIDTH, &mut digits);
     let n = digit_count(C::SCALAR_BYTES, WIDTH);
     let m = comb_span::<C>();
     // Steps `j` at or below this one add completely: `5 (n - j)` reaches the
@@ -746,7 +770,8 @@ pub(crate) fn table_mul<C: LaneCurve, const E: usize>(
     let width = super::gentable::width::<E>();
     // The scalar, as bytes and as digits, wiped as this returns (`Secret`).
     let bytes = Secret::new(Encoded(scalar.to_bytes()));
-    let digits = Secret::new(signed_digits_w(bytes.as_ref(), width));
+    let mut digits = Secret::new([0i8; MAX_DIGITS_W]);
+    signed_digits_into(bytes.as_ref(), width, &mut digits);
     let n = digit_count(bytes.as_ref().len(), width);
     // The first window whose addition must be complete. Public, from the
     // curve and the width.
@@ -1239,6 +1264,42 @@ pub mod probes {
     pub unsafe fn p384_scan(w: &[P384; ENTRIES], masks: &[u64; ENTRIES], out: &mut P384) {
         // SAFETY: the caller guarantees AVX2.
         unsafe { <P384 as Vector>::scan(w, masks, out) }
+    }
+
+    /// The whole of P-256's multiplication on AVX-512 IFMA, `k * p`, the
+    /// scalar secret ([`super::mul_scalar`] inside its MCDT guard, with
+    /// the vector clear): `k` the scalar ring's Montgomery-form words, `p`
+    /// and the result Jacobian `Fp` words.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have what [`Ifma::get`] asks for: AVX2, AVX-512F, -DQ,
+    /// -VL and IFMA.
+    #[inline(always)]
+    pub unsafe fn p256_mul_scalar(p: &[[u64; 4]; 3], k: &[u64; 4]) -> [[u64; 4]; 3] {
+        use crate::p256::{Fn, Fp, P256};
+        // The caller's guarantee stands for the token `Ifma::get` makes.
+        let t = Ifma(());
+        let _cleared = Cleared(t);
+        let p = Point::<P256>::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]));
+        let r = mul_scalar_unguarded(t, &p, &Fn(*k));
+        [r.x().0, r.y().0, r.z().0]
+    }
+
+    /// See [`p256_mul_scalar`]; P-384.
+    ///
+    /// # Safety
+    ///
+    /// As [`p256_mul_scalar`].
+    #[inline(always)]
+    pub unsafe fn p384_mul_scalar(p: &[[u64; 6]; 3], k: &[u64; 6]) -> [[u64; 6]; 3] {
+        use crate::p384::{Fn, Fp, P384};
+        // The caller's guarantee stands for the token `Ifma::get` makes.
+        let t = Ifma(());
+        let _cleared = Cleared(t);
+        let p = Point::<P384>::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]));
+        let r = mul_scalar_unguarded(t, &p, &Fn(*k));
+        [r.x().0, r.y().0, r.z().0]
     }
 
     /// A `to_fp` result's limbs, a secret-derived coordinate, reduced to

@@ -316,7 +316,9 @@ pub(crate) unsafe fn mul_scalar_unchecked(
     p: &crate::nist::point::Point<crate::p384::P384>,
     scalar: &<crate::p384::P384 as crate::nist::point::Curve>::Scalar,
 ) -> crate::nist::point::Point<crate::p384::P384> {
-    use super::gentable::{digit_count, signed_digits_w, AffineWindow, ENTRIES, WIDTH};
+    use super::gentable::{
+        digit_count, signed_digits_into, AffineWindow, ENTRIES, MAX_DIGITS_W, WIDTH,
+    };
     use crate::nist::arith::Field;
     use crate::nist::point::{AffinePoint, Point};
     use crate::p384::{Fp, P384};
@@ -334,7 +336,8 @@ pub(crate) unsafe fn mul_scalar_unchecked(
         out
     }));
     let bytes = secret_bytes.as_ref();
-    let digits = Secret::new(signed_digits_w(bytes, WIDTH));
+    let mut digits = Secret::new([0i8; MAX_DIGITS_W]);
+    signed_digits_into(bytes, WIDTH, &mut digits);
     let n = digit_count(bytes.len(), WIDTH);
     let window = AffineWindow::<P384, ENTRIES>::new(p);
     // The selected entry's coordinates, one guarded slot for every digit,
@@ -772,8 +775,9 @@ mod tests {
         secret_probe::reset();
         mul_scalar(&Point::<P384>::generator(), &k).expect("BMI2 and ADX");
         assert_eq!(probe::snapshot(), (1, 0));
-        // The scalar's bytes, the digits and the selected entry's coordinates.
-        assert_eq!(secret_probe::snapshot(), (3, 0));
+        // The scalar's bytes, the digits, the selected entry's coordinates,
+        // and the recoding's words of the scalar.
+        assert_eq!(secret_probe::snapshot(), (4, 0));
     }
 
     /// The fused operations on inputs built to take each side of their

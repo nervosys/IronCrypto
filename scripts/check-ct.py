@@ -103,6 +103,11 @@ NIST_64 = (
     # (STACK_CLEAN).
     "ct_p384_comb_select", "ct_p256_table_select",
     "ct_p256_window_select", "ct_p384_window_select",
+    # The generic windowed multiplication whole (`Point::mul_scalar_generic`),
+    # on P-256 and P-384: what their ECDH runs on aarch64, and on x86-64
+    # without BMI2 and ADX. Its loops and copies are excused up to the
+    # ceilings below.
+    "ct_p256_mul_scalar_generic", "ct_p384_mul_scalar_generic",
 )
 SYMBOLS += NIST_64
 # The portable radix-2^51 field's addition (`Fe::add`, ic-ec's field.rs), the
@@ -360,7 +365,14 @@ SYMBOLS += AARCH64_ONLY
 # a build without `std` the CPU check folds to the generic arithmetic unless
 # the features are on, so only this build compiles what an ADX CPU runs: the
 # field's product and the point formulas as MULX/ADX blocks, everywhere in it.
-X86_ADX_BUILD = ("ct_p384_mul_scalar",)
+# The same for P-256's (`p256_x86::mul_scalar_unchecked`), and for the two
+# multiplications on AVX-512 IFMA (`ifma::mul_scalar` inside its MCDT
+# guard): those choose IFMA at run time, by CPUID, on any build, but the
+# `Fp` arithmetic inside them (the final complete addition, the conversion
+# out of lanes) is chosen by `has_adx`, which every CPU with IFMA answers
+# yes; no `cfg` they compile under names an AVX-512 feature.
+X86_ADX_BUILD = ("ct_p384_mul_scalar", "ct_p256_mul_scalar",
+                 "ct_p256_ifma_mul_scalar", "ct_p384_ifma_mul_scalar")
 
 
 def symbols_for(target):
@@ -603,8 +615,53 @@ X86_EXCUSE_CEILINGS = {
     # into their wiped slot; sixteen of 144 bytes, the identity into each of
     # the window's Jacobian multiples; 2304 bytes, those multiples; two
     # memsets of 1536 bytes and a memcpy of 1536, the affine window's zeros
-    # and the window. Read on 2026-12-06, rustc 1.100.0.
-    "ct_p384_mul_scalar": {"counter loop": 8, "stack copy": 20},
+    # and the window. Read on 2026-12-06, rustc 1.100.0. Re-read the same day
+    # with the three whole multiplications below in the same build, which
+    # call `gentable::signed_digits_into` with two lengths and so leave it
+    # out of line, its length a parameter: the scalar's bytes into words
+    # become two findings (the pair's `addq $-2; jne` and its odd exit
+    # `cmpq $1; je`), the recoding a third (`cmpq %rcx, %rsi`, the count from
+    # the length), nine loops in all; the digits are written into their slot
+    # with no copy, and the identity's copies are fifteen, nineteen in all.
+    "ct_p384_mul_scalar": {"counter loop": 9, "stack copy": 19},
+    # P-256's on MULX/ADX, in the same build (X86_ADX_BUILD): the recoding's
+    # three loops, as above; the window's multiples, a doubling and an
+    # addition a pass (`addq $2; cmpq $13; jb`); the digits (`decq %rbp;
+    # cmpq $2; ja`, around the scan, the five doublings in place and the
+    # addition); the window read's sixteen entries (`Window::select_into`,
+    # `cmpq $16`). One copy: the sixteen Jacobian multiples into the window,
+    # 1536 bytes between frame addresses. The scalar out of Montgomery form
+    # (`Fn::from_mont`) and the complete addition are straight-line. Read on
+    # 2026-12-06, rustc 1.100.0.
+    "ct_p256_mul_scalar": {"counter loop": 6, "stack copy": 1},
+    # The IFMA multiplications, in the same build: the recoding's three
+    # loops; the digits (`decq; cmpq $2; ja`, around the scan, the five
+    # doubling kernels and the addition kernel); the wipe of the window of
+    # lane vectors (`addq $32; cmpq $4792` on P-256, `addq $56; cmpq $11472`
+    # on P-384); and the window scan's sixteen entries (`scan_avx2`, `cmpq
+    # $16`); on P-384 also `Fn::from_mont`'s six words (`incq; cmpq $6`), the
+    # scalar out of Montgomery form. The window's multiples are unrolled.
+    # Five copies each, constant lengths between frame addresses: memsets of
+    # the kernels' spill space, the window's fifteen entries after the base
+    # and the accumulator pair (4768, 2400 and 320 bytes on P-256; 11424,
+    # 3840 and 512 on P-384), and two memcpys of one lane vector (160 bytes;
+    # 256), the converted point into `base` and `base` into the window's
+    # first entry. Read on 2026-12-06, rustc 1.100.0.
+    "ct_p256_ifma_mul_scalar": {"counter loop": 6, "stack copy": 5},
+    "ct_p384_ifma_mul_scalar": {"counter loop": 7, "stack copy": 5},
+    # The generic windowed multiplication in the default build: the
+    # recoding's three loops, as above; the digits (`decq; jne`, the counter
+    # stepped last and tested against zero); the window read's sixteen
+    # entries (`Window::select_into`, `cmpq $16`). On P-384 also the scalar
+    # out of Montgomery form (`incq %rax; cmpq $6`, its counter spilled to
+    # `112(%rsp)` across the row and reloaded: "spilled counters") and the
+    # field's product and square out of line, each a row loop of six (`incq;
+    # cmpq $6`, the counter spilled to the red zone), and 42 copies of one
+    # 144-byte point between frame addresses (`movl $144, %edx; callq
+    # *%rbp`, memcpy's GOT entry), the accumulator through each formula. The
+    # window's multiples are unrolled. Read on 2026-12-06, rustc 1.100.0.
+    "ct_p256_mul_scalar_generic": {"counter loop": 5},
+    "ct_p384_mul_scalar_generic": {"counter loop": 8, "stack copy": 42},
     "ct_p256_ladder_add": {"counter loop": 1},
     "ct_p256_table_add": {"counter loop": 1},
     # AES-GCM: each loop's `decq; jne` back edge, the counter the fixed group
@@ -714,6 +771,17 @@ AARCH64_EXCUSE_CEILINGS = {
     "ct_p256_table_select": {"counter loop": 1},
     "ct_p256_window_select": {"counter loop": 1},
     "ct_p384_window_select": {"counter loop": 1},
+    # The generic windowed multiplication (NIST_64): the digits, `subs x21,
+    # x21, #1; b.ne`, the counter stepped last and tested against zero; the
+    # recoding out of line, its bytes into words (`subs x12, x12, #1; b.ne`
+    # on the length) and its windows (`add x10, x10, #1; cmp x10, #1; b.ne`,
+    # x10 stepping up to 1); and the window read's sixteen entries (`add x8,
+    # x8, #8; cmp x8, #128`). On P-384 also two six-word rows (`cmp x15, #48` and,
+    # in `mont_mul_raw` out of line, `cmp x10, #48`; `add #8` each): the
+    # scalar out of Montgomery form and the field's product. Read on
+    # 2026-12-06, rustc 1.100.0.
+    "ct_p256_mul_scalar_generic": {"counter loop": 4},
+    "ct_p384_mul_scalar_generic": {"counter loop": 6},
     # The loop over the three groups of eight blocks: `subs x11, x11, #128;
     # b.ne` on the remaining length, x11 set to 384 before it.
     "ct_ghash_pmull_absorb8": {"counter loop": 1},
@@ -1178,6 +1246,9 @@ def _step(op, operands):
 
 
 _RSP_SLOT = re.compile(r"(-?\d+)?\(%rsp\)")
+# The one-operand widening multiplies, which read their operand and write
+# rdx:rax: see `_writes_slot`.
+_MUL_READS = re.compile(r"i?mul[bwlq]?")
 # The 64-bit name of each general-purpose register family.
 _QWORD = {"a": "%rax", "b": "%rbx", "c": "%rcx", "d": "%rdx", "si": "%rsi", "di": "%rdi",
           "bp": "%rbp", "sp": "%rsp", **{f"r{k}": f"%r{k}" for k in range(8, 16)}}
@@ -1197,8 +1268,12 @@ def _writes_slot(op, operands, slot):
     """Whether an instruction stores into any of the eight bytes at
     `slot(%rsp)`, by naming the stack pointer and an offset. A store that
     reaches them some other way -- indexed, or through another register -- is
-    not seen: see "spilled counters"."""
+    not seen: see "spilled counters". A one-operand `mul` or `imul` names
+    its memory operand to read it, a multiplicand, and stores nothing there:
+    it writes rdx:rax."""
     if not operands or _READ_ONLY.fullmatch(op):
+        return False
+    if _MUL_READS.fullmatch(op) and len(operands) == 1:
         return False
     m = _RSP_SLOT.fullmatch(operands[-1])
     if not m:
@@ -2477,7 +2552,8 @@ def full_clear_failures(assembly, target, only=None):
 # written it (the caller's value, saved to be restored), the address of a
 # stack slot (the address `black_box` stores for `ScanMasks`), and an
 # immediate constant. A stack address passed to a call, or a store this
-# cannot place, fails.
+# cannot place, fails. On x86-64 arithmetic into the frame (`orq %r11,
+# -88(%rsp)`) is a store, and never a clear.
 STACK_CLEAN = (
     "ct_p384_comb_select", "ct_p256_table_select",
     "ct_p256_window_select", "ct_p384_window_select",
@@ -2498,7 +2574,9 @@ _A64_CALLEE_SAVED = frozenset({f"x{k}" for k in range(19, 31)}
 _X86_ARGS = frozenset({"di", "si", "d", "c", "r8", "r9"})
 _X86_STORE_SIZE = {"b": 1, "w": 2, "l": 4, "q": 8}
 _X86_VECTOR = re.compile(r"%([xyz])mm(\d+)")
-_X86_STACK_MEM = re.compile(r"(-?\d+)?\(%(\w+)(?:,%(\w+),(\d))?\)")
+# AT&T memory: displacement, base, and an index with an optional scale
+# (`-88(%rsp,%r10)` is scale one).
+_X86_STACK_MEM = re.compile(r"(-?\d+)?\(%(\w+)(?:,%(\w+)(?:,(\d))?)?\)")
 _X86_ZEROING = {"xor", "xorl", "xorq", "pxor", "vpxor", "vpxord", "vpxorq", "xorps",
                 "vxorps", "xorpd", "vxorpd"}
 
@@ -2521,6 +2599,27 @@ def _x86_store(op, operands):
             size = 4
         return size, dst, src
     return _X86_STORE_SIZE.get(op[-1], 8), dst, src
+
+
+# Arithmetic with a memory destination: it stores into memory as a move does,
+# a value made from what was there and its source.
+_X86_RMW2 = re.compile(r"(?:add|sub|and|or|xor|adc|sbb|shl|shr|sar|rol|ror)[bwlq]?")
+_X86_RMW1 = re.compile(r"(?:inc|dec|neg|not|shl|shr|sar)[bwlq]?")
+
+
+def _x86_rmw(op, operands):
+    """(size, memory operand) when the instruction is arithmetic that stores
+    its result into memory (`orq %r11, -88(%rsp)`, `negq 8(%rsp)`); None
+    otherwise. For STACK_CLEAN only: `_writes_slot` keeps its own widths."""
+    if len(operands) == 2 and _X86_RMW2.fullmatch(op):
+        dst = operands[1]
+    elif len(operands) == 1 and _X86_RMW1.fullmatch(op):
+        dst = operands[0]
+    else:
+        return None
+    if not _X86_STACK_MEM.fullmatch(dst.split("ptr ")[-1]):
+        return None
+    return _X86_STORE_SIZE.get(op[-1], 8), dst
 
 
 def _x86_residue(lines):
@@ -2594,6 +2693,23 @@ def _x86_residue(lines):
                 elif sf in _X86_CALLEE_SAVED and sf not in written:
                     continue
                 else:
+                    for b in range(at, at + size):
+                        dirty[b] = text
+            continue
+        rmw = _x86_rmw(op, operands)
+        if rmw:
+            # Never a clear: what it leaves depends on what was there. With
+            # an immediate source it leaves a clean slot a constant and a
+            # dirty one dirty, so it changes nothing here; with a register,
+            # even one holding zero, its bytes are left to be cleared.
+            size, dst = rmw
+            m = _X86_STACK_MEM.fullmatch(dst.split("ptr ")[-1])
+            base = _family("%" + m[2])
+            if base in stack_regs:
+                if m[3]:
+                    findings.append(f"indexed store into the stack: {text}")
+                elif len(operands) == 1 or not operands[0].startswith("$"):
+                    at = stack_regs[base] + int(m[1] or 0)
                     for b in range(at, at + size):
                         dirty[b] = text
             continue
