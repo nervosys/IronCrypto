@@ -24,21 +24,30 @@ impl<M: Mac> Hkdf<M> {
         } else {
             salt
         };
-        let tag = M::mac(salt, ikm)?;
+        let mut tag = M::mac(salt, ikm)?;
         prk.copy_from_slice(tag.as_ref());
+        // The PRK: this frame's copy is wiped, the caller's kept.
+        tag.as_mut().zeroize();
         Ok(())
     }
 
     /// HKDF-Expand: stretch a PRK to `out.len()` bytes bound to `info`.
     ///
-    /// Keys a MAC with `prk` for every block of output. Deriving several
-    /// outputs from one PRK -- TLS 1.3 takes a key, an IV and a finished key
-    /// from each traffic secret -- is cheaper through [`Self::expand_from`],
-    /// which keys once.
+    /// Keys a MAC with `prk` once per call, and each block of output starts
+    /// from a clone of it. Deriving several outputs from one PRK -- TLS 1.3
+    /// takes a key, an IV and a finished key from each traffic secret -- is
+    /// cheaper through [`Self::expand_from`], which keys once for all of
+    /// them.
+    ///
+    /// This keyed a MAC for every block of output, and each key setup's
+    /// keyed states, returned by value, left a copy of the padded PRK in a
+    /// dead frame (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue").
+    /// One key setup leaves one copy still.
     pub fn expand(prk: &[u8], info: &[u8], out: &mut [u8]) -> Result<()> {
         ic_core::module::operational()?;
         ensure!(prk.len() >= M::TAG_LEN, InvalidLength, "hkdf prk too short");
-        Self::expand_with(|| M::new(prk), info, out)
+        let keyed = M::new(prk)?;
+        Self::expand_with(&keyed, info, out)
     }
 
     /// HKDF-Expand from a MAC already keyed with the PRK.
@@ -57,16 +66,12 @@ impl<M: Mac> Hkdf<M> {
         M: Clone,
     {
         ic_core::module::operational()?;
-        Self::expand_with(|| Ok(keyed.clone()), info, out)
+        Self::expand_with(keyed, info, out)
     }
 
-    /// The expansion loop both of those share; `keyed` supplies a MAC keyed
-    /// with the PRK for each block.
-    fn expand_with(
-        mut keyed: impl FnMut() -> Result<M>,
-        info: &[u8],
-        out: &mut [u8],
-    ) -> Result<()> {
+    /// The expansion loop both of those share; each block starts from a
+    /// clone of `keyed`, a MAC keyed with the PRK.
+    fn expand_with(keyed: &M, info: &[u8], out: &mut [u8]) -> Result<()> {
         let n = M::TAG_LEN;
         // RFC 5869 caps output at 255 * HashLen because the counter is a byte.
         ensure!(
@@ -80,13 +85,18 @@ impl<M: Mac> Hkdf<M> {
         let mut counter: u8 = 1;
 
         for chunk in out.chunks_mut(n) {
-            let mut m = keyed()?;
+            let mut m = keyed.clone();
             m.update(&previous[..previous_len]);
             m.update(info);
             m.update(&[counter]);
-            let t = m.finalize();
+            // Finished in place, not moved, and `m` wiped as it drops at the
+            // end of the iteration; this block of output, `T(i)`, wiped here
+            // once it is copied out (docs/CONSTANT_TIME.md, "HMAC, SHA-2
+            // and HPKE residue").
+            let mut t = m.finalize_in_place();
             chunk.copy_from_slice(&t.as_ref()[..chunk.len()]);
             previous[..n].copy_from_slice(t.as_ref());
+            t.as_mut().zeroize();
             previous_len = n;
             counter = counter.wrapping_add(1);
         }

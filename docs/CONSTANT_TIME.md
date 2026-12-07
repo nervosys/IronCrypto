@@ -5997,7 +5997,9 @@ moved-from slot, and a callee's returned local outlives its frame.
   value and keep the full digest in locals they do not wipe. Fixing it
   means changing `Mac::finalize` and the SHA-2 finalizations
   library-wide. That is a change of its own, not this one. The same goes
-  for twelve eight-byte windows of the nonce k on that build.
+  for twelve eight-byte windows of the nonce k on that build. (Made in
+  "HMAC, SHA-2 and HPKE residue", which halves them; the rest needs
+  RFC 6979's helper to use it.)
 - **RSA key generation and `from_primes` without `std`.** About five
   copies of each prime and CRT value, to 35 KiB down (`from_primes`) and
   56 KiB down (`generate`). The copies come from `Copy` values passed by
@@ -6454,3 +6456,172 @@ each is wider than any difference: parity.
   windowed one, which P-256 and P-384 run without either -- are not
   probes yet. The two rules here are what they would need for the same
   copies and spilled counters; each would need its loops read.
+
+## HMAC, SHA-2 and HPKE residue, 2026-12-06
+
+"Ed448, RSA and FFDH residue without `std`" left two copies of RFC 6979's
+last V inside HMAC-SHA-384's finalization: `Hmac::finalize` and SHA-2's
+`finalize` took their states by value. This is that change, and the same
+measurement of what `ic_hpke::pq` leaves.
+
+### Why a by-value finalization leaves a copy
+
+A state moved into a function is a `memcpy`. Rust passes a large value by
+pointer to a copy the caller makes, and when the caller's local has had its
+address taken (`update(&mut self)` does that) it cannot pass the local
+itself. The function finishes and wipes its copy as it drops; the caller's
+original was moved out of, so nothing drops it and nothing wipes it. For
+SHA-384 that original is 860 bytes, holding the chaining value and the
+message schedule of the last block compressed, which for a keyed HMAC state
+is the key XOR the pad. Returning a result by value does the same in the
+other direction: the callee's copy of the digest, or of a whole keyed
+state from `new`, is left in its frame.
+
+### What changed
+
+- **SHA-2.** `Core256` and `Core512` finish through `finalize_into(&mut
+  self, out)`, which pads in the block buffer, compresses in place and
+  writes the big-endian words straight into the caller's output. It
+  replaced a `finalize(self)` that returned the chaining value by value
+  and, for SHA-512, padded through a separate array. The compressions take
+  `&mut [u32; 8]` or `&mut [u64; 8]` and the block by reference, so the
+  portable path no longer copies the buffer to a local first.
+- **The internal traits** (`ic_core::traits::internal::{Digest, Mac}`, not
+  API) gain `finalize_in_place(&mut self)`, which produces the output
+  without moving the state; it is spent afterwards and wiped when it drops.
+  SHA-2, SHA-3 and HMAC implement it; any other implementation finishes a
+  clone, which gives the same bytes. `Mac` also gains `rekey(&mut self,
+  key)`, `*self = Self::new(key)?` without the moved copy of the new keyed
+  state; HMAC rebuilds its two states in place. The public `Mac` and
+  `Digest` traits, and `finalize`, are unchanged: `finalize(self)` is now
+  `finalize_in_place` on the moved value.
+- **HMAC.** The tag, the one-shot and the SHA-NI fast path finish both
+  states in place and wipe the inner digest once the outer state has it.
+  The key's XOR into the pad is out of line (`xor_key`): inlined into
+  HKDF, where the PRK's length is a constant, LLVM built it a byte at a
+  time from a 16-byte copy of the key's first eight bytes in HKDF's frame.
+- **HKDF.** Expand keys the MAC once and clones it per block, finishes
+  each clone in place, and wipes each `T(i)` once copied out.
+- **HPKE.** The key schedule's `LabeledExpand` finishes in place and wipes
+  its tag. `Context::nonce` writes into the caller's wiped slot rather
+  than returning the nonce. MLKEM1024-P384's seed expansion writes the
+  expanded key into the caller's `Expanded`, and its C2PRI combiner writes
+  the shared secret into the caller's buffer, finishing its SHA3-256 in
+  place. `pq::setup_sender`, `setup_sender_derand`, `setup_receiver`,
+  `seal_in_place` and `open_in_place` scrub the stack on return with
+  `std`: `STACK_SCRUB`, 32 KiB.
+
+### Measured
+
+The method of "Ed448, RSA and FFDH residue without `std`": a release
+harness paints 256 KiB below its frame with 0xA5, runs each operation
+twice with each of two secrets, and counts the bytes that differ between
+the secrets and agree between runs of one ("kd"). It then searches the
+image for every eight-byte run of each named secret, as bytes, reversed,
+as the 4- and 8-byte words of a SHA-2 schedule, and XOR 0x36 and 0x5c.
+Counts below are windows found for one secret. x86-64 (Zen 5), with
+AVX-512 IFMA unless marked; "portable" is `--cfg ic_no_avx512`.
+
+| Operation, build | Before: kd, named | After: kd, named |
+| --- | --- | --- |
+| HMAC-SHA-256 `mac`, no `std` | 290: inner digest 67, message 41, tag 43 | 57: tag 18 |
+| HMAC-SHA-384 `mac`, no `std` | 1579: inner digest 123, key pads 58, message 41, tag 81 | 111: tag 34 |
+| HMAC-SHA-384 `new`, `update`, `finalize`, no `std` | 3111: inner digest 123, key pads 156, message 74, tag 88 | 2608: key pads 116, message 41, tag 1 |
+| HKDF-SHA-256, no `std` | 402: T2 42, T3 50 | 119: none |
+| HKDF-SHA-384, no `std` | 4538: ikm 25, T2 74, T3 88, PRK pads 358 | 2628: PRK pads 188, PRK 1 |
+| HKDF-SHA-256, `std` | 313: T2 25, T3 43 | 155: T3 18 |
+| ECDSA P-384 sign, portable, no `std` | 5771: K2 pads 188, V2 74, k 94 | 4570: K2 pads 94, V2 41, k 47 |
+| ECDSA P-384 sign, IFMA, no `std` | 3181: none | 3183: none |
+| `pq::setup_sender`, no `std` | 15499: key 158, base_nonce 30, exporter 326, secret pads 264 | 14280: key 158, base_nonce 30, exporter 238, secret pads 94 |
+| `pq::setup_receiver`, no `std` | 16402: ML-KEM decapsulation key 1522, P-384 key 41, z 25, shared secret 17, key 58, base_nonce 15, exporter 203, secret pads 264 | 7687: key 58, base_nonce 15, exporter 115, secret pads 94 |
+| `pq::seal_in_place`, no `std` | 17638: key 92, base_nonce 25, exporter 203, secret pads 264 | 16361: key 84, base_nonce 20, exporter 115, secret pads 94 |
+| `pq::open_in_place`, no `std` | 15398: ML-KEM and P-384 keys 1563, z 25, shared secret 1, key 58, base_nonce 20, exporter 162, secret pads 264 | 6669: key 58, base_nonce 15, exporter 74, secret pads 94 |
+| `pq::setup_sender`, `std` | 26875, to 31.9 KiB: key 342, base_nonce 30, exporter 240, secret pads 11 | 7889, to 10.6 KiB: key 68, base_nonce 15, exporter 123 |
+| `pq::setup_receiver`, `std` | 19657, to 27.2 KiB: ML-KEM and P-384 keys 1563, z 25, shared secret 17, key 240, base_nonce 10, exporter 76 | 4341, to 7.0 KiB: key 68, base_nonce 10, exporter 82 |
+| `pq::seal_in_place`, `std` | 24574, to 30.2 KiB: key 342, base_nonce 55, exporter 168 | 3339, to 3.5 KiB: none |
+| `pq::open_in_place`, `std` | 18920, to 27.6 KiB: ML-KEM and P-384 keys 1563, z 25, shared secret 1, key 240, base_nonce 40, exporter 76 | 7: none |
+
+`Suite::CNSA` throughout: MLKEM1024-P384, HKDF-SHA384, AES-256-GCM, a
+64-byte message. The named secrets were the recipient's seed, its
+expansion (ML-KEM's d and z, the P-384 key, the first 1536 bytes of the
+ML-KEM decapsulation key), the encapsulation seed, both KEMs' shared
+secrets and the combined one, the key schedule's `secret`, `key`,
+`base_nonce` and `exporter_secret`, and the plaintext. The seeds, the
+component shared secrets and the plaintext were found in neither build,
+before or after. `seal` and `open`, which allocate, measure as
+`seal_in_place` and `open_in_place` do.
+
+With the RFC 6979 helper in `ic-ec/src/nist/ecdsa.rs` finishing through
+`finalize_in_place` and rekeying with `rekey` -- two lines, measured in a
+copy of the tree and not part of this change -- the portable P-384 row
+falls to 3223 key-dependent bytes with no V or K left, and k 47 windows.
+
+### What is left, and why
+
+- **The caller's moved-from state.** A caller that moves a keyed `Hmac`
+  into the public `finalize` keeps the original in its own frame; that is
+  the HMAC rows' message and tag windows, which are the harness's own.
+  Calling `finalize_in_place` through the internal trait, or cloning the
+  keyed state and finishing the clone in place, leaves none.
+- **`Mac::new`'s keyed state, returned by value.** One copy per key
+  setup, in the frame that built it: for SHA-384, which carries the last
+  block's schedule, the key XOR the pads (the HKDF-SHA-384 and
+  HMAC-SHA-384 `new` rows, and one window of the PRK itself, not traced).
+  For SHA-256 the state holds only the chaining value, which is as good as
+  the key but is not a run of it. `rekey` avoids it where a state is
+  reused. A `new` that writes into the caller's memory is an API change.
+- **HKDF-SHA-256 with `std`.** Eighteen windows of the last output block,
+  from the SHA-NI finish's `Option<[u8; 32]>`, returned by value. The
+  first sixteen bytes of that block are the caller's output.
+- **The HPKE context.** `key`, `base_nonce` and `exporter_secret` are what
+  the returned `Context` holds, and it is returned by value: its moves,
+  and the AES-256-GCM key setup that `Aes256Gcm::new` returns by value,
+  are in the setup's own frame and its caller's, above the scrub. Removing
+  them needs an AEAD keyed in place in `ic-cipher` and a context built in
+  the caller's memory.
+- **ECDSA's helper**, as above: `ic-ec`, outside this change.
+- **Field and compression temporaries.** The remaining key-dependent
+  bytes are the KEMs', the field arithmetic's and the compressions'
+  temporaries; none is a run of a named secret.
+
+### Checks
+
+`ic-kdf/tests/no_std_residue.rs` runs HKDF-SHA-256 and HKDF-SHA-384
+without `std` on a painted stack and fails on any eight-byte run of the
+input keying material or any output block, and for SHA-256 the PRK, as
+bytes or as schedule words; `scripts/check.sh` runs it optimised as well.
+Break-checks: dropping the wipe of `T(i)` leaves T3 (both hashes, debug and
+release); finishing by value leaves T2 (both in release, SHA-384 in
+debug); inlining the key's XOR again leaves the PRK (SHA-256, release).
+`ic-mac`'s `rekey_and_finalize_in_place_agree_with_new_and_finalize`
+compares `rekey` and `finalize_in_place` against `new` and `finalize` for
+six digests, three keys and three messages; rekeying without resetting the
+outer state fails it. The SHA-2 vectors and the backend comparison cover
+`finalize_into`: leaving the buffer unzeroed after the first of two
+padding blocks fails the comparison.
+
+`ic-hpke/tests/stack_scrub.rs` checks, with `std`, that `Suite::CNSA`'s
+`setup_sender`, `setup_receiver`, `seal_in_place` and `open_in_place`
+leave no byte that depends on the encapsulation randomness or the
+recipient's key between 1 KiB below the caller (6 KiB for the setups,
+whose own frames hold the returned context in a debug build) and 1 KiB
+short of the scrub. Without the scrub each operation leaves 9 to 19
+thousand such bytes there, to 31 KiB down, in debug and release.
+
+### Speed
+
+The harness's binaries from the base (855725a) and this tree, alternating
+which ran first, six rounds with `std` and two runs of six and eight without,
+each figure the median of the rounds' best-of-batch times, on the Zen 5 used
+throughout, which another agent's builds shared. With `std`: HKDF-SHA-256
+(42 bytes) 0.494 us before and 0.416 after, HKDF-SHA-384 (112 bytes) 3.35
+and 2.30, since expand now keys once per call rather than once per block;
+HMAC-SHA-384 over 64 bytes 0.82 and 0.71, `new`-`update`-`finalize` 0.75
+and 0.67; HMAC-SHA-256, SHA-256 and SHA-512 at parity; ECDSA P-384
+signing 40.6 and 38.7 us, HPKE `seal_in_place` 108 and 105, `open_in_place`
+120 and 119, which include the new 32 KiB scrub: parity. Without `std`
+(the portable SHA-2), HKDF 0.84x and 0.80x, HMAC-SHA-384 0.90x; P-384
+signing and HPKE at parity. SHA-256's medians over short messages landed
+either side of parity in the two runs (1.08x, then 0.95x); over 8 KiB they
+were 1.035x and 1.077x, inside a spread of 21 to 30 us in each: not
+separable from the noise here, and worth a quieter A/B.

@@ -313,6 +313,13 @@ impl Core256 {
     }
 
     fn compress(&mut self, block: &[u8]) {
+        Self::compress_h(&mut self.h, block);
+    }
+
+    /// The portable round function on the chaining value `h` alone, so that
+    /// a block in the state's own buffer can be compressed where it is,
+    /// rather than copied out to a local first to free the borrow.
+    fn compress_h(h: &mut [u32; 8], block: &[u8]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -330,7 +337,7 @@ impl Core256 {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = self.h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
@@ -353,7 +360,7 @@ impl Core256 {
         }
         let upd = [a, b, c, d, e, f, g, hh];
         for i in 0..8 {
-            self.h[i] = self.h[i].wrapping_add(upd[i]);
+            h[i] = h[i].wrapping_add(upd[i]);
         }
         w.zeroize();
     }
@@ -392,10 +399,12 @@ impl Core256 {
 
     /// Compress the buffered block in place.
     ///
-    /// The buffer is copied out first only on the portable path, whose round
-    /// function borrows the whole core; SHA-NI takes the chaining value and
-    /// the block as separate fields, so finishing a short message does not
-    /// copy its last block twice.
+    /// Every backend takes the chaining value and the block as separate
+    /// fields, so the block is never copied out of the state. The portable
+    /// path used to copy it to a local first, and that copy, which holds the
+    /// end of the message (for HMAC's outer hash, the inner digest), was
+    /// left in the dead frame (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and
+    /// HPKE residue").
     fn compress_buffer(&mut self) {
         #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if sha_ni() {
@@ -412,8 +421,7 @@ impl Core256 {
             unsafe { aarch64::compress256(&mut self.h, &self.buf) };
             return;
         }
-        let block = self.buf;
-        self.compress(&block);
+        Self::compress_h(&mut self.h, &self.buf);
     }
 
     fn update(&mut self, mut data: &[u8]) {
@@ -445,7 +453,13 @@ impl Core256 {
         self.buffered = rest.len();
     }
 
-    fn finalize(mut self) -> [u32; 8] {
+    /// Finish, and write the digest's first `out.len()` bytes (at most 32)
+    /// into `out`, big-endian, straight from the chaining value.
+    ///
+    /// Through `&mut self`, not by value: a state moved into a finalizer can
+    /// be copied on the way, and nothing drops the copy left behind. The
+    /// state is spent afterwards; its owner's drop wipes it.
+    fn finalize_into(&mut self, out: &mut [u8]) {
         let bit_len = self.len.wrapping_mul(8);
         // The padding is written into the block buffer where it goes, rather
         // than assembled in a buffer of its own and fed through `update`: the
@@ -461,11 +475,15 @@ impl Core256 {
         }
         self.buf[56..].copy_from_slice(&bit_len.to_be_bytes());
         self.compress_buffer();
-        // `self` is dropped on return, and `Drop` wipes `h` and `buf`. They
-        // used to be wiped here as well, so every hash wiped its state twice;
-        // HMAC finishes two hashes per tag, so that was four wipes of 96 bytes
-        // where two do the same job.
-        self.h
+        // The digest goes from `h` to `out` with no copy of `h` between:
+        // returned by value, `h` was a local in two frames that nothing
+        // wiped. `h` and `buf` are wiped by `Drop` when the owner drops the
+        // state. They used to be wiped here as well, so every hash wiped its
+        // state twice; HMAC finishes two hashes per tag, so that was four
+        // wipes of 96 bytes where two do the same job.
+        for (o, w) in out.chunks_mut(4).zip(self.h.iter()) {
+            o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
+        }
     }
 }
 
@@ -738,6 +756,15 @@ impl Core512 {
     }
 
     fn compress(&mut self, block: &[u8]) {
+        Self::compress_hw(&mut self.h, &mut self.w, block);
+    }
+
+    /// One block's compression on the chaining value and the schedule
+    /// alone, so that a block in the state's own buffer can be compressed
+    /// where it is, rather than copied out to a local first to free the
+    /// borrow: that copy held the end of the message (for HMAC's outer hash,
+    /// the inner digest), and was left in the dead frame.
+    fn compress_hw(h: &mut [u64; 8], w: &mut [u64; 80], block: &[u8]) {
         // The ARMv8 instructions do the whole compression, schedule and rounds
         // alike, so that backend shares nothing below.
         #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
@@ -746,7 +773,7 @@ impl Core512 {
             let _dit = ic_core::dit::Guard::enter();
             // SAFETY: `sha512_available()` is the feature test this requires,
             // and `block` is one block by `update`'s chunking.
-            unsafe { aarch64::compress512(&mut self.h, block) };
+            unsafe { aarch64::compress512(h, block) };
             return;
         }
         // The schedule is about a third of the work and is the only part with
@@ -756,11 +783,11 @@ impl Core512 {
         if avx2() {
             // SAFETY: `avx2()` is the feature test this requires, and `block`
             // is one block by `update`'s chunking.
-            unsafe { avx2_512::compress(&mut self.h, &mut self.w, block) };
+            unsafe { avx2_512::compress(h, w, block) };
             return;
         }
-        Self::schedule(&mut self.w, block);
-        Self::rounds(&mut self.h, &self.w);
+        Self::schedule(w, block);
+        Self::rounds(h, w);
     }
 
     /// Compress a whole number of blocks.
@@ -845,8 +872,7 @@ impl Core512 {
                 // The whole input fit in the partial block; nothing to compress.
                 return;
             }
-            let block = self.buf;
-            self.compress(&block);
+            Self::compress_hw(&mut self.h, &mut self.w, &self.buf);
             self.buffered = 0;
         }
         let whole = data.len() - data.len() % 128;
@@ -856,19 +882,31 @@ impl Core512 {
         self.buffered = rest.len();
     }
 
-    fn finalize(mut self) -> [u64; 8] {
+    /// Finish, and write the digest's first `out.len()` bytes (at most 64)
+    /// into `out`, big-endian, straight from the chaining value.
+    ///
+    /// Through `&mut self`, not by value, and the padding written into the
+    /// block buffer where it goes, as [`Core256::finalize_into`] does. This
+    /// used to take the state by value, pad through `update` (which copied
+    /// the block out of `buf` to compress it), and return a copy of `h`;
+    /// the moved state, the block and the copy were each left in a dead
+    /// frame, and HMAC-SHA-384's tag and inner digest with them
+    /// (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue"). The state
+    /// is spent afterwards; its owner's drop wipes `h`, `buf` and `w`.
+    fn finalize_into(&mut self, out: &mut [u8]) {
         let bit_len = self.len.wrapping_mul(8);
-        let mut pad = [0u8; 145];
-        pad[0] = 0x80;
-        let zeros = (111 + 128 - (self.buffered % 128)) % 128;
-        pad[1 + zeros..1 + zeros + 16].copy_from_slice(&bit_len.to_be_bytes());
-        let saved = self.len;
-        self.update(&pad[..1 + zeros + 16]);
-        self.len = saved;
-        let out = self.h;
-        self.buf.zeroize();
-        self.h.zeroize();
-        out
+        let n = self.buffered;
+        self.buf[n] = 0x80;
+        self.buf[n + 1..].fill(0);
+        if n >= 112 {
+            Self::compress_hw(&mut self.h, &mut self.w, &self.buf);
+            self.buf.fill(0);
+        }
+        self.buf[112..].copy_from_slice(&bit_len.to_be_bytes());
+        Self::compress_hw(&mut self.h, &mut self.w, &self.buf);
+        for (o, w) in out.chunks_mut(8).zip(self.h.iter()) {
+            o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
+        }
     }
 
     /// The chaining value after all of `data`, padded, from a fresh state:
@@ -926,14 +964,16 @@ macro_rules! sha2_32 {
                 self.0.update(data);
             }
 
-            fn finalize(self) -> Self::Output {
-                let h = self.0.finalize();
-                let mut full = [0u8; 32];
-                for i in 0..8 {
-                    full[i * 4..i * 4 + 4].copy_from_slice(&h[i].to_be_bytes());
-                }
+            fn finalize(mut self) -> Self::Output {
+                self.finalize_in_place()
+            }
+
+            /// The digest from the chaining value straight into the
+            /// returned array: no copy of the chaining value, and no
+            /// full-width digest to truncate, left in this frame.
+            fn finalize_in_place(&mut self) -> Self::Output {
                 let mut out = [0u8; $out];
-                out.copy_from_slice(&full[..$out]);
+                self.0.finalize_into(&mut out);
                 out
             }
 
@@ -997,14 +1037,15 @@ macro_rules! sha2_64 {
                 self.0.update(data);
             }
 
-            fn finalize(self) -> Self::Output {
-                let h = self.0.finalize();
-                let mut full = [0u8; 64];
-                for i in 0..8 {
-                    full[i * 8..i * 8 + 8].copy_from_slice(&h[i].to_be_bytes());
-                }
+            fn finalize(mut self) -> Self::Output {
+                self.finalize_in_place()
+            }
+
+            /// As SHA-256's: the digest from the chaining value straight
+            /// into the returned array.
+            fn finalize_in_place(&mut self) -> Self::Output {
                 let mut out = [0u8; $out];
-                out.copy_from_slice(&full[..$out]);
+                self.0.finalize_into(&mut out);
                 out
             }
 

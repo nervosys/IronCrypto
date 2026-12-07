@@ -81,9 +81,7 @@ impl<D: Digest> Hmac<D> {
         if key.len() > D::BLOCK_LEN {
             xor_hashed_key::<D>(key, block);
         } else {
-            for (p, k) in block.iter_mut().zip(key) {
-                *p ^= k;
-            }
+            xor_key(key, block);
         }
 
         self.inner.update(block);
@@ -131,16 +129,39 @@ fn keyed_out_of_line<D: Digest>(key: &[u8]) -> Hmac<D> {
     keyed(key)
 }
 
-/// The tag: the outer hash over the inner one.
+/// `mac`'s states reset and keyed with `key` where they are, for
+/// [`Mac::rekey`]: the assignments drop, so wipe, the old states.
 #[inline(always)]
-fn tag<D: Digest>(mut mac: Hmac<D>) -> D::Output {
-    let inner_digest = mac.inner.finalize();
-    mac.outer.update(inner_digest.as_ref());
-    mac.outer.finalize()
+fn rekeyed<D: Digest>(mac: &mut Hmac<D>, key: &[u8]) {
+    mac.inner = D::new();
+    mac.outer = D::new();
+    mac.absorb_pads(key);
 }
 
 #[inline(never)]
-fn tag_out_of_line<D: Digest>(mac: Hmac<D>) -> D::Output {
+fn rekeyed_out_of_line<D: Digest>(mac: &mut Hmac<D>, key: &[u8]) {
+    rekeyed(mac, key)
+}
+
+/// The tag: the outer hash over the inner one.
+///
+/// Through a reference, and each hash finished in place: the two states stay
+/// where their owner keeps them, and are wiped when it drops them. This took
+/// the `Hmac` by value, and finished each state by value, and the copies
+/// those moves made -- the keyed states, the message in the inner state's
+/// buffer, the inner digest in the outer's -- were left in dead frames with
+/// no drop to wipe them, as was the unwiped inner digest
+/// (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue").
+#[inline(always)]
+fn tag<D: Digest>(mac: &mut Hmac<D>) -> D::Output {
+    let mut inner_digest = mac.inner.finalize_in_place();
+    mac.outer.update(inner_digest.as_ref());
+    inner_digest.as_mut().zeroize();
+    mac.outer.finalize_in_place()
+}
+
+#[inline(never)]
+fn tag_out_of_line<D: Digest>(mac: &mut Hmac<D>) -> D::Output {
     tag(mac)
 }
 
@@ -162,9 +183,7 @@ fn one_shot<D: Digest>(key: &[u8], data: &[u8]) -> D::Output {
     if key.len() > D::BLOCK_LEN {
         xor_hashed_key::<D>(key, block);
     } else {
-        for (p, k) in block.iter_mut().zip(key) {
-            *p ^= k;
-        }
+        xor_key(key, block);
     }
 
     let mut inner = D::new();
@@ -180,14 +199,31 @@ fn one_shot<D: Digest>(key: &[u8], data: &[u8]) -> D::Output {
     outer.update(block);
 
     inner.update(data);
-    let inner_digest = inner.finalize();
+    // Both states finished in place, and dropped (so wiped) here; the inner
+    // digest wiped once the outer state has it.
+    let mut inner_digest = inner.finalize_in_place();
     outer.update(inner_digest.as_ref());
-    outer.finalize()
+    inner_digest.as_mut().zeroize();
+    outer.finalize_in_place()
 }
 
 #[inline(never)]
 fn one_shot_out_of_line<D: Digest>(key: &[u8], data: &[u8]) -> D::Output {
     one_shot::<D>(key, data)
+}
+
+/// XOR `key` into `block`.
+///
+/// Out of line so that it compiles for a key of any length. Inlined where the
+/// key's length is a constant -- HKDF's PRK is `HashLen` bytes -- LLVM built
+/// the XOR from the key's bytes one at a time, through a copy of its first
+/// eight bytes in the caller's frame, which nothing wiped (docs/
+/// CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue").
+#[inline(never)]
+fn xor_key(key: &[u8], block: &mut [u8]) {
+    for (p, k) in block.iter_mut().zip(key) {
+        *p ^= k;
+    }
 }
 
 /// XOR `D(key)` into `block`, for a key longer than one block.
@@ -222,12 +258,36 @@ impl<D: HmacDigest> Mac for Hmac<D> {
         }
     }
 
+    /// Keyed where `self` lies. `new` returns its keyed states by value, and
+    /// for the large states that is a copy out of key setup's frame, which
+    /// keeps the states, the padded key among them in the schedule: nothing
+    /// drops a copy a move leaves (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and
+    /// HPKE residue").
+    fn rekey(&mut self, key: &[u8]) -> Result<()> {
+        ic_core::module::operational()?;
+        ensure!(
+            D::BLOCK_LEN <= MAX_BLOCK_LEN,
+            InvalidParameter,
+            "digest block exceeds hmac buffer"
+        );
+        if large_state::<D>() {
+            rekeyed_out_of_line(self, key);
+        } else {
+            rekeyed(self, key);
+        }
+        Ok(())
+    }
+
     fn update(&mut self, data: &[u8]) {
         self.inner.update(data);
     }
 
-    fn finalize(self) -> Self::Tag {
-        // `self` is dropped on return either way, which wipes both states.
+    fn finalize(mut self) -> Self::Tag {
+        // `self` is dropped on return, which wipes both states.
+        self.finalize_in_place()
+    }
+
+    fn finalize_in_place(&mut self) -> Self::Tag {
         if let Some(tag) = D::finish(&self.inner, &self.outer) {
             return tag;
         }
@@ -422,6 +482,48 @@ mod tests {
         probe::reset();
         let _ = one_shot::<ic_hash::Sha256>(b"key", b"message");
         assert_eq!(probe::snapshot(), (1, 0), "one-pass HMAC: pad");
+    }
+
+    /// `rekey` and `finalize_in_place`, which key and finish where the
+    /// instance lies, give the tags `new`, `finalize` and the one-shot `mac`
+    /// do: over an instance keyed with another key and fed another message
+    /// first, for an empty key, a short one and one longer than every block
+    /// (hashed first), on the small-state and the large-state paths. A
+    /// property test, the one-shot path the reference; `rfc4231_case_1` and
+    /// the self-tests pin that path to RFC 4231.
+    #[test]
+    fn rekey_and_finalize_in_place_agree_with_new_and_finalize() {
+        fn check<D: HmacDigest>() {
+            let long = [0xaau8; 200];
+            let keys: [&[u8]; 3] = [b"", &[0x0b; 20], &long];
+            let msgs: [&[u8]; 3] = [b"", b"Hi There", &[0xdd; 300]];
+            for key in keys {
+                for msg in msgs {
+                    let want = Hmac::<D>::mac(key, msg).unwrap();
+                    let mut by_value = Hmac::<D>::new(key).unwrap();
+                    by_value.update(msg);
+                    assert_eq!(
+                        by_value.finalize().as_ref(),
+                        want.as_ref(),
+                        "{}",
+                        D::HMAC_ID
+                    );
+
+                    let mut m = Hmac::<D>::new(b"another key").unwrap();
+                    m.update(b"absorbed before the rekey");
+                    m.rekey(key).unwrap();
+                    m.update(msg);
+                    let got = m.finalize_in_place();
+                    assert_eq!(got.as_ref(), want.as_ref(), "{}", D::HMAC_ID);
+                }
+            }
+        }
+        check::<ic_hash::Sha224>();
+        check::<ic_hash::Sha256>();
+        check::<ic_hash::Sha384>();
+        check::<ic_hash::Sha512>();
+        check::<ic_hash::Sha512_224>();
+        check::<ic_hash::Sha3_256>();
     }
 
     #[test]

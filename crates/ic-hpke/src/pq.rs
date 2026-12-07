@@ -531,11 +531,25 @@ pub fn setup_sender<R: RandomSource + ?Sized>(
     info: &[u8],
     rng: &mut R,
 ) -> Result<(Enc, Context)> {
+    let outcome = setup_sender_unscrubbed(suite, recipient_public, info, rng);
+    scrub_stack();
+    outcome
+}
+
+/// [`setup_sender`] without the scrub: the randomness, the encapsulation
+/// and the key schedule are in this frame and below it.
+#[inline(never)]
+fn setup_sender_unscrubbed<R: RandomSource + ?Sized>(
+    suite: Suite,
+    recipient_public: &[u8],
+    info: &[u8],
+    rng: &mut R,
+) -> Result<(Enc, Context)> {
     ic_core::module::operational()?;
     let mut randomness = Zeroizing::new([0u8; MAX_RANDOMNESS_LEN]);
     let randomness = &mut randomness.get_mut()[..suite.kem.randomness_len()];
     rng.fill(randomness)?;
-    setup_sender_derand(suite, recipient_public, info, randomness)
+    setup_sender_derand_unscrubbed(suite, recipient_public, info, randomness)
 }
 
 /// [`setup_sender`] with the encapsulation randomness given rather than
@@ -545,6 +559,19 @@ pub fn setup_sender<R: RandomSource + ?Sized>(
 /// two messages the same key and nonces, so anything else should call
 /// [`setup_sender`].
 pub fn setup_sender_derand(
+    suite: Suite,
+    recipient_public: &[u8],
+    info: &[u8],
+    randomness: &[u8],
+) -> Result<(Enc, Context)> {
+    let outcome = setup_sender_derand_unscrubbed(suite, recipient_public, info, randomness);
+    scrub_stack();
+    outcome
+}
+
+/// [`setup_sender_derand`] without the scrub.
+#[inline(never)]
+fn setup_sender_derand_unscrubbed(
     suite: Suite,
     recipient_public: &[u8],
     info: &[u8],
@@ -580,6 +607,20 @@ pub fn setup_receiver(
     recipient: &KeyPair,
     info: &[u8],
 ) -> Result<Context> {
+    let outcome = setup_receiver_unscrubbed(suite, enc, recipient, info);
+    scrub_stack();
+    outcome
+}
+
+/// [`setup_receiver`] without the scrub: the decapsulation, which expands
+/// the seed again, and the key schedule are in this frame and below it.
+#[inline(never)]
+fn setup_receiver_unscrubbed(
+    suite: Suite,
+    enc: &[u8],
+    recipient: &KeyPair,
+    info: &[u8],
+) -> Result<Context> {
     ic_core::module::operational()?;
     ensure!(
         recipient.kem == suite.kem,
@@ -605,7 +646,24 @@ pub fn seal_in_place<R: RandomSource + ?Sized>(
     tag: &mut [u8; TAG_LEN],
     rng: &mut R,
 ) -> Result<Enc> {
-    let (enc, mut context) = setup_sender(suite, recipient_public, info, rng)?;
+    let outcome = seal_in_place_unscrubbed(suite, recipient_public, info, aad, in_out, tag, rng);
+    scrub_stack();
+    outcome
+}
+
+/// [`seal_in_place`] without the scrub, which runs once, after the context
+/// is dropped.
+#[inline(never)]
+fn seal_in_place_unscrubbed<R: RandomSource + ?Sized>(
+    suite: Suite,
+    recipient_public: &[u8],
+    info: &[u8],
+    aad: &[u8],
+    in_out: &mut [u8],
+    tag: &mut [u8; TAG_LEN],
+    rng: &mut R,
+) -> Result<Enc> {
+    let (enc, mut context) = setup_sender_unscrubbed(suite, recipient_public, info, rng)?;
     context.seal_in_place(aad, in_out, tag)?;
     Ok(enc)
 }
@@ -633,9 +691,47 @@ pub fn open_in_place(
         InvalidParameter,
         "hpke-pq: the recipient's key is not for the suite's KEM"
     );
-    setup_receiver(suite, enc, recipient, info)
+    let outcome = open_in_place_unscrubbed(suite, recipient, enc, info, aad, in_out, tag);
+    scrub_stack();
+    outcome.map_err(|_| Error::new(ErrorKind::AuthenticationFailed, "hpke-pq open failed"))
+}
+
+/// [`open_in_place`] after its checks, without the scrub, which runs once,
+/// after the context is dropped.
+#[inline(never)]
+fn open_in_place_unscrubbed(
+    suite: Suite,
+    recipient: &KeyPair,
+    enc: &[u8],
+    info: &[u8],
+    aad: &[u8],
+    in_out: &mut [u8],
+    tag: &[u8; TAG_LEN],
+) -> Result<()> {
+    setup_receiver_unscrubbed(suite, enc, recipient, info)
         .and_then(|mut context| context.open_in_place(aad, in_out, tag))
-        .map_err(|_| Error::new(ErrorKind::AuthenticationFailed, "hpke-pq open failed"))
+}
+
+/// Bytes of stack below the setups, [`seal_in_place`] and
+/// [`open_in_place`] scrubbed on return, in hosted builds
+/// (`ic_core::stack_scrub`). For [`Suite::CNSA`] on x86-64 the deepest
+/// secret-dependent byte they left below their caller was 31.9 KiB down
+/// for a setup and 33.6 KiB for a seal of a 64-byte message; scrubbing this
+/// much from below the call left nothing deeper than 3.6 KiB after a seal
+/// or open, and after a setup only what the returned context carries
+/// (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue").
+#[cfg(feature = "std")]
+const STACK_SCRUB: usize = 32768;
+
+/// Overwrite the dead frames an operation left, in hosted builds; nothing
+/// without `std`, where a frame that size does not belong on a constrained
+/// stack. The KEMs' own scrubs clear their multiplications; what this
+/// clears is the rest: the key schedule's MACs, the AEAD's key setup, and
+/// the copies of the context that returning it by value leaves.
+#[inline(always)]
+fn scrub_stack() {
+    #[cfg(feature = "std")]
+    ic_core::stack_scrub::<STACK_SCRUB>();
 }
 
 /// Single-shot `Seal`: the encapsulated key, and the ciphertext with its tag

@@ -179,19 +179,28 @@ impl Kdf {
     fn hmac(self, key: &[u8], parts: &[&[u8]], out: &mut [u8]) -> Result<()> {
         ensure!(out.len() == self.nh(), Internal, "hpke hmac output length");
         match self {
+            // Each MAC finished in place and dropped (so wiped) here, and
+            // its tag -- a PRK, a key, a nonce or an exporter secret -- wiped
+            // once it is copied out. Finished by value, the moved-from state
+            // and the returned tag were left in this frame
+            // (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue").
             Self::Sha256 => {
                 let mut mac = HmacSha256::new(key)?;
                 for part in parts {
                     mac.update(part);
                 }
-                out.copy_from_slice(mac.finalize().as_ref());
+                let mut tag = mac.finalize_in_place();
+                out.copy_from_slice(&tag);
+                tag.zeroize();
             }
             Self::Sha384 => {
                 let mut mac = HmacSha384::new(key)?;
                 for part in parts {
                     mac.update(part);
                 }
-                out.copy_from_slice(mac.finalize().as_ref());
+                let mut tag = mac.finalize_in_place();
+                out.copy_from_slice(&tag);
+                tag.zeroize();
             }
         }
         Ok(())
@@ -444,21 +453,24 @@ impl Context {
         self.seq
     }
 
-    /// `ComputeNonce`: the base nonce XOR the sequence number, big-endian.
-    fn nonce(&self) -> Result<[u8; NONCE_LEN]> {
+    /// `ComputeNonce`: the base nonce XOR the sequence number, big-endian,
+    /// into `nonce`, a buffer of the caller's that wipes itself. Returned by
+    /// value, the nonce -- the base nonce itself, for the first message --
+    /// was left in the frames of `seal_in_place` and `open_in_place`.
+    fn nonce(&self, nonce: &mut [u8; NONCE_LEN]) -> Result<()> {
         ensure!(
             self.seq != u64::MAX,
             CounterExhausted,
             "hpke sequence number exhausted; a context never reuses a nonce"
         );
-        let mut nonce = *self.base_nonce.get();
+        nonce.copy_from_slice(self.base_nonce.get());
         for (n, s) in nonce[NONCE_LEN - 8..]
             .iter_mut()
             .zip(self.seq.to_be_bytes())
         {
             *n ^= s;
         }
-        Ok(nonce)
+        Ok(())
     }
 
     /// Seal `in_out` in place under the next sequence number, writing the tag.
@@ -469,8 +481,9 @@ impl Context {
         tag: &mut [u8; TAG_LEN],
     ) -> Result<()> {
         ic_core::module::operational()?;
-        let nonce = self.nonce()?;
-        self.cipher.seal(&nonce, aad, in_out, tag)?;
+        let mut nonce = Zeroizing::new([0u8; NONCE_LEN]);
+        self.nonce(nonce.get_mut())?;
+        self.cipher.seal(nonce.get(), aad, in_out, tag)?;
         self.seq += 1;
         Ok(())
     }
@@ -486,8 +499,9 @@ impl Context {
         tag: &[u8; TAG_LEN],
     ) -> Result<()> {
         ic_core::module::operational()?;
-        let nonce = self.nonce()?;
-        self.cipher.open(&nonce, aad, in_out, tag)?;
+        let mut nonce = Zeroizing::new([0u8; NONCE_LEN]);
+        self.nonce(nonce.get_mut())?;
+        self.cipher.open(nonce.get(), aad, in_out, tag)?;
         self.seq += 1;
         Ok(())
     }
