@@ -1174,16 +1174,28 @@ impl Ed448Key {
     pub fn from_seed(seed: &[u8]) -> Result<Self> {
         ic_core::module::operational()?;
         ensure!(seed.len() == LEN, InvalidLength, "ed448 seed");
-        // Derived where it is returned: a key built in a local and then
-        // moved out leaves the local's bytes, the scalar and the prefix, in
-        // this frame, above what `scrub_stack` reaches and with no drop to
-        // wipe them (docs/CONSTANT_TIME.md, "Ed448, RSA and FFDH residue
-        // without `std`").
+        // The key is written straight into this function's return place by
+        // the tail call, and the scrub runs from a guard once it is there.
+        // A key held in a local here and returned leaves the local's bytes,
+        // the scalar and the prefix, in this frame, above what the scrub
+        // reaches and with no drop to wipe them; an unoptimised build keeps
+        // that local even where it is the value returned
+        // (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left in its
+        // own frame").
+        #[cfg(feature = "std")]
+        let _scrub = crate::ScrubOnDrop::<STACK_SCRUB>;
+        Self::from_seed_unscrubbed(seed)
+    }
+
+    /// `from_seed` after its checks, derived where it is returned. Its frame
+    /// and [`Self::derive`]'s lie below `from_seed`'s, where the scrub
+    /// reaches. `seed` is `LEN` bytes.
+    #[inline(never)]
+    fn from_seed_unscrubbed(seed: &[u8]) -> Result<Self> {
         let mut key = Ok(Self::empty());
         if let Ok(k) = &mut key {
             k.derive(seed);
         }
-        scrub_stack();
         key
     }
 

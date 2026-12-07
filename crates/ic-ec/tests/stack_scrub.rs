@@ -18,6 +18,14 @@
 //! scrub's size by 1 KiB, for the frames between the probe and the scrub's
 //! caller, and starts at 1 KiB so that the probe's own frames, which hold
 //! the output, are not counted.
+//!
+//! That first KiB also holds the frame of the operation itself, which its
+//! scrub does not reach. Where the operation returns a key, a copy of it
+//! left there is invisible to the window, or not, as the frame sizes fall:
+//! `Ed448Key::from_seed` left one that showed in an unoptimised build only
+//! without debug information, which changes the frame sizes at `opt-level`
+//! 0. The second test looks for the returned keys' scalar and prefix
+//! themselves, in the whole region, with the caller holding no copy.
 
 #![cfg(all(feature = "std", not(miri)))]
 
@@ -282,6 +290,93 @@ fn other_curves(failures: &mut Vec<String>) {
         &mut |w| ed[w].sign(b"stack scrub", &mut sig).unwrap(),
         failures,
     );
+}
+
+/// Whether any eight-byte run of `secret` is in `img`.
+#[cfg(not(ic_approved_only))]
+fn holds(img: &[u8], secret: &[u8]) -> bool {
+    secret
+        .windows(8)
+        .any(|run| img.windows(8).any(|w| w == run))
+}
+
+/// `Ed25519Key::from_seed` and `Ed448Key::from_seed` return the key by value.
+/// The caller here drops it where it was returned, which wipes its scalar
+/// and prefix, so any other copy of them in the painted region is one the
+/// function left. Before 2026-12-06 each held the key in a local and then
+/// returned it: the local stayed in its own frame, which its scrub does not
+/// reach, in an unoptimised build for both and in a release build for Ed448.
+#[cfg(not(ic_approved_only))]
+fn from_seed_copies() -> Vec<String> {
+    use ic_core::traits::{Digest, Xof};
+    use ic_ec::{Ed25519Key, Ed448Key};
+    let mut failures = Vec::new();
+    let mut look = |name: &str, img: &[u8], secrets: &[(&str, &[u8])]| {
+        for (what, value) in secrets {
+            if holds(img, value) {
+                failures.push(format!("{name}: a copy of the {what}"));
+            }
+        }
+    };
+    for fill in [0x11u8, 0x5a] {
+        // RFC 8032 section 5.1.5: the clamped first half of SHA-512(seed)
+        // and the second half.
+        let seed = [fill; 32];
+        let h = ic_hash::Sha512::digest(&seed).unwrap();
+        let mut scalar = [0u8; 32];
+        scalar.copy_from_slice(&h[..32]);
+        scalar[0] &= 248;
+        scalar[31] &= 127;
+        scalar[31] |= 64;
+        let mut f = |_: usize| {
+            let key = Ed25519Key::from_seed(black_box(&seed));
+            black_box(&key);
+        };
+        f(0);
+        let img = image(&mut f, 0);
+        look(
+            "Ed25519Key::from_seed",
+            &img,
+            &[("scalar", &scalar), ("prefix", &h[32..])],
+        );
+
+        // RFC 8032 section 5.2.5: the pruned first half of SHAKE256(seed,
+        // 114) and the second half.
+        let seed = [fill; 57];
+        let mut h = [0u8; 114];
+        let mut x = ic_hash::Shake256::default();
+        Xof::update(&mut x, &seed);
+        Xof::finalize_xof(x, &mut h).unwrap();
+        let mut scalar = [0u8; 57];
+        scalar.copy_from_slice(&h[..57]);
+        scalar[0] &= 0xfc;
+        scalar[55] |= 0x80;
+        scalar[56] = 0;
+        let mut f = |_: usize| {
+            let key = Ed448Key::from_seed(black_box(&seed));
+            black_box(&key);
+        };
+        f(0);
+        let img = image(&mut f, 0);
+        look(
+            "Ed448Key::from_seed",
+            &img,
+            &[("scalar", &scalar), ("prefix", &h[57..])],
+        );
+    }
+    failures
+}
+
+#[cfg(not(ic_approved_only))]
+#[test]
+fn from_seed_leaves_no_copy_of_the_key() {
+    let failures = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(from_seed_copies)
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]

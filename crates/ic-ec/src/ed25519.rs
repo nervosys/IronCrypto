@@ -1447,14 +1447,27 @@ impl Ed25519Key {
     pub fn from_seed(seed: &[u8]) -> Result<Self> {
         ic_core::module::operational()?;
         ensure!(seed.len() == 32, InvalidLength, "ed25519 seed");
-        let key = Self::from_seed_unscrubbed(seed);
-        scrub_stack();
-        Ok(key)
+        // The key is written straight into this function's return place by
+        // the tail call, and the scrub runs from a guard once it is there: a
+        // key held in a local here and returned leaves the scalar and the
+        // prefix in this frame, above what the scrub reaches, and an
+        // unoptimised build keeps that local (`crate::ScrubOnDrop`).
+        #[cfg(feature = "std")]
+        let _scrub = crate::ScrubOnDrop::<STACK_SCRUB>;
+        Self::from_seed_ok(seed)
+    }
+
+    /// [`Self::from_seed_unscrubbed`] as `from_seed` returns it: the key is
+    /// moved into the `Ok` in this frame, below `from_seed`'s, where its
+    /// scrub reaches.
+    #[inline(never)]
+    fn from_seed_ok(seed: &[u8]) -> Result<Self> {
+        Ok(Self::from_seed_unscrubbed(seed))
     }
 
     /// `from_seed` after its checks: the expansion and the multiplication
-    /// live in this frame and below it, where `scrub_stack` reaches once it
-    /// returns.
+    /// live in this frame and below it, where a scrub from `from_seed`, or
+    /// from `Ed25519::sign`, reaches once it returns.
     #[inline(never)]
     fn from_seed_unscrubbed(seed: &[u8]) -> Self {
         let (scalar, prefix) = expand_seed(seed);

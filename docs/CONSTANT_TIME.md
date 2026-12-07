@@ -6083,6 +6083,57 @@ claimed: what matters here is that nothing is slower. The RSA private
 operation, on the same multiplication over half-width moduli, is at
 parity (+6 percent, inside its spread).
 
+## The key `from_seed` returned, left in its own frame, 2026-12-06
+
+`tests/stack_scrub.rs` failed on `Ed448Key::from_seed` in an unoptimised
+test build without debug information (`CARGO_PROFILE_TEST_DEBUG=0`), and
+passed with it: 8 key-dependent bytes 1024 to 1031 bytes below the caller,
+the top of the window it reads. Searching the painted stack for eight-byte
+runs of the key's own values put them at the end of a copy of the pruned
+scalar, and recording the address of `from_seed`'s local put that local's
+scalar at the same depth: the copy was the key `from_seed` returned, in
+`from_seed`'s own frame.
+
+`from_seed` built the key in an `Ok` and returned it. Optimised, the `Ok`
+can be the return place itself. At `opt-level` 0 it is a local of 176 bytes
+that is copied into the return place, and stays. The scrub runs from
+`from_seed` and clears the frames below it, never its own, and nothing
+drops a moved-from local. Debug information did not make the copy. At
+`opt-level` 0 it changes frame sizes (`from_seed`'s is 544 bytes without it
+and 576 with it, and the probe's frames change too), and with them which
+parts of the copy the caller's later calls overwrite before the stack is
+read, and where what survives lands against the window. With debug
+information all of it was overwritten.
+
+The same search found more than the test had. `Ed25519Key::from_seed`, which
+held its key in a local and returned `Ok(key)`, left its scalar and prefix in
+its frame in unoptimised builds with and without debug information, inside
+the 1 KiB the window skips. And with the caller dropping the returned key
+where it was returned, which wipes the caller's copy, a release build left
+Ed448's whole scalar and prefix. So the window's first KiB, skipped because
+the probe's frames hold the output, also holds the frame of the function
+under test, which its scrub does not reach.
+
+**The change.** Each `from_seed` now holds `crate::ScrubOnDrop` and returns
+the key by a tail call to an `#[inline(never)]` inner function
+(`Ed448Key::from_seed_unscrubbed`, `Ed25519Key::from_seed_ok`). A call in
+tail position writes straight into the caller's return place, at any
+optimisation level, and the guard's scrub runs after it. A copy the inner
+function leaves is in its own frame, below `from_seed`'s, where the scrub
+reaches. ML-KEM's `PreparedDecapsulationKey::new` already worked this way
+("Stack scrubbing after the prepared ML-KEM keys"). Without `std` there is
+no scrub, and this changes nothing there.
+
+**The test.** `from_seed_leaves_no_copy_of_the_key`, in the same file,
+drops each returned key where it was returned and then looks for any
+eight-byte run of its scalar and nonce prefix anywhere in the 40 KiB read
+back, with no window. The values are computed from the seed in the test, as
+RFC 8032 sections 5.1.5 and 5.2.5 define them, with SHA-512 and SHAKE256.
+Without the change it fails: on both keys unoptimised without debug
+information, on Ed25519 with it, and on Ed448 in release. With it, it
+passes unoptimised and in release, each with and without debug information,
+and so does the existing test.
+
 ## AVX-512 writes the compiler was not told about, 2026-12-06
 
 A correctness fix, not a secrecy one. IronProof, reading the 76f40ed probe

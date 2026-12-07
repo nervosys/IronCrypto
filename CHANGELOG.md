@@ -239,6 +239,15 @@ all of them.
   permutations, ML-KEM-768 key generation and the clear itself measured at
   parity (docs/CONSTANT_TIME.md, "AVX-512 writes the compiler was not told
   about").
+- **`Ed25519Key::from_seed` and `Ed448Key::from_seed`: no copy of the key is
+  left in dead stack.** Each now builds the key in an `#[inline(never)]`
+  inner function that returns it straight into the caller's return place,
+  and scrubs from a guard that drops once it is there, as ML-KEM's prepared
+  keys do. A new test in `ic-ec/tests/stack_scrub.rs`,
+  `from_seed_leaves_no_copy_of_the_key`, looks for the scalar and the nonce
+  prefix anywhere in the painted stack after the caller has dropped the key
+  (docs/CONSTANT_TIME.md, "The key `from_seed` returned, left in its own
+  frame").
 
 ## 0.7.0
 
