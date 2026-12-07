@@ -273,6 +273,9 @@ all of them.
   `finalize`. `ic-ec/tests/no_std_residue.rs` now looks for the seed after
   `Ed25519Key::from_seed` as well (docs/CONSTANT_TIME.md, "SHA-512's copies
   of the message without `std`").
+- **`ic-ffi` without default features no longer declares a dependency it
+  does not use.** `ic-drbg` is optional and enabled by `std`, the only
+  build that draws from the OS; the tests keep it as a dev-dependency.
 
 ## 0.7.0
 
