@@ -87,6 +87,7 @@ use ic_core::traits::internal::Xof;
 use ic_core::traits::{Algorithm, RandomSource, SelfTest};
 use ic_core::{ensure, Error, ErrorKind, Result, WipedSlot, Zeroizing};
 use ic_hash::Shake256;
+use ic_mlkem::kem as mlkem768;
 use ic_mlkem::kem1024 as mlkem;
 use ic_mlkem::MlKem1024;
 
@@ -243,15 +244,23 @@ impl core::fmt::Debug for Enc {
     }
 }
 
-/// A recipient's key pair: the seed, which is the private key, and the
-/// public key it expands to.
+/// A recipient's key pair: the seed, which is the private key, the public
+/// key it expands to, and the decapsulation keys it expands to.
 ///
-/// The seed is wiped when the pair is dropped. Decapsulation expands it
-/// again each time, as the KEMs here do.
+/// The seed is expanded once, when the pair is made, and kept expanded, so
+/// that a decapsulation does not repeat ML-KEM's key generation and the
+/// other half's public key. The seed and its expansion are wiped when the
+/// pair is dropped.
 pub struct KeyPair {
     kem: PqKem,
     private: Zeroizing<[u8; MAX_PRIVATE_KEY_LEN]>,
     public: [u8; MAX_PUBLIC_KEY_LEN],
+    /// The ML-KEM half's decapsulation key, from the front: ML-KEM-1024's,
+    /// or X-Wing's ML-KEM-768.
+    dk: Zeroizing<[u8; mlkem::DECAPS_KEY_LEN]>,
+    /// The other half's secret, from the front: P-384's scalar, or X-Wing's
+    /// X25519 secret. Unused for ML-KEM-1024 alone.
+    dk_t: Zeroizing<[u8; hybrid::T_SCALAR]>,
 }
 
 impl core::fmt::Debug for KeyPair {
@@ -274,12 +283,13 @@ impl KeyPair {
         let mut seed = Zeroizing::new([0u8; MAX_PRIVATE_KEY_LEN]);
         let seed = &mut seed.get_mut()[..kem.private_key_len()];
         rng.fill(seed)?;
-        let key = Self::from_private(kem, seed)?;
+        let mut slot = WipedSlot::new();
+        let key = Self::from_private_in(kem, seed, slot.slot())?;
         let mut randomness = Zeroizing::new([0u8; MAX_RANDOMNESS_LEN]);
         let randomness = &mut randomness.get_mut()[..kem.randomness_len()];
         rng.fill(randomness)?;
         ic_core::module::conditional_self_test(key.pairwise_consistency(randomness))?;
-        Ok(key)
+        Self::out_of(&mut slot)
     }
 
     /// The pairwise consistency test: encapsulate to the public key with
@@ -312,20 +322,89 @@ impl KeyPair {
     /// least the group order is refused with an error, as the KEM refuses it
     /// (probability about 2^-190).
     pub fn from_private(kem: PqKem, private: &[u8]) -> Result<Self> {
+        let mut slot = WipedSlot::new();
+        Self::from_private_in(kem, private, slot.slot())?;
+        Self::out_of(&mut slot)
+    }
+
+    /// [`from_private`](Self::from_private) into `slot`, a [`WipedSlot`] of
+    /// the caller's. Built in a local and returned from there, a key pair
+    /// left a copy of its expanded keys in the frame that built it; built in
+    /// the slot and moved out with [`out_of`](Self::out_of), it leaves none
+    /// in an optimised build (`tests/no_std_residue.rs`).
+    #[inline(always)]
+    fn from_private_in<'a>(
+        kem: PqKem,
+        private: &[u8],
+        slot: &'a mut Option<Self>,
+    ) -> Result<&'a mut Self> {
         ic_core::module::operational()?;
         ensure!(
             private.len() == kem.private_key_len(),
             InvalidLength,
             "hpke-pq private key must be Nsk bytes"
         );
-        let mut key = Self {
+        let key = slot.insert(Self {
             kem,
             private: Zeroizing::new([0u8; MAX_PRIVATE_KEY_LEN]),
             public: [0u8; MAX_PUBLIC_KEY_LEN],
-        };
+            dk: Zeroizing::new([0u8; mlkem::DECAPS_KEY_LEN]),
+            dk_t: Zeroizing::new([0u8; hybrid::T_SCALAR]),
+        });
         key.private.get_mut()[..private.len()].copy_from_slice(private);
-        public_key_of(kem, private, &mut key.public)?;
+        key.expand()?;
         Ok(key)
+    }
+
+    /// The key pair [`from_private_in`](Self::from_private_in) built in
+    /// `slot`, moved into the return value. By reference: the slot drops in
+    /// the caller, after the return value is written, and wipes its bytes
+    /// then; moved in here, it would leave them behind.
+    #[inline(always)]
+    fn out_of(slot: &mut WipedSlot<Self>) -> Result<Self> {
+        slot.take()
+            .ok_or(Error::new(ErrorKind::Internal, "hpke-pq: no key pair"))
+    }
+
+    /// Expand the seed into the public key and the decapsulation keys, in
+    /// place.
+    fn expand(&mut self) -> Result<()> {
+        let Self {
+            kem,
+            private,
+            public,
+            dk,
+            dk_t,
+        } = self;
+        let seed = &private.get()[..kem.private_key_len()];
+        match kem {
+            PqKem::MlKem1024P384 => {
+                let (ek_pq, ek_t) = public.split_at_mut(mlkem::ENCAPS_KEY_LEN);
+                hybrid::expand_parts(
+                    exact(seed)?,
+                    exact_mut(ek_pq)?,
+                    exact_mut(&mut ek_t[..hybrid::T_PUB])?,
+                    dk.get_mut(),
+                    dk_t.get_mut(),
+                )
+            }
+            PqKem::MlKem1024 => MlKem1024::keygen_deterministic(
+                exact(&seed[..32])?,
+                exact(&seed[32..])?,
+                exact_mut(&mut public[..mlkem::ENCAPS_KEY_LEN])?,
+                dk.get_mut(),
+            ),
+            PqKem::XWing => {
+                let (ek_m, pk_x) = public.split_at_mut(mlkem768::ENCAPS_KEY_LEN);
+                xwing::expand_parts(
+                    exact(seed)?,
+                    exact_mut(ek_m)?,
+                    exact_mut(&mut pk_x[..32])?,
+                    exact_mut(&mut dk.get_mut()[..mlkem768::DECAPS_KEY_LEN])?,
+                    exact_mut(&mut dk_t.get_mut()[..32])?,
+                )
+            }
+        }
     }
 
     /// The key pair derived from `ikm`, `DeriveKeyPair` of draft-ietf-hpke-pq-05
@@ -352,7 +431,9 @@ impl KeyPair {
             b"",
             seed,
         )?;
-        Self::from_private(kem, seed)
+        let mut slot = WipedSlot::new();
+        Self::from_private_in(kem, seed, slot.slot())?;
+        Self::out_of(&mut slot)
     }
 
     /// The KEM this key belongs to.
@@ -420,30 +501,6 @@ pub(crate) fn labeled_derive(
     Ok(())
 }
 
-/// The public key of the seed `private`, which is `Nsk` bytes, into the
-/// front of `public`.
-fn public_key_of(kem: PqKem, private: &[u8], public: &mut [u8; MAX_PUBLIC_KEY_LEN]) -> Result<()> {
-    match kem {
-        PqKem::MlKem1024P384 => hybrid::generate_key_pair_derand(
-            exact(private)?,
-            exact_mut(&mut public[..hybrid::ENCAPS_KEY_LEN])?,
-        ),
-        PqKem::MlKem1024 => {
-            let mut dk = Zeroizing::new([0u8; mlkem::DECAPS_KEY_LEN]);
-            MlKem1024::keygen_deterministic(
-                exact(&private[..32])?,
-                exact(&private[32..])?,
-                exact_mut(&mut public[..mlkem::ENCAPS_KEY_LEN])?,
-                dk.get_mut(),
-            )
-        }
-        PqKem::XWing => xwing::generate_key_pair_derand(
-            exact(private)?,
-            exact_mut(&mut public[..xwing::ENCAPS_KEY_LEN])?,
-        ),
-    }
-}
-
 /// `Encap(pkR)` with the given randomness: the encapsulation into the front
 /// of `enc`, and the shared secret.
 ///
@@ -501,21 +558,24 @@ fn decap(key: &KeyPair, enc: &[u8], shared: &mut [u8; SHARED_SECRET_LEN]) -> Res
         InvalidLength,
         "hpke-pq enc has the wrong length for its KEM"
     );
-    let seed = key.private_key();
+    // The expansion [`KeyPair::expand`] kept: the public key's second half
+    // is the combiner's.
     match kem {
-        PqKem::MlKem1024P384 => hybrid::decapsulate(exact(seed)?, exact(enc)?, shared),
-        PqKem::MlKem1024 => {
-            let mut ek = [0u8; mlkem::ENCAPS_KEY_LEN];
-            let mut dk = Zeroizing::new([0u8; mlkem::DECAPS_KEY_LEN]);
-            MlKem1024::keygen_deterministic(
-                exact(&seed[..32])?,
-                exact(&seed[32..])?,
-                &mut ek,
-                dk.get_mut(),
-            )?;
-            MlKem1024::decapsulate(dk.get(), exact(enc)?, shared)
-        }
-        PqKem::XWing => xwing::decapsulate(exact(seed)?, exact(enc)?, shared),
+        PqKem::MlKem1024P384 => hybrid::decapsulate_parts(
+            key.dk.get(),
+            key.dk_t.get(),
+            exact(&key.public[mlkem::ENCAPS_KEY_LEN..hybrid::ENCAPS_KEY_LEN])?,
+            exact(enc)?,
+            shared,
+        ),
+        PqKem::MlKem1024 => MlKem1024::decapsulate(key.dk.get(), exact(enc)?, shared),
+        PqKem::XWing => xwing::decapsulate_parts(
+            exact(&key.dk.get()[..mlkem768::DECAPS_KEY_LEN])?,
+            exact(&key.dk_t.get()[..32])?,
+            exact(&key.public[mlkem768::ENCAPS_KEY_LEN..xwing::ENCAPS_KEY_LEN])?,
+            exact(enc)?,
+            shared,
+        ),
     }
 }
 
@@ -675,9 +735,9 @@ pub fn setup_receiver(
     )
 }
 
-/// [`setup_receiver`] without the scrub: the decapsulation, which expands
-/// the seed again, and the key schedule are in this frame and below it. The
-/// context is built in `context`, the caller's.
+/// [`setup_receiver`] without the scrub: the decapsulation, from the key
+/// pair's expanded keys, and the key schedule are in this frame and below
+/// it. The context is built in `context`, the caller's.
 #[inline(never)]
 fn setup_receiver_unscrubbed(
     suite: Suite,

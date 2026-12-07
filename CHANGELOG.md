@@ -5,6 +5,41 @@ all of them.
 
 ## Unreleased
 
+### For reviewers: constant-time audit rule changes
+
+What `scripts/check-ct.py` allows or requires that it did not in 0.7.0.
+On x86-64 and aarch64 each excuse counts against a per-probe ceiling, zero
+where none is listed; `test-check-ct.py` tests each rule both ways.
+
+- **"cpu-feature dispatch"** (new, x86-64) excuses a conditional branch in
+  a body that takes no input: its only memory operand is the CPUID cache,
+  it pushes and pops only the stack-alignment pair, it calls only bodies in
+  the same file that take none either, and it reads no argument register
+  before writing it. Only `ct_vregs_wipe`, up to 21.
+- **"stack copy"** (new, x86-64) excuses a call to `memcpy` or `memset`
+  whose length is an immediate in the call's block and whose addresses are
+  the stack pointer plus constants on every path (for `memset`, a zero
+  value). Only the five whole NIST multiplications that list it, up to
+  between 1 and 42 each.
+- **"spilled counters"** (new, part of "counter loop", x86-64): a loop
+  counter the compiler keeps in one stack slot across calls and reloads
+  counts, where a dataflow over the loop shows the register holds it at the
+  compare and on every back edge; any other store to the slot by the stack
+  pointer and an offset loses it. A one-operand `mul` or `imul` reading the
+  slot is a read, not a store. It counts against "counter loop"'s
+  ceilings, which only the probes that list them have.
+- **`STACK_CLEAN`** (new, then stricter) requires the listed probes -- the
+  four NIST selects and the three vector scans the multiplications pass
+  their masks to -- to leave zeros wherever they stored in their frames,
+  on x86-64 and aarch64, following calls; saved callee-saved registers,
+  stack addresses and immediates are exempt, and a stack address passed to
+  a call, or a store it cannot place, fails. On x86-64 arithmetic into the
+  frame now counts as a store and never a clear, and an index without a
+  scale as an index.
+- **`P384_FIELD`** (new) requires four probes, `ct_p384_field_add`, `_sub`,
+  `_mul` and `_square`, on the 64-bit targets only. The product and square
+  may each have one counter loop, on x86-64 and aarch64.
+
 ### Added
 
 - **HPKE with post-quantum and hybrid KEMs** (`ic_hpke::pq`), from
@@ -154,6 +189,17 @@ all of them.
 
 ### Changed
 
+- **`ic_hpke::pq::KeyPair` keeps its seed expanded.** Decapsulation no
+  longer repeats ML-KEM's key generation and the other half's public key
+  on every call: the pair holds the ML-KEM decapsulation key and the P-384
+  or X25519 secret, in `Zeroizing` buffers wiped on drop, and is about 3 KiB
+  larger. `setup_receiver` (and so `open_in_place` and `open`) measured
+  about 20% faster for MLKEM1024-P384 and 35% for X-Wing with `std`, about
+  45% for both without it; making a pair is unchanged. The constructors
+  build the pair in a wiped slot, so that its expanded keys are not left
+  in their frames, and `ic-hpke/tests/no_std_residue.rs` checks that for
+  `from_private` and `generate` (break-checked by building in a local).
+  The public API is unchanged.
 - **Three branches on public values gone from the NIST curves' windowed
   multiplications.** `gentable::signed_digits_w`, every windowed
   recoding's, reads the next scalar word

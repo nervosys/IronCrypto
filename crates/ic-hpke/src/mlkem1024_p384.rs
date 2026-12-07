@@ -55,9 +55,9 @@ use ic_mlkem::kem1024 as mlkem;
 use ic_mlkem::MlKem1024;
 
 /// P-384 uncompressed point (SEC1) length.
-const T_PUB: usize = 97;
+pub(crate) const T_PUB: usize = 97;
 /// P-384 scalar and x-coordinate length.
-const T_SCALAR: usize = 48;
+pub(crate) const T_SCALAR: usize = 48;
 
 /// Decapsulation key: a 32-byte seed.
 pub const DECAPS_KEY_LEN: usize = 32;
@@ -123,6 +123,25 @@ impl Expanded {
 /// the copy left in this frame was wiped by nothing (docs/CONSTANT_TIME.md,
 /// "HMAC, SHA-2 and HPKE residue").
 fn expand(seed: &[u8; DECAPS_KEY_LEN], out: &mut Expanded) -> Result<()> {
+    expand_parts(
+        seed,
+        &mut out.ek_pq,
+        &mut out.ek_t,
+        &mut out.dk_pq,
+        &mut out.dk_t,
+    )
+}
+
+/// [`expand`] into four buffers of the caller's: the encapsulation key's
+/// two halves, ML-KEM-1024's decapsulation key and the P-384 scalar. What
+/// `pq::KeyPair` holds, so that a decapsulation need not expand the seed.
+pub(crate) fn expand_parts(
+    seed: &[u8; DECAPS_KEY_LEN],
+    ek_pq: &mut [u8; mlkem::ENCAPS_KEY_LEN],
+    ek_t: &mut [u8; T_PUB],
+    dk_pq: &mut [u8; mlkem::DECAPS_KEY_LEN],
+    dk_t: &mut [u8; T_SCALAR],
+) -> Result<()> {
     let wide = expand_seed(seed);
 
     let mut d = Zeroizing::new([0u8; 32]);
@@ -130,10 +149,10 @@ fn expand(seed: &[u8; DECAPS_KEY_LEN], out: &mut Expanded) -> Result<()> {
     d.copy_from_slice(&wide[0..32]);
     z.copy_from_slice(&wide[32..64]);
 
-    MlKem1024::keygen_deterministic(&d, &z, &mut out.ek_pq, &mut out.dk_pq)?;
-    out.dk_t.copy_from_slice(&wide[64..112]);
+    MlKem1024::keygen_deterministic(&d, &z, ek_pq, dk_pq)?;
+    dk_t.copy_from_slice(&wide[64..112]);
     // Refuses zero and anything at or above the order: RandomScalar's failure.
-    <EcdhP384 as KeyAgreement>::public_key(&out.dk_t[..], &mut out.ek_t)
+    <EcdhP384 as KeyAgreement>::public_key(&dk_t[..], ek_t)
 }
 
 /// `C2PRICombiner(ss_PQ, ss_T, ct_T, ek_T, label)`:
@@ -255,17 +274,30 @@ pub fn decapsulate(
     ic_core::module::operational()?;
     let mut e = Expanded::empty();
     expand(seed, &mut e)?;
+    decapsulate_parts(&e.dk_pq, &e.dk_t, &e.ek_t, ct, shared)
+}
+
+/// [`decapsulate`] with the seed already expanded ([`expand_parts`]): the
+/// decapsulation keys of both halves, and P-384's public key, which the
+/// combiner takes.
+pub(crate) fn decapsulate_parts(
+    dk_pq: &[u8; mlkem::DECAPS_KEY_LEN],
+    dk_t: &[u8; T_SCALAR],
+    ek_t: &[u8; T_PUB],
+    ct: &[u8; CIPHERTEXT_LEN],
+    shared: &mut [u8; SHARED_SECRET_LEN],
+) -> Result<()> {
     let mut ct_pq = [0u8; mlkem::CIPHERTEXT_LEN];
     ct_pq.copy_from_slice(&ct[..mlkem::CIPHERTEXT_LEN]);
     let mut ct_t = [0u8; T_PUB];
     ct_t.copy_from_slice(&ct[mlkem::CIPHERTEXT_LEN..]);
 
     let mut ss_pq = Zeroizing::new([0u8; 32]);
-    MlKem1024::decapsulate(&e.dk_pq, &ct_pq, &mut ss_pq)?;
+    MlKem1024::decapsulate(dk_pq, &ct_pq, &mut ss_pq)?;
     let mut ss_t = Zeroizing::new([0u8; T_SCALAR]);
-    <EcdhP384 as KeyAgreement>::agree(&e.dk_t[..], &ct_t, &mut ss_t[..])?;
+    <EcdhP384 as KeyAgreement>::agree(&dk_t[..], &ct_t, &mut ss_t[..])?;
 
-    c2pri_combine(&ss_pq, &ss_t[..], &ct_t, &e.ek_t, &LABEL, shared);
+    c2pri_combine(&ss_pq, &ss_t[..], &ct_t, ek_t, &LABEL, shared);
     Ok(())
 }
 
