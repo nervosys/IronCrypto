@@ -18,12 +18,51 @@
 //! Beyond the values, each case is turned against the rule: a changed message,
 //! a changed or truncated signature, and the right signature under another
 //! algorithm are all refused, and refused as the kind of failure they are.
+//!
+//! Every call goes through `verify_streamed` (or `verify_spki_streamed`) as
+//! well, which must give the same result, error included.
 
 use ic_core::sig::SignatureAlgorithm;
 use ic_core::ErrorKind;
 use ic_pkix::der::Reader;
 use ic_vectors::{hex_field, VectorFile};
-use ironcrypto::sig::{verify, verify_spki, PublicKey};
+use ironcrypto::sig::PublicKey;
+
+/// `ic_sig::verify`, with `verify_streamed` held to the same result, `Ok` or
+/// the same error: every case here runs through both.
+fn verify(
+    alg: SignatureAlgorithm,
+    key: &PublicKey<'_>,
+    message: &[u8],
+    signature: &[u8],
+) -> ic_core::Result<()> {
+    let result = ironcrypto::sig::verify(alg, key, message, signature);
+    assert_eq!(
+        ironcrypto::sig::verify_streamed(alg, key, message, signature),
+        result,
+        "{}: verify_streamed",
+        alg.id()
+    );
+    result
+}
+
+/// `ic_sig::verify_spki`, with `verify_spki_streamed` held to the same
+/// result, `Ok` or the same error.
+fn verify_spki(
+    alg: SignatureAlgorithm,
+    spki: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> ic_core::Result<()> {
+    let result = ironcrypto::sig::verify_spki(alg, spki, message, signature);
+    assert_eq!(
+        ironcrypto::sig::verify_spki_streamed(alg, spki, message, signature),
+        result,
+        "{}: verify_spki_streamed",
+        alg.id()
+    );
+    result
+}
 
 fn algorithm(id: &str) -> SignatureAlgorithm {
     SignatureAlgorithm::from_id(id).unwrap_or_else(|| panic!("unknown algorithm {id}"))

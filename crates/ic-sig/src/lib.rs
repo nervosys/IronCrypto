@@ -72,6 +72,34 @@
 //! Which algorithms a protocol accepts where -- TLS 1.3 allows PKCS#1 v1.5 on
 //! certificates and refuses it in a handshake -- is the protocol's rule, not
 //! this crate's. It verifies what it is asked to.
+//!
+//! # Allocation
+//!
+//! [`verify_streamed`] and [`verify_spki_streamed`] are [`verify`] and
+//! [`verify_spki`] allocating nothing, with `std` or without: for a caller
+//! that promises no heap allocation, such as a TLS engine checking a
+//! certificate chain during a handshake. They take the same arguments and
+//! return the same result, `Ok` or the same error, for every key and
+//! signature.
+//!
+//! Only ML-DSA differs. With `std`, `ic_mldsa`'s default `verify` samples
+//! the matrix `A` into a heap buffer, plus, where the CPU runs four or eight
+//! SHAKE streams as one, a list of the streams: one or two allocations per
+//! verification, for ML-DSA alone and for a [`composite`]'s ML-DSA half.
+//! The streamed forms call `ic_mldsa`'s `verify_streamed` instead, which
+//! samples each entry of `A` where it is used; that is slower with `std`
+//! (`ic_mldsa`'s "Allocation-free entry points" gives the cost), and
+//! without `std` the two are the same function. Every other family --
+//! ECDSA on P-256, P-384 and P-521, Ed25519, Ed448, RSA PKCS#1 v1.5 and
+//! PSS, HSS/LMS, SLH-DSA, and a composite's EdDSA or ECDSA half -- runs the
+//! one code both forms share, which allocates nothing in either. Reading a
+//! `SubjectPublicKeyInfo` allocates nothing either.
+//!
+//! `tests/no_alloc.rs` holds this with a counting global allocator: every
+//! kind of key, a valid signature and a refused one, through both streamed
+//! entry points, with zero allocations. Every vector test of [`verify`]
+//! here and in `ironcrypto/tests` runs through the streamed form as well and
+//! requires the same result.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
@@ -420,7 +448,42 @@ impl<'a> PublicKey<'a> {
 /// one this library does not accept -- outside its sizes, or with an exponent
 /// above [`MAX_RSA_EXPONENT`] -- or an HSS/LMS key of a parameter set it does
 /// not implement.
+///
+/// With `std`, ML-DSA verification (alone or as a composite's half) holds
+/// its matrix on the heap; [`verify_streamed`] does not.
 pub fn verify(
+    algorithm: SignatureAlgorithm,
+    key: &PublicKey<'_>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    verify_by::<false>(algorithm, key, message, signature)
+}
+
+/// [`verify`], allocating nothing, in every build.
+///
+/// The same arguments and the same result, `Ok` or the same error, for every
+/// key and signature. ML-DSA, alone or as a composite's half, verifies
+/// through `ic_mldsa`'s `verify_streamed`, which samples each entry of the
+/// matrix where it is used rather than holding the matrix on the heap; every
+/// other family runs the code [`verify`] runs, none of which allocates. See
+/// [Allocation](crate#allocation).
+///
+/// With `std`, ML-DSA verification here is slower than [`verify`]'s:
+/// `ic_mldsa`'s "Allocation-free entry points" gives the measured cost.
+/// Without `std` the two are the same function.
+pub fn verify_streamed(
+    algorithm: SignatureAlgorithm,
+    key: &PublicKey<'_>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    verify_by::<true>(algorithm, key, message, signature)
+}
+
+/// [`verify`] and [`verify_streamed`]: `STREAMED` picks ML-DSA's verifier and
+/// nothing else.
+fn verify_by<const STREAMED: bool>(
     algorithm: SignatureAlgorithm,
     key: &PublicKey<'_>,
     message: &[u8],
@@ -442,10 +505,10 @@ pub fn verify(
         (PublicKey::EcP521(pk), _) => verify_p521(pk, message, signature),
         (PublicKey::Ed25519(pk), _) => verify_ed25519(pk, message, signature),
         (PublicKey::Ed448(pk), _) => verify_ed448(pk, message, signature),
-        (PublicKey::MlDsa44(pk), _) => verify_ml_dsa_44(pk, message, signature),
-        (PublicKey::MlDsa65(pk), _) => verify_ml_dsa_65(pk, message, signature),
-        (PublicKey::MlDsa87(pk), _) => verify_ml_dsa_87(pk, message, signature),
-        (PublicKey::Composite(c, pk), _) => verify_composite(c, pk, message, signature),
+        (PublicKey::MlDsa44(pk), _) => verify_ml_dsa_44::<STREAMED>(pk, message, signature),
+        (PublicKey::MlDsa65(pk), _) => verify_ml_dsa_65::<STREAMED>(pk, message, signature),
+        (PublicKey::MlDsa87(pk), _) => verify_ml_dsa_87::<STREAMED>(pk, message, signature),
+        (PublicKey::Composite(c, pk), _) => verify_composite::<STREAMED>(c, pk, message, signature),
         (PublicKey::HssLms(pk), _) => verify_hss_lms(pk, message, signature),
         (PublicKey::SlhDsa(set, pk), _) => verify_slh_dsa(set, pk, message, signature),
         (PublicKey::Rsa { modulus, exponent }, a) => {
@@ -471,6 +534,18 @@ pub fn verify_spki(
     signature: &[u8],
 ) -> Result<()> {
     verify(algorithm, &PublicKey::from_spki(spki)?, message, signature)
+}
+
+/// [`verify_streamed`] for a key still in its `SubjectPublicKeyInfo`:
+/// [`verify_spki`], allocating nothing. Reading the key allocates nothing
+/// either; [`PublicKey`] borrows from `spki`.
+pub fn verify_spki_streamed(
+    algorithm: SignatureAlgorithm,
+    spki: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    verify_streamed(algorithm, &PublicKey::from_spki(spki)?, message, signature)
 }
 
 /// Any failure to do with the signature is the same failure.
@@ -534,19 +609,23 @@ fn verify_ed448(_pk: &[u8], _message: &[u8], _signature: &[u8]) -> Result<()> {
 /// A composite with the empty context, as a certificate's signature is made.
 #[cfg(not(ic_approved_only))]
 #[inline(never)]
-fn verify_composite(
+fn verify_composite<const STREAMED: bool>(
     algorithm: composite::Composite,
     pk: &[u8],
     message: &[u8],
     signature: &[u8],
 ) -> Result<()> {
-    rejected(composite::verify(algorithm, pk, message, b"", signature))
+    rejected(if STREAMED {
+        composite::verify_streamed(algorithm, pk, message, b"", signature)
+    } else {
+        composite::verify(algorithm, pk, message, b"", signature)
+    })
 }
 
 /// Refused by name in an approved-only build, which leaves every composite
 /// out: see [`composite`].
 #[cfg(ic_approved_only)]
-fn verify_composite(
+fn verify_composite<const STREAMED: bool>(
     _algorithm: composite::Composite,
     _pk: &[u8],
     _message: &[u8],
@@ -560,8 +639,9 @@ fn verify_composite(
 
 macro_rules! ml_dsa_verifier {
     ($name:ident, $set:ident) => {
+        /// `STREAMED` picks `verify_streamed`, which allocates nothing.
         #[inline(never)]
-        fn $name(pk: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
+        fn $name<const STREAMED: bool>(pk: &[u8], message: &[u8], signature: &[u8]) -> Result<()> {
             use ic_mldsa::$set as set;
             // The key's length was checked when it was parsed; a mismatch
             // here would be this crate's error, not the peer's.
@@ -571,11 +651,12 @@ macro_rules! ml_dsa_verifier {
             let signature: &[u8; set::SIGNATURE_LEN] =
                 rejected(signature.try_into().map_err(|_| err!(InvalidLength, "")))?;
             // Pure ML-DSA with an empty context: RFC 9881, and TLS 1.3's use.
-            ensure!(
-                set::verify(pk, message, b"", signature),
-                AuthenticationFailed,
-                "signature did not verify"
-            );
+            let valid = if STREAMED {
+                set::verify_streamed(pk, message, b"", signature)
+            } else {
+                set::verify(pk, message, b"", signature)
+            };
+            ensure!(valid, AuthenticationFailed, "signature did not verify");
             Ok(())
         }
     };
@@ -646,12 +727,48 @@ fn verify_rsa(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ic_core::ErrorKind;
     use ic_pkix::cert::{write_ml_dsa_public_key, SignatureAlgorithm as CertAlgorithm};
     use ic_pkix::der::Writer;
     use std::{string::ToString, vec, vec::Vec};
+
+    /// [`super::verify`], with [`verify_streamed`] held to the same result,
+    /// `Ok` or the same error: every case in these tests runs through both.
+    pub(crate) fn verify(
+        algorithm: SignatureAlgorithm,
+        key: &PublicKey<'_>,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<()> {
+        let result = super::verify(algorithm, key, message, signature);
+        assert_eq!(
+            verify_streamed(algorithm, key, message, signature),
+            result,
+            "{}: verify_streamed",
+            algorithm.id()
+        );
+        result
+    }
+
+    /// [`super::verify_spki`], with [`verify_spki_streamed`] held to the
+    /// same result.
+    pub(crate) fn verify_spki(
+        algorithm: SignatureAlgorithm,
+        spki: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<()> {
+        let result = super::verify_spki(algorithm, spki, message, signature);
+        assert_eq!(
+            verify_spki_streamed(algorithm, spki, message, signature),
+            result,
+            "{}: verify_spki_streamed",
+            algorithm.id()
+        );
+        result
+    }
 
     fn kind<T: core::fmt::Debug>(r: Result<T>) -> ErrorKind {
         r.expect_err("must be refused").kind()

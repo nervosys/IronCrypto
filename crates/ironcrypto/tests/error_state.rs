@@ -1254,6 +1254,11 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             "verify",
             composite::verify(*alg, pk, message, b"", signature),
         );
+        seen.refused(
+            id,
+            "verify_streamed",
+            composite::verify_streamed(*alg, pk, message, b"", signature),
+        );
     }
     seen.refused(
         "ecdsa-p256-sha256",
@@ -1620,6 +1625,18 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     );
     assert_eq!(
         sig::verify(
+            SignatureAlgorithm::Ed25519,
+            &sig::PublicKey::Ed25519(&ed.1),
+            message,
+            &ed.2
+        )
+        .unwrap_err()
+        .kind(),
+        ErrorKind::ModuleErrorState
+    );
+    // The allocation-free form checks the module's state as `verify` does.
+    assert_eq!(
+        sig::verify_streamed(
             SignatureAlgorithm::Ed25519,
             &sig::PublicKey::Ed25519(&ed.1),
             message,

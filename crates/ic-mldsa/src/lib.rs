@@ -73,6 +73,12 @@
 //! stack is a few kilobytes deeper than the default functions' (ML-DSA-87
 //! signing about 26 KiB against 18, key generation 34 against 31) and stays
 //! inside the region signing and key generation scrub on return.
+//!
+//! A caller verifying certificates by algorithm rather than calling this
+//! crate directly has the same choice in `ic_sig`: `ic_sig::verify_streamed`
+//! and `verify_spki_streamed` verify ML-DSA, alone or in a composite,
+//! through `verify_streamed` here, and allocate nothing for any key (see
+//! `ic_sig`'s "Allocation" section).
 
 #![cfg_attr(not(feature = "std"), no_std)]
 // `deny` rather than `forbid`: the AVX2 modules are allowed unsafe, for the

@@ -23,7 +23,25 @@ use ic_core::traits::SignatureScheme;
 use ic_core::ErrorKind;
 use ic_vectors::{hex, hex_field, VectorFile};
 use ironcrypto::pkix::{KeyAlgorithm, PrivateKeyInfo, PublicKeyInfo};
-use ironcrypto::sig::{verify_spki, SoftwareSigner};
+use ironcrypto::sig::SoftwareSigner;
+
+/// `ic_sig::verify_spki`, with `verify_spki_streamed` held to the same
+/// result, `Ok` or the same error.
+fn verify_spki(
+    alg: SignatureAlgorithm,
+    spki: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> ic_core::Result<()> {
+    let result = ironcrypto::sig::verify_spki(alg, spki, message, signature);
+    assert_eq!(
+        ironcrypto::sig::verify_spki_streamed(alg, spki, message, signature),
+        result,
+        "{}: verify_spki_streamed",
+        alg.id()
+    );
+    result
+}
 
 #[test]
 fn ed448_matches_openssl() {
