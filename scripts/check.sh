@@ -148,11 +148,15 @@ done
 # What dead stack keeps without std depends on the optimiser, so these run
 # optimised as well: the ic-rsa one only so, and the ic-ec and ic-kdf ones
 # catch in release what the unoptimised build hides (docs/CONSTANT_TIME.md,
-# "Ed448, RSA and FFDH residue without `std`" and "HMAC, SHA-2 and HPKE
-# residue").
+# "Ed448, RSA and FFDH residue without `std`", "HMAC, SHA-2 and HPKE
+# residue" and "Keyed in place"). The ic-kdf one runs with `std` too, only
+# optimised, for the SHA-NI finish; the ic-hpke one checks a setup only
+# optimised.
 echo "-- no_std residue, release"
 cargo test --release -p ic-ec --no-default-features --test no_std_residue
+cargo test --release -p ic-hpke --no-default-features --test no_std_residue
 cargo test --release -p ic-kdf --no-default-features --test no_std_residue
+cargo test --release -p ic-kdf --test no_std_residue
 cargo test --release -p ic-rsa --no-default-features --test no_std_residue
 
 step "no_std cross-compilation"

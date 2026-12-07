@@ -54,6 +54,26 @@ pub trait HmacDigest: Digest {
         let _ = (inner, outer);
         None
     }
+
+    /// [`Self::finish`], the tag written into `out`, `OUTPUT_LEN` bytes,
+    /// rather than returned in an `Option`: `false`, having written nothing,
+    /// sends the caller down the generic path. The default copies `finish`'s
+    /// tag and wipes it. Not API.
+    #[doc(hidden)]
+    fn finish_into(inner: &Self, outer: &Self, out: &mut [u8]) -> bool {
+        match Self::finish(inner, outer) {
+            Some(mut tag) if out.len() == Self::OUTPUT_LEN => {
+                out.copy_from_slice(tag.as_ref());
+                tag.as_mut().zeroize();
+                true
+            }
+            Some(mut tag) => {
+                tag.as_mut().zeroize();
+                false
+            }
+            None => false,
+        }
+    }
 }
 
 impl<D: HmacDigest> Algorithm for Hmac<D> {
@@ -127,6 +147,30 @@ fn keyed<D: Digest>(key: &[u8]) -> Hmac<D> {
 #[inline(never)]
 fn keyed_out_of_line<D: Digest>(key: &[u8]) -> Hmac<D> {
     keyed(key)
+}
+
+/// `Hmac` keyed with `key` in `slot`, for [`Mac::new_in`]: two fresh
+/// states, which hold no key, stored there, and the pads absorbed into them
+/// where they lie. `new` returns [`keyed`]'s states by value, and the copy
+/// that leaves is the padded key in the schedule of a SHA-384 or SHA-512
+/// state (docs/CONSTANT_TIME.md, "Keyed in place").
+#[inline(always)]
+fn keyed_in<'a, D: Digest>(slot: &'a mut Option<Hmac<D>>, key: &[u8]) -> &'a mut Hmac<D> {
+    let mac = slot.insert(Hmac {
+        inner: D::new(),
+        outer: D::new(),
+    });
+    if large_state::<D>() {
+        absorb_pads_out_of_line(mac, key);
+    } else {
+        mac.absorb_pads(key);
+    }
+    mac
+}
+
+#[inline(never)]
+fn absorb_pads_out_of_line<D: Digest>(mac: &mut Hmac<D>, key: &[u8]) {
+    mac.absorb_pads(key)
 }
 
 /// `mac`'s states reset and keyed with `key` where they are, for
@@ -278,8 +322,38 @@ impl<D: HmacDigest> Mac for Hmac<D> {
         Ok(())
     }
 
+    /// Keyed where `slot` lies: two fresh states are stored there and the
+    /// pads absorbed into them in place (`keyed_in`).
+    fn new_in<'a>(slot: &'a mut Option<Self>, key: &[u8]) -> Result<&'a mut Self> {
+        ic_core::module::operational()?;
+        ensure!(
+            D::BLOCK_LEN <= MAX_BLOCK_LEN,
+            InvalidParameter,
+            "digest block exceeds hmac buffer"
+        );
+        Ok(keyed_in(slot, key))
+    }
+
     fn update(&mut self, data: &[u8]) {
         self.inner.update(data);
+    }
+
+    /// The tag into `out`. On SHA-NI, HMAC-SHA256's finish writes it there
+    /// directly; it returned it in an `Option`, by value, and with `std`
+    /// HKDF-SHA256 left eighteen windows of its last block of output in the
+    /// frames that passed it on (docs/CONSTANT_TIME.md, "Keyed in place").
+    fn finalize_into(&mut self, out: &mut [u8]) {
+        if D::finish_into(&self.inner, &self.outer, out) {
+            return;
+        }
+        let mut tag = if large_state::<D>() {
+            tag_out_of_line(self)
+        } else {
+            tag(self)
+        };
+        let n = out.len().min(D::OUTPUT_LEN);
+        out[..n].copy_from_slice(&tag.as_ref()[..n]);
+        tag.as_mut().zeroize();
     }
 
     fn finalize(mut self) -> Self::Tag {
@@ -320,7 +394,7 @@ macro_rules! hmac_alias {
     (
         $name:ident, $digest:ty, $id:literal, $disp:literal, $taglen:literal,
         $kat_key:expr, $kat_msg:expr, $kat_tag:literal
-        $(, one_shot = $fast:path, finish = $finish:path)?
+        $(, one_shot = $fast:path, finish = $finish:path, finish_into = $finish_into:path)?
     ) => {
         #[doc = concat!($disp, ".")]
         pub type $name = Hmac<$digest>;
@@ -335,6 +409,10 @@ macro_rules! hmac_alias {
 
                 fn finish(inner: &Self, outer: &Self) -> Option<Self::Output> {
                     $finish(inner, outer)
+                }
+
+                fn finish_into(inner: &Self, outer: &Self, out: &mut [u8]) -> bool {
+                    $finish_into(inner, outer, out)
                 }
             )?
         }
@@ -392,7 +470,8 @@ hmac_alias!(
     b"Hi There",
     "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
     one_shot = ic_hash::hmac_sha256_one_shot,
-    finish = ic_hash::hmac_sha256_finish
+    finish = ic_hash::hmac_sha256_finish,
+    finish_into = ic_hash::hmac_sha256_finish_into
 );
 impl Hmac<ic_hash::Sha256> {
     /// PBKDF2's iterations after the first under this key: `rounds` times,
@@ -704,6 +783,46 @@ mod tests {
         assert!(
             <HmacSha256 as ic_core::traits::Mac>::verify(b"k", b"m", &tag.as_ref()[..31]).is_err()
         );
+    }
+
+    /// Keyed in place and finished in place, every HMAC gives the tag `new`
+    /// and `finalize` give, for keys shorter than, equal to and longer than
+    /// the block (hashed first), and `finalize_into` writes its prefix into a
+    /// shorter buffer. The RFC 4231 vectors above pin `new`; this pins the
+    /// in-place paths to it.
+    #[test]
+    fn keyed_in_place_matches_new() {
+        fn check<M: Mac>(block: usize) {
+            use ic_core::traits::Mac as Public;
+            for key_len in [0, 20, block, block + 1, 3 * block] {
+                let key: Vec<u8> = (0..key_len).map(|i| (i * 7 + 3) as u8).collect();
+                let msg: Vec<u8> = (0..300).map(|i| (i * 13) as u8).collect();
+                let mut m = <M as Public>::new(&key).unwrap();
+                Public::update(&mut m, &msg);
+                let want = Public::finalize(m).unwrap();
+
+                let mut slot = None;
+                let m = <M as Public>::new_in(&mut slot, &key).unwrap();
+                Public::update(m, &msg);
+                let got = Public::finalize_in_place(m).unwrap();
+                assert_eq!(got.as_ref(), want.as_ref(), "key of {key_len} bytes");
+
+                let mut slot = None;
+                let m = <M as Mac>::new_in(&mut slot, &key).unwrap();
+                Public::update(m, &msg);
+                let mut short = [0u8; 10];
+                Mac::finalize_into(m, &mut short);
+                assert_eq!(&short[..], &want.as_ref()[..10], "prefix, key of {key_len}");
+            }
+        }
+        check::<HmacSha224>(64);
+        check::<HmacSha256>(64);
+        check::<HmacSha384>(128);
+        check::<HmacSha512>(128);
+        check::<HmacSha512_224>(128);
+        check::<HmacSha512_256>(128);
+        check::<HmacSha3_256>(136);
+        check::<HmacSha3_512>(72);
     }
 
     #[test]

@@ -183,7 +183,31 @@ pub(crate) unsafe fn expand(key: &[u8]) -> Result<Schedule> {
     Schedule::expand_with(key, |w| unsafe { sub_word(w) })
 }
 
+/// [`expand`] into `schedule`, where it lies (`Schedule::expand_into`).
+///
+/// # Safety
+///
+/// The CPU must have AES-NI.
+#[cfg_attr(not(any(feature = "std", target_feature = "aes")), allow(dead_code))]
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn expand_into(schedule: &mut Schedule, key: &[u8]) -> Result<()> {
+    // SAFETY: this function's own contract is `sub_word`'s.
+    schedule.expand_into_with(key, |w| unsafe { sub_word(w) })
+}
+
 impl Keys {
+    /// Round keys that hold no key, for storage that [`Keys::load_into`]
+    /// then fills where it lies.
+    pub(crate) fn zeroed() -> Keys {
+        Keys {
+            // SAFETY: all-zero bits are a valid `__m128i`.
+            enc: unsafe { core::mem::zeroed() },
+            // SAFETY: as above.
+            dec: unsafe { core::mem::zeroed() },
+            rounds: 0,
+        }
+    }
+
     /// Load an expanded schedule into SIMD registers.
     ///
     /// # Safety
@@ -192,26 +216,42 @@ impl Keys {
     /// available on this CPU.
     #[target_feature(enable = "aes")]
     pub unsafe fn load(sched: &Schedule) -> Keys {
-        let rounds = sched.rounds;
-        let mut enc = [_mm_setzero_si128(); 15];
-        let mut dec = [_mm_setzero_si128(); 15];
+        let mut keys = Keys::zeroed();
+        // SAFETY: this function's own contract is `load_into`'s.
+        unsafe { keys.load_into(sched) };
+        keys
+    }
 
-        for (r, slot) in enc.iter_mut().enumerate().take(rounds + 1) {
-            let rk = sched.round_key(r);
-            // SAFETY: `round_key` always returns exactly BLOCK_LEN bytes, and
-            // the unaligned load has no alignment requirement.
-            *slot = unsafe { _mm_loadu_si128(rk.as_ptr() as *const __m128i) };
+    /// [`Keys::load`] into these keys, where they lie, replacing whatever
+    /// they held. Built in locals and moved into a new value, the round keys
+    /// were left in a dead frame (docs/CONSTANT_TIME.md, "Keyed in place").
+    ///
+    /// # Safety
+    ///
+    /// As for [`Keys::load`].
+    #[target_feature(enable = "aes")]
+    pub(crate) unsafe fn load_into(&mut self, sched: &Schedule) {
+        let rounds = sched.rounds;
+        for (r, slot) in self.enc.iter_mut().enumerate() {
+            *slot = if r <= rounds {
+                let rk = sched.round_key(r);
+                // SAFETY: `round_key` always returns exactly BLOCK_LEN bytes,
+                // and the unaligned load has no alignment requirement.
+                unsafe { _mm_loadu_si128(rk.as_ptr() as *const __m128i) }
+            } else {
+                _mm_setzero_si128()
+            };
         }
 
         // Equivalent inverse cipher: reverse the round keys and apply AESIMC to
         // everything except the first and last.
-        dec[0] = enc[rounds];
+        self.dec = [_mm_setzero_si128(); 15];
+        self.dec[0] = self.enc[rounds];
         for i in 1..rounds {
-            dec[i] = _mm_aesimc_si128(enc[rounds - i]);
+            self.dec[i] = _mm_aesimc_si128(self.enc[rounds - i]);
         }
-        dec[rounds] = enc[0];
-
-        Keys { enc, dec, rounds }
+        self.dec[rounds] = self.enc[0];
+        self.rounds = rounds;
     }
 
     /// The encryption round keys and the round count, for the fused AES-GCM

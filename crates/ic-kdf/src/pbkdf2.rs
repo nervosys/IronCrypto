@@ -78,7 +78,12 @@ pub(crate) fn derive<M: Mac>(
     // of the padded key on every iteration, which had made this twice the
     // work it is. A clone holds the key's state exactly as `keyed` does, and
     // is dropped as each fresh `M::new(password)` was.
-    let keyed = M::new(password)?;
+    //
+    // Keyed in place, here, and wiped when it drops: `new` returned the keyed
+    // states by value, leaving a copy of the padded password in a dead frame
+    // (docs/CONSTANT_TIME.md, "Keyed in place").
+    let mut keyed_slot = None;
+    let keyed = &*M::new_in(&mut keyed_slot, password)?;
     let mut u = [0u8; MAX_TAG_LEN];
     let mut acc = [0u8; MAX_TAG_LEN];
 
@@ -89,9 +94,13 @@ pub(crate) fn derive<M: Mac>(
     // ontology identifier, which names the function: whatever type carries
     // that identifier computes HMAC-SHA256, and so does this. Keyed once
     // more, as the concrete type; that is two compressions a call.
+    let mut sha256_slot = None;
     let sha256 =
         if M::ID == <ic_mac::HmacSha256 as ic_core::traits::Algorithm>::ID && M::TAG_LEN == 32 {
-            Some(<ic_mac::HmacSha256 as Mac>::new(password)?)
+            Some(&*<ic_mac::HmacSha256 as Mac>::new_in(
+                &mut sha256_slot,
+                password,
+            )?)
         } else {
             None
         };

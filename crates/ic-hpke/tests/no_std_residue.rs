@@ -1,0 +1,302 @@
+//! Without `std`, nothing scrubs the stack after the post-quantum HPKE
+//! one-shots, so what their frames hold when they die is what stays. This
+//! checks that the key schedule's outputs are not among it: after
+//! `pq::setup_sender_derand` (its context dropped in place),
+//! `pq::seal_in_place` and `pq::open_in_place` under `Suite::CNSA`, no
+//! eight-byte run of the AEAD key, the exporter secret, or the key
+//! schedule's `secret` (as bytes, as HMAC-SHA-384 schedule words, or XOR
+//! either HMAC pad) is left in the painted stack below the caller
+//! (docs/CONSTANT_TIME.md, "Keyed in place").
+//!
+//! Until 2026-12-06 the key schedule built the context in its own frame and
+//! returned it, the AEAD returned its round keys and hash-key table by
+//! value, and HMAC returned its keyed states by value: each move left a
+//! copy, and these secrets were found 20 to 120 times each.
+//!
+//! The base nonce is computed and checked but not searched for: one
+//! eight-byte run of it, the first message's nonce, is still left by
+//! AES-256-GCM's portable seal and open themselves (the same run is found
+//! sealing with `Aes256Gcm` directly under that nonce), where the counter
+//! blocks pass through the bitsliced AES. Not yet traced; recorded in
+//! docs/CONSTANT_TIME.md.
+//!
+//! The KEMs' and the field arithmetic's temporaries depend on the secrets
+//! too, and stay; none is a run of a named secret. With `std` the
+//! operations scrub 32 KiB below themselves; `stack_scrub.rs` checks that.
+
+#![cfg(all(not(feature = "std"), not(miri)))]
+
+use ic_core::traits::{Aead, Mac, RandomSource};
+use ic_hpke::mlkem1024_p384 as hybrid;
+use ic_hpke::pq::{self, KeyPair, PqKem, Suite};
+use ic_mac::HmacSha384;
+use std::hint::black_box;
+
+/// Bytes painted and read back below the probe: deeper than the one-shots'
+/// frames (36 KiB in a release build).
+const REGION: usize = 96 * 1024;
+const PAINT: u8 = 0xA5;
+const INFO: &[u8] = b"no_std residue info";
+const AAD: &[u8] = b"no_std residue aad";
+
+#[inline(never)]
+fn paint() {
+    let mut buf = [PAINT; REGION + 4096];
+    black_box(&mut buf);
+}
+
+#[inline(never)]
+fn here() -> usize {
+    let marker = 0u8;
+    black_box(&marker) as *const u8 as usize
+}
+
+#[inline(never)]
+fn call(f: &mut dyn FnMut()) {
+    f();
+}
+
+/// Paint, call `f`, and read back the `REGION` bytes below this frame.
+#[inline(never)]
+fn image(f: &mut dyn FnMut()) -> Vec<u8> {
+    let mut out = vec![0u8; REGION];
+    let top = here();
+    paint();
+    call(f);
+    let base = top - REGION;
+    for (i, o) in out.iter_mut().enumerate() {
+        // SAFETY: the address lies in this thread's stack, below the current
+        // frame and inside the `REGION + 4096` bytes `paint` wrote, so it is
+        // mapped and readable; nothing else writes it while this runs.
+        *o = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
+    }
+    out
+}
+
+/// A source that gives the same byte every time: the encapsulation
+/// randomness is that byte, eighty times.
+struct Fixed(u8);
+
+impl RandomSource for Fixed {
+    fn fill(&mut self, out: &mut [u8]) -> ic_core::Result<()> {
+        out.fill(self.0);
+        Ok(())
+    }
+}
+
+fn hmac(key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let mut m = HmacSha384::new(key).unwrap();
+    for p in parts {
+        m.update(p);
+    }
+    m.finalize().unwrap().to_vec()
+}
+
+/// RFC 9180's `LabeledExtract` and `LabeledExpand` over HKDF-SHA384, by hand.
+fn labeled_extract(suite: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]) -> Vec<u8> {
+    let zeros = [0u8; 48];
+    let salt = if salt.is_empty() { &zeros[..] } else { salt };
+    hmac(salt, &[b"HPKE-v1", suite, label, ikm])
+}
+
+fn labeled_expand(suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: usize) -> Vec<u8> {
+    let mut i = (len as u16).to_be_bytes().to_vec();
+    i.extend_from_slice(b"HPKE-v1");
+    i.extend_from_slice(suite);
+    i.extend_from_slice(label);
+    i.extend_from_slice(info);
+    let mut out = Vec::new();
+    let mut prev: Vec<u8> = Vec::new();
+    for counter in 1u8.. {
+        if out.len() >= len {
+            break;
+        }
+        prev = hmac(prk, &[&prev, &i, &[counter]]);
+        out.extend_from_slice(&prev);
+    }
+    out.truncate(len);
+    out
+}
+
+/// The key schedule's secrets for one exchange under `Suite::CNSA`, by hand
+/// from the hybrid KEM's shared secret, and checked against the library: the
+/// key and base nonce by sealing with them directly, the exporter secret
+/// through `export`. The base nonce is not returned (see the top of this
+/// file).
+fn secrets(kp: &KeyPair, byte: u8) -> Vec<(String, Vec<u8>)> {
+    let eseed = [byte; hybrid::ENCAPS_RANDOMNESS_LEN];
+    let mut ct = [0u8; hybrid::CIPHERTEXT_LEN];
+    let mut shared = [0u8; 32];
+    hybrid::encapsulate_derand(
+        kp.public().try_into().unwrap(),
+        &eseed,
+        &mut ct,
+        &mut shared,
+    )
+    .unwrap();
+    let suite = Suite::CNSA.suite_id();
+    let mut ksc = vec![0u8];
+    ksc.extend_from_slice(&labeled_extract(&suite, b"", b"psk_id_hash", b""));
+    ksc.extend_from_slice(&labeled_extract(&suite, b"", b"info_hash", INFO));
+    let secret = labeled_extract(&suite, &shared, b"secret", b"");
+    let key = labeled_expand(&suite, &secret, b"key", &ksc, 32);
+    let base_nonce = labeled_expand(&suite, &secret, b"base_nonce", &ksc, 12);
+    let exporter = labeled_expand(&suite, &secret, b"exp", &ksc, 48);
+
+    let mut a = [0x77u8; 64];
+    let mut ta = [0u8; 16];
+    let enc = pq::seal_in_place(
+        Suite::CNSA,
+        kp.public(),
+        INFO,
+        AAD,
+        &mut a,
+        &mut ta,
+        &mut Fixed(byte),
+    )
+    .unwrap();
+    assert_eq!(enc.as_bytes(), &ct[..], "encapsulation by hand");
+    let mut b = [0x77u8; 64];
+    let mut tb = [0u8; 16];
+    ic_cipher::Aes256Gcm::new(&key)
+        .unwrap()
+        .seal_detached(&base_nonce, AAD, &mut b, &mut tb)
+        .unwrap();
+    assert_eq!((a, ta), (b, tb), "key schedule by hand");
+    let (_, ctx) = pq::setup_sender_derand(Suite::CNSA, kp.public(), INFO, &eseed).unwrap();
+    let mut x = [0u8; 32];
+    ctx.export(b"ctx", &mut x).unwrap();
+    assert_eq!(
+        x.to_vec(),
+        labeled_expand(&suite, &exporter, b"sec", b"ctx", 32),
+        "exporter by hand"
+    );
+
+    let pads = |v: &[u8], p: u8| v.iter().map(|b| b ^ p).collect::<Vec<u8>>();
+    vec![
+        ("secret^ipad".into(), pads(&secret, 0x36)),
+        ("secret^opad".into(), pads(&secret, 0x5c)),
+        ("secret".into(), secret),
+        ("key".into(), key),
+        ("exporter".into(), exporter),
+    ]
+}
+
+/// Each secret as bytes, and as the big-endian words a SHA-2 message
+/// schedule holds (`word` bytes, stored little-endian).
+fn forms(name: &str, value: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![(name.to_string(), value.to_vec())];
+    for word in [4usize, 8] {
+        let swapped: Vec<u8> = value
+            .chunks(word)
+            .flat_map(|c| c.iter().rev().copied())
+            .collect();
+        out.push((format!("{name}/w{word}"), swapped));
+    }
+    out
+}
+
+/// The forms of the secrets any eight-byte run of which is in `img`.
+fn found(img: &[u8], secrets: &[(String, Vec<u8>)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (name, value) in secrets {
+        for (form, bytes) in forms(name, value) {
+            let hit = bytes.windows(8).any(|run| {
+                // A run of fewer than four distinct bytes could be anything.
+                let mut d = run.to_vec();
+                d.sort_unstable();
+                d.dedup();
+                d.len() >= 4 && img.windows(8).any(|w| w == run)
+            });
+            if hit {
+                hits.push(form);
+            }
+        }
+    }
+    hits
+}
+
+fn run() -> Vec<String> {
+    let mut failures = Vec::new();
+    for (seed, byte) in [(0x31u8, 0x5au8), (0xc4, 0xa3)] {
+        let kp = KeyPair::from_private(PqKem::MlKem1024P384, &[seed; 32]).unwrap();
+        let secrets = secrets(&kp, byte);
+
+        // A setup, its context dropped where it lies: `drop` would move it,
+        // and the copy would be the caller's. Optimised builds only:
+        // unoptimised, moving the context out of its slot into the return
+        // value is a chain of calls, each with a copy, and without `std`
+        // nothing scrubs them.
+        let eseed = [byte; hybrid::ENCAPS_RANDOMNESS_LEN];
+        let mut setup = || {
+            let got = pq::setup_sender_derand(Suite::CNSA, black_box(kp.public()), INFO, &eseed);
+            black_box(&got);
+        };
+        setup();
+        let img = image(&mut setup);
+        let hits = found(&img, &secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!("setup_sender_derand, key {seed:#x}: {hits:?}"));
+        }
+
+        let mut message = [0u8; 64];
+        let mut tag = [0u8; 16];
+        let mut enc = None;
+        let mut seal = || {
+            message = [0x77; 64];
+            let got = pq::seal_in_place(
+                Suite::CNSA,
+                black_box(kp.public()),
+                INFO,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut Fixed(byte),
+            );
+            enc = Some(got.unwrap());
+        };
+        seal();
+        let img = image(&mut seal);
+        let hits = found(&img, &secrets);
+        if !hits.is_empty() {
+            failures.push(format!("seal_in_place, key {seed:#x}: {hits:?}"));
+        }
+
+        let enc = enc.unwrap();
+        let sealed = message;
+        let mut open = || {
+            message = sealed;
+            pq::open_in_place(
+                Suite::CNSA,
+                &kp,
+                black_box(enc.as_bytes()),
+                INFO,
+                AAD,
+                &mut message,
+                &tag,
+            )
+            .unwrap();
+        };
+        open();
+        let img = image(&mut open);
+        assert_eq!(message, [0x77; 64], "open");
+        let hits = found(&img, &secrets);
+        if !hits.is_empty() {
+            failures.push(format!("open_in_place, key {seed:#x}: {hits:?}"));
+        }
+    }
+    failures
+}
+
+#[test]
+fn pq_one_shots_leave_no_key_schedule_output() {
+    // A thread of its own, so that the stack is large enough whatever the
+    // test runner's default.
+    let failures = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failures.is_empty(), "left in dead stack: {failures:#?}");
+}

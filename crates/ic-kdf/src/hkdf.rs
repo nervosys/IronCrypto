@@ -39,15 +39,17 @@ impl<M: Mac> Hkdf<M> {
     /// cheaper through [`Self::expand_from`], which keys once for all of
     /// them.
     ///
-    /// This keyed a MAC for every block of output, and each key setup's
-    /// keyed states, returned by value, left a copy of the padded PRK in a
-    /// dead frame (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue").
-    /// One key setup leaves one copy still.
+    /// The MAC is keyed in this frame, in place (`new_in`), and wiped when
+    /// it drops here. Each key setup's keyed states, returned by value, left
+    /// a copy of the padded PRK in a dead frame: once per block of output,
+    /// then once per call (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE
+    /// residue" and "Keyed in place").
     pub fn expand(prk: &[u8], info: &[u8], out: &mut [u8]) -> Result<()> {
         ic_core::module::operational()?;
         ensure!(prk.len() >= M::TAG_LEN, InvalidLength, "hkdf prk too short");
-        let keyed = M::new(prk)?;
-        Self::expand_with(&keyed, info, out)
+        let mut slot = None;
+        let keyed = M::new_in(&mut slot, prk)?;
+        Self::expand_with(keyed, info, out)
     }
 
     /// HKDF-Expand from a MAC already keyed with the PRK.
@@ -90,13 +92,13 @@ impl<M: Mac> Hkdf<M> {
             m.update(info);
             m.update(&[counter]);
             // Finished in place, not moved, and `m` wiped as it drops at the
-            // end of the iteration; this block of output, `T(i)`, wiped here
-            // once it is copied out (docs/CONSTANT_TIME.md, "HMAC, SHA-2
-            // and HPKE residue").
-            let mut t = m.finalize_in_place();
-            chunk.copy_from_slice(&t.as_ref()[..chunk.len()]);
-            previous[..n].copy_from_slice(t.as_ref());
-            t.as_mut().zeroize();
+            // end of the iteration; this block of output, `T(i)`, written
+            // straight into `previous`, which is wiped below, rather than
+            // returned: returned, it was copied through the frames that
+            // passed it on (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE
+            // residue" and "Keyed in place").
+            m.finalize_into(&mut previous[..n]);
+            chunk.copy_from_slice(&previous[..chunk.len()]);
             previous_len = n;
             counter = counter.wrapping_add(1);
         }

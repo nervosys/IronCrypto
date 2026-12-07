@@ -179,28 +179,27 @@ impl Kdf {
     fn hmac(self, key: &[u8], parts: &[&[u8]], out: &mut [u8]) -> Result<()> {
         ensure!(out.len() == self.nh(), Internal, "hpke hmac output length");
         match self {
-            // Each MAC finished in place and dropped (so wiped) here, and
-            // its tag -- a PRK, a key, a nonce or an exporter secret -- wiped
-            // once it is copied out. Finished by value, the moved-from state
-            // and the returned tag were left in this frame
-            // (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue").
+            // Each MAC keyed and finished in place, its tag -- a PRK, a key,
+            // a nonce or an exporter secret -- written straight into `out`,
+            // and the MAC dropped (so wiped) here. Finished by value, the
+            // moved-from state and the returned tag were left in this frame
+            // (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue"); keyed
+            // by value, the key XOR the pads (the same, "Keyed in place").
             Self::Sha256 => {
-                let mut mac = HmacSha256::new(key)?;
+                let mut slot = None;
+                let mac = HmacSha256::new_in(&mut slot, key)?;
                 for part in parts {
                     mac.update(part);
                 }
-                let mut tag = mac.finalize_in_place();
-                out.copy_from_slice(&tag);
-                tag.zeroize();
+                mac.finalize_into(out);
             }
             Self::Sha384 => {
-                let mut mac = HmacSha384::new(key)?;
+                let mut slot = None;
+                let mac = HmacSha384::new_in(&mut slot, key)?;
                 for part in parts {
                     mac.update(part);
                 }
-                let mut tag = mac.finalize_in_place();
-                out.copy_from_slice(&tag);
-                tag.zeroize();
+                mac.finalize_into(out);
             }
         }
         Ok(())
@@ -377,20 +376,36 @@ impl KeyPair {
     }
 }
 
-/// The AEAD, keyed.
+/// The AEAD, keyed in place: `None` until the key schedule keys it where the
+/// context lies (`AeadTrait::new_in`).
+///
+/// Keyed by value, `Aes256Gcm::new`'s round keys and hash-key powers were
+/// copied out of the frame that built them, and the context holding them
+/// copied again on every move, each copy left where nothing wipes it
+/// (docs/CONSTANT_TIME.md, "Keyed in place").
 enum Cipher {
-    Aes128(Aes128Gcm),
-    Aes256(Aes256Gcm),
-    ChaCha(ChaCha20Poly1305),
+    Aes128(Option<Aes128Gcm>),
+    Aes256(Option<Aes256Gcm>),
+    ChaCha(Option<ChaCha20Poly1305>),
 }
 
 impl Cipher {
-    fn new(aead: Aead, key: &[u8]) -> Result<Self> {
-        Ok(match aead {
-            Aead::Aes128Gcm => Self::Aes128(Aes128Gcm::new(key)?),
-            Aead::Aes256Gcm => Self::Aes256(Aes256Gcm::new(key)?),
-            Aead::ChaCha20Poly1305 => Self::ChaCha(ChaCha20Poly1305::new(key)?),
-        })
+    /// `aead`, not yet keyed.
+    fn unkeyed(aead: Aead) -> Self {
+        match aead {
+            Aead::Aes128Gcm => Self::Aes128(None),
+            Aead::Aes256Gcm => Self::Aes256(None),
+            Aead::ChaCha20Poly1305 => Self::ChaCha(None),
+        }
+    }
+
+    /// Key this AEAD with `key`, where it lies.
+    fn key_in_place(&mut self, key: &[u8]) -> Result<()> {
+        match self {
+            Self::Aes128(slot) => Aes128Gcm::new_in(slot, key).map(|_| ()),
+            Self::Aes256(slot) => Aes256Gcm::new_in(slot, key).map(|_| ()),
+            Self::ChaCha(slot) => ChaCha20Poly1305::new_in(slot, key).map(|_| ()),
+        }
     }
 
     fn aead(&self) -> Aead {
@@ -403,17 +418,22 @@ impl Cipher {
 
     fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &mut [u8]) -> Result<()> {
         match self {
-            Self::Aes128(c) => c.seal_detached(nonce, aad, in_out, tag),
-            Self::Aes256(c) => c.seal_detached(nonce, aad, in_out, tag),
-            Self::ChaCha(c) => c.seal_detached(nonce, aad, in_out, tag),
+            Self::Aes128(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
+            Self::Aes256(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
+            Self::ChaCha(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
+            _ => Err(ic_core::err!(Internal, "hpke: aead not keyed")),
         }
     }
 
     fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Result<()> {
         match self {
-            Self::Aes128(c) => c.open_detached(nonce, aad, in_out, tag),
-            Self::Aes256(c) => c.open_detached(nonce, aad, in_out, tag),
-            Self::ChaCha(c) => c.open_detached(nonce, aad, in_out, tag),
+            Self::Aes128(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
+            Self::Aes256(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
+            Self::ChaCha(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
+            _ => {
+                in_out.zeroize();
+                Err(ic_core::err!(Internal, "hpke: aead not keyed"))
+            }
         }
     }
 }
@@ -443,6 +463,19 @@ impl core::fmt::Debug for Context {
 }
 
 impl Context {
+    /// A context for `aead` under `kdf` and `suite`, holding no key: the
+    /// key schedule fills it where it lies ([`key_schedule_into`]).
+    fn unkeyed(kdf: Kdf, aead: Aead, suite: [u8; 10]) -> Self {
+        Self {
+            cipher: Cipher::unkeyed(aead),
+            kdf,
+            suite,
+            base_nonce: Zeroizing::new([0u8; NONCE_LEN]),
+            exporter_secret: Zeroizing::new([0u8; MAX_NH]),
+            seq: 0,
+        }
+    }
+
     /// Which AEAD this context uses.
     pub fn aead(&self) -> Aead {
         self.cipher.aead()
@@ -891,6 +924,11 @@ pub(crate) fn dhkem_extract_and_expand(
 }
 
 /// `KeySchedule` in base mode: no PSK, so `psk` and `psk_id` are empty.
+///
+/// Returns the context by value, which copies it; the slot it was built in
+/// is wiped behind it, but what the copy passes through on its way out is
+/// the compiler's choice. [`key_schedule_into`] builds it in the caller's
+/// memory instead (docs/CONSTANT_TIME.md, "Keyed in place").
 pub(crate) fn key_schedule(
     kem_id: u16,
     kdf: Kdf,
@@ -898,6 +936,29 @@ pub(crate) fn key_schedule(
     shared_secret: &[u8],
     info: &[u8],
 ) -> Result<Context> {
+    // Moved out into the return value, and the slot it was built in wiped
+    // as it drops.
+    let mut context = ic_core::WipedSlot::new();
+    key_schedule_into(kem_id, kdf, aead, shared_secret, info, context.slot())?;
+    context.take().ok_or(ic_core::err!(
+        Internal,
+        "hpke: key schedule left no context"
+    ))
+}
+
+/// `KeySchedule` in base mode into `slot`: the context is stored there
+/// unkeyed, and the base nonce, the exporter secret and the AEAD's keyed
+/// state are written into it where it lies. On failure `slot` may hold a
+/// partly filled context, which wipes itself as it drops; it seals and opens
+/// nothing until the AEAD is keyed.
+pub(crate) fn key_schedule_into(
+    kem_id: u16,
+    kdf: Kdf,
+    aead: Aead,
+    shared_secret: &[u8],
+    info: &[u8],
+    slot: &mut Option<Context>,
+) -> Result<()> {
     const MODE_BASE: u8 = 0x00;
     let suite = suite_id(kem_id, kdf, aead);
     let nh = kdf.nh();
@@ -930,38 +991,27 @@ pub(crate) fn key_schedule(
     let secret = &mut secret.get_mut()[..nh];
     labeled_extract(kdf, &suite, shared_secret, b"secret", &[], secret)?;
 
-    let mut key = Zeroizing::new([0u8; 32]);
-    let key = &mut key.get_mut()[..aead.key_len()];
-    labeled_expand(kdf, &suite, secret, b"key", &[ksc], key)?;
-    let mut base_nonce = Zeroizing::new([0u8; NONCE_LEN]);
+    let context = slot.insert(Context::unkeyed(kdf, aead, suite));
     labeled_expand(
         kdf,
         &suite,
         secret,
         b"base_nonce",
         &[ksc],
-        base_nonce.get_mut(),
+        context.base_nonce.get_mut(),
     )?;
-    let mut exporter_secret = Zeroizing::new([0u8; MAX_NH]);
     labeled_expand(
         kdf,
         &suite,
         secret,
         b"exp",
         &[ksc],
-        &mut exporter_secret.get_mut()[..nh],
+        &mut context.exporter_secret.get_mut()[..nh],
     )?;
-
-    let cipher = Cipher::new(aead, key)?;
-    key.zeroize();
-    Ok(Context {
-        cipher,
-        kdf,
-        suite,
-        base_nonce,
-        exporter_secret,
-        seq: 0,
-    })
+    let mut key = Zeroizing::new([0u8; 32]);
+    let key = &mut key.get_mut()[..aead.key_len()];
+    labeled_expand(kdf, &suite, secret, b"key", &[ksc], key)?;
+    context.cipher.key_in_place(key)
 }
 
 /// `"KEM" || I2OSP(kem_id, 2)`.

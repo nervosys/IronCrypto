@@ -216,6 +216,37 @@ all of them.
   once per block (HKDF-SHA-384, 112 bytes: 3.35 to 2.30 us); the rest
   measured at parity (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE
   residue").
+- **Keyed in place: HMAC, AES-GCM, ChaCha20-Poly1305 and the HPKE context
+  no longer leave a moved-from copy of their keys.** `Mac::new` and
+  `Aead::new` return the keyed instance by value, and the copy each return
+  made stayed in a dead frame: for HMAC-SHA-384 the key XOR the pads, for
+  AES-256-GCM the round keys and the hash key's powers. New provided
+  methods key in the caller's memory instead: `Mac::new_in(&mut
+  Option<Self>, key)` with `Mac::finalize_in_place(&mut self)`, and
+  `Aead::new_in(&mut Option<Self>, key)`, which AES-GCM (round keys, and
+  on x86-64 the GHASH table, computed where the slot lies) and
+  ChaCha20-Poly1305 implement; any other implementation stores `new`'s
+  result. `ic_core::WipedSlot<T>` is an `Option` whose bytes are wiped on
+  drop, after the return value is written; `ic_hash::hmac_sha256_finish_into`
+  writes the SHA-NI HMAC tag into the caller's buffer. Existing signatures
+  are unchanged. HKDF, PBKDF2, KBKDF and HPKE's key schedule key HMAC in
+  place; HKDF writes each block straight into its wiped buffer; HPKE's
+  context is built in a slot, its AEAD keyed there, and the post-quantum
+  setups move it out of a `WipedSlot` and scrub (with `std`) once the
+  return value is written. Measured (x86-64): without `std`, HKDF-SHA-384
+  leaves 130 key-dependent bytes where it left 2628, and neither hash
+  leaves its PRK or pads; with `std`, HKDF-SHA-256 no longer leaves its
+  last output block (it left 18 windows); `pq::setup_sender` and
+  `setup_receiver`, their context dropped in place, leave no key, nonce or
+  exporter secret in either build, and AES-256-GCM through `new_in` none of
+  its key or H. The GHASH table's drop wipes each table in its own loop.
+  New tests `ic-hpke/tests/no_std_residue.rs`, and `ic-kdf`'s now run with
+  `std` too; both run optimised in `scripts/check.sh`. What is left: one
+  eight-byte run of the first nonce in AES-GCM's portable seal and open,
+  and `new` itself, which still returns by value. Outputs are unchanged.
+  With `std`, `Aes256Gcm::new` is faster (0.42 to 0.34 us) and so are the
+  `Suite::CNSA` one-shots (seal 126 to 105 us, open 140 to 114); the rest
+  measured at parity (docs/CONSTANT_TIME.md, "Keyed in place").
 - The compiled-code probe build is pinned to rustc 1.100.0, in
   `scripts/ct-audit/rust-toolchain.toml`; the workspace still builds with
   stable. `check-ct.py` now runs its compilers in `scripts/ct-audit`, where

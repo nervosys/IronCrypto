@@ -270,7 +270,12 @@ impl Ghash {
         }
     }
 
-    pub(crate) fn finalize(self) -> [u8; BLOCK_LEN] {
+    /// The accumulator. Through a reference: taking `self` by value moved
+    /// the whole state, `H` and its powers with it, and the moved-from copy
+    /// was left in the caller's frame, where its drop never ran
+    /// (docs/CONSTANT_TIME.md, "Keyed in place"). The state is wiped when
+    /// its owner drops it.
+    pub(crate) fn finalize(&mut self) -> [u8; BLOCK_LEN] {
         self.acc
     }
 }
@@ -322,20 +327,25 @@ pub(crate) fn ctr32_xor_generic<C: BlockCipher + ?Sized>(
     Ok(())
 }
 
-/// Derive the initial counter block J0 from a nonce of any length.
-fn derive_j0(nonce: &[u8], h: &[u8; BLOCK_LEN]) -> [u8; BLOCK_LEN] {
+/// Derive the initial counter block J0 from a nonce of any length, into
+/// `j0`.
+///
+/// Into the caller's block rather than returned: out of line, the block
+/// was built in this frame and copied out, and the copy left here held the
+/// nonce, which for HPKE is the secret base nonce (docs/CONSTANT_TIME.md,
+/// "Keyed in place").
+fn derive_j0(nonce: &[u8], h: &[u8; BLOCK_LEN], j0: &mut [u8; BLOCK_LEN]) {
     if nonce.len() == 12 {
-        let mut j0 = [0u8; BLOCK_LEN];
+        *j0 = [0u8; BLOCK_LEN];
         j0[..12].copy_from_slice(nonce);
         j0[15] = 1;
-        j0
     } else {
         let mut g = Ghash::new(*h);
         g.update_padded(nonce);
         let mut len_block = [0u8; BLOCK_LEN];
         len_block[8..].copy_from_slice(&((nonce.len() as u64) * 8).to_be_bytes());
         g.update_padded(&len_block);
-        g.finalize()
+        *j0 = g.finalize();
     }
 }
 
@@ -369,7 +379,8 @@ fn gcm_core<C: Ctr32>(
     let mut h = [0u8; BLOCK_LEN];
     cipher.encrypt_block(&mut h)?;
 
-    let j0 = derive_j0(nonce, &h);
+    let mut j0 = [0u8; BLOCK_LEN];
+    derive_j0(nonce, &h, &mut j0);
 
     // When decrypting, GHASH must run over the ciphertext, which is what
     // `in_out` holds *before* the CTR pass.
@@ -401,6 +412,11 @@ fn gcm_core<C: Ctr32>(
     }
     ek_j0.zeroize();
     h.zeroize();
+    // The nonce, in the counter blocks: public in most protocols, but HPKE
+    // derives its nonces from the key schedule, and its first is the base
+    // nonce itself (docs/CONSTANT_TIME.md, "Keyed in place").
+    j0.zeroize();
+    counter.zeroize();
     Ok(tag)
 }
 
@@ -412,12 +428,24 @@ fn gcm_core<C: Ctr32>(
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 type Fast = Option<crate::gcm_x86::HashKey>;
 
-/// [`Fast`] for a freshly expanded cipher, using `kernel`.
+/// The fused kernel's per-key state for a freshly expanded cipher, using
+/// `kernel`, into `fast`, where it lies: `None` where the AES backend is not
+/// AES-NI or GHASH has no carry-less multiply. Any table already there is
+/// dropped, so wiped, first. The table is computed in place rather than
+/// returned, which left a copy of `H`'s powers in a dead frame
+/// (docs/CONSTANT_TIME.md, "Keyed in place").
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
-fn fast_for(keys: Option<&crate::aes::x86::Keys>, kernel: crate::gcm_x86::Kernel) -> Fast {
-    let keys = keys?;
+fn fast_into(
+    fast: &mut Fast,
+    keys: Option<&crate::aes::x86::Keys>,
+    kernel: crate::gcm_x86::Kernel,
+) {
+    *fast = None;
+    let Some(keys) = keys else {
+        return;
+    };
     if !ghash_accelerated() {
-        return None;
+        return;
     }
     // The secret `H` and its powers, built as a tree with `PCLMULQDQ`, pass
     // through the vector registers; cleared on every way out
@@ -426,9 +454,9 @@ fn fast_for(keys: Option<&crate::aes::x86::Keys>, kernel: crate::gcm_x86::Kernel
     let _wipe = ic_core::vregs::Wipe::new();
     // SAFETY: `keys` exists only on the AES-NI backend, which is only chosen
     // after detecting `aes`, and `ghash_accelerated()` has just confirmed
-    // `pclmulqdq` and `ssse3`. `HashKey::new` checks the wide kernel's
+    // `pclmulqdq` and `ssse3`. `HashKey::new_in` checks the wide kernel's
     // features itself.
-    Some(unsafe { crate::gcm_x86::HashKey::new(keys, kernel) })
+    unsafe { crate::gcm_x86::HashKey::new_in(fast, keys, kernel) };
 }
 
 macro_rules! aes_gcm {
@@ -441,6 +469,32 @@ macro_rules! aes_gcm {
         }
 
         impl $name {
+            /// An instance holding no key, for storage that
+            /// [`Self::key_in_place`] then keys where it lies. Never used to
+            /// seal or open: `new` and `new_in` key it before handing it
+            /// out.
+            const fn unkeyed() -> Self {
+                Self {
+                    cipher: <$inner>::unkeyed(),
+                    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+                    fast: None,
+                }
+            }
+
+            /// Key this instance with `key` where it lies: the round keys
+            /// and, on the fused kernels, the hash key's table, each written
+            /// in place (docs/CONSTANT_TIME.md, "Keyed in place").
+            fn key_in_place(&mut self, key: &[u8]) -> Result<()> {
+                self.cipher.key_in_place(key)?;
+                #[cfg(all(target_arch = "x86_64", feature = "std"))]
+                fast_into(
+                    &mut self.fast,
+                    self.cipher.aesni_keys(),
+                    crate::gcm_x86::best_kernel(),
+                );
+                Ok(())
+            }
+
             /// The expected tag for `in_out`, sealing or opening it in place,
             /// by the fused kernel where there is one and [`gcm_core`]
             /// otherwise.
@@ -454,13 +508,17 @@ macro_rules! aes_gcm {
                 #[cfg(all(target_arch = "x86_64", feature = "std"))]
                 if let (Some(hk), Some(keys)) = (&self.fast, self.cipher.aesni_keys()) {
                     check_invocation(nonce, in_out)?;
-                    let j0 = derive_j0(nonce, hk.h());
-                    // SAFETY: `hk` was built by `HashKey::new` after the
-                    // feature checks in `fast_for`, and `keys` is the AES-NI
+                    let mut j0 = [0u8; BLOCK_LEN];
+                    derive_j0(nonce, hk.h(), &mut j0);
+                    // SAFETY: `hk` was built by `HashKey::new_in` after the
+                    // feature checks in `fast_into`, and `keys` is the AES-NI
                     // schedule it was built from.
-                    return Ok(unsafe {
+                    let tag = unsafe {
                         crate::gcm_x86::seal_or_open(keys, hk, &j0, aad, in_out, encrypting)
-                    });
+                    };
+                    // The nonce, as `gcm_core` wipes it.
+                    j0.zeroize();
+                    return Ok(tag);
                 }
                 gcm_core(&self.cipher, nonce, aad, in_out, encrypting)
             }
@@ -476,12 +534,12 @@ macro_rules! aes_gcm {
             #[cfg(all(test, target_arch = "x86_64", feature = "std"))]
             fn with_kernel(key: &[u8], kernel: Option<crate::gcm_x86::Kernel>) -> Result<Self> {
                 ic_core::module::operational()?;
-                let cipher = <$inner as BlockCipher>::new(key)?;
-                let fast = match kernel {
-                    Some(k) => fast_for(cipher.aesni_keys(), k),
-                    None => None,
-                };
-                Ok(Self { cipher, fast })
+                let mut me = Self::unkeyed();
+                me.cipher.key_in_place(key)?;
+                if let Some(k) = kernel {
+                    fast_into(&mut me.fast, me.cipher.aesni_keys(), k);
+                }
+                Ok(me)
             }
         }
 
@@ -497,14 +555,37 @@ macro_rules! aes_gcm {
 
             fn new(key: &[u8]) -> Result<Self> {
                 ic_core::module::operational()?;
-                let cipher = <$inner as BlockCipher>::new(key)?;
-                #[cfg(all(target_arch = "x86_64", feature = "std"))]
-                let fast = fast_for(cipher.aesni_keys(), crate::gcm_x86::best_kernel());
-                Ok(Self {
-                    cipher,
-                    #[cfg(all(target_arch = "x86_64", feature = "std"))]
-                    fast,
-                })
+                ensure!(key.len() == $keylen, InvalidLength, $id);
+                // Keyed in place and then returned: the one copy a return by
+                // value makes is the caller's to avoid, through `new_in`.
+                // That return is a `memcpy` through the vector registers,
+                // which are cleared once it is written (`ic_core::vregs`).
+                let _wipe = ic_core::vregs::Wipe::new();
+                let mut me = Self::unkeyed();
+                me.key_in_place(key)?;
+                Ok(me)
+            }
+
+            /// Keyed where `slot` lies: the round keys and the hash key's
+            /// table are written in place, and nothing keyed is moved.
+            /// `new` builds them in its own frame, and the copy its return
+            /// makes is left there (docs/CONSTANT_TIME.md, "Keyed in
+            /// place"). AES-GCM's round keys and table are wiped when the
+            /// slot's value drops, as `new`'s are.
+            fn new_in<'a>(slot: &'a mut Option<Self>, key: &[u8]) -> Result<&'a mut Self> {
+                ic_core::module::operational()?;
+                ensure!(key.len() == $keylen, InvalidLength, $id);
+                let me = slot.insert(Self::unkeyed());
+                if let Err(e) = me.key_in_place(key) {
+                    // Unreachable for a key of the right length; an
+                    // unkeyed instance is never handed out.
+                    *slot = None;
+                    return Err(e);
+                }
+                match slot {
+                    Some(me) => Ok(me),
+                    None => Err(ic_core::err!(Internal, $id)),
+                }
             }
 
             fn seal_detached(
@@ -571,6 +652,51 @@ aes_gcm!(Aes256Gcm, Aes256, "aes-256-gcm", "AES-256-GCM", 32);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keyed in place, each AEAD seals and opens as `new`'s instance does;
+    /// a key of the wrong length is refused and leaves the slot as it was.
+    /// The published vectors below pin `new`; this pins `new_in` to it.
+    #[test]
+    fn keyed_in_place_matches_new() {
+        fn check<A: Aead>() {
+            let key: std::vec::Vec<u8> = (0..A::KEY_LEN).map(|i| (i * 11 + 5) as u8).collect();
+            let nonce = [0x24u8; 12];
+            let mut want = [0x5au8; 100];
+            let mut want_tag = [0u8; 16];
+            A::new(&key)
+                .unwrap()
+                .seal_detached(&nonce, b"aad", &mut want, &mut want_tag)
+                .unwrap();
+
+            let mut slot = None;
+            let a = A::new_in(&mut slot, &key).unwrap();
+            let mut got = [0x5au8; 100];
+            let mut tag = [0u8; 16];
+            a.seal_detached(&nonce, b"aad", &mut got, &mut tag).unwrap();
+            assert_eq!((got, tag), (want, want_tag));
+            a.open_detached(&nonce, b"aad", &mut got, &tag).unwrap();
+            assert_eq!(got, [0x5au8; 100]);
+
+            // Rekeyed in the same slot: the old instance is dropped first.
+            let other: std::vec::Vec<u8> = key.iter().map(|b| b ^ 0xff).collect();
+            let a = A::new_in(&mut slot, &other).unwrap();
+            let mut again = [0x5au8; 100];
+            a.seal_detached(&nonce, b"aad", &mut again, &mut tag)
+                .unwrap();
+            assert_ne!(again, want);
+
+            assert!(A::new_in(&mut slot, &key[1..]).is_err());
+            assert!(slot.is_some(), "a refused key leaves the slot as it was");
+            let mut empty: Option<A> = None;
+            assert!(A::new_in(&mut empty, &key[1..]).is_err());
+            assert!(empty.is_none());
+        }
+        check::<Aes128Gcm>();
+        check::<Aes192Gcm>();
+        check::<Aes256Gcm>();
+        #[cfg(not(ic_approved_only))]
+        check::<crate::ChaCha20Poly1305>();
+    }
 
     /// The 512-bit kernels' four `asm!` blocks end with `vzeroall`, which
     /// clears the round keys, keystream and GHASH state from `zmm0`-`zmm15`,

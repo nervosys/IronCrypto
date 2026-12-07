@@ -96,8 +96,8 @@
 //!
 //! The kernels are `#[target_feature]` functions and so callable only from an
 //! `unsafe` block, and only after the features were detected; [`HashKey`]
-//! carries the proof, because it can only be built by [`HashKey::new`], whose
-//! contract is that detection has happened. Inside, the raw-pointer loads and
+//! carries the proof, because it can only be built by [`HashKey::new`] or
+//! [`HashKey::new_in`], whose contract is that detection has happened. Inside, the raw-pointer loads and
 //! stores are the only other unsafe operations, each bounded by a
 //! `chunks_exact` or an explicit length -- and the `asm!` blocks, whose
 //! contracts are on [`crate::gcm_x86_asm::zmm_groups`], [`crate::gcm_x86_asm::zmm32_groups`] and the functions of
@@ -248,7 +248,50 @@ impl HashKey {
     /// The CPU must have `aes`, `pclmulqdq` and `ssse3`. A wide `kernel` is
     /// granted only if its own detection succeeds; otherwise this falls back
     /// to the next narrower one, so that choice cannot be made unsafely.
+    ///
+    /// For the tests, the compiled-code probes' among them; AES-GCM keys
+    /// through [`HashKey::new_in`].
+    #[cfg(test)]
     pub(crate) unsafe fn new(keys: &Keys, kernel: Kernel) -> HashKey {
+        let mut hk = HashKey::empty(Self::path_for(kernel));
+        // SAFETY: the caller guarantees `aes`, `pclmulqdq` and `ssse3`.
+        unsafe { compute_powers(keys, &mut hk) };
+        hk
+    }
+
+    /// [`HashKey::new`] in `slot`, where it lies: the table is stored there
+    /// empty and its powers computed into it. Built in a local and returned,
+    /// the 1.5 KiB table of `H`'s powers was copied out and left in a dead
+    /// frame (docs/CONSTANT_TIME.md, "Keyed in place").
+    ///
+    /// # Safety
+    ///
+    /// As for [`HashKey::new`].
+    pub(crate) unsafe fn new_in<'a>(
+        slot: &'a mut Option<HashKey>,
+        keys: &Keys,
+        kernel: Kernel,
+    ) -> &'a mut HashKey {
+        let hk = slot.insert(HashKey::empty(Self::path_for(kernel)));
+        // SAFETY: the caller guarantees `aes`, `pclmulqdq` and `ssse3`.
+        unsafe { compute_powers(keys, hk) };
+        hk
+    }
+
+    /// A table of zeros on `path`, before its powers are computed.
+    fn empty(path: Path) -> HashKey {
+        HashKey {
+            powers: [[0u8; BLOCK]; NPOW],
+            h: [0u8; BLOCK],
+            twisted: [[0u8; BLOCK]; NPOW],
+            kara: [[0u8; BLOCK]; NPOW],
+            path,
+        }
+    }
+
+    /// The path `kernel` runs on here: a wide kernel only where its own
+    /// detection succeeds, otherwise the next narrower one.
+    fn path_for(kernel: Kernel) -> Path {
         let w512 = match kernel {
             Kernel::Vaes512 => Wide512::detect(),
             _ => None,
@@ -257,21 +300,11 @@ impl HashKey {
             Kernel::Vaes512 | Kernel::Vaes256 => Wide::detect(),
             Kernel::Clmul8 => None,
         };
-        let path = match (w512, w256) {
+        match (w512, w256) {
             (Some(t), _) => Path::Wide512(t),
             (None, Some(t)) => Path::Wide(t),
             (None, None) => Path::Narrow,
-        };
-        let mut hk = HashKey {
-            powers: [[0u8; BLOCK]; NPOW],
-            h: [0u8; BLOCK],
-            twisted: [[0u8; BLOCK]; NPOW],
-            kara: [[0u8; BLOCK]; NPOW],
-            path,
-        };
-        // SAFETY: the caller guarantees `aes`, `pclmulqdq` and `ssse3`.
-        unsafe { compute_powers(keys, &mut hk) };
-        hk
+        }
     }
 
     /// Which kernel this key runs.
@@ -316,18 +349,24 @@ impl Drop for HashKey {
         // One sixteen-byte volatile store per block and one fence for the
         // lot. Each block's `zeroize` was a loop and a fence of its own,
         // ninety-seven times, and that cost more than computing the table.
-        let blocks = self
-            .powers
-            .iter_mut()
-            .chain(self.twisted.iter_mut())
-            .chain(self.kara.iter_mut())
-            .chain(core::iter::once(&mut self.h));
-        for p in blocks {
-            // SAFETY: `p` is a valid, exclusive reference to sixteen bytes,
-            // and `[u8; 16]` has alignment 1. Volatile, so that the stores are
-            // not removed as dead.
-            unsafe { core::ptr::write_volatile(p, [0u8; BLOCK]) };
+        //
+        // One loop a table, not a chain of iterators: the chain's state,
+        // built in a vector register, was left there after the drop -- a
+        // tag and a pointer, public, but not the key object's bytes, so the
+        // AES-NI residue test passed only while the struct's padding
+        // happened to match it (docs/CONSTANT_TIME.md, "Keyed in place").
+        fn clear(blocks: &mut [[u8; BLOCK]]) {
+            for p in blocks {
+                // SAFETY: `p` is a valid, exclusive reference to sixteen
+                // bytes, and `[u8; 16]` has alignment 1. Volatile, so that the
+                // stores are not removed as dead.
+                unsafe { core::ptr::write_volatile(p, [0u8; BLOCK]) };
+            }
         }
+        clear(&mut self.powers);
+        clear(&mut self.twisted);
+        clear(&mut self.kara);
+        clear(core::slice::from_mut(&mut self.h));
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
