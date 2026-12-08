@@ -34,6 +34,20 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   one reloaded from the slot, keeps the slot. That is the shape of
   `ct_sha512_avx2_bmi2_compress2`'s second loop, which reloads its offset
   into a free register for each address.
+- **"counter loop"** (stricter, x86-64) now requires a constant (or
+  argument-register) start and bound, and refuses slots whose address
+  escapes. On every edge into the loop the counter, in its register or its
+  slot, and a two-register `cmp`'s other register, must be made from
+  constants, or from a probe parameter named in `X86_PUBLIC_ARGUMENTS`
+  (only `exp_bits` of the three IFMA exponentiation probes), or in a callee
+  from what every call reaching it passes; a load, a call's result, a
+  register the caller left, or flags from these, is refused. A forward
+  dataflow over each body places every store, indexed or through another
+  register, a counted loop's stores between its pointer's start and end,
+  an exchange in both operands, and an in-file callee's stores through the
+  addresses it is passed. Nothing in the library was found to
+  exploit the gaps; no probe's excused counts changed (docs/CONSTANT_TIME.md,
+  "The counter's start and bound, for reviewers").
 - **`STACK_CLEAN`** (new, then stricter) requires the listed probes -- the
   four NIST selects and the three vector scans the multiplications pass
   their masks to -- to leave zeros wherever they stored in their frames,
