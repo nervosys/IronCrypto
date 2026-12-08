@@ -2511,6 +2511,14 @@ cases.
   (16 KiB), and `PreparedDecapsulationKey::new` (32 KiB), each with its work
   in an `#[inline(never)]` inner function. Since 2026-12-05; see "Stack
   scrubbing after the prepared ML-KEM keys", below.
+- ChaCha20, `ic-cipher/src/chacha.rs`, `std` builds on x86-64: the
+  stitched ChaCha20-Poly1305 path (`STITCH_SCRUB = 4096`, from `stitched`;
+  see "ChaCha20-Poly1305 stitched on AVX2"), and the keystream's
+  eight-block AVX2 loop (`EIGHT_SCRUB = 2048`, from `avx2_groups` wrapping
+  `#[inline(never)] avx2_groups_unscrubbed`, once it is done; so
+  `chacha20_xor`, the two-pass AEAD and the OpenSSH packet cipher), only
+  where that kernel ran. Since 2026-12-08; see "The AVX2 ChaCha20
+  keystream", below.
 - Not scrubbed: `PreparedEncapsulationKey::new`, whose input and output are
   public; the public SHA-3, SHAKE and cSHAKE functions; and every
   verification path, FFDH's `validate_public_key` among them.
@@ -8218,7 +8226,8 @@ contract sound, and these, fixed or recorded in a second commit:
   leaves the same kind of residue, in a 552-byte frame at the first two
   levels and 32 bytes at `x86-64-v4`. Neither kernel wipes its frame;
   on this path the scrub above overwrites both once the message is done.
-  Under `xor_keystream`, on the two-pass path, nothing does.
+  Under `xor_keystream`, on the two-pass path, nothing does (until
+  2026-12-08: see "The AVX2 ChaCha20 keystream", below).
 - **Tests.** `the_stitched_path_wipes_its_scratch` counts the `Scratch`
   drops of a stitched seal and open (whole groups, a tail sealed by a
   stitched group, a one-block tail, a refused open), so that the kernel's
@@ -8238,3 +8247,117 @@ contract sound, and these, fixed or recorded in a second commit:
   Intel's listed mnemonics at the three levels, so the path takes no
   guard, as recorded in "Which kernels run listed instructions on
   secrets".
+
+## The AVX2 ChaCha20 keystream, 2026-12-08
+
+The AVX2/AVX-512 ChaCha20 paths now clear the dead stack below them on
+return in `std` builds. IronProof's register and stack hygiene check, run
+over `ct_chacha20_avx2_eight_blocks`, found 416 bytes of key-derived data
+in the kernel's dead frame at return. Read with a dead-stack harness (paint
+32 KiB below the caller, run, read back, match every offset against the
+key's words, the message's keystream, the constants, nonce and counter, and
+the AEAD's one-time Poly1305 key), release build, x86-64:
+
+| Kernel | What its dead frame holds |
+| --- | --- |
+| `avx2::eight_blocks` | the sixteen starting rows kept for the feed-forward, each word splatted to eight lanes: all eight key words, eight copies of each (256 bytes), beside the public constant, nonce and counter rows; three rows of finished keystream (96 bytes); round state |
+| `avx2::pair`, `avx2::two_pairs` | nothing but zeros |
+| `zmm::groups`, `zmm::scattered` (AVX-512) | nothing secret: the state stays in `zmm0` to `zmm15` |
+
+So only the eight-block kernel needed a scrub. It runs under
+`xor_keystream` on the AVX2 backend for a message of at least one group
+(512 bytes), and under the stitched AEAD path, which already scrubs 4 KiB.
+On the AVX-512 backend `xor_keystream` never reaches it: a remainder over
+128 bytes goes to one more sixteen-block group. The public entry points
+that reach it are `chacha20_xor`, the two-pass `ChaCha20Poly1305` (on the
+AVX2 backend only above 256 GiB, where the stitched path declines), and
+`openssh::ChaCha20Poly1305::seal` and `open`, whose payload goes through
+`chacha20_xor`. `XChaCha20Poly1305` takes the ChaCha20-Poly1305 paths.
+
+The eight-block loop of `xor_keystream` is now `avx2_groups_unscrubbed`,
+out of line, wrapped by `avx2_groups`, which calls
+`ic_core::stack_scrub::<2048>()` (`EIGHT_SCRUB`, tail-called in release
+builds) once the loop is done, so a message under 512 bytes, the AVX-512
+backend and the portable one pay nothing. The test,
+`the_avx2_keystream_leaves_no_key_in_dead_stack`, runs `xor_keystream` on
+the AVX2 backend by name (so an AVX-512 machine checks it), and on the
+dispatched one, at 512, 1000, 1024, 1100 and 4096 bytes, and seals and
+opens OpenSSH packets of 516 and 2052 bytes. It looks for each key word as
+a four-byte run and each eight bytes of the message's keystream at every
+offset of the 32 KiB below. It is in `scripts/check.sh` beside the
+stitched test.
+
+With a single `avx2_groups` function scrubbing `1024` bytes, the default
+release build passed (and failed when the scrub was deleted, finding key
+word 0 eight times over 2.5 KiB below the test's frame), but building with
+`-C target-cpu=x86-64-v3` and fat LTO failed the test, leaving three
+contiguous 32-byte copies of the key at 1471, 2239 and 2271 bytes below.
+In that build LLVM's `ArgumentPromotion` promoted `key: &[u8; 32]` on
+`avx2::eight_blocks` and then on `avx2_groups` to pass by value as a
+single 32-byte `ymm` move, so `xor_keystream` copied the key into its own
+frame (`160(%rbx)`) and `avx2_groups` copied it twice more into its own
+frame (`64(%rsp)` and `96(%rsp)`), all above `stack_scrub`. Moving the
+loop into `#[inline(never)] avx2_groups_unscrubbed` and passing `k`
+through `core::hint::black_box(k)` on entry stops `ArgumentPromotion` at
+`avx2_groups_unscrubbed`: `xor_keystream` and `avx2_groups` pass `k` by
+pointer with no copies, and both `avx2_groups_unscrubbed`'s frame (`words`
+plus saves and any promoted copy passed to `eight_blocks`, ~700 bytes on
+Windows x64) and `eight_blocks`' frame (552 bytes on SysV, 840 bytes on
+Windows x64 with callee-saved `xmm6`..`xmm15`) lie strictly below
+`avx2_groups` (~1.1 to 1.6 KiB total), so 2 KiB covers both with margin.
+Break-checked on the wrapper: cutting `EIGHT_SCRUB` to `1024` failed the
+default release test (finding splatted key words 3 to 7 at 2627 to 2815
+bytes below); at `2048` the test passes on the default `x86-64`,
+`-C target-cpu=x86-64-v3`, `-C target-cpu=x86-64-v3 --cfg ic_no_avx512`,
+and `-C target-cpu=x86-64-v4` builds.
+
+The scrub was first put in `chacha20_xor`, the public function, as the
+other entries are. From there the residue was 2 to 3 KiB down, below
+`xor_keystream`'s 1.7 KiB frame: 2 KiB failed the test, 3 KiB passed, and
+4 KiB was the size with margin. That cost too much on short messages, so
+the scrub moved down a frame. Written into `xor_keystream` itself, the loop
+and the scrub's call made the AVX-512 backend's keystream, which runs
+neither, about 20 ns slower at 512 bytes and 1 KiB, reproducibly (ranges
+apart, two runs); out of line, as `avx2_tail` already is, that went.
+
+Cost (measured before the `x86-64-v3` outer/inner split widened the scrub
+from 1 KiB to 2 KiB). Each build against the base commit in a second
+worktree, two binaries run alternately, each run a median of 31 batches;
+below, the median of the runs' medians in nanoseconds, with their range.
+The machine was at 100 percent CPU with other agents' builds. Seal does
+not reach the scrub (the short path to 192 bytes, the stitched one from
+512 on AVX2, the AVX-512 paths), so its rows are a control.
+
+With `--cfg ic_no_avx512` (the AVX2 backend), 4 KiB from `chacha20_xor`,
+six rounds, against 1 KiB from `avx2_groups`, eight:
+
+| Operation | Base | 4 KiB | Ratio | Base | 1 KiB | Ratio |
+| --- | --- | --- | --- | --- | --- | --- |
+| XOR 64 B | 108.5 [97.7..114.6] | 105.4 [99.9..109.7] | 0.97 | 104.2 [101.2..108.2] | 107.3 [100.3..142.6] | 1.03 |
+| XOR 512 B | 192.3 [184.3..241.0] | 214.6 [195.7..261.4] | 1.12 | 197.9 [184.5..242.6] | 209.4 [198.0..220.7] | 1.06 |
+| XOR 1 KiB | 346.9 [328.0..363.6] | 377.9 [365.5..392.5] | 1.09 | 369.4 [350.3..484.4] | 362.7 [340.5..435.5] | 0.98 |
+| XOR 8 KiB | 2498 [2464..2720] | 2626 [2480..3263] | 1.05 | 2795 [2406..3479] | 2527 [2514..3134] | 0.90 |
+| XOR 64 KiB | 19565 [18977..20220] | 19638 [18947..21110] | 1.00 | 20155 [18927..28103] | 20057 [19177..22333] | 1.00 |
+| Seal, 64 B to 64 KiB (control) | | | 0.98 to 1.05 | | | 0.93 to 1.02 |
+
+The default build (the AVX-512 backend, which never reaches the scrub),
+1 KiB from `avx2_groups`, ten rounds: XOR 0.98 to 1.01 and seal 0.97 to
+1.01 at every size, XOR 512 B 191.6 [185.9..199.2] against 190.6
+[177.5..215.3].
+
+The scrub on its own, median of 31 batches of 200 000 calls, five runs:
+512 bytes 11 to 13 ns, 768 bytes 12 to 13, 1 KiB 10 to 14, 4 KiB 25 to 29.
+At 1 KiB that was about 10 ns a message on the AVX2 backend (5 percent of
+the 512-byte keystream, 3 percent at 1 KiB, under half a percent from 8
+KiB); widening to 2 KiB sits between the 1 KiB and 4 KiB figures while
+the AVX-512 backend still never enters `avx2_groups` and stays at parity.
+
+Not addressed here: the harness also found words of the one-time Poly1305
+key (`r`, its powers, `s`) in the dead stack after the AEAD paths that do
+not scrub (the AVX-512 backend's two-pass and scattered paths, the AVX2
+backend's two-pass path from 193 to 511 bytes, and a few bytes after the
+short path). That residue is the Poly1305 code's, not the keystream
+kernels', and is left for a change of its own.
+
+No probe's code changed: `xor_keystream` and `chacha20_xor` have no
+probe, and the kernels are unchanged.

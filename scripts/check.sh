@@ -168,6 +168,7 @@ cargo test --release -p ic-kdf --no-default-features --test gcm_nonce_residue
 cargo test --release -p ic-kdf --test gcm_nonce_residue
 cargo test --release -p ic-cipher --lib -- gcm::tests::no_path_leaves_the_nonce_in_dead_stack
 cargo test --release -p ic-cipher --lib -- chacha::tests::the_stitched_path_leaves_no_poly1305_key_in_dead_stack
+cargo test --release -p ic-cipher --lib -- chacha::tests::the_avx2_keystream_leaves_no_key_in_dead_stack
 cargo test --release -p ic-ec --no-default-features --test no_std_residue
 cargo test --release -p ic-hpke --no-default-features --test no_std_residue
 cargo test --release -p ic-kdf --no-default-features --test no_std_residue
