@@ -160,9 +160,18 @@ all of them.
   64-bit `kP` and `kQ` new for each call, so the exponent the exponentiation
   sees changes from call to call. Results are unchanged (Fermat), and every
   existing vector and CAST passes as it did. The factors are HMAC-SHA-256,
-  under a key derived from `d` when the key is built, of a per-key call
-  counter and the input block: secret, and unpredictable without the private
-  key, with no random source added to the API and nothing needing `std`.
+  under a key derived from `d` when the key is built, of a per-key salt, 16
+  bytes of the caller's randomness where the operation has a random source
+  (PSS signing with a key that has its primes, which draws them after the
+  salt, and key generation's pairwise test), a per-key call counter and the
+  input block: secret, and unpredictable without the private key, with
+  no random source added to the API. The salt is drawn each time a key is
+  built -- with `std` from the operating system (`ic-rsa` now depends on
+  `ic-drbg` under `std`), without it by `generate` from its random source --
+  so a key loaded again does not repeat its factors. Without `std`, a key
+  built by `from_primes` has no salt, and repeats its factors from one
+  build to the next for PKCS#1 v1.5 signing and OAEP decryption; the
+  module docs say how to avoid that.
   The blinded exponents are a fixed 64 bits longer than the primes, and the
   exponentiation's sequence of operations depends only on that length. The
   factors, the blinded exponents and the HMAC state are wiped; the residue

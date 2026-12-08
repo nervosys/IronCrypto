@@ -784,6 +784,39 @@ fn force_portable() -> bool {
     false
 }
 
+/// An exponent an exponentiation was given: whether the IFMA path took it,
+/// its words, and its length in bits.
+#[cfg(test)]
+pub(crate) type SeenExponent = (bool, std::vec::Vec<u64>, usize);
+
+#[cfg(test)]
+std::thread_local! {
+    /// The exponents the exponentiations on this thread were given, while
+    /// [`record_exponents`] runs.
+    static SEEN_EXPONENTS: core::cell::RefCell<Option<std::vec::Vec<SeenExponent>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn record_exponent(ifma: bool, words: &[u64], bits: usize) {
+    SEEN_EXPONENTS.with(|seen| {
+        if let Some(list) = seen.borrow_mut().as_mut() {
+            list.push((ifma, words.to_vec(), bits));
+        }
+    });
+}
+
+/// Run `f`, and return what it returned with every exponent the
+/// exponentiations it ran were given, as the IFMA path or the 64-bit
+/// Montgomery one received it.
+#[cfg(test)]
+pub(crate) fn record_exponents<T>(f: impl FnOnce() -> T) -> (T, std::vec::Vec<SeenExponent>) {
+    SEEN_EXPONENTS.with(|seen| *seen.borrow_mut() = Some(std::vec::Vec::new()));
+    let out = f();
+    let seen = SEEN_EXPONENTS.with(|seen| seen.borrow_mut().take().unwrap_or_default());
+    (out, seen)
+}
+
 /// Run `f` with the portable backend forced on this thread.
 #[cfg(test)]
 pub(crate) fn with_portable<T>(f: impl FnOnce() -> T) -> T {
@@ -1468,6 +1501,8 @@ where
                 *s = w;
             }
             if <Cap as Capacity<L>>::ifma_pow_into(self, base, &short, exp_bits, out) {
+                #[cfg(test)]
+                record_exponent(true, &short.0, exp_bits);
                 return;
             }
         }
@@ -1488,6 +1523,8 @@ where
         exp_bits: usize,
         out: &mut FixedUint<L>,
     ) {
+        #[cfg(test)]
+        record_exponent(false, &exp.0, exp_bits);
         let mut engine = Mont64 {
             m: self,
             scratch: Scratch::new(),
