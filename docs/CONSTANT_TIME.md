@@ -7572,20 +7572,40 @@ contract sound, and these, fixed or recorded in a second commit:
   scratch, both are wiped by `zeroize` right after `State::new`, and the
   state's `h`, `r` and `s` are wiped by its `Drop`; nothing else stores
   the block or the key.
-- **One copy is left, and it is a spill.** Every build spills `r`'s upper
-  word (`r1`, eight bytes) to one slot of `stitched`'s frame for the
-  Poly1305 loop over the associated data and the tail (`72(%rsp)`), and
-  on a seal whose tail is one block or less nothing writes that slot
-  again. `short` has no such spill. Moving the loop out of line would move
-  the spill into a callee's frame; this is the stack-spill class that
-  "Stack spills", above, leaves open, as it does the kernels' own.
+- **Spills of the key, scrubbed.** The release builds also spill words
+  of the key to slots of the path's frames that the state's `Drop` does
+  not reach: `r1` to `72(%rsp)` of `stitched`'s frame for the Poly1305
+  loop over the associated data and the tail, at every level, left after a
+  seal whose tail is one block or less. With `r` and one (message, tag)
+  pair, `s` follows, and a tag can be forged under that nonce. A dead-stack
+  test, `the_stitched_path_leaves_no_poly1305_key_in_dead_stack` (as
+  `gcm.rs`'s: paint, run, read back 32 KiB below, optimised builds only),
+  looks for `r0`, `r1`, `r1 + r1/4`, `s0` and `s1` as eight-byte runs
+  after stitched seals and opens of 1024, 1000 and 1040 bytes. Without a
+  fix it found `r1` and `r1 + r1/4` 959 to 1551 bytes below in the
+  default, `x86-64-v3` and `x86-64-v4` builds, and `s1` 175 bytes below in
+  the default one. `short` has no such spill. The body is now
+  `stitched_unscrubbed`, never inlined, and `stitched` calls it and then
+  `ic_core::stack_scrub::<4096>()` (`STITCH_SCRUB`), as X25519 and ECDH
+  do. The test passes at all three levels. With the scrub deleted, or cut
+  to 1 KiB, it failed. In the release assembly at the three levels the
+  wrapper is the call and a tail jump to the scrub; the deepest frame
+  below it, `stitched_unscrubbed`'s (1216 bytes plus saves and alignment)
+  over `xor_keystream`'s (1728) over `eight_blocks`' (552), ends about
+  3.7 KiB down, so the 4 KiB reaches every frame of the path, the
+  kernels' spilled round state and keystream included, and not only the
+  ones that hold `r` and `s`. Only the scratch and the state's `Drop`
+  wipe within the call; the scrub runs once per message, a single
+  `rep stosb`.
 - **The kernel's frame.** The 152 bytes given above are wrong for the
   library. In its release build, `eight_blocks_mac`
   has a 312-byte frame at the default level and at `x86-64-v3`, holding 29
   and 33 spills of round state (`vmovdqa`/`vmovdqu`, integer domain), and
   none at `x86-64-v4`, which has 32 registers. `eight_blocks` already
   leaves the same kind of residue, in a 552-byte frame at the first two
-  levels and 32 bytes at `x86-64-v4`. Neither frame is wiped.
+  levels and 32 bytes at `x86-64-v4`. Neither kernel wipes its frame;
+  on this path the scrub above overwrites both once the message is done.
+  Under `xor_keystream`, on the two-pass path, nothing does.
 - **Tests.** `the_stitched_path_wipes_its_scratch` counts the `Scratch`
   drops of a stitched seal and open (whole groups, a tail sealed by a
   stitched group, a one-block tail, a refused open), so that the kernel's

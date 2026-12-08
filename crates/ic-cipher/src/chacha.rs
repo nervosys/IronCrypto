@@ -1022,12 +1022,39 @@ impl ChaCha20Poly1305 {
     /// buffer is wiped, as the other paths leave it. No plaintext is returned
     /// unless the tag matches.
     ///
+    /// The compiler spills words of the one-time Poly1305 key (`r1`,
+    /// `r1 + r1/4`, `s1`) to slots of this path's frames, which the wiped
+    /// state's `Drop` does not reach, so the dead frames below are
+    /// overwritten on return (`ic_core::stack_scrub`, [`STITCH_SCRUB`]).
+    ///
     /// # Safety
     ///
     /// The CPU must support AVX2.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     #[inline(never)]
     unsafe fn stitched(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &mut [u8; 16],
+        seal: bool,
+    ) -> Result<()> {
+        // SAFETY: the caller guarantees AVX2.
+        let outcome = unsafe { self.stitched_unscrubbed(nonce, aad, in_out, tag, seal) };
+        ic_core::stack_scrub::<STITCH_SCRUB>();
+        outcome
+    }
+
+    /// [`Self::stitched`] before its scrub: every frame that holds the key
+    /// lies below the caller's stack pointer, where the scrub reaches.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline(never)]
+    unsafe fn stitched_unscrubbed(
         &self,
         nonce: &[u8; 12],
         aad: &[u8],
@@ -1166,6 +1193,15 @@ impl ChaCha20Poly1305 {
 /// AVX2 path, which needs a whole eight-block group.
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 const STITCH_MIN: usize = 512;
+
+/// Bytes of stack below [`ChaCha20Poly1305::stitched`] scrubbed on return.
+/// With the scrub undone, the dead-stack test
+/// (`the_stitched_path_leaves_no_poly1305_key_in_dead_stack`) found the
+/// deepest word of the Poly1305 key about 1.5 KiB below its frame, in the
+/// default, `x86-64-v3` and `x86-64-v4` builds, and a 1 KiB scrub left it;
+/// 4 KiB is that with margin, one `rep stosb`.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+const STITCH_SCRUB: usize = 4096;
 
 /// Whether a message of `len` bytes, from block counter 1, stays within the
 /// 32-bit counter (RFC 8439's `P_MAX`, about 256 GiB).
@@ -1871,6 +1907,98 @@ mod tests {
             unsafe { c.stitched(&n, b"aad", &mut buf, &mut tag, false) }.unwrap();
             assert_eq!(probe::snapshot(), (3, 0), "open, {len} B");
         }
+    }
+
+    /// The stitched AVX2 path leaves none of the one-time Poly1305 key in the
+    /// dead stack below it: not `r` (either word, nor `r1 + r1/4`), not `s`,
+    /// as an eight-byte run at any offset. With `r` and one (message, tag)
+    /// pair, `s` follows and the tag can be forged under that nonce. Each
+    /// build spilled `r1` to a slot of `stitched`'s frame for the Poly1305
+    /// loop over the associated data and the tail, which a seal whose tail is
+    /// one block or less never wrote again (docs/CONSTANT_TIME.md,
+    /// "ChaCha20-Poly1305 stitched on AVX2"). Seals and opens of whole groups,
+    /// a tail sealed by a stitched group and a one-block tail, called
+    /// directly so that an AVX-512 machine runs it too. Optimised builds
+    /// only, as `gcm.rs`'s: unoptimised, every local has a slot of its own.
+    #[cfg(all(target_arch = "x86_64", feature = "std", not(debug_assertions)))]
+    #[test]
+    fn the_stitched_path_leaves_no_poly1305_key_in_dead_stack() {
+        use std::hint::black_box;
+        const REGION: usize = 32 * 1024;
+        #[inline(never)]
+        fn paint() {
+            let mut b = [0xA5u8; REGION + 4096];
+            black_box(&mut b);
+        }
+        #[inline(never)]
+        fn here() -> usize {
+            let m = 0u8;
+            black_box(&m) as *const u8 as usize
+        }
+        #[inline(never)]
+        fn call(f: &mut dyn FnMut()) {
+            f();
+        }
+        /// Paint, call `f`, and read back the `REGION` bytes below.
+        #[inline(never)]
+        fn image(f: &mut dyn FnMut()) -> std::vec::Vec<u8> {
+            let mut out = std::vec![0u8; REGION];
+            let top = here();
+            paint();
+            call(f);
+            for (i, o) in out.iter_mut().enumerate() {
+                // SAFETY: below this frame, inside what `paint` wrote, so
+                // mapped and readable; nothing else writes it meanwhile.
+                *o = unsafe { core::ptr::read_volatile((top - REGION + i) as *const u8) };
+            }
+            out
+        }
+        if !avx2() {
+            println!("no AVX2; the stitched path was not exercised");
+            return;
+        }
+        let c = ChaCha20Poly1305::new(&[0x6du8; 32]).unwrap();
+        let nonce = [
+            0x91u8, 0x22, 0xb3, 0x44, 0xd5, 0x66, 0xf7, 0x18, 0x29, 0x3a, 0x4b, 0x5c,
+        ];
+        let key = c.poly_key(&nonce).unwrap();
+        let word = |i: usize| u64::from_le_bytes(key[8 * i..8 * i + 8].try_into().unwrap());
+        let r0 = word(0) & 0x0fff_fffc_0fff_ffff;
+        let r1 = word(1) & 0x0fff_fffc_0fff_fffc;
+        let words = [
+            ("r0", r0),
+            ("r1", r1),
+            ("r1 + r1/4", r1 + (r1 >> 2)),
+            ("s0", word(2)),
+            ("s1", word(3)),
+        ];
+        let mut found = std::vec::Vec::new();
+        for len in [1024usize, 1000, 1040] {
+            for open in [false, true] {
+                let mut buf = std::vec![0x5au8; len];
+                let mut tag = [0u8; 16];
+                // SAFETY: `avx2()` confirmed AVX2.
+                unsafe { c.stitched(&nonce, b"aad", &mut buf, &mut tag, true) }.unwrap();
+                let img = image(&mut || {
+                    // SAFETY: as above.
+                    let r = unsafe { c.stitched(&nonce, b"aad", &mut buf, &mut tag, !open) };
+                    black_box(r).unwrap();
+                });
+                for (name, w) in words {
+                    let w = w.to_le_bytes();
+                    for (i, run) in img.windows(8).enumerate() {
+                        if run == w {
+                            found.push(std::format!(
+                                "{} {len} B: {name} at {} below",
+                                if open { "open" } else { "seal" },
+                                REGION - i
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:?}");
     }
 
     /// Under `--cfg ic_no_avx512` the sixteen-block kernel must not be chosen,

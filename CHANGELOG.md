@@ -262,8 +262,10 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   `the_stitched_aead_matches_the_two_pass_one` and
   `the_stitched_path_wipes_its_scratch`. The one-time Poly1305 key is made
   in wiped scratch rather than returned by value, which left a copy in the
-  frame; one word of it is still spilled there, as recorded in
-  `docs/CONSTANT_TIME.md`. A message too long for the 32-bit counter goes
+  frame, and the 4 KiB of stack below the path is scrubbed on return
+  (`ic_core::stack_scrub`): the compiler spilled words of `r` and `s` to
+  slots no wipe reached. Test
+  `the_stitched_path_leaves_no_poly1305_key_in_dead_stack`. A message too long for the 32-bit counter goes
   to the two-pass path, which checks the tag before refusing it.
 - **`ic_hpke::pq::KeyPair` keeps its seed expanded.** Decapsulation no
   longer repeats ML-KEM's key generation and the other half's public key
