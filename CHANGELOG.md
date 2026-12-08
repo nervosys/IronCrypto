@@ -237,6 +237,14 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Changed
 
+- **SHA-256's one-shot `digest` builds its padded tail in registers** on
+  SHA-NI, rather than padding into a buffer and reading it back: no buffer
+  to fill and wipe, and no wait on the padding stores before the last
+  block's loads. SHA-224 and SHA-256 `digest` at 32 bytes about 1.8 times
+  as fast, at 64 bytes about 1.4 times, parity from 1 KiB (ic-bench vg-hash,
+  alternating builds, under load). Digests are unchanged; a new test holds
+  the path to the portable one at every length to 1024 bytes.
+
 - **`ic_hpke::pq::KeyPair` keeps its seed expanded.** Decapsulation no
   longer repeats ML-KEM's key generation and the other half's public key
   on every call: the pair holds the ML-KEM decapsulation key and the P-384

@@ -502,23 +502,6 @@ fn pad256(rest: &[u8], total: u64, out: &mut [u8; 128]) -> usize {
     end
 }
 
-/// SHA-224 or SHA-256 of `data` from the starting value in `h`, on SHA-NI:
-/// the message's whole blocks straight from `data` and its padded tail from a
-/// buffer, in one call that keeps the state in registers across them.
-///
-/// For a short message that is most of the work saved over `new`, `update`
-/// and `finalize`: one load and store of the state in the instructions'
-/// layout rather than two, and no block buffer to fill, copy and wipe. The
-/// tail buffer, which holds the end of the message, is wiped.
-#[cfg(all(target_arch = "x86_64", feature = "std"))]
-fn one_shot_sha_ni(h: &mut [u32; 8], data: &[u8]) {
-    let whole = data.len() - data.len() % 64;
-    let mut tail = Scratch::new([0u8; 128]);
-    let end = pad256(&data[whole..], data.len() as u64, &mut tail);
-    // SAFETY: the callers checked `sha_ni()`; both lengths are whole blocks.
-    unsafe { x86::compress_parts(h, &data[..whole], &tail[..end]) };
-}
-
 /// SHA-256's starting value, FIPS 180-4 section 5.3.3.
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 const IV256: [u32; 8] = [
@@ -929,7 +912,8 @@ impl Core512 {
 
     /// The chaining value after all of `data`, padded, from a fresh state:
     /// the whole blocks straight from `data`, and the padded tail from a
-    /// buffer of its own, as `one_shot_sha_ni` does for SHA-256.
+    /// buffer of its own. (SHA-256's, `x86::digest`, builds its tail in
+    /// registers instead.)
     ///
     /// `update` and `finalize` copy a short message into `buf`, build the
     /// padding in a second buffer, copy the block out of `buf` again to
@@ -999,7 +983,8 @@ macro_rules! sha2_32 {
                 #[cfg(all(target_arch = "x86_64", feature = "std"))]
                 if sha_ni() {
                     let mut h = $iv;
-                    one_shot_sha_ni(&mut h, data);
+                    // SAFETY: `sha_ni()` is the feature test this requires.
+                    unsafe { x86::digest(&mut h, data) };
                     let mut out = [0u8; $out];
                     for (o, w) in out.chunks_mut(4).zip(h) {
                         o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
@@ -1376,10 +1361,10 @@ mod tests {
         }
     }
 
-    /// The one-shot `digest`, which on SHA-NI pads into a buffer of its own
-    /// and compresses in one call, against `new`, `update` and `finalize` on
-    /// the portable round function, for SHA-224 and SHA-256, at every length
-    /// to 600 bytes from an unaligned start.
+    /// The one-shot `digest`, which on SHA-NI builds its padded tail in
+    /// registers and compresses in one call, against `new`, `update` and
+    /// `finalize` on the portable round function, for SHA-224 and SHA-256,
+    /// at every length to 1024 bytes from an unaligned start.
     #[test]
     fn the_one_shot_digest_matches_the_portable_streaming_one() {
         fn portable<const N: usize>(iv: [u32; 8], msg: &[u8]) -> [u8; N] {
@@ -1399,8 +1384,8 @@ mod tests {
             }
             out
         }
-        let source = pattern(603, 9);
-        for len in 0..=600usize {
+        let source = pattern(1027, 9);
+        for len in 0..=1024usize {
             let msg = &source[3..3 + len];
             assert_eq!(
                 Sha256::digest(msg),
@@ -1563,11 +1548,67 @@ mod tests {
         assert_eq!(hmac_sha256_finish(&Sha256::default(), &outer), None);
     }
 
+    /// `x86::digest`, which reads a message's whole blocks in place and
+    /// builds its padded tail in registers, against padding by hand and the
+    /// portable compression: every length to 1024 bytes, so every way the
+    /// tail splits into whole sixteen-byte loads, a part of one, the `0x80`
+    /// and zeros, on both sides of the 56-byte point where the length takes
+    /// a second block; from three alignments, from the IV and from arbitrary
+    /// starting states, since the kernel takes any chaining value.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_sha_ni_digest_matches_the_portable_path_at_every_length() {
+        if !sha_ni() {
+            println!("no SHA-NI; x86::digest was not exercised");
+            return;
+        }
+        fn portable(start: [u32; 8], msg: &[u8]) -> [u32; 8] {
+            let mut padded = msg.to_vec();
+            padded.push(0x80);
+            while padded.len() % 64 != 56 {
+                padded.push(0);
+            }
+            padded.extend_from_slice(&((msg.len() as u64) * 8).to_be_bytes());
+            let mut core = Core256::new(start);
+            for block in padded.chunks_exact(64) {
+                core.compress(block);
+            }
+            core.h
+        }
+        let lengths: std::vec::Vec<usize> = (0..=1024).collect();
+        for edge in [
+            55, 56, 63, 64, 119, 120, 127, 128, 183, 184, 191, 192, 1023, 1024,
+        ] {
+            assert!(lengths.contains(&edge));
+        }
+        let source = pattern(1024 + 16, 21);
+        let mut checked = 0;
+        for &len in &lengths {
+            for offset in [0, 1, 7] {
+                let msg = &source[offset..offset + len];
+                let random: [u32; 8] = core::array::from_fn(|i| {
+                    (len as u32 ^ ((offset as u32) << 16)).wrapping_mul(0x9e37_79b9) ^ K256[i * 7]
+                });
+                for start in [IV256, random] {
+                    let mut got = start;
+                    // SAFETY: `sha_ni()` is the feature test this requires.
+                    unsafe { x86::digest(&mut got, msg) };
+                    assert_eq!(got, portable(start, msg), "{len} bytes at offset {offset}");
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, lengths.len() * 3 * 2);
+    }
+
     /// The SHA-NI short paths wipe their padded tails and pads when they
     /// return. Each guard is observed at its drop: if the wipe is removed from
     /// `Scratch`'s `Drop`, the padding's `0x80` or the key pad is still in the
     /// array and `dirty` is non-zero, so this fails. Checked: with the wipe
-    /// deleted, the one-shot digest's assertion fails with `(1, 1)`.
+    /// deleted, the SHA-512 one-shot's assertion fails.
+    ///
+    /// SHA-256's one-shot digest has no guard to observe: it builds the
+    /// padded tail in registers (`x86::digest`) and stores none of it.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     #[test]
     fn the_sha_ni_short_paths_wipe_their_scratch() {
@@ -1577,11 +1618,6 @@ mod tests {
             return;
         }
         let msg = pattern(100, 9);
-
-        probe::reset();
-        let mut h = IV256;
-        one_shot_sha_ni(&mut h, &msg);
-        assert_eq!(probe::snapshot(), (1, 0), "one-shot digest: padded tail");
 
         probe::reset();
         let _ = <Sha512 as Digest>::digest(&msg);
