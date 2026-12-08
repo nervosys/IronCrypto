@@ -81,6 +81,44 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Added
 
+- **`ic_sig::tsp`: RFC 3161 time-stamp tokens, verified.** For C2PA's
+  `sigTst2` and anything else that carries a TSA's token; the caller fetches
+  the token, and nothing here touches the network. `ic_pkix::tsp` reads a
+  `TimeStampToken` -- CMS `SignedData` (RFC 5652) over a `TSTInfo` -- in
+  strict DER without allocating: one `SignerInfo`, signed attributes in DER
+  order with `content-type`, `message-digest` and a signing-certificate
+  attribute, each type once, a `genTime` held to RFC 3161 section 2.4.2,
+  `ordering` not written as its default, no critical `TSTInfo` extension,
+  and the few certificate fields a token refers to (`tsp::Certificate`).
+  `ic_sig::tsp::verify` and `verify_imprint` check the imprint over the
+  caller's data, `content-type` and `message-digest` against the content,
+  the certificate against the `SignerInfo` and the first `ESSCertIDv2` (RFC
+  5035, RFC 5816), by hash and by issuer and serial number where given, and
+  the signature: ECDSA on P-256, P-384 and P-521, RSA PKCS#1 v1.5 and
+  RSASSA-PSS, and Ed25519 (RFC 8419), each held to its digest algorithm.
+  `Verified` gives `gen_time`, `serial`, `policy`, `tsa_cert_der`, `nonce`
+  and `accuracy`. The certificate comes from the token or from
+  `VerifyOptions::tsa_certificate`; its chain is the caller's to validate,
+  and `check_time_stamping_eku` checks RFC 3161 section 2.3's critical,
+  sole id-kp-timeStamping. SHA-1 is not implemented, so a SHA-1 imprint, and
+  a token identifying its certificate only by RFC 2634's `ESSCertID`, are
+  `Unsupported`. `ic_sig::cose` adds `c2pa_timestamp_to_be_signed`,
+  `sig_tst2_tokens` and `verify_sig_tst2`, for C2PA 2.2 section 10.3.2.5's
+  v2 time-stamps over a COSE_Sign1's countersignature structure, and
+  `Sign1::signature_encoded`. `verify_sig_tst2` succeeds only with at least
+  one verified token: a message without `sigTst2` is `InvalidParameter`, and
+  a `sigTst2` in the protected header, where C2PA does not put it, is
+  refused rather than passed over; where a time-stamp is optional, ask
+  `sig_tst2_tokens` first. `ic_pkix::der` gains `Reader::any`,
+  `expect_element`, `integer_bytes` and `check_set_of_order`. RFC 3161
+  publishes no token: checked against tokens OpenSSL 3.5.9 issued
+  (`scripts/gen_tst_vectors.py`, `testvectors/rfc3161-tst.json`), read field
+  for field as OpenSSL reads them, and against a C2PA v2 time-stamp whose
+  countersignature structure the script built independently. Ontology entry
+  `rfc3161-tst` (class `signed-message`); standards RFC 3161, 5816, 5035 and
+  5652 added. A CAST over one of those tokens, so `TEST_COUNT` is 155, 96
+  approved-only, and both integrity tags are new.
+
 - **`ic_sig::cose`: COSE_Sign1 (RFC 9052), signed and verified.** For
   C2PA manifests: `sign1` and `sign1_detached` sign through any
   `ic_core::sig::Signer` with the certificate chain in a protected `x5chain`

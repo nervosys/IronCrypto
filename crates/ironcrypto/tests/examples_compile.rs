@@ -1492,6 +1492,28 @@ let verified = ic_sig::cose::verify1(&signed, Some(payload), b\"\", &leaf_key)?;
     Ok(())
 }
 
+/// An RFC 3161 time-stamp token, verified, and its TSA certificate's
+/// extended key usage checked.
+#[test]
+fn rfc3161_tst_example_compiles_and_matches() -> Result<()> {
+    let Some(file) = ic_vectors::VectorFile::load_or_report("rfc3161-tst") else {
+        return Ok(());
+    };
+    let case = file.cases.iter().find(|c| c["name"] == "es256").unwrap();
+    let token_bytes = ic_vectors::hex_field(case, "token");
+    let data_bytes = ic_vectors::hex_field(case, "data");
+    let (token, data) = (&token_bytes[..], &data_bytes[..]);
+    let verified = ic_sig::tsp::verify(token, data, &ic_sig::tsp::VerifyOptions::default())?;
+    ic_sig::tsp::check_time_stamping_eku(verified.tsa_cert_der)?;
+    assert_eq!(verified.gen_time.as_str(), case["gen_time"]);
+    check_example(
+        "rfc3161-tst",
+        "let verified = ic_sig::tsp::verify(token, data, &ic_sig::tsp::VerifyOptions::default())?;
+ic_sig::tsp::check_time_stamping_eku(verified.tsa_cert_der)?;",
+    );
+    Ok(())
+}
+
 /// Encrypted PKCS#8, in the form OpenSSL reads.
 #[test]
 fn pkcs8_pbes2_example_compiles_and_matches() -> Result<()> {

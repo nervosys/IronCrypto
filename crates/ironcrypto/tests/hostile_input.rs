@@ -1132,6 +1132,7 @@ fn hammered_here() -> Vec<&'static str> {
         "passphrase-seal",
         "pkcs8-pbes2",
         "cose-sign1",
+        "rfc3161-tst",
         "oprf-p256-sha256",
         "opaque-3dh-p256",
         "chacha20-poly1305-openssh",
@@ -1561,6 +1562,60 @@ fn cose_sign1_verification_is_total_and_sound() {
                 // Only the unprotected header is outside the signature.
                 assert_eq!(v.message().protected_bytes(), &protected[..]);
                 assert_eq!(v.payload(), Some(&b"payload"[..]));
+            }
+        }
+    }
+}
+
+/// RFC 3161 tokens from the other side: random bytes, DER-shaped junk,
+/// every truncation and one-byte changes throughout a token OpenSSL issued.
+/// Nothing panics, and a change that verifies changed nothing the TSA
+/// signed: only the SignedData's digestAlgorithms is outside the signature.
+#[test]
+fn rfc3161_tst_verification_is_total_and_sound() {
+    use ironcrypto::sig::tsp::{self, VerifyOptions};
+    let Some(file) = ic_vectors::VectorFile::load_or_report("rfc3161-tst") else {
+        return;
+    };
+    let mut rng = Rng::new(0x3161);
+    let opts = VerifyOptions::default();
+    for case in file.cases.iter().filter(|c| c["kind"] == "token") {
+        if cfg!(ic_approved_only) && case["name"] == "ed25519" {
+            continue;
+        }
+        let token = ic_vectors::hex_field(case, "token");
+        let data = ic_vectors::hex_field(case, "data");
+        let cert = ic_vectors::hex_field(case, "tsa_cert");
+        let opts = VerifyOptions {
+            tsa_certificate: (case["cert_included"] == "false").then_some(&cert[..]),
+            ..opts
+        };
+        let good = tsp::verify(&token, &data, &opts);
+        for junk in hostile_inputs(&mut rng, 120, 60) {
+            assert!(tsp::verify(&junk, &data, &opts).is_err());
+            let _ = ironcrypto::pkix::tsp::TimeStampToken::parse(&junk);
+            let _ = ironcrypto::pkix::tsp::Certificate::parse(&junk);
+            let _ = tsp::check_time_stamping_eku(&junk);
+        }
+        // Junk behind the token's own opening bytes.
+        for _ in 0..300 {
+            let mut m = token[..2 + rng.below(token.len() - 2)].to_vec();
+            let extra = rng.below(40);
+            m.extend((0..extra).map(|_| rng.byte()));
+            assert!(tsp::verify(&m, &data, &opts).is_err());
+        }
+        for n in (0..token.len()).step_by(7) {
+            assert!(tsp::verify(&token[..n], &data, &opts).is_err(), "{n}");
+        }
+        let Ok(good) = good else {
+            continue; // the ESSCertID-only token: unsupported throughout
+        };
+        for i in 0..token.len() {
+            let mut m = token.clone();
+            m[i] ^= 1 + rng.byte() % 255;
+            if let Ok(v) = tsp::verify(&m, &data, &opts) {
+                assert_eq!(v.tst_info, good.tst_info, "{i}");
+                assert_eq!(v.tsa_cert_der, good.tsa_cert_der, "{i}");
             }
         }
     }

@@ -1036,3 +1036,54 @@ fn algorithm_values_are_the_registrys() {
     assert_eq!(Algorithm::DEFAULT, Algorithm::Es384);
     assert_eq!(Algorithm::from_value(-9), None);
 }
+
+/// `verify_sig_tst2` succeeds only on a message some TSA stamped, and reads
+/// `sigTst2` only where C2PA 2.2 section 10.3.2.5.4 puts it: the unprotected
+/// header. A time-stamp covers the signature, so the protected header, which
+/// the signature covers, cannot hold one.
+#[test]
+fn sig_tst2_must_be_present_and_unprotected() {
+    let (alg, signer) = signers()[1];
+    let options = crate::tsp::VerifyOptions::default();
+    let mut tst = Encoder::new();
+    tst.map(1)
+        .text("tstTokens")
+        .array(1)
+        .map(1)
+        .text("val")
+        .bytes(b"token");
+    let tst = tst.finish();
+    let sign = |b: Sign1Builder<'_>| b.sign(b"p", signer, &mut rng()).unwrap();
+
+    // None: nothing to list, and verifying is not Ok.
+    let plain = sign(Sign1Builder::new(alg));
+    let plain = Sign1::parse(&plain).unwrap();
+    assert!(sig_tst2_tokens(&plain).unwrap().is_empty());
+    assert_eq!(
+        kind(verify_sig_tst2(&plain, &options)),
+        ErrorKind::InvalidParameter
+    );
+
+    // In the protected header: refused by both, not passed over.
+    let protected =
+        sign(Sign1Builder::new(alg).protected(Label::Text(SIG_TST2), Value::Cbor(&tst)));
+    let protected = Sign1::parse(&protected).unwrap();
+    assert_eq!(
+        kind(sig_tst2_tokens(&protected)),
+        ErrorKind::MalformedEncoding
+    );
+    assert_eq!(
+        kind(verify_sig_tst2(&protected, &options)),
+        ErrorKind::MalformedEncoding
+    );
+
+    // In the unprotected header it is read, and this one is no token.
+    let unprotected =
+        sign(Sign1Builder::new(alg).unprotected(Label::Text(SIG_TST2), Value::Cbor(&tst)));
+    let unprotected = Sign1::parse(&unprotected).unwrap();
+    assert_eq!(sig_tst2_tokens(&unprotected).unwrap(), [&b"token"[..]]);
+    assert_eq!(
+        kind(verify_sig_tst2(&unprotected, &options)),
+        ErrorKind::MalformedEncoding
+    );
+}

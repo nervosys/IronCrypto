@@ -244,6 +244,84 @@ impl<'a> Reader<'a> {
         ensure!(got == want, Unsupported, "unsupported structure version");
         Ok(())
     }
+
+    /// Read the next element whatever its tag: the tag, the content, and the
+    /// whole encoding, header included.
+    ///
+    /// Only single-byte tags are read. The high-tag-number form (a low five
+    /// bits of `0x1f`) appears in nothing this crate parses and is refused,
+    /// so a tag here is always exactly one byte.
+    pub fn any(&mut self) -> Result<(u8, &'a [u8], &'a [u8])> {
+        let start = self.pos;
+        let tag = self.byte()?;
+        ensure!(tag & 0x1f != 0x1f, MalformedEncoding, "multi-byte der tag");
+        let len = self.length()?;
+        let content = self.take(len)?;
+        Ok((tag, content, &self.input[start..self.pos]))
+    }
+
+    /// Read the next element, which must carry `tag`, and return its whole
+    /// encoding, header included: for a field that is hashed, compared or
+    /// handed on as it stands, such as a `Name` or a `SubjectPublicKeyInfo`.
+    pub fn expect_element(&mut self, tag: u8) -> Result<&'a [u8]> {
+        let (actual, _, whole) = self.any()?;
+        ensure!(actual == tag, MalformedEncoding, "unexpected der tag");
+        Ok(whole)
+    }
+
+    /// Read an `INTEGER` of either sign and return its content bytes, which
+    /// must be the minimal two's-complement encoding: for a serial number,
+    /// which is compared as it is written rather than used as a number.
+    pub fn integer_bytes(&mut self) -> Result<&'a [u8]> {
+        let raw = self.expect(INTEGER)?;
+        ensure!(!raw.is_empty(), MalformedEncoding, "empty der integer");
+        if raw.len() > 1 {
+            // A leading 0x00 before a clear sign bit, or 0xff before a set
+            // one, adds nothing: the value has a shorter encoding.
+            let redundant =
+                (raw[0] == 0x00 && raw[1] & 0x80 == 0) || (raw[0] == 0xff && raw[1] & 0x80 != 0);
+            ensure!(!redundant, MalformedEncoding, "non-minimal der integer");
+        }
+        Ok(raw)
+    }
+}
+
+/// Check that the elements of a DER `SET OF` are in the order X.690 section
+/// 11.6 requires: ascending, comparing encodings as octet strings with the
+/// shorter padded at its end with zeros. `content` is the set's content,
+/// without its own header; each element must be well formed.
+///
+/// A `SET OF` a signature covers, such as CMS `SignedAttributes`, has one
+/// encoding only if this holds.
+pub fn check_set_of_order(content: &[u8]) -> Result<()> {
+    let mut r = Reader::new(content);
+    let mut previous: Option<&[u8]> = None;
+    while !r.is_empty() {
+        let (_, _, whole) = r.any()?;
+        if let Some(p) = previous {
+            ensure!(
+                padded_cmp(p, whole) != core::cmp::Ordering::Greater,
+                MalformedEncoding,
+                "der set of out of order"
+            );
+        }
+        previous = Some(whole);
+    }
+    Ok(())
+}
+
+/// Compare two encodings as X.690 section 11.6 does: the shorter padded at
+/// its end with zero bytes.
+fn padded_cmp(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
+    let n = a.len().max(b.len());
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x.cmp(&y);
+        }
+    }
+    core::cmp::Ordering::Equal
 }
 
 /// Builds DER backwards from the end of a buffer.
