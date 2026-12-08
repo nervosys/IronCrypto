@@ -180,13 +180,32 @@ pub fn rej_ntt_poly(rho: &[u8; 32], s: u8, r: u8) -> Poly {
 /// Shared by [`rej_ntt_poly`] and the four-way sampler in `crate::lanes`, so
 /// that the two cannot differ in the rule. `block` is a whole SHAKE-128 rate,
 /// a multiple of three bytes, so no candidate straddles two blocks.
-pub(crate) fn rej_uniform_block(out: &mut Poly, mut filled: usize, block: &[u8]) -> usize {
+///
+/// With AVX2, eight candidates at a time (`crate::avx2::rej_uniform`), the
+/// same coefficients from the same bytes. That form also writes scratch into
+/// coefficients at and above the returned count, which a later block
+/// overwrites; every caller samples until the count reaches `N`. It indexes
+/// a table by which candidates were accepted, where this loop branches on
+/// them: either way a function of the public `rho` alone.
+#[allow(unsafe_code)]
+pub(crate) fn rej_uniform_block(out: &mut Poly, filled: usize, block: &[u8]) -> usize {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if crate::poly::avx2() {
+        // SAFETY: `avx2()` is the feature test `avx2::rej_uniform` requires.
+        return unsafe { crate::avx2::rej_uniform(&mut out.c, filled, block) };
+    }
+    rej_uniform_scalar(&mut out.c, filled, block)
+}
+
+/// [`rej_uniform_block`] three bytes at a time: the portable form, and the
+/// AVX2 form's tail.
+pub(crate) fn rej_uniform_scalar(out: &mut [i32; N], mut filled: usize, block: &[u8]) -> usize {
     for three in block.chunks_exact(3) {
         if filled >= N {
             break;
         }
         if let Some(z) = coeff_from_three_bytes(three[0], three[1], three[2]) {
-            out.c[filled] = z;
+            out[filled] = z;
             filled += 1;
         }
     }

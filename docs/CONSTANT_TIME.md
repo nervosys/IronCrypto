@@ -1760,7 +1760,7 @@ One step is argued, not proved: chaining `pointwise_acc` along a row.
 IronProof proves one call for an accumulator inside `+-8q` (`+-67043336`),
 and reports that the output, up to `+-72558059`, is not inside that bound
 again. The library never relies on that. Both callers in `scheme.rs`
-(`row_times`, and signing's `w = A*y`) start each accumulator at
+(`row_sum`, under `row_times`, and signing's `w = A*y`) start each accumulator at
 `Poly::ZERO` and make exactly `l` calls, at most 7 (ML-DSA-87's `l`). Each
 call adds one Montgomery product, which IronProof bounds by `5514723` (the
 `pointwise` output). So before call `j` the accumulator is within
@@ -1768,7 +1768,11 @@ call adds one Montgomery product, which IronProof bounds by `5514723` (the
 the last call it is within `7 * 5514723 = 38603061 < 8q`, which is what
 `reduce` takes. The generator checks the same inequality (`7 products ->
 pointwise_acc accumulator` in `scripts/gen_mldsa_avx2.py`). The induction
-over the calls is this argument; no tool checked it.
+over the calls is this argument; no tool checked it. Verification
+(`w1_encoded`, 2026-12-07) then subtracts one more product, `c * t1`, from
+a row's reduced sum and reduces again: within `6283009 + 5514723 = 11797732`,
+inside the same `reduce` precondition, so each row takes one inverse
+transform rather than two.
 
 ### Signing's rounding and bound checks, 2026-12-03
 

@@ -191,18 +191,18 @@ pub(crate) fn mcdt_and_wipe() -> (ic_core::mcdt::Guard, ic_core::vregs::Wipe) {
 macro_rules! ml_dsa {
     ($k:literal, $l:literal, $eta:literal, $eta_bits:ident, $tau:literal, $gamma1:expr, $gamma2:ident, $omega:literal, $c_tilde:literal) => {
         use $crate::encode::{
-            bit_pack, bit_unpack, hint_bools, hint_pack_bits, hint_unpack_bits,
+            bit_pack, bit_unpack, hint_pack_bits, hint_unpack_bits,
             packed_len, simple_bit_pack, simple_bit_unpack, w1_bits, z_bits, HintRow, T0_BITS,
             T1_BITS,
         };
         #[cfg(test)]
-        use $crate::encode::{hint_pack, hint_unpack};
+        use $crate::encode::{hint_bools, hint_pack, hint_unpack};
         use $crate::poly::{Poly, N};
         use $crate::rounding::{
-            form_z, hint_bits, low_check, normalize_high, power2round_poly, reduce_sum, use_hint_poly, Flags, D,
+            form_z, hint_bits, low_check, normalize_high, power2round_poly, reduce_sum, use_hint, Flags, D,
         };
         #[cfg(test)]
-        use $crate::rounding::{decompose_poly, make_hint_poly};
+        use $crate::rounding::{decompose_poly, make_hint_poly, use_hint_poly};
         #[cfg(any(test, feature = "std"))]
         use $crate::lanes::Task;
         use $crate::sample::{expand_mask_poly, rej_bounded_poly, rej_ntt_poly, sample_in_ball};
@@ -538,6 +538,170 @@ macro_rules! ml_dsa {
                     }
                 }
                 assert_eq!(checked, 48, "the comparison did not run");
+            }
+
+            /// `w1'` as verification computed it before [`w1_encoded`]: two
+            /// inverse transforms a row, `c * t1` subtracted after them, and
+            /// `UseHint` over every coefficient by the portable
+            /// [`use_hint_poly`].
+            fn w1_reference(
+                pk: &[u8; PUBLIC_KEY_LEN],
+                c_tilde: &[u8; C_TILDE_LEN],
+                z: &[Poly; L],
+                hints: &[HintRow; K],
+            ) -> [u8; K * W1_LEN] {
+                let mut rho = [0u8; 32];
+                rho.copy_from_slice(&pk[..32]);
+                let mut c = sample_in_ball(c_tilde, TAU);
+                c.ntt();
+                let z_hat = ntt_vec(z);
+                let a = expand_a(&rho);
+                let mut out = [0u8; K * W1_LEN];
+                for (r, chunk) in out.chunks_mut(W1_LEN).enumerate() {
+                    let mut t1 = Poly::ZERO;
+                    simple_bit_unpack(&pk[32 + r * T1_LEN..][..T1_LEN], T1_BITS, &mut t1);
+                    for coeff in t1.c.iter_mut() {
+                        *coeff <<= D;
+                    }
+                    t1.ntt();
+                    let mut acc = Poly::ZERO;
+                    for (cell, v) in a[r].iter().zip(z_hat.iter()) {
+                        acc = acc.add(&cell.pointwise(v));
+                    }
+                    acc.reduce();
+                    acc.inv_ntt();
+                    let mut w = acc.sub(&scale(&c, &t1));
+                    w.normalize();
+                    let w1 = use_hint_poly(&hint_bools(&hints[r]), &w, GAMMA2);
+                    simple_bit_pack(&w1, w1_bits(GAMMA2), chunk);
+                }
+                out
+            }
+
+            /// Verification's `w1'` against [`w1_reference`], byte for byte,
+            /// held and streamed, over random keys and messages: for each
+            /// valid signature, then with the challenge changed, with hints
+            /// set, cleared and moved, and with `z` changed inside its bound,
+            /// each of which gives a `w1'` unrelated to the signer's. Then
+            /// the verdict against [`verify_framed_held`] for those and for
+            /// damage the decoder refuses: `z` at its bound, a hint index out
+            /// of order, a count past `omega`.
+            #[test]
+            fn verification_w1_matches_the_two_transform_form() {
+                let mut x = 0x7631_5f76_6572_6966u64;
+                let mut next = move || {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x
+                };
+                let (mut compared, mut hinted, mut verdicts) = (0, 0, 0);
+                for _ in 0..6 {
+                    let xi: [u8; 32] = core::array::from_fn(|_| next() as u8);
+                    let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                    assert!(keygen(&xi, &mut pk, &mut sk));
+                    for _ in 0..4 {
+                        let msg: [u8; 24] = core::array::from_fn(|_| next() as u8);
+                        let rnd: [u8; 32] = core::array::from_fn(|_| next() as u8);
+                        let mut sig = [0u8; SIGNATURE_LEN];
+                        assert!(sign(&sk, &msg, b"", &rnd, &mut sig));
+                        assert!(verify(&pk, &msg, b"", &sig));
+
+                        let mut c_tilde = [0u8; C_TILDE_LEN];
+                        c_tilde.copy_from_slice(&sig[..C_TILDE_LEN]);
+                        let mut z = [Poly::ZERO; L];
+                        for (i, p) in z.iter_mut().enumerate() {
+                            let at = C_TILDE_LEN + i * Z_LEN;
+                            bit_unpack(&sig[at..at + Z_LEN], GAMMA1, z_bits(GAMMA1), p);
+                        }
+                        let mut hints: [HintRow; K] = [[0u8; N / 8]; K];
+                        let hint_at = SIGNATURE_LEN - OMEGA - K;
+                        assert!(hint_unpack_bits(&sig[hint_at..], OMEGA, &mut hints));
+
+                        for variant in 0..8 {
+                            let (mut c2, mut z2, mut h2) = (c_tilde, z, hints);
+                            let pick = |n: u64| (n % N as u64) as usize;
+                            match variant {
+                                0 => {}
+                                1 => c2[(next() % C_TILDE_LEN as u64) as usize] ^= 1 << (next() % 8),
+                                2 => {
+                                    // A hint set in every row.
+                                    for row in h2.iter_mut() {
+                                        let j = pick(next());
+                                        row[j / 8] |= 1 << (j % 8);
+                                    }
+                                }
+                                3 => h2 = [[0u8; N / 8]; K],
+                                4 => {
+                                    // Every row's hints moved by one place.
+                                    for row in h2.iter_mut() {
+                                        let mut moved = [0u8; N / 8];
+                                        for j in 0..N {
+                                            if (row[j / 8] >> (j % 8)) & 1 == 1 {
+                                                let k = (j + 1) % N;
+                                                moved[k / 8] |= 1 << (k % 8);
+                                            }
+                                        }
+                                        *row = moved;
+                                    }
+                                }
+                                5 => h2 = [[0xff; N / 8]; K],
+                                _ => {
+                                    // `z` changed inside its bound.
+                                    let b = GAMMA1 - BETA - 1;
+                                    for p in z2.iter_mut() {
+                                        let j = pick(next());
+                                        p.c[j] = (next() % (2 * b as u64 + 1)) as i32 - b;
+                                    }
+                                }
+                            }
+                            hinted += h2.iter().flatten().map(|b| b.count_ones()).sum::<u32>();
+                            let want = w1_reference(&pk, &c2, &z2, &h2);
+                            let (mut za, mut zb) = (z2, z2);
+                            assert_eq!(w1_encoded::<false>(&pk, &c2, &mut za, &h2), want, "held, variant {variant}");
+                            assert_eq!(w1_encoded::<true>(&pk, &c2, &mut zb, &h2), want, "streamed, variant {variant}");
+                            compared += 1;
+                        }
+
+                        // Damage to the encoded signature, verdict for verdict.
+                        let z_first = C_TILDE_LEN;
+                        let pick_z = |n: u64| (n % N as u64) as usize;
+                        let mut damaged = std::vec::Vec::new();
+                        let mut s = sig;
+                        s[(next() % C_TILDE_LEN as u64) as usize] ^= 1;
+                        damaged.push(s);
+                        for bound in [GAMMA1 - BETA, -(GAMMA1 - BETA)] {
+                            // One coefficient of z[0] at the bound, which is refused.
+                            let mut s = sig;
+                            let mut z0 = z[0];
+                            z0.c[pick_z(next())] = bound;
+                            bit_pack(&z0, GAMMA1, z_bits(GAMMA1), &mut s[z_first..z_first + Z_LEN]);
+                            assert!(!verify(&pk, &msg, b"", &s), "z at the bound is refused");
+                            damaged.push(s);
+                        }
+                        let mut s = sig;
+                        s[SIGNATURE_LEN - 1] = (OMEGA + 1) as u8;
+                        damaged.push(s);
+                        let mut s = sig;
+                        if s[SIGNATURE_LEN - K] >= 2 {
+                            s.swap(hint_at, hint_at + 1);
+                            damaged.push(s);
+                        }
+                        let mut s = sig;
+                        s[hint_at + (next() % OMEGA as u64) as usize] ^= 1 << (next() % 8);
+                        damaged.push(s);
+                        damaged.push(sig);
+                        for (n, s) in damaged.iter().enumerate() {
+                            let want = verify_framed_held(&pk, DOMAIN_PURE, &[&msg], b"", s);
+                            assert_eq!(verify(&pk, &msg, b"", s), want, "damage {n}");
+                            assert_eq!(verify_streamed(&pk, &msg, b"", s), want, "streamed, damage {n}");
+                            verdicts += 1;
+                        }
+                    }
+                }
+                assert_eq!(compared, 6 * 4 * 8, "the comparison did not run");
+                assert!(hinted > 6 * 4 * (OMEGA as u32), "{hinted}");
+                assert!(verdicts >= 6 * 4 * 5, "{verdicts}");
             }
 
             /// Every `_streamed` entry point gives what its default
@@ -953,6 +1117,15 @@ macro_rules! ml_dsa {
             /// contributes `R`, so a product needs no correction but a bare round
             /// trip does.
             fn row_times(&self, r: usize, v_hat: &[Poly]) -> Poly {
+                let mut acc = self.row_sum(r, v_hat);
+                acc.inv_ntt();
+                acc
+            }
+
+            /// [`MatrixSource::row_times`] before its inverse transform: the
+            /// sum, reduced, still in the transform domain, where
+            /// verification subtracts `c * t1` before its one inverse.
+            fn row_sum(&self, r: usize, v_hat: &[Poly]) -> Poly {
                 let mut acc = Poly::ZERO;
                 for (s, v) in v_hat.iter().enumerate().take(L) {
                     self.mul_acc(&mut acc, r, s, v);
@@ -962,7 +1135,6 @@ macro_rules! ml_dsa {
                 // each just under q can reach 256 * l * q, past i32, which with
                 // overflow checks on is a panic. Reducing changes no value mod q.
                 reduce_sum(&mut acc);
-                acc.inv_ntt();
                 acc
             }
         }
@@ -1059,12 +1231,12 @@ macro_rules! ml_dsa {
             }
 
             // Once per row rather than per entry, so each arm runs its own
-            // row's loop.
-            fn row_times(&self, r: usize, v_hat: &[Poly]) -> Poly {
+            // row's loop; `row_times` reaches it through the default.
+            fn row_sum(&self, r: usize, v_hat: &[Poly]) -> Poly {
                 match self {
                     #[cfg(feature = "std")]
-                    Matrix::Held(m) => m.row_times(r, v_hat),
-                    Matrix::Streamed(m) => m.row_times(r, v_hat),
+                    Matrix::Held(m) => m.row_sum(r, v_hat),
+                    Matrix::Streamed(m) => m.row_sum(r, v_hat),
                 }
             }
         }
@@ -2090,9 +2262,6 @@ macro_rules! ml_dsa {
             mu: &[u8; MU_LEN],
             sig: &[u8; SIGNATURE_LEN],
         ) -> bool {
-            let mut rho = [0u8; 32];
-            rho.copy_from_slice(&pk[..32]);
-
             // sigDecode, with every rejection the encoding allows.
             let mut c_tilde = [0u8; C_TILDE_LEN];
             c_tilde.copy_from_slice(&sig[..C_TILDE_LEN]);
@@ -2109,37 +2278,17 @@ macro_rules! ml_dsa {
 
             // ||z||inf < gamma1 - beta. Checked before any expensive work, and before
             // the hash comparison, because it is cheap and rejects malformed input.
-            for p in z.iter_mut() {
-                p.reduce();
+            // BitUnpack gives `gamma1 - v` for `v < 2 * gamma1`, so every
+            // coefficient is already in [-gamma1 + 1, gamma1], where `reduce32`
+            // changes nothing (it subtracts a multiple of q only from 2^22 up),
+            // and none is reduced here.
+            for p in z.iter() {
                 if p.exceeds(GAMMA1 - BETA) {
                     return false;
                 }
             }
 
-            let mut c = sample_in_ball(&c_tilde, TAU);
-            c.ntt();
-            let a = matrix::<STREAMED>(&rho);
-
-            // w' = A*z - c*t1*2^d, then w1 = UseHint(h, w'), a row at a time:
-            // row r needs only row r of A, t1[r] and h[r], so each is decoded,
-            // used and encoded before the next.
-            for p in z.iter_mut() {
-                p.ntt();
-            }
-            let mut w1_packed = [0u8; K * W1_LEN];
-            for (r, (hint, chunk)) in hints.iter().zip(w1_packed.chunks_mut(W1_LEN)).enumerate() {
-                let mut t1 = Poly::ZERO;
-                simple_bit_unpack(&pk[32 + r * T1_LEN..][..T1_LEN], T1_BITS, &mut t1);
-                for coeff in t1.c.iter_mut() {
-                    *coeff <<= D;
-                }
-                t1.ntt();
-                let mut w_approx = a.row_times(r, &z);
-                w_approx.sub_assign(&scale(&c, &t1));
-                w_approx.normalize();
-                let w1 = use_hint_poly(&hint_bools(hint), &w_approx, GAMMA2);
-                simple_bit_pack(&w1, w1_bits(GAMMA2), chunk);
-            }
+            let w1_packed = w1_encoded::<STREAMED>(pk, &c_tilde, &mut z, &hints);
 
             let mut expected = [0u8; C_TILDE_LEN];
             h(&[mu, &w1_packed], &mut expected);
@@ -2151,6 +2300,64 @@ macro_rules! ml_dsa {
                 diff |= a ^ b;
             }
             diff == 0
+        }
+
+        /// Algorithm 8 lines 9 and 10, then `w1Encode`, for a decoded
+        /// signature whose `z` passed its bound: `UseHint(h, A*z - c*t1*2^d)`,
+        /// packed. `z` is left transformed.
+        ///
+        /// A row at a time: row r needs only row r of `A`, `t1[r]` and
+        /// `h[r]`, so each is decoded, used and encoded before the next.
+        /// `c * t1` is subtracted in the transform domain, where both terms
+        /// carry the same Montgomery factor, so each row takes one inverse
+        /// transform rather than one for each term. `UseHint` is `HighBits`
+        /// wherever the hint is clear, so the row's high bits come from
+        /// [`normalize_high`], signing's kernel, and only the set hints, at
+        /// most `omega` over all rows, go through [`use_hint`] one at a
+        /// time. Everything here is public: the key, the signature and what
+        /// they give.
+        fn w1_encoded<const STREAMED: bool>(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            c_tilde: &[u8; C_TILDE_LEN],
+            z: &mut [Poly; L],
+            hints: &[HintRow; K],
+        ) -> [u8; K * W1_LEN] {
+            let mut rho = [0u8; 32];
+            rho.copy_from_slice(&pk[..32]);
+            let mut c = sample_in_ball(c_tilde, TAU);
+            c.ntt();
+            let a = matrix::<STREAMED>(&rho);
+            for p in z.iter_mut() {
+                p.ntt();
+            }
+            let mut w1_packed = [0u8; K * W1_LEN];
+            for (r, (hint, chunk)) in hints.iter().zip(w1_packed.chunks_mut(W1_LEN)).enumerate() {
+                let mut t1 = Poly::ZERO;
+                simple_bit_unpack(&pk[32 + r * T1_LEN..][..T1_LEN], T1_BITS, &mut t1);
+                for coeff in t1.c.iter_mut() {
+                    *coeff <<= D;
+                }
+                t1.ntt();
+                // The reduced sum is below q in magnitude and the product
+                // too, so the difference is well inside what `reduce_sum`
+                // takes, and its output is what the inverse takes.
+                let mut w = a.row_sum(r, &z[..]);
+                w.sub_assign(&c.pointwise(&t1));
+                reduce_sum(&mut w);
+                w.inv_ntt();
+                let mut w1 = Poly::ZERO;
+                normalize_high(&mut w, &mut w1, GAMMA2);
+                for (at, &byte) in hint.iter().enumerate() {
+                    let mut bits = byte;
+                    while bits != 0 {
+                        let j = 8 * at + bits.trailing_zeros() as usize;
+                        w1.c[j] = use_hint(true, w.c[j], GAMMA2);
+                        bits &= bits - 1;
+                    }
+                }
+                simple_bit_pack(&w1, w1_bits(GAMMA2), chunk);
+            }
+            w1_packed
         }
 
         /// The verifier b0dbcb4 left: the reference [`verify_framed`] is

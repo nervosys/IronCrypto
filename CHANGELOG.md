@@ -237,6 +237,28 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Changed
 
+- **ML-DSA verification about 1.3 to 1.7 times as fast on x86-64.** Split
+  first: on AVX2 a third of ML-DSA-44 verification was expanding `A`, and
+  half of that was the scalar rejection step behind the four-way Keccak.
+  That step now takes eight candidates at a time with AVX2
+  (`avx2::rej_uniform`, intrinsics, as ML-KEM's is: it sees only the
+  public `rho`), for key generation and signing as well. Verification also
+  subtracts `c * t1` before the inverse transform rather than after, one
+  inverse a row instead of two; takes `HighBits` from signing's AVX2 kernel
+  and runs `UseHint` only where a hint is set, at most `omega` coefficients,
+  rather than over every one; and no longer reduces `z`, which BitUnpack
+  leaves in range. Signatures and verdicts are unchanged: the sampler is
+  held to the scalar step over random and edge-of-`q` blocks and every
+  starting count, and verification's `w1` to the two-transform form, byte
+  for byte, held and streamed, over random keys and messages with the
+  challenge, hints and `z` changed; each break-checked. Median verify, in
+  microseconds, alternating builds, ten rounds, heavy load (71 to 80
+  compiler and solver processes): AVX2 (`--cfg ic_no_avx512`) 40.7 to 26.6
+  (ML-DSA-44), 74.3 to 55.3 (-65), 113.1 to 72.2 (-87); AVX-512 37.9 to
+  22.4, 57.0 to 39.9, 77.2 to 45.4. Key generation, whose pairwise test
+  verifies, 1.1 to 1.6 times as fast; signing at parity. What is left is
+  mostly Keccak: the four-way permutation for `A`, and `H(pk)`.
+
 - **AES key expansion runs on AES-NI.** On x86 and x86-64 with AES-NI,
   AES-128, -192 and -256 keys are expanded with `AESKEYGENASSIST`, and the
   equivalent inverse cipher's keys derived with `AESIMC`, in one
