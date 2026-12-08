@@ -1,24 +1,27 @@
 //! The CBOR that COSE needs, and no more: RFC 8949 section 4.2.1's core
-//! deterministic encoding, written and read.
+//! deterministic encoding written, and well-formed CBOR read.
 //!
 //! # What is read
 //!
-//! One well-formed data item in deterministic form, and nothing else. Each of
+//! One well-formed data item, and nothing else. In either [`Mode`] each of
 //! these is refused, as `MalformedEncoding`:
 //!
-//! - an argument not in its shortest form: a length or an integer that would
-//!   have fit in fewer bytes (section 4.2.1, "preferred serialization");
-//! - an indefinite length, and the reserved additional-information values 28
-//!   to 30;
-//! - a map whose keys are not in the bytewise lexicographic order of their
-//!   encodings, which refuses a duplicate key with it, since two equal
-//!   encodings are not in strictly increasing order;
+//! - anything truncated, or a length or count past the end of the input;
+//! - an indefinite length (additional information 31), which is valid CBOR
+//!   that this reader does not support, and the reserved values 28 to 30;
+//! - a map with the same key twice. Keys are compared as values, so `1`
+//!   written in one byte and in two is one key twice; keys that are neither
+//!   integers nor strings are compared by their encodings;
 //! - a text string that is not UTF-8;
-//! - a floating-point number or a simple value other than `false`, `true`
-//!   and `null`: COSE headers do not need them, and a float has more than one
-//!   encoding of most values;
 //! - nesting deeper than [`MAX_DEPTH`];
 //! - anything after the item, where the caller asks for exactly one.
+//!
+//! [`Mode::WellFormed`] reads heads of any length, map keys in any order,
+//! floats and simple values: what another implementation may send.
+//! [`Mode::Deterministic`] refuses each of those that RFC 8949 section 4.2.1
+//! does not produce: a head longer than its argument needs, keys out of the
+//! bytewise order of their encodings, and floats and simple values but
+//! `false`, `true` and `null`.
 //!
 //! Integers beyond 64 bits (bignum tags) are not interpreted; a tag is
 //! carried with the item it encloses, whatever its number.
@@ -153,10 +156,24 @@ impl Encoder {
     }
 }
 
+/// How strictly to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Any well-formed item within this module's limits: heads of any
+    /// length, map keys in any order. What a received message is read as.
+    #[default]
+    WellFormed,
+    /// RFC 8949 section 4.2.1 core deterministic encoding as well: shortest
+    /// heads, map keys in the bytewise order of their encodings, and no
+    /// floating-point or simple values but `false`, `true` and `null`.
+    Deterministic,
+}
+
 /// An item's head: its major type, its argument, and how many bytes the head
 /// took.
 struct Head {
     major: u8,
+    info: u8,
     arg: u64,
     len: usize,
 }
@@ -164,11 +181,11 @@ struct Head {
 fn malformed<T>() -> Result<T> {
     Err(err!(
         MalformedEncoding,
-        "cbor is malformed or not deterministic"
+        "cbor is malformed or outside what is read"
     ))
 }
 
-fn read_head(buf: &[u8]) -> Result<Head> {
+fn read_head(buf: &[u8], mode: Mode) -> Result<Head> {
     let Some(&first) = buf.first() else {
         return malformed();
     };
@@ -187,37 +204,63 @@ fn read_head(buf: &[u8]) -> Result<Head> {
             }
             // Section 4.2.1: the shortest form. A one-byte argument below 24
             // belongs in the initial byte, and each longer form must need
-            // its length.
+            // its length. A float's bytes are not an argument, and major
+            // type 7 is refused below in this mode anyway.
             let floor = match info {
                 24 => 24,
                 25 => 0x100,
                 26 => 0x1_0000,
                 _ => 0x1_0000_0000,
             };
-            if arg < floor {
+            if mode == Mode::Deterministic && arg < floor {
                 return malformed();
             }
             (arg, 1 + n)
         }
-        // 28 to 30 are reserved; 31 is an indefinite length or "break".
+        // 28 to 30 are reserved; 31 is an indefinite length or "break",
+        // which neither mode reads.
         _ => return malformed(),
     };
-    Ok(Head { major, arg, len })
+    Ok(Head {
+        major,
+        info,
+        arg,
+        len,
+    })
 }
 
 fn length(arg: u64) -> Result<usize> {
     usize::try_from(arg).map_err(|_| err!(MalformedEncoding, "cbor length too large"))
 }
 
+/// A map key as a value rather than as bytes, so that one key written with
+/// two head lengths is still one key. Keys that are not integers or strings
+/// are compared by their encodings.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Key<'a> {
+    Int(u8, u64),
+    Str(u8, &'a [u8]),
+    Other(&'a [u8]),
+}
+
+fn key_of(raw: &[u8]) -> Result<Key<'_>> {
+    let h = read_head(raw, Mode::WellFormed)?;
+    Ok(match h.major {
+        UNSIGNED | NEGATIVE => Key::Int(h.major, h.arg),
+        BYTES | TEXT => Key::Str(h.major, &raw[h.len..]),
+        _ => Key::Other(raw),
+    })
+}
+
 /// The length of the item at the start of `buf`, which is checked to be
-/// well-formed and deterministic all the way down.
-fn item_len(buf: &[u8], depth: usize) -> Result<usize> {
+/// well-formed, and in `Deterministic` mode deterministic, all the way down.
+fn item_len(buf: &[u8], depth: usize, mode: Mode) -> Result<usize> {
     ensure!(
         depth <= MAX_DEPTH,
         MalformedEncoding,
         "cbor nested too deeply"
     );
-    let h = read_head(buf)?;
+    let h = read_head(buf, mode)?;
     let rest = &buf[h.len..];
     let body = match h.major {
         UNSIGNED | NEGATIVE => 0,
@@ -243,37 +286,56 @@ fn item_len(buf: &[u8], depth: usize) -> Result<usize> {
             );
             let mut at = 0;
             let mut previous: Option<&[u8]> = None;
+            let mut keys = Vec::new();
             for _ in 0..count {
-                let n = item_len(&rest[at..], depth + 1)?;
+                let n = item_len(&rest[at..], depth + 1, mode)?;
                 if h.major == MAP {
                     let key = &rest[at..at + n];
-                    // Strictly increasing: unsorted and duplicate keys alike
-                    // are refused.
-                    if previous.is_some_and(|p| p >= key) {
-                        return Err(err!(
-                            MalformedEncoding,
-                            "cbor map keys unsorted or duplicated"
-                        ));
+                    if mode == Mode::Deterministic {
+                        // Strictly increasing: unsorted and duplicate keys
+                        // alike are refused.
+                        if previous.is_some_and(|p| p >= key) {
+                            return Err(err!(
+                                MalformedEncoding,
+                                "cbor map keys unsorted or duplicated"
+                            ));
+                        }
+                        previous = Some(key);
+                    } else {
+                        keys.push(key_of(key)?);
                     }
-                    previous = Some(key);
                     at += n;
-                    at += item_len(&rest[at..], depth + 1)?;
+                    at += item_len(&rest[at..], depth + 1, mode)?;
                 } else {
                     at += n;
                 }
             }
+            // In any order, but each key once (RFC 8949 section 5.6).
+            keys.sort_unstable();
+            ensure!(
+                keys.windows(2).all(|w| w[0] != w[1]),
+                MalformedEncoding,
+                "cbor map key duplicated"
+            );
             at
         }
-        TAG => item_len(rest, depth + 1)?,
-        _ => {
-            // Major type 7: false, true and null, in the initial byte.
-            ensure!(
-                h.len == 1 && (20..=22).contains(&h.arg),
-                MalformedEncoding,
-                "cbor float or simple value not accepted"
-            );
-            0
-        }
+        TAG => item_len(rest, depth + 1, mode)?,
+        _ => match (mode, h.info) {
+            // false, true and null, in either mode.
+            (_, 20..=22) => 0,
+            // Simple values 0 to 19 and undefined (23) in the initial byte; a
+            // one-byte simple value is well formed only from 32 (RFC 8949
+            // section 3.3); half, single and double floats.
+            (Mode::WellFormed, 0..=19 | 23) => 0,
+            (Mode::WellFormed, 24) if h.arg >= 32 => 0,
+            (Mode::WellFormed, 25..=27) => 0,
+            _ => {
+                return Err(err!(
+                    MalformedEncoding,
+                    "cbor float or simple value not accepted"
+                ))
+            }
+        },
     };
     Ok(h.len + body)
 }
@@ -281,7 +343,13 @@ fn item_len(buf: &[u8], depth: usize) -> Result<usize> {
 /// Check that `item` is exactly one well-formed, deterministic item, with
 /// nothing after it.
 pub fn check(item: &[u8]) -> Result<()> {
-    let n = item_len(item, 0)?;
+    check_with(item, Mode::Deterministic)
+}
+
+/// Check that `item` is exactly one item, read in `mode`, with nothing after
+/// it.
+pub fn check_with(item: &[u8], mode: Mode) -> Result<()> {
+    let n = item_len(item, 0, mode)?;
     ensure!(
         n == item.len(),
         MalformedEncoding,
@@ -292,6 +360,7 @@ pub fn check(item: &[u8]) -> Result<()> {
 
 /// A decoded item, borrowing from its encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Item<'a> {
     /// An unsigned integer.
     Unsigned(u64),
@@ -303,7 +372,7 @@ pub enum Item<'a> {
     Text(&'a str),
     /// An array.
     Array(Seq<'a>),
-    /// A map, its keys in order.
+    /// A map, its entries in the order the encoding has them.
     Map(Seq<'a>),
     /// A tag, and the encoding of the item it encloses.
     Tag(u64, &'a [u8]),
@@ -311,6 +380,12 @@ pub enum Item<'a> {
     Bool(bool),
     /// `null`.
     Null,
+    /// Another simple value, `undefined` (23) among them. Read only in
+    /// [`Mode::WellFormed`].
+    Simple(u8),
+    /// A floating-point number, as its big-endian half, single or double
+    /// bytes, not interpreted. Read only in [`Mode::WellFormed`].
+    Float(&'a [u8]),
 }
 
 impl Item<'_> {
@@ -331,6 +406,7 @@ impl Item<'_> {
 pub struct Seq<'a> {
     count: usize,
     body: &'a [u8],
+    mode: Mode,
 }
 
 impl<'a> Seq<'a> {
@@ -352,17 +428,22 @@ impl<'a> Seq<'a> {
         if self.body.is_empty() {
             return Ok(None);
         }
-        let (item, raw, rest) = read(self.body)?;
+        let (item, raw, rest) = read_with(self.body, self.mode)?;
         self.body = rest;
         Ok(Some((item, raw)))
     }
 }
 
-/// Read the item at the start of `buf`: the item, its encoding, and what
-/// follows it.
+/// Read the deterministic item at the start of `buf`: the item, its
+/// encoding, and what follows it.
 pub fn read(buf: &[u8]) -> Result<(Item<'_>, &[u8], &[u8])> {
-    let n = item_len(buf, 0)?;
-    let h = read_head(buf)?;
+    read_with(buf, Mode::Deterministic)
+}
+
+/// [`read`], in `mode`.
+pub fn read_with(buf: &[u8], mode: Mode) -> Result<(Item<'_>, &[u8], &[u8])> {
+    let n = item_len(buf, 0, mode)?;
+    let h = read_head(buf, mode)?;
     let content = &buf[h.len..n];
     let item = match h.major {
         UNSIGNED => Item::Unsigned(h.arg),
@@ -375,24 +456,35 @@ pub fn read(buf: &[u8]) -> Result<(Item<'_>, &[u8], &[u8])> {
         ARRAY => Item::Array(Seq {
             count: length(h.arg)?,
             body: content,
+            mode,
         }),
         MAP => Item::Map(Seq {
             count: length(h.arg)?,
             body: content,
+            mode,
         }),
         TAG => Item::Tag(h.arg, content),
-        _ => match h.arg {
+        _ => match h.info {
             20 => Item::Bool(false),
             21 => Item::Bool(true),
-            _ => Item::Null,
+            22 => Item::Null,
+            25..=27 => Item::Float(&buf[1..h.len]),
+            // item_len has refused every other value outside 0..=24.
+            _ => Item::Simple(h.arg as u8),
         },
     };
     Ok((item, &buf[..n], &buf[n..]))
 }
 
-/// Read exactly one item from `buf`, refusing anything after it.
+/// Read exactly one deterministic item from `buf`, refusing anything after
+/// it.
 pub fn read_one(buf: &[u8]) -> Result<Item<'_>> {
-    let (item, _, rest) = read(buf)?;
+    read_one_with(buf, Mode::Deterministic)
+}
+
+/// [`read_one`], in `mode`.
+pub fn read_one_with(buf: &[u8], mode: Mode) -> Result<Item<'_>> {
+    let (item, _, rest) = read_with(buf, mode)?;
     ensure!(
         rest.is_empty(),
         MalformedEncoding,
@@ -549,6 +641,93 @@ mod tests {
         let mut deeper = vec![0x81u8; MAX_DEPTH + 1];
         deeper.push(0x00);
         refused(&deeper);
+    }
+
+    fn lenient(bytes: &[u8]) -> Result<()> {
+        check_with(bytes, Mode::WellFormed)
+    }
+
+    /// What another implementation may send: read in `WellFormed` mode, and
+    /// still refused in `Deterministic` mode.
+    #[test]
+    fn well_formed_mode_reads_long_heads_unsorted_maps_floats_and_simples() {
+        for bytes in [
+            &[0x18, 0x17][..],                                       // 23, long
+            &[0x1b, 0, 0, 0, 0, 0, 0, 0, 0x01],                      // 1, in eight bytes
+            &[0x38, 0x00],                                           // -1, long
+            &[0x58, 0x01, 0xaa],                                     // a long string length
+            &[0x98, 0x01, 0x00],                                     // a long array count
+            &[0xa2, 0x02, 0x00, 0x01, 0x00],                         // {2: 0, 1: 0}
+            &[0xa2, 0x61, b'a', 0x00, 0x01, 0x00],                   // {"a": 0, 1: 0}
+            &[0xf9, 0x3c, 0x00],                                     // 1.0, half
+            &[0xfb, 0x3f, 0xf1, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a], // 1.1
+            &[0xf7],                                                 // undefined
+            &[0xf0],                                                 // simple(16)
+            &[0xf8, 0xff],                                           // simple(255)
+            &[0xd8, 0x12, 0x80],                                     // tag 18, long
+        ] {
+            lenient(bytes).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"));
+            refused(bytes);
+        }
+        assert_eq!(
+            read_one_with(&[0x18, 0x17], Mode::WellFormed)
+                .unwrap()
+                .as_i64(),
+            Some(23)
+        );
+        assert_eq!(
+            read_one_with(&[0xf9, 0x3c, 0x00], Mode::WellFormed).unwrap(),
+            Item::Float(&[0x3c, 0x00])
+        );
+        assert_eq!(
+            read_one_with(&[0xf7], Mode::WellFormed).unwrap(),
+            Item::Simple(23)
+        );
+        assert_eq!(
+            read_one_with(&[0xf8, 0xff], Mode::WellFormed).unwrap(),
+            Item::Simple(255)
+        );
+        // A nested map is read in the mode of the one around it.
+        let bytes = [0x81, 0xa2, 0x02, 0x00, 0x01, 0x00];
+        let Item::Array(mut seq) = read_one_with(&bytes, Mode::WellFormed).unwrap() else {
+            panic!("an array");
+        };
+        assert!(matches!(seq.next_item().unwrap().unwrap().0, Item::Map(_)));
+    }
+
+    /// What neither mode reads.
+    #[test]
+    fn well_formed_mode_still_refuses_duplicates_indefinite_lengths_and_overruns() {
+        let refused_both = |bytes: &[u8]| {
+            assert_eq!(
+                lenient(bytes).unwrap_err().kind(),
+                ErrorKind::MalformedEncoding,
+                "{bytes:02x?}"
+            );
+            refused(bytes);
+        };
+        refused_both(&[0xa2, 0x01, 0x00, 0x01, 0x00]); // {1: 0, 1: 0}
+        refused_both(&[0xa2, 0x01, 0x00, 0x18, 0x01, 0x00]); // 1, then 1 written long
+        refused_both(&[0xa2, 0x61, b'a', 0x00, 0x78, 0x01, b'a', 0x00]); // "a" twice
+        refused_both(&[0xa3, 0x02, 0x00, 0x01, 0x00, 0x02, 0x01]); // 2 twice, apart
+        refused_both(&[0x5f, 0x41, 0x00, 0xff]);
+        refused_both(&[0x9f, 0x01, 0xff]);
+        refused_both(&[0xbf, 0x01, 0x02, 0xff]);
+        refused_both(&[0x1c]);
+        refused_both(&[0xff]);
+        refused_both(&[0xf8, 0x10]); // a one-byte simple value under 32
+        refused_both(&[0x19, 0x01]);
+        refused_both(&[0x5b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        refused_both(&[0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        refused_both(&[0x62, 0xc3, 0x28]);
+        refused_both(&[0x01, 0x02]);
+        refused_both(&[0xf9, 0x3c]);
+        let mut deep = vec![0x81u8; MAX_DEPTH];
+        deep.push(0x00);
+        lenient(&deep).unwrap();
+        let mut deeper = vec![0x81u8; MAX_DEPTH + 1];
+        deeper.push(0x00);
+        refused_both(&deeper);
     }
 
     #[test]

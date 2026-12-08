@@ -603,6 +603,7 @@ fn crit_is_enforced() {
     // Understood once the caller says it is.
     let options = VerifyOptions {
         understood_critical: &[Label::Text("x")],
+        ..VerifyOptions::default()
     };
     verify1_with(&msg, None, b"", &options, |_| Ok(key)).unwrap();
 
@@ -693,49 +694,180 @@ fn duplicate_labels_are_refused() {
     verify1(&msg, None, b"", &key).unwrap();
 }
 
+fn canonical() -> VerifyOptions<'static> {
+    VerifyOptions {
+        require_canonical: true,
+        ..VerifyOptions::default()
+    }
+}
+
+fn verify_canonical<'a>(bytes: &'a [u8], key: &PublicKey<'_>) -> Result<Verified<'a>> {
+    verify1_with(bytes, None, b"", &canonical(), |_| Ok(*key))
+}
+
+/// RFC 9052 asks for no particular encoding of what is received, so another
+/// implementation's message verifies however it wrote its heads and maps,
+/// unless the caller asks for deterministic encoding.
 #[test]
-fn non_canonical_cbor_and_trailing_bytes_are_refused() {
+fn a_valid_message_not_in_deterministic_encoding_verifies_unless_canonical_is_required() {
+    // The protected header {1: -7} with its map count and its -7 each in a
+    // longer head than they need: b8 01 01 38 06, not a1 01 26. The
+    // unprotected header {4: h'11', 3: 0}, its keys out of order.
+    let protected = [0xb8, 0x01, 0x01, 0x38, 0x06];
+    let unprotected = [0xa2, 0x04, 0x41, 0x11, 0x03, 0x00];
+    let (msg, key) = signed_raw(&protected, &unprotected, b"p");
+    let verified = verify1(&msg, None, b"", &key).unwrap();
+    assert_eq!(verified.alg(), Algorithm::Es256);
+    assert_eq!(verified.kid(), Some(&[0x11][..]));
+    assert_eq!(verified.message().protected_bytes(), &protected[..]);
+    assert_eq!(
+        kind(verify_canonical(&msg, &key)),
+        ErrorKind::MalformedEncoding
+    );
+
+    // Each departure alone, so that each is what the option refuses.
+    for (protected, unprotected) in [
+        (&[0xa1, 0x01, 0x38, 0x06][..], &[0xa0][..]),
+        (&[0xb8, 0x01, 0x01, 0x26], &[0xa0]),
+        (&[0xa2, 0x04, 0x41, b'a', 0x01, 0x26], &[0xa0]),
+        (&[0xa1, 0x01, 0x26], &[0xa2, 0x04, 0x41, 0x11, 0x03, 0x00]),
+        (&[0xa1, 0x01, 0x26], &[0xb8, 0x00]),
+        (&[0xa1, 0x01, 0x26], &[0xa1, 0x18, 0x04, 0x41, 0x11]),
+    ] {
+        let (msg, key) = signed_raw(protected, unprotected, b"p");
+        verify1(&msg, None, b"", &key).unwrap_or_else(|e| panic!("{protected:02x?}: {e:?}"));
+        assert_eq!(
+            kind(verify_canonical(&msg, &key)),
+            ErrorKind::MalformedEncoding,
+            "{protected:02x?} {unprotected:02x?}"
+        );
+    }
+
+    // Outside the headers too: the payload's length in a longer head, 41 70
+    // -> 58 01 70, and the tag in a one-byte argument, d2 -> d8 12.
+    let (msg, key) = signed_raw(&[0xa1, 0x01, 0x26], &[0xa0], b"p");
+    verify_canonical(&msg, &key).unwrap();
+    let at = msg.iter().position(|&b| b == 0x41).unwrap();
+    let mut long = msg.clone();
+    long.splice(at..at + 1, [0x58, 0x01]);
+    let tag = [&[0xd8, 0x12][..], &msg[1..]].concat();
+    for bytes in [&long, &tag] {
+        verify1(bytes, None, b"", &key).unwrap();
+        assert_eq!(
+            kind(verify_canonical(bytes, &key)),
+            ErrorKind::MalformedEncoding
+        );
+    }
+
+    // The signature covers the protected bytes as received: the same header
+    // in its deterministic form is another message, whose signature this is
+    // not.
+    let (msg, key) = signed_raw(&protected, &[0xa0], b"p");
+    let canonical_protected = raw_message(
+        &[0xa1, 0x01, 0x26],
+        &[0xa0],
+        Some(b"p"),
+        Sign1::parse(&msg).unwrap().signature(),
+    );
+    assert_eq!(
+        kind(verify1(&canonical_protected, None, b"", &key)),
+        ErrorKind::AuthenticationFailed
+    );
+}
+
+/// What is refused in either mode: what is not well-formed, what this reader
+/// does not support, and a label twice however it is written.
+#[test]
+fn malformed_cbor_trailing_bytes_and_indefinite_lengths_are_refused_in_either_mode() {
     let (msg, key) = signed_raw(&[0xa1, 0x01, 0x26], &[0xa0], b"p");
     verify1(&msg, None, b"", &key).unwrap();
 
-    let refused = |bytes: &[u8]| {
+    let refused = |bytes: &[u8], key: &PublicKey<'_>| {
         assert_eq!(
-            kind(verify1(bytes, None, b"", &key)),
+            kind(verify1(bytes, None, b"", key)),
+            ErrorKind::MalformedEncoding,
+            "{bytes:02x?}"
+        );
+        assert_eq!(
+            kind(verify_canonical(bytes, key)),
             ErrorKind::MalformedEncoding,
             "{bytes:02x?}"
         );
     };
     // Trailing bytes, of any kind.
-    refused(&[&msg[..], &[0x00]].concat());
-    refused(&[&msg[..], &msg[..]].concat());
-    // The payload's length in a longer head than it needs: 41 70 -> 58 01 70.
-    let at = msg.iter().position(|&b| b == 0x41).unwrap();
-    let mut long = msg.clone();
-    long.splice(at..at + 1, [0x58, 0x01]);
-    refused(&long);
-    // The array as indefinite-length.
+    refused(&[&msg[..], &[0x00]].concat(), &key);
+    refused(&[&msg[..], &msg[..]].concat(), &key);
+    // Truncated, and a length past the end.
+    refused(&msg[..msg.len() - 1], &key);
+    // The signature's length, 58 40, one more than there is.
+    let mut past = msg.clone();
+    let at = past.len() - 65;
+    assert_eq!(past[at - 1..=at], [0x58, 0x40]);
+    past[at] = 0x41;
+    refused(&past, &key);
+    // The array as indefinite-length: valid CBOR, not supported here.
     let mut indefinite = msg.clone();
     indefinite[1] = 0x9f;
     indefinite.push(0xff);
-    refused(&indefinite);
-    // The tag in a one-byte argument: d2 -> d8 12.
-    refused(&[&[0xd8, 0x12][..], &msg[1..]].concat());
-    // Protected header itself not deterministic: {1: -7} as a1 01 38 06.
-    let (msg2, key2) = signed_raw(&[0xa1, 0x01, 0x38, 0x06], &[0xa0], b"p");
+    refused(&indefinite, &key);
+    // Each header map as indefinite-length.
+    for (protected, unprotected) in [
+        (&[0xbf, 0x01, 0x26, 0xff][..], &[0xa0][..]),
+        (&[0xa1, 0x01, 0x26], &[0xbf, 0xff]),
+    ] {
+        let (m, k) = signed_raw(protected, unprotected, b"p");
+        refused(&m, &k);
+    }
+    // The protected header with trailing bytes inside its string.
+    let (m, k) = signed_raw(&[0xa1, 0x01, 0x26, 0x00], &[0xa0], b"p");
+    refused(&m, &k);
+    // A label twice in one bucket, the second time in a longer head, so
+    // that its bytes differ: in the protected bucket, and in the
+    // unprotected.
+    let (m, k) = signed_raw(&[0xa2, 0x01, 0x26, 0x18, 0x01, 0x26], &[0xa0], b"p");
+    refused(&m, &k);
+    let (m, k) = signed_raw(
+        &[0xa1, 0x01, 0x26],
+        &[0xa2, 0x04, 0x41, 0x11, 0x18, 0x04, 0x41, 0x12],
+        b"p",
+    );
+    refused(&m, &k);
+    // And across the buckets, written differently in each.
+    let (m, k) = signed_raw(
+        &[0xa2, 0x01, 0x26, 0x04, 0x41, 0x11],
+        &[0xa1, 0x18, 0x04, 0x41, 0x11],
+        b"p",
+    );
+    refused(&m, &k);
+    // Unprotected alg and crit, in a longer head.
+    let (m, k) = signed_raw(&[0xa1, 0x01, 0x26], &[0xa1, 0x18, 0x01, 0x26], b"p");
+    refused(&m, &k);
+    let (m, k) = signed_raw(&[0xa1, 0x01, 0x26], &[0xa1, 0x18, 0x02, 0x81, 0x04], b"p");
+    refused(&m, &k);
+}
+
+/// Nesting is bounded: a header value [`cbor::MAX_DEPTH`] levels down from
+/// the message is read, and one more is refused, in either mode.
+#[test]
+fn nesting_beyond_the_depth_limit_is_refused() {
+    // The message is depth 0 (tagged, the tag's content is 1), the
+    // unprotected map 2, its value 3; arrays of arrays below that.
+    let nested = |levels: usize| {
+        let mut value = vec![0x81u8; levels];
+        value.push(0x00);
+        [&[0xa1, 0x3a, 0x00, 0x01, 0x00, 0x00][..], &value].concat()
+    };
+    let deepest = cbor::MAX_DEPTH - 3;
+    let (ok, key) = signed_raw(&[0xa1, 0x01, 0x26], &nested(deepest), b"p");
+    verify1(&ok, None, b"", &key).unwrap();
+    verify_canonical(&ok, &key).unwrap();
+    let (deep, key) = signed_raw(&[0xa1, 0x01, 0x26], &nested(deepest + 1), b"p");
     assert_eq!(
-        kind(verify1(&msg2, None, b"", &key2)),
+        kind(verify1(&deep, None, b"", &key)),
         ErrorKind::MalformedEncoding
     );
-    // Protected header unsorted: {4: 'a', 1: -7}.
-    let (msg3, key3) = signed_raw(&[0xa2, 0x04, 0x41, b'a', 0x01, 0x26], &[0xa0], b"p");
     assert_eq!(
-        kind(verify1(&msg3, None, b"", &key3)),
-        ErrorKind::MalformedEncoding
-    );
-    // Protected header with trailing bytes inside its string.
-    let (msg4, key4) = signed_raw(&[0xa1, 0x01, 0x26, 0x00], &[0xa0], b"p");
-    assert_eq!(
-        kind(verify1(&msg4, None, b"", &key4)),
+        kind(verify_canonical(&deep, &key)),
         ErrorKind::MalformedEncoding
     );
 }

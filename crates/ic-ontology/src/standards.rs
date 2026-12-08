@@ -1999,7 +1999,8 @@ pub static STANDARDS: &[Standard] = &[
         url: "https://www.rfc-editor.org/rfc/rfc8949",
         summary: "CBOR, and in section 4.2.1 its core deterministic encoding: shortest heads, \
                   definite lengths and map keys in bytewise order, which COSE's signed bytes \
-                  are written in and this library's reader insists on.",
+                  are written in here. The reader takes any well-formed definite-length \
+                  CBOR, and this encoding only when asked to.",
         requirements: &NO_REQS,
     },
     Standard {

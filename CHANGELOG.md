@@ -53,9 +53,12 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   ES512 as `r || s` (RFC 9053), PS256, PS384 and PS512 with hash-length
   salts and 2048-bit keys at least (RFC 8230), EdDSA (-8) as Ed25519 and RFC
   9864's Ed25519 (-19). `ic_sig::cose::cbor` is a minimal RFC 8949 section
-  4.2.1 core deterministic encoder and a reader that refuses non-shortest
-  heads, indefinite lengths, floats, unsorted or duplicate map keys and
-  trailing bytes. Verification also refuses an unprotected `alg`, an `alg`
+  4.2.1 core deterministic encoder and a reader of well-formed CBOR that
+  refuses indefinite lengths, duplicate map keys (compared as values),
+  nesting past 16 levels and trailing bytes. A received message need not be
+  deterministic: the protected header is hashed as the bytes received, so
+  unsorted maps and long heads are accepted in either header unless
+  `VerifyOptions::require_canonical` is set. Verification also refuses an unprotected `alg`, an `alg`
   the key is not for, a label in both buckets and a `crit` it does not
   understand. It does not validate the chain. Checked against RFC 9052
   appendix C.2.1 and against messages from an independent Python

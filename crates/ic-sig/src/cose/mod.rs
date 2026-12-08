@@ -62,9 +62,9 @@
 //!
 //! # What verification refuses
 //!
-//! - Anything that is not a COSE_Sign1, tagged 18 or untagged, in RFC 8949
-//!   core deterministic encoding ([`cbor`] lists what that refuses), or that
-//!   has bytes after it.
+//! - Anything that is not a COSE_Sign1, tagged 18 or untagged, in
+//!   well-formed CBOR ([`cbor`] lists what that refuses, indefinite lengths
+//!   among it), or that has bytes after it.
 //! - A message without `alg` in its protected header, or with `alg` in its
 //!   unprotected header; an `alg` not in the table above is `Unsupported`.
 //! - A key that is not the key type `alg` names, as `InvalidParameter`: an
@@ -81,6 +81,19 @@
 //!
 //! A signature that does not verify, for any reason to do with the signature,
 //! is `AuthenticationFailed`.
+//!
+//! # What verification accepts
+//!
+//! RFC 9052 does not require a received message to be in deterministic
+//! encoding, and nothing is gained by asking: the signature covers the
+//! protected header as the exact bytes the message carries, which are hashed
+//! as received and never re-encoded, and the unprotected header is not
+//! signed at all. So a map whose keys are out of order, or a head longer
+//! than its argument needs, is read in either header, and anywhere else in
+//! the message, as another implementation may write it. A caller that wants
+//! RFC 8949 core deterministic encoding throughout sets
+//! [`VerifyOptions::require_canonical`]. What this module writes is always
+//! deterministic.
 //!
 //! # What verification does not do
 //!
@@ -296,8 +309,10 @@ impl<'a> HeaderMap<'a> {
     /// The value under `label`, decoded, if present.
     #[must_use]
     pub fn item(&self, label: Label<'_>) -> Option<Item<'a>> {
-        // Every value was checked when the message was read.
-        self.get(label).and_then(|v| cbor::read_one(v).ok())
+        // Every value was checked when the message was read, in a mode no
+        // looser than this.
+        self.get(label)
+            .and_then(|v| cbor::read_one_with(v, cbor::Mode::WellFormed).ok())
     }
 
     /// Every label and encoded value.
@@ -656,17 +671,23 @@ fn read_map(mut seq: cbor::Seq<'_>) -> Result<HeaderMap<'_>> {
 }
 
 impl<'a> Sign1<'a> {
-    /// Read a COSE_Sign1, tagged or not.
+    /// Read a COSE_Sign1, tagged or not, in any well-formed encoding.
     ///
     /// `MalformedEncoding` for anything that is not one, or that breaks a
     /// rule the [module](self) lists; `Unsupported` for an `alg` not
     /// implemented here.
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
-        let mut item = cbor::read_one(bytes)?;
+        Self::parse_with(bytes, cbor::Mode::WellFormed)
+    }
+
+    /// [`parse`](Self::parse), reading the whole message, protected header
+    /// included, in `mode`.
+    pub fn parse_with(bytes: &'a [u8], mode: cbor::Mode) -> Result<Self> {
+        let mut item = cbor::read_one_with(bytes, mode)?;
         let mut tagged = false;
         if let Item::Tag(number, inner) = item {
             ensure!(number == TAG, MalformedEncoding, "not a cose_sign1 tag");
-            item = cbor::read_one(inner)?;
+            item = cbor::read_one_with(inner, mode)?;
             tagged = true;
         }
         let Item::Array(mut fields) = item else {
@@ -704,15 +725,16 @@ impl<'a> Sign1<'a> {
         let protected = if protected_bytes.is_empty() {
             HeaderMap::default()
         } else {
-            match cbor::read_one(protected_bytes)? {
+            match cbor::read_one_with(protected_bytes, mode)? {
                 Item::Map(seq) => read_map(seq)?,
                 _ => return bad("cose protected header is not a map"),
             }
         };
         let unprotected = read_map(unprotected)?;
 
-        // Within a bucket the decoder has refused a repeated key; across the
-        // two, RFC 9052 section 3 says to check, and this does.
+        // Within a bucket the decoder has refused a repeated key, compared as
+        // a value whatever its head; across the two, RFC 9052 section 3 says
+        // to check, and this does.
         for (label, _) in unprotected.iter() {
             ensure!(
                 !protected.contains(*label),
@@ -914,6 +936,10 @@ pub struct VerifyOptions<'o> {
     /// Header labels a `crit` may list, besides `alg`, `kid` and `x5chain`:
     /// those the caller reads and enforces itself.
     pub understood_critical: &'o [Label<'o>],
+    /// Refuse a message that is not in RFC 8949 core deterministic encoding
+    /// throughout, both headers included: off by default, since the
+    /// signature does not depend on it. See the [module](self).
+    pub require_canonical: bool,
 }
 
 /// A COSE_Sign1 whose signature verified.
@@ -1011,7 +1037,12 @@ where
     F: FnOnce(&Sign1<'a>) -> Result<PublicKey<'k>>,
 {
     ic_core::module::operational()?;
-    let message = Sign1::parse(bytes)?;
+    let mode = if options.require_canonical {
+        cbor::Mode::Deterministic
+    } else {
+        cbor::Mode::WellFormed
+    };
+    let message = Sign1::parse_with(bytes, mode)?;
     message.check_crit(options.understood_critical)?;
     let payload = match (message.payload, detached_payload) {
         (Some(p), None) => p,

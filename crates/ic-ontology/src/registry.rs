@@ -4441,9 +4441,12 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 text labels, such as C2PA's sigTst2. Defaults to ES384, CNSA's curve and \
                 hash. ECDSA is r || s per RFC 9053, PSS salts are the hash length per RFC \
                 8230, EdDSA (-8) means Ed25519 here, and RFC 9864's Ed25519 (-19) is read and \
-                written. The reader takes only RFC 8949 core deterministic CBOR and refuses \
-                duplicate labels, an unprotected alg, an alg the key is not for, and crit \
-                labels it does not understand. Checked against RFC 9052 appendix C.2.1 and \
+                written. Messages are written in RFC 8949 core deterministic CBOR; the \
+                reader takes any well-formed CBOR without indefinite lengths, since the \
+                protected header is hashed as received, unless VerifyOptions asks for \
+                canonical encoding. It refuses duplicate labels however written, an \
+                unprotected alg, an alg the key is not for, and crit labels it does not \
+                understand. Checked against RFC 9052 appendix C.2.1 and \
                 against messages a second implementation wrote with pyca cryptography \
                 (scripts/gen_cose_vectors.py), Ed25519 byte for byte. In an approved-only \
                 build the ES and PS algorithms remain and EdDSA is refused.",
