@@ -1316,7 +1316,9 @@ mod tests {
     /// What a closure run by `residue_after` leaves in the vector registers,
     /// apart from the output bytes it reports.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    fn stray_after(run: extern "sysv64" fn(*mut ())) -> Option<std::vec::Vec<(usize, usize, u64)>> {
+    fn stray_after(
+        run: extern "sysv64" fn(*mut ()),
+    ) -> Option<std::vec::Vec<ic_core::vregs::Stray>> {
         let regs = ic_core::vregs::residue_after(run, core::ptr::null_mut())?;
         let out = OUT.with(|o| *o.borrow());
         Some(ic_core::vregs::stray_words(&regs, &[&out]))

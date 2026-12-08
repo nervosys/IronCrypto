@@ -53,6 +53,11 @@ const SITES: &[(&str, &str, &str)] = &[
         "test code: puts a pattern in zmm16-31 and k1-k7",
     ),
     (
+        "crates/ic-core/src/vregs.rs",
+        "plant_zmm22",
+        "test code: puts a value in zmm22 alone",
+    ),
+    (
         "crates/ic-hash/src/sha3/zmm.rs",
         "permute_x8",
         "eight-state Keccak on zmm0-30",

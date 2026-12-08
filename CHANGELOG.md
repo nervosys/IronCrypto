@@ -605,6 +605,11 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Fixed
 
+- **Vector-residue reports name the register.** The test helper
+  `ic_core::vregs::stray_words` returned `(register, word, value)` tuples,
+  which the tests print with `{:x?}`, register number in hex: `zmm22`
+  read as `16`. It returns `vregs::Stray`, printed `zmm22[3] = 0x...`.
+
 - **The NIST curves' recoding no longer leaves the secret scalar in its
   dead frame.** `gentable::signed_digits_w`, which every windowed
   multiplication in `nist` calls first -- P-256 and P-384 on every path,

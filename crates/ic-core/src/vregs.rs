@@ -450,15 +450,53 @@ pub fn residue_after(f: extern "sysv64" fn(*mut ()), ctx: *mut ()) -> Option<Res
     })
 }
 
+/// One word [`stray_words`] reports: `register` 0 to 15 is `ymm0`..`ymm15`
+/// (words 0 to 3), 16 to 31 `zmm16`..`zmm31` (words 0 to 7), 33 to 39
+/// `k1`..`k7` (word 0).
+///
+/// Its `Debug` names the register, `zmm22[3] = 0x...`, under `{:x?}` as
+/// under `{:?}`. It was a tuple, and every test printed its list with
+/// `{:x?}`, which printed the register number in hex too: `zmm22` read as
+/// `16`, `zmm16` as `10`, six below, in a review of the RSA clear.
+#[cfg(all(
+    any(test, feature = "std"),
+    target_arch = "x86_64",
+    target_feature = "sse"
+))]
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Stray {
+    /// The register, numbered as above.
+    pub register: usize,
+    /// The 64-bit word within it, low word 0.
+    pub word: usize,
+    /// What it holds.
+    pub value: u64,
+}
+
+#[cfg(all(
+    any(test, feature = "std"),
+    target_arch = "x86_64",
+    target_feature = "sse"
+))]
+impl core::fmt::Debug for Stray {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (kind, n) = match self.register {
+            r @ 0..=15 => ("ymm", r),
+            r @ 16..=31 => ("zmm", r),
+            r => ("k", r - 32),
+        };
+        write!(f, "{kind}{n}[{}] = {:#018x}", self.word, self.value)
+    }
+}
+
 /// The nonzero 64-bit words of `regs` that are not eight bytes found, at any
 /// offset, in one of `allowed` (the public outputs the probed function
 /// copied), and not an address on this thread's stack (within 16 MiB of a
 /// local here: the compiler moves a slice's pointer through a vector
-/// register as readily as data, and a stack address is not a secret):
-/// `(register, word index, word)`. Registers 0 to 31 are `ymm0`..`ymm15`
-/// (words 0 to 3) and `zmm16`..`zmm31` (words 0 to 7); 33 to 39 are
-/// `k1`..`k7`, any nonzero value of which is reported except one of the
-/// form `2^n - 1`.
+/// register as readily as data, and a stack address is not a secret), each
+/// a [`Stray`]. Any nonzero value in `k1`..`k7` is reported except one of
+/// the form `2^n - 1`.
 ///
 /// That exception: on an AVX-512 CPU the C runtime's `memcpy` (seen with the
 /// Windows one) leaves byte masks of the copy's length in `k1` and `k2`,
@@ -471,7 +509,7 @@ pub fn residue_after(f: extern "sysv64" fn(*mut ()), ctx: *mut ()) -> Option<Res
     target_feature = "sse"
 ))]
 #[doc(hidden)]
-pub fn stray_words(regs: &Residue, allowed: &[&[u8]]) -> std::vec::Vec<(usize, usize, u64)> {
+pub fn stray_words(regs: &Residue, allowed: &[&[u8]]) -> std::vec::Vec<Stray> {
     let marker = 0u8;
     let stack = core::ptr::addr_of!(marker) as u64;
     let mut stray = std::vec::Vec::new();
@@ -481,7 +519,11 @@ pub fn stray_words(regs: &Residue, allowed: &[&[u8]]) -> std::vec::Vec<(usize, u
         }
         let b = w.to_le_bytes();
         if !allowed.iter().any(|a| a.windows(8).any(|x| x == b)) {
-            stray.push((r, i, w));
+            stray.push(Stray {
+                register: r,
+                word: i,
+                value: w,
+            });
         }
     };
     for (r, words) in regs.ymm.iter().enumerate() {
@@ -499,7 +541,11 @@ pub fn stray_words(regs: &Residue, allowed: &[&[u8]]) -> std::vec::Vec<(usize, u
     if let Some(k) = &regs.k {
         for (r, &w) in k.iter().enumerate() {
             if w & w.wrapping_add(1) != 0 {
-                stray.push((33 + r, 0, w));
+                stray.push(Stray {
+                    register: 33 + r,
+                    word: 0,
+                    value: w,
+                });
             }
         }
     }
@@ -635,5 +681,64 @@ mod tests {
             assert_eq!(k, [0u64; 7]);
         }
         assert!(stray_words(&clean, &[]).is_empty());
+    }
+
+    /// A value in `zmm22` alone, broadcast to all eight words.
+    extern "sysv64" fn plant(_: *mut ()) {
+        if crate::x86_state::has_avx512f() {
+            plant_zmm22(0x5a5a_5a5a_5a5a_5a5a);
+        }
+    }
+
+    /// Never inlined, as `dirty_avx512` is not, for the same reason.
+    #[inline(never)]
+    fn plant_zmm22(w: u64) {
+        // SAFETY: called only where AVX-512F is present and enabled; writes
+        // `zmm22` undeclared, sound for the reason `dirty_avx512` gives.
+        unsafe {
+            core::arch::asm!(
+                "vpbroadcastq zmm22, {w}",
+                w = in(reg) w,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+
+    /// The report names the register the value was left in: `zmm22` is
+    /// register 22, all eight words, and prints as `zmm22` under `{:x?}`,
+    /// where the tuple this replaced printed `16`.
+    #[test]
+    fn a_planted_register_is_reported_by_its_own_number() {
+        let Some(regs) = residue_after(plant, core::ptr::null_mut()) else {
+            return;
+        };
+        if regs.zmm_hi.is_none() {
+            return; // No AVX-512F: nothing was planted.
+        }
+        let stray = stray_words(&regs, &[]);
+        let words: std::vec::Vec<usize> = stray.iter().map(|s| s.word).collect();
+        assert!(stray.iter().all(|s| s.register == 22), "{stray:?}");
+        assert_eq!(words, [0, 1, 2, 3, 4, 5, 6, 7]);
+        // What the tuple printed: `{:x?}` puts every integer in hex.
+        assert_eq!(std::format!("{:x?}", (22usize, 3usize)), "(16, 3)");
+        let shown = std::format!("{:x?}", stray[3]);
+        assert_eq!(shown, "zmm22[3] = 0x5a5a5a5a5a5a5a5a");
+        let k = Stray {
+            register: 35,
+            word: 0,
+            value: 0xf0,
+        };
+        assert_eq!(std::format!("{k:?}"), "k3[0] = 0x00000000000000f0");
+        assert_eq!(
+            std::format!(
+                "{:?}",
+                Stray {
+                    register: 7,
+                    word: 2,
+                    value: 1
+                }
+            ),
+            "ymm7[2] = 0x0000000000000001"
+        );
     }
 }
