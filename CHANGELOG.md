@@ -237,6 +237,26 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Changed
 
+- **AES key expansion runs on AES-NI.** On x86 and x86-64 with AES-NI,
+  AES-128, -192 and -256 keys are expanded with `AESKEYGENASSIST`, and the
+  equivalent inverse cipher's keys derived with `AESIMC`, in one
+  straight-line assembly block per key length (`aes/x86_keyexp.rs`) that
+  writes the round keys where they lie, in place of the portable recurrence
+  with an `AESENCLAST` S-box and the copy out of it. Every other target
+  keeps the portable schedule. Round keys are byte-identical: the new
+  expansion is held to FIPS 197 Appendix A, every word of all three
+  examples (now in the tree, for the portable schedule too), and to the
+  portable schedule over 10,000 random keys of each length, both schedules;
+  a round constant changed at any key length fails both. A dead-stack test
+  checks that keying in place, and AES-GCM's `new_in`, leave no round key
+  below them. Three new compiled-code probes, `ct_aes128_aesni_expand`,
+  `ct_aes192_aesni_expand` and `ct_aes256_aesni_expand`, also required to
+  zero the vector registers they use. Key setup (`Aes256::new`), under
+  load, alternating builds: about 138 to 62 ns at every key length;
+  `Aes256Gcm::new` 225 to 130 ns; AES-256-GCM sealing with a key set up
+  per message 169 to 264 MiB/s at 64 bytes and 1930 to 2669 MiB/s at
+  1 KiB.
+
 - **`ic_hpke::pq::KeyPair` keeps its seed expanded.** Decapsulation no
   longer repeats ML-KEM's key generation and the other half's public key
   on every call: the pair holds the ML-KEM decapsulation key and the P-384

@@ -2257,6 +2257,33 @@ mod x86_aesni {
     /// # Safety
     /// Requires AES-NI.
     #[no_mangle]
+    pub unsafe fn ct_aes128_aesni_expand(key: &[u8; 16], keys: &mut p::AesniKeys) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes128_aesni_expand(key, keys) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes192_aesni_expand(key: &[u8; 24], keys: &mut p::AesniKeys) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes192_aesni_expand(key, keys) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
+    pub unsafe fn ct_aes256_aesni_expand(key: &[u8; 32], keys: &mut p::AesniKeys) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AES-NI.
+        unsafe { p::aes256_aesni_expand(key, keys) }
+    }
+
+    /// # Safety
+    /// Requires AES-NI.
+    #[no_mangle]
     pub unsafe fn ct_aes256_aesni_encrypt(round_keys: &[u8; 240], block: &mut [u8; 16]) {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AES-NI.

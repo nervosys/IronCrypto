@@ -243,6 +243,13 @@ release profile; this is not the workspace binary's overflow-checked profile.
   `_encrypt8`, `_ctr8`), and AES-GCM's short path: a 31-byte message with 13
   bytes of AAD, sealed and opened (`ct_gcm_short_seal`, `ct_gcm_short_open`).
   See "AES-NI and AES-GCM's short path" below.
+- On x86-64 only, AES-NI key expansion at each key length, the encryption
+  round keys and the inverse cipher's through `AESIMC`, written into the
+  round-key storage (`ct_aes128_aesni_expand`, `ct_aes192_aesni_expand`,
+  `ct_aes256_aesni_expand`): one straight-line assembly block each
+  (`aes/x86_keyexp.rs`), with `AESKEYGENASSIST`'s round constant an
+  immediate. Each must also end by zeroing the vector registers it named
+  (`X86_WIPED`).
 - On x86-64 only, AES-GCM's eight-block (AES-NI, `PCLMULQDQ`) and
   sixteen-block (VAES, `VPCLMULQDQ` on `ymm`) loops at AES-256: sealing and
   opening a fixed three groups (`ct_gcm_clmul8_seal`, `ct_gcm_clmul8_open`,
