@@ -2857,7 +2857,16 @@ mod tests {
             return;
         }
         let mut g = Gen(31);
-        let n = moduli(&mut g, 32)[0];
+        let mut n = moduli(&mut g, 32)[0];
+        // Each 16-word half of `n` a modulus too, odd with its top bit set,
+        // for `pair` below; still one at 32 words. Built here, not in
+        // `pair`, so that the moduli `pair` uses are words of `n`, which the
+        // residue check allows, and so that nothing in the `extern "sysv64"`
+        // functions, where a panic aborts, depends on the seed.
+        for half in [0, 16] {
+            n.0[half] |= 1;
+            n.0[half + 15] |= 1 << 63;
+        }
         let (base, exp) = (g.below(&n, 32), g.below(&n, 32));
         std::thread_local! {
             static IO: Cell<(Uint, Uint, Uint, Uint)> =
@@ -2874,16 +2883,14 @@ mod tests {
             let out = Modulus::new(n).unwrap().pow_public(&base, 65537);
             IO.with(|io| io.set((n, base, exp, out)));
         }
-        // Both halves together, at 16 words, under the two halves of `n`
-        // made odd: the result is both outputs, in the two halves of the
-        // last slot, and so are the moduli.
+        // Both halves together, at 16 words, under the two halves of `n`,
+        // each odd with its top bit set above: the result is both outputs,
+        // in the two halves of the last slot, and so are the moduli.
         extern "sysv64" fn pair(_: *mut ()) {
             let (n, base, exp, _) = IO.with(|io| io.get());
             let (mut n0, mut n1) = (Uint::ZERO, Uint::ZERO);
             n0.0[..16].copy_from_slice(&n.0[..16]);
             n1.0[..16].copy_from_slice(&n.0[16..32]);
-            n0.0[0] |= 1;
-            n0.0[15] |= 1 << 63;
             let (m0, m1) = (Modulus::new(n0).unwrap(), Modulus::new(n1).unwrap());
             let (mut b0, mut b1) = (Uint::ZERO, Uint::ZERO);
             b0.0[..15].copy_from_slice(&base.0[..15]);

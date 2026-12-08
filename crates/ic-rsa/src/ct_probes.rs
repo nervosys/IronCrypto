@@ -341,8 +341,8 @@ pub mod x86 {
     /// One almost-Montgomery product on AVX-512 IFMA at 2048 bits, 40 limbs
     /// of 52 bits: the kernel and the carry of its columns into limbs.
     ///
-    /// Not inlined: the kernel writes registers above `zmm15` that a build
-    /// without AVX-512F cannot declare (`ifma::kernel_r!`).
+    /// Not inlined: the kernel, `ifma::amm5`, writes registers above `zmm15`
+    /// that a build without AVX-512F cannot declare.
     #[inline(never)]
     pub fn ifma_amm_2048(ctx: &mut IfmaCtx, a: &[u64; 40], b: &[u64; 40], out: &mut [u64; 40]) {
         ctx.0.mul_inline(a, b, out);
