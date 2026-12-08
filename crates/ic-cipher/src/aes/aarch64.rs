@@ -72,14 +72,14 @@ use ic_core::{ensure, Result};
 /// for, so independent blocks can be kept in flight. Four rather than the x86
 /// backend's eight: ARM has thirty-two vector registers, but the round keys
 /// occupy a large share of them, and going wider spills.
-pub const PARALLEL_BLOCKS: usize = 4;
+pub(crate) const PARALLEL_BLOCKS: usize = 4;
 
 /// AES round keys held in vector registers.
 ///
 /// Not `Copy`, and wiped on drop, as the portable schedule is: a copy made
 /// implicitly would be a copy of the expanded key that nothing wipes.
 #[derive(Clone)]
-pub struct Keys {
+pub(crate) struct Keys {
     enc: [uint8x16_t; 15],
     dec: [uint8x16_t; 15],
     rounds: usize,
@@ -110,7 +110,7 @@ impl Keys {
     /// on this CPU.
     #[target_feature(enable = "neon")]
     #[target_feature(enable = "aes")]
-    pub unsafe fn load(sched: &Schedule) -> Keys {
+    pub(crate) unsafe fn load(sched: &Schedule) -> Keys {
         let mut keys = Keys::zeroed();
         // SAFETY: this function's own contract is `load_into`'s.
         unsafe { keys.load_into(sched) };
@@ -218,7 +218,7 @@ impl Keys {
 /// Requires the `aes` and `neon` target features.
 #[target_feature(enable = "neon")]
 #[target_feature(enable = "aes")]
-pub unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
     // SAFETY: `block` is exactly BLOCK_LEN bytes, checked above; these loads
     // and stores are unaligned and so have no alignment requirement.
@@ -237,7 +237,7 @@ pub unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
 /// Requires the `aes` and `neon` target features.
 #[target_feature(enable = "neon")]
 #[target_feature(enable = "aes")]
-pub unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
     // SAFETY: as above.
     unsafe {
@@ -255,7 +255,7 @@ pub unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
 /// Requires the `aes` and `neon` target features.
 #[target_feature(enable = "neon")]
 #[target_feature(enable = "aes")]
-pub unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,

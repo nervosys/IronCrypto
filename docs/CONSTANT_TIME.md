@@ -3553,11 +3553,15 @@ the call, MCDT's guard, a call in a comment, a string or a test module).
 
 Limits: it is a text scan. Comments and literals are blanked and braces
 counted, so a call through a function pointer, a path assembled by a macro,
-or a closure run after its guard has dropped would pass. The public
-`ic_cipher::aes::aarch64` module (public so the probes can reach it) lets a
-caller outside this repository call the kernels without a guard; their
-safety contract names the CPU features, not the mode. Portable code on
-aarch64 runs without DIT, as before.
+or a closure run after its guard has dropped would pass. When this was
+written the `ic_cipher::aes::aarch64` module was public, so that the probes
+could reach it, and a caller outside this repository could call the
+kernels without a guard. Since 0.8.0 it is crate-private, as are
+`aes::{portable, bitslice, x86}`, and the probes reach it through
+`ct_probes`. Outside the crate the kernels run under `Aes128`, `Aes192`
+and `Aes256`, or unguarded through the probes' `#[doc(hidden)]` wrappers,
+which need the off-by-default `ct-probes` feature and are not API.
+Portable code on aarch64 runs without DIT, as before.
 
 ## BLAKE3 on eight chunks, x86-64, 2026-11-28
 

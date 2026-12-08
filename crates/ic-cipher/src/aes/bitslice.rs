@@ -36,10 +36,10 @@
 use super::portable::{Schedule, BLOCK_LEN};
 
 /// Blocks processed together. Four blocks of sixteen bytes fill a `u64` plane.
-pub const LANES: usize = 4;
+pub(crate) const LANES: usize = 4;
 
 /// Bytes in a group.
-pub const GROUP: usize = LANES * BLOCK_LEN;
+pub(crate) const GROUP: usize = LANES * BLOCK_LEN;
 
 /// The state, transposed: `planes[i]` bit `j` is bit `i` of byte `j`.
 type Planes = [u64; 8];
@@ -259,7 +259,7 @@ fn shift_rows(a: &Planes) -> Planes {
 }
 
 /// The round keys, transposed once so the round loop does not transpose them.
-pub struct RoundKeys {
+pub(crate) struct RoundKeys {
     planes: [Planes; 15],
     rounds: usize,
 }
@@ -270,7 +270,7 @@ impl RoundKeys {
     /// A round key is the same sixteen bytes for all four lanes, so it is
     /// repeated across the group before transposing. Done once per call rather
     /// than once per group, which is why it is worth doing at all.
-    pub fn new(sched: &Schedule) -> Self {
+    pub(crate) fn new(sched: &Schedule) -> Self {
         let mut planes = [[0u64; 8]; 15];
         for (r, slot) in planes.iter_mut().enumerate().take(sched.rounds + 1) {
             let rk = sched.round_key(r);
@@ -288,7 +288,7 @@ impl RoundKeys {
 }
 
 /// Encrypt exactly [`GROUP`] bytes in place.
-pub fn encrypt_group(keys: &RoundKeys, data: &mut [u8]) {
+pub(crate) fn encrypt_group(keys: &RoundKeys, data: &mut [u8]) {
     debug_assert_eq!(data.len(), GROUP);
     let mut s = transpose_in(data);
 

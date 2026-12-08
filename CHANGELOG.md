@@ -80,6 +80,18 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   in general registers. Results are unchanged; ECDSA and ECDH timings are at
   parity.
 
+### Breaking
+
+- **`ic_cipher::aes::{portable, bitslice, x86, aarch64}` are no longer
+  public.** They were the per-CPU AES kernels, and a caller could use them
+  to skip what the dispatching types do around them: the CPU-feature check,
+  the DIT guard on aarch64, and the register clearing the kernels leave to
+  their callers. Use `ic_cipher::aes::{Aes128, Aes192, Aes256}` (also at
+  `ic_cipher::{Aes128, Aes192, Aes256}`), which choose the backend once per
+  key; `ic_cipher::aes::active_backend()` still says which one.
+  `ic_cipher::aes::BLOCK_LEN` stays. The `ct-probes` feature's
+  `#[doc(hidden)]` wrappers, which `scripts/ct-audit` reads, are unchanged.
+
 ### Added
 
 - **`ic_sig::tsp`: RFC 3161 time-stamp tokens, verified.** For C2PA's

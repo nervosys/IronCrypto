@@ -342,6 +342,8 @@ fn key_holding_types_do_not_derive_debug_or_equality() {
                 let Some(item) = line
                     .strip_prefix("pub struct ")
                     .or_else(|| line.strip_prefix("pub enum "))
+                    .or_else(|| line.strip_prefix("pub(crate) struct "))
+                    .or_else(|| line.strip_prefix("pub(crate) enum "))
                     .or_else(|| line.strip_prefix("struct "))
                     .or_else(|| line.strip_prefix("enum "))
                 else {
