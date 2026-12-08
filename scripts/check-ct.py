@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Reject control flow and division in narrowly scoped, fixed-parameter probes.
+"""Reject control flow and division in narrowly scoped, fixed-parameter probes,
+and on x86-64 the vector sign-mask moves (`movmskps`, `pmovmskb` and kin).
 
 This is a compiler regression gate, not a proof of constant time. It examines
 LTO output from the real library, rejects unresolved calls, and requires every
@@ -903,6 +904,24 @@ def forbidden(line, target):
                 or op in {"call", "tail", "jal", "jalr", "j", "jr"}
                 or re.fullmatch(r"b(?:eq|ne|lt|ge|gt|le)(?:u|z)?", op) is not None)
     raise ValueError(f"unsupported target {target}")
+
+
+# x86's moves of a vector's sign bits into a general register: `movmskps`,
+# `movmskpd`, `pmovmskb` and their VEX forms. None is on Intel's list of
+# instructions with data-operand-independent timing, and they are how a
+# compiler that has tested words in the vector unit brings the verdict back
+# (`pcmpeqd` then `movmskps`, for a field element's test for zero). No probe
+# has one; docs/CONSTANT_TIME.md says so, and this keeps it true. Rejected in
+# every x86-64 probe and everything it calls, and never excused.
+_MASK_MOVE = re.compile(r"v?p?movmsk(?:ps|pd|b)[lq]?")
+
+
+def mask_move(line, target):
+    if not target.startswith("x86_64"):
+        return False
+    line = re.split(r"\s+(?:#|//)", line, maxsplit=1)[0].strip()
+    fields = line.split(None, 1)
+    return bool(fields) and _MASK_MOVE.fullmatch(fields[0].lower()) is not None
 
 
 def called(line, target, defined):
@@ -2295,6 +2314,11 @@ def inspect(assembly, target, excused=None, only=None):
                 if external not in seen:
                     seen.add(external)
                     walk(probe, external, external_body(target, external), seen)
+                continue
+            # Never excused: no loop or shape rule below applies to it.
+            if mask_move(line, target):
+                where = probe if name == probe else f"{probe} -> {name}"
+                failures.append(f"{where}: {line.strip()} (a vector sign-mask move)")
                 continue
             if not forbidden(line, target):
                 continue

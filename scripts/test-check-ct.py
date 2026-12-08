@@ -68,6 +68,26 @@ class InspectionTests(unittest.TestCase):
                 with self.subTest(target=target, instruction=instruction):
                     self.assertFalse(audit.forbidden(instruction, target))
 
+    def test_vector_sign_mask_moves_are_rejected_on_x86_64(self):
+        moves = ("movmskps %xmm1, %eax", "movmskpd %xmm0, %ecx", "pmovmskb %xmm2, %edx",
+                 "vpmovmskb %ymm0, %eax", "vmovmskps %ymm3, %eax", "vmovmskpd %xmm4, %r8d",
+                 "movmskps eax, xmm1", "pmovmskb edx, xmm2")
+        for target in ("x86_64-unknown-linux-gnu", "x86_64-linux-android"):
+            for instruction in moves:
+                with self.subTest(target=target, instruction=instruction):
+                    self.assertTrue(audit.mask_move(instruction, target))
+                    found = audit.inspect(assembly(instruction), target)
+                    self.assertEqual(len(found), len(audit.symbols_for(target)))
+                    self.assertTrue(all("sign-mask move" in f for f in found))
+        # The integer compare and moves around one, and a comment, are not it.
+        for instruction in ("pcmpeqd %xmm0, %xmm1", "por %xmm0, %xmm1", "movq %xmm0, %rax",
+                            "pshufd $238, %xmm1, %xmm3", "# movmskps %xmm1, %eax"):
+            with self.subTest(instruction=instruction):
+                self.assertFalse(audit.mask_move(instruction, "x86_64-unknown-linux-gnu"))
+                self.assertEqual(audit.inspect(assembly(instruction + "\n\tretq"),
+                                               "x86_64-unknown-linux-gnu"), [])
+        self.assertFalse(audit.mask_move("movmskps %xmm1, %eax", "aarch64-unknown-linux-gnu"))
+
 
 class CallTests(unittest.TestCase):
     """Calls into bodies in the same file are followed, not trusted."""
