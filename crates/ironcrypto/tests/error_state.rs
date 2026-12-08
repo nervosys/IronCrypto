@@ -453,6 +453,22 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         .unwrap();
     let software_signer = sig::SoftwareSigner::from_pkcs8(&pkcs8[..pkcs8_len]).unwrap();
 
+    // A COSE_Sign1 it signed, and the key that verifies it.
+    let cose_signed = sig::cose::sign1(
+        message,
+        &software_signer,
+        sig::cose::Algorithm::EdDsa,
+        &[],
+        b"",
+        &mut rng,
+    )
+    .unwrap();
+    let cose_key = sig::PublicKey::from_spki(ironcrypto::core_types::sig::Signer::public_key(
+        &software_signer,
+    ))
+    .unwrap();
+    sig::cose::verify1(&cose_signed, None, b"", &cose_key).unwrap();
+
     // An ic-ratchet session of each suite (CNSA 2.0 by default, and the
     // X25519 fallback), its peer's prekeys and a state key, made while the
     // module worked.
@@ -1666,6 +1682,26 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             sig::SoftwareSigner::from_pkcs8(&pkcs8[..pkcs8_len]),
         );
     }
+
+    // COSE_Sign1: nothing signed, and a message signed before verifies no
+    // longer.
+    seen.refused(
+        "cose-sign1",
+        "sign1",
+        sig::cose::sign1(
+            message,
+            &software_signer,
+            sig::cose::Algorithm::EdDsa,
+            &[],
+            b"",
+            &mut rng,
+        ),
+    );
+    seen.refused(
+        "cose-sign1",
+        "verify1",
+        sig::cose::verify1(&cose_signed, None, b"", &cose_key),
+    );
 
     // HPKE: no key pair, no new context, and an open one seals nothing.
     seen.refused(

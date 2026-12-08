@@ -1131,6 +1131,7 @@ fn hammered_here() -> Vec<&'static str> {
         "slh-dsa",
         "passphrase-seal",
         "pkcs8-pbes2",
+        "cose-sign1",
         "oprf-p256-sha256",
         "opaque-3dh-p256",
         "chacha20-poly1305-openssh",
@@ -1512,6 +1513,59 @@ fn pkcs8_pbes2_decryption_is_total_and_sound() {
     assert_eq!(back, [0u8; 64], "released");
 }
 
+/// COSE_Sign1 from the other side: random bytes, CBOR-shaped junk, every
+/// truncation and every one-byte change of a valid message. Nothing panics,
+/// nothing that is not the message verifies as it, and a change to the
+/// signed part never verifies at all.
+#[test]
+fn cose_sign1_verification_is_total_and_sound() {
+    use ironcrypto::sig::cose::{self, Algorithm, Label, Sign1, Sign1Builder, Value};
+    use ironcrypto::sig::{PublicKey, SoftwareSigner};
+    let mut rng = Rng::new(0xc05e);
+    let mut draw = ironcrypto::drbg::Rng::from_entropy(&[0x3cu8; 32], b"hostile cose").unwrap();
+    let mut pkcs8 = [0u8; 64];
+    let n = pkix::PrivateKeyInfo::Ed25519(&[0x24u8; 32])
+        .to_der(&mut pkcs8)
+        .unwrap();
+    let signer = SoftwareSigner::from_pkcs8(&pkcs8[..n]).unwrap();
+    let key = PublicKey::from_spki(ic_core::sig::Signer::public_key(&signer)).unwrap();
+    let chain: &[&[u8]] = &[b"leaf", b"ca"];
+    let signed = Sign1Builder::new(Algorithm::EdDsa)
+        .x5chain(chain)
+        .unprotected(Label::Text("sigTst2"), Value::Bytes(b"token"))
+        .sign(b"payload", &signer, &mut draw)
+        .unwrap();
+    cose::verify1(&signed, None, b"", &key).unwrap();
+    let protected = Sign1::parse(&signed).unwrap().protected_bytes().to_vec();
+
+    for junk in hostile_inputs(&mut rng, 120, 300) {
+        assert!(cose::verify1(&junk, None, b"", &key).is_err());
+        assert!(cose::verify1(&junk, Some(b"payload"), b"", &key).is_err());
+    }
+    // Junk behind a COSE_Sign1's own opening bytes, so the reader gets past
+    // the tag and the array.
+    for _ in 0..2000 {
+        let mut m = signed[..2 + rng.below(signed.len() - 2)].to_vec();
+        let extra = rng.below(40);
+        m.extend((0..extra).map(|_| rng.byte()));
+        assert!(cose::verify1(&m, None, b"", &key).is_err());
+    }
+    for n in 0..signed.len() {
+        assert!(cose::verify1(&signed[..n], None, b"", &key).is_err(), "{n}");
+    }
+    for i in 0..signed.len() {
+        for _ in 0..4 {
+            let mut m = signed.clone();
+            m[i] ^= 1 + rng.byte() % 255;
+            if let Ok(v) = cose::verify1(&m, None, b"", &key) {
+                // Only the unprotected header is outside the signature.
+                assert_eq!(v.message().protected_bytes(), &protected[..]);
+                assert_eq!(v.payload(), Some(&b"payload"[..]));
+            }
+        }
+    }
+}
+
 /// Every implemented algorithm that parses attacker-chosen bytes must be
 /// hammered by this suite or name where it is hammered instead.
 ///
@@ -1543,6 +1597,7 @@ fn the_suite_hammers_every_implemented_primitive() {
         "oprf",
         "pake",
         "secure-messaging",
+        "signed-message",
     ];
 
     let hammered = hammered_here();

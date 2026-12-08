@@ -47,6 +47,10 @@ pub enum Class {
     /// An end-to-end messaging protocol: session setup and a ratchet that
     /// keys every message.
     SecureMessaging,
+    /// A signed-message format: a signature over a payload and headers in a
+    /// standard envelope, such as COSE_Sign1. Not a signature algorithm, and
+    /// not what `sign-data` recommends: the envelope carries one.
+    SignedMessage,
 }
 
 impl Class {
@@ -71,6 +75,7 @@ impl Class {
             Self::Oprf => "oprf",
             Self::Pake => "pake",
             Self::SecureMessaging => "secure-messaging",
+            Self::SignedMessage => "signed-message",
         }
     }
 
@@ -94,6 +99,7 @@ impl Class {
         Class::Oprf,
         Class::Pake,
         Class::SecureMessaging,
+        Class::SignedMessage,
     ];
 
     /// Parse a class from its identifier.

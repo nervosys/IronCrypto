@@ -41,6 +41,13 @@
 //! code written against that interface runs on a software key as it does on
 //! one in a device. What it signs is what [`verify`] accepts.
 //!
+//! # COSE
+//!
+//! [`cose`] signs and verifies COSE_Sign1 messages (RFC 9052) through the
+//! same keys and [`ic_core::sig::Signer`]s, with the certificate chain in
+//! `x5chain`: the structure C2PA manifests are signed in. It is the one part
+//! of this crate that allocates.
+//!
 //! # Encodings
 //!
 //! Signatures are in the form X.509 and TLS 1.3 carry: a DER
@@ -110,9 +117,15 @@
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+// COSE builds its messages and header lists in a `Vec`: `alloc`, not the
+// whole standard library, so it still builds for bare-metal targets that
+// provide a global allocator. Nothing else in the crate allocates.
+extern crate alloc;
+
 // ML-DSA beside EdDSA. Approved mode does not permit EdDSA, so an approved-only
 // build keeps the names and refuses the operations.
 pub mod composite;
+pub mod cose;
 pub mod signer;
 
 pub use signer::SoftwareSigner;

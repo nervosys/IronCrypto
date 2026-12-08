@@ -42,6 +42,30 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Added
 
+- **`ic_sig::cose`: COSE_Sign1 (RFC 9052), signed and verified.** For
+  C2PA manifests: `sign1` and `sign1_detached` sign through any
+  `ic_core::sig::Signer` with the certificate chain in a protected `x5chain`
+  (label 33, RFC 9360); `Sign1Builder` adds headers under integer or text
+  labels, byte-string or CBOR values (C2PA's `sigTst2`), a `kid` and
+  external data. `verify1` takes a key and `verify1_with` a resolver that
+  picks one from the headers; `Verified` gives the algorithm, `kid`,
+  `x5chain` as DER slices and both header maps. ES256, ES384 (the default),
+  ES512 as `r || s` (RFC 9053), PS256, PS384 and PS512 with hash-length
+  salts and 2048-bit keys at least (RFC 8230), EdDSA (-8) as Ed25519 and RFC
+  9864's Ed25519 (-19). `ic_sig::cose::cbor` is a minimal RFC 8949 section
+  4.2.1 core deterministic encoder and a reader that refuses non-shortest
+  heads, indefinite lengths, floats, unsorted or duplicate map keys and
+  trailing bytes. Verification also refuses an unprotected `alg`, an `alg`
+  the key is not for, a label in both buckets and a `crit` it does not
+  understand. It does not validate the chain. Checked against RFC 9052
+  appendix C.2.1 and against messages from an independent Python
+  implementation (`scripts/gen_cose_vectors.py`, `testvectors/cose-sign1.json`),
+  Ed25519 byte for byte. Ontology entry `cose-sign1` in a new class
+  `signed-message`, so `sign-data` recommendations are unchanged; standards
+  RFC 9052, 9053, 8230, 9360, 9864 and 8949 added. A CAST over appendix
+  C.2.1, so `TEST_COUNT` is 154, 95 approved-only, and both integrity tags
+  are new. `ic-sig` now uses `alloc`, for this module only.
+
 - **`ic_cipher::WindowedOpener`: a `Sealer`'s receiver for datagrams.**
   `Opener` refuses any counter at or below the last it opened, which drops
   good packets when UDP reorders them. `WindowedOpener<A, WORDS = 32>` keeps

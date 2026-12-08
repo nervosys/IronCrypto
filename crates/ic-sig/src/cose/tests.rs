@@ -1,0 +1,906 @@
+use super::*;
+use crate::SoftwareSigner;
+use ic_core::sig::Custody;
+use ic_core::ErrorKind;
+use ic_pkix::{KeyAlgorithm, PrivateKeyInfo, PublicKeyInfo};
+use std::sync::OnceLock;
+use std::{format, vec, vec::Vec};
+
+fn kind<T: core::fmt::Debug>(r: Result<T>) -> ErrorKind {
+    r.expect_err("must be refused").kind()
+}
+
+fn rng() -> ic_drbg::Rng {
+    ic_drbg::Rng::from_entropy(&[0xc0; 48], b"ic-sig cose").unwrap()
+}
+
+fn ec_signer(algorithm: KeyAlgorithm, len: usize, last: u8) -> SoftwareSigner {
+    let mut private = vec![0u8; len];
+    private[1] = 0x42;
+    private[len - 1] = last;
+    let mut buf = [0u8; 300];
+    let n = PrivateKeyInfo::Ec {
+        algorithm,
+        private_key: &private,
+        public_key: None,
+    }
+    .to_der(&mut buf)
+    .unwrap();
+    SoftwareSigner::from_pkcs8(&buf[..n]).unwrap()
+}
+
+#[cfg(not(ic_approved_only))]
+fn ed25519_signer(seed: &[u8; 32]) -> SoftwareSigner {
+    let mut buf = [0u8; 64];
+    let n = PrivateKeyInfo::Ed25519(seed).to_der(&mut buf).unwrap();
+    SoftwareSigner::from_pkcs8(&buf[..n]).unwrap()
+}
+
+/// A 2048-bit RSA key signing PSS, generated once for every test here.
+struct RsaSigner {
+    key: ic_rsa::RsaPrivateKey,
+    spki: Vec<u8>,
+}
+
+impl Signer for RsaSigner {
+    fn algorithms(&self) -> &[SignatureAlgorithm] {
+        &[
+            SignatureAlgorithm::RsaPssSha256,
+            SignatureAlgorithm::RsaPssSha384,
+            SignatureAlgorithm::RsaPssSha512,
+        ]
+    }
+    fn public_key(&self) -> &[u8] {
+        &self.spki
+    }
+    fn custody(&self) -> Custody {
+        Custody::Software
+    }
+    fn sign(
+        &self,
+        algorithm: SignatureAlgorithm,
+        message: &[u8],
+        rng: &mut dyn RandomSource,
+        out: &mut [u8],
+    ) -> Result<usize> {
+        let n = self.key.size();
+        let out = &mut out[..n];
+        match algorithm {
+            SignatureAlgorithm::RsaPssSha256 => {
+                ic_rsa::PssSha256::sign(&self.key, message, rng, out)
+            }
+            SignatureAlgorithm::RsaPssSha384 => {
+                ic_rsa::PssSha384::sign(&self.key, message, rng, out)
+            }
+            SignatureAlgorithm::RsaPssSha512 => {
+                ic_rsa::PssSha512::sign(&self.key, message, rng, out)
+            }
+            _ => Err(err!(InvalidParameter, "not pss")),
+        }?;
+        Ok(n)
+    }
+}
+
+fn rsa_signer() -> &'static RsaSigner {
+    static KEY: OnceLock<RsaSigner> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let key = ic_rsa::generate(2048, &mut rng()).unwrap();
+        let public = key.public_key();
+        let mut modulus = vec![0u8; public.size()];
+        public.modulus_bytes(&mut modulus).unwrap();
+        let mut buf = vec![0u8; 600];
+        let n = PublicKeyInfo::Rsa {
+            modulus: &modulus,
+            exponent: public.exponent(),
+        }
+        .to_der(&mut buf)
+        .unwrap();
+        buf.truncate(n);
+        RsaSigner { key, spki: buf }
+    })
+}
+
+/// Every algorithm, with a signer for it.
+fn signers() -> Vec<(Algorithm, &'static dyn Signer)> {
+    static EC: OnceLock<[SoftwareSigner; 3]> = OnceLock::new();
+    let ec = EC.get_or_init(|| {
+        [
+            ec_signer(KeyAlgorithm::EcP256, 32, 1),
+            ec_signer(KeyAlgorithm::EcP384, 48, 2),
+            ec_signer(KeyAlgorithm::EcP521, 66, 3),
+        ]
+    });
+    let rsa: &'static dyn Signer = rsa_signer();
+    #[allow(unused_mut)]
+    let mut all: Vec<(Algorithm, &'static dyn Signer)> = vec![
+        (Algorithm::Es256, &ec[0]),
+        (Algorithm::Es384, &ec[1]),
+        (Algorithm::Es512, &ec[2]),
+        (Algorithm::Ps256, rsa),
+        (Algorithm::Ps384, rsa),
+        (Algorithm::Ps512, rsa),
+    ];
+    #[cfg(not(ic_approved_only))]
+    {
+        static ED: OnceLock<SoftwareSigner> = OnceLock::new();
+        let ed: &'static dyn Signer = ED.get_or_init(|| ed25519_signer(&[9u8; 32]));
+        all.push((Algorithm::EdDsa, ed));
+        all.push((Algorithm::Ed25519, ed));
+    }
+    all
+}
+
+fn key_of(signer: &dyn Signer) -> PublicKey<'_> {
+    PublicKey::from_spki(signer.public_key()).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// RFC 9052 appendix C.2.1
+// ---------------------------------------------------------------------------
+
+/// RFC 9052 appendix C.2.1, "Single ECDSA Signature", as printed at
+/// https://www.rfc-editor.org/rfc/rfc9052.txt: 98 bytes, ES256, `kid` '11'
+/// unprotected, payload 'This is the content.'. The key is appendix C.7.1's
+/// kid '11'. The signature verifies only over the `Sig_structure` this
+/// module builds, so it checks that too.
+#[test]
+fn rfc_9052_c_2_1_verifies() {
+    let mut message = [0u8; 98];
+    ic_core::codec::hex_decode(RFC9052_C21, &mut message).unwrap();
+    let mut point = [0u8; 65];
+    ic_core::codec::hex_decode(RFC9052_KEY_11, &mut point).unwrap();
+    let key = PublicKey::EcP256(&point);
+
+    let parsed = Sign1::parse(&message).unwrap();
+    assert!(parsed.tagged());
+    assert_eq!(parsed.alg(), Algorithm::Es256);
+    assert_eq!(parsed.protected_bytes(), [0xa1, 0x01, 0x26]);
+    assert_eq!(parsed.kid(), Some(&b"11"[..]));
+    assert_eq!(
+        parsed.unprotected().get(Label::Int(KID)),
+        Some(&[0x42, b'1', b'1'][..])
+    );
+    assert_eq!(parsed.payload(), Some(&b"This is the content."[..]));
+    assert!(parsed.x5chain().is_empty());
+
+    let v = verify1(&message, None, b"", &key).unwrap();
+    assert_eq!(v.alg(), Algorithm::Es256);
+    assert_eq!(v.payload(), Some(&b"This is the content."[..]));
+    assert_eq!(v.protected().len(), 1);
+
+    // Its external data is empty; anything else changes what was signed.
+    assert_eq!(
+        kind(verify1(&message, None, b"x", &key)),
+        ErrorKind::AuthenticationFailed
+    );
+    // The same bytes untagged are the same message.
+    verify1(&message[1..], None, b"", &key).unwrap();
+
+    self_test().unwrap();
+}
+
+/// The `Sig_structure` against RFC 9052 section 4.4 written out by hand for
+/// appendix C.2.1's message: `["Signature1", h'a10126', h'', payload]`.
+#[test]
+fn the_sig_structure_is_section_4_4s() {
+    let mut want = vec![0x84, 0x6a];
+    want.extend_from_slice(b"Signature1");
+    want.extend_from_slice(&[0x43, 0xa1, 0x01, 0x26, 0x40, 0x54]);
+    want.extend_from_slice(b"This is the content.");
+    assert_eq!(
+        sig_structure(&[0xa1, 0x01, 0x26], b"", b"This is the content."),
+        want
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Round trips
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_algorithm_signs_what_it_verifies() {
+    let leaf: &[u8] = b"leaf certificate";
+    let ca: &[u8] = b"ca certificate";
+    let chains: [&[&[u8]]; 3] = [&[], &[leaf], &[leaf, ca]];
+    let mut r = rng();
+    for (alg, signer) in signers() {
+        let key = key_of(signer);
+        for (i, chain) in chains.iter().enumerate() {
+            let aad: &[u8] = if i == 1 { b"" } else { b"external" };
+            for detached in [false, true] {
+                let signed = if detached {
+                    sign1_detached(b"payload", signer, alg, chain, aad, &mut r)
+                } else {
+                    sign1(b"payload", signer, alg, chain, aad, &mut r)
+                }
+                .unwrap();
+                let carried = if detached {
+                    None
+                } else {
+                    Some(&b"payload"[..])
+                };
+                let given = if detached {
+                    Some(&b"payload"[..])
+                } else {
+                    None
+                };
+                let v = verify1(&signed, given, aad, &key)
+                    .unwrap_or_else(|e| panic!("{}: {e:?}", alg.name()));
+                assert_eq!(v.alg(), alg);
+                assert_eq!(v.x5chain(), *chain);
+                assert_eq!(v.x5chain_protected(), !chain.is_empty());
+                assert_eq!(v.payload(), carried);
+                assert!(v.message().tagged());
+
+                // The protected header is alg, then x5chain where given.
+                let p = Sign1::parse(&signed).unwrap();
+                let mut want = Encoder::new();
+                want.map(if chain.is_empty() { 1 } else { 2 })
+                    .int(1)
+                    .int(alg.value());
+                let mut want = want.finish();
+                match chain.len() {
+                    0 => {}
+                    1 => want.extend_from_slice(&[&[0x18, 0x21, 0x50][..], leaf].concat()),
+                    _ => {
+                        want.extend_from_slice(&[0x18, 0x21, 0x82, 0x50]);
+                        want.extend_from_slice(leaf);
+                        want.push(0x4e);
+                        want.extend_from_slice(ca);
+                    }
+                }
+                assert_eq!(p.protected_bytes(), want, "{}", alg.name());
+                assert!(p.unprotected().is_empty());
+
+                // ECDSA as r || s, two scalars wide: not DER.
+                if let Some(n) = alg.ecdsa_scalar_len() {
+                    assert_eq!(p.signature().len(), 2 * n, "{}", alg.name());
+                }
+
+                // A flipped signature bit, other external data, another
+                // payload: each fails as a signature.
+                let mut flipped = signed.clone();
+                let last = flipped.len() - 1;
+                flipped[last] ^= 0x01;
+                assert_eq!(
+                    kind(verify1(&flipped, given, aad, &key)),
+                    ErrorKind::AuthenticationFailed,
+                    "{}",
+                    alg.name()
+                );
+                assert_eq!(
+                    kind(verify1(&signed, given, b"other", &key)),
+                    ErrorKind::AuthenticationFailed
+                );
+                if detached {
+                    assert_eq!(
+                        kind(verify1(&signed, Some(b"paylaod"), aad, &key)),
+                        ErrorKind::AuthenticationFailed
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Ed25519 is deterministic, so the message is fixed by its inputs: the
+/// bytes here are the structure RFC 9052 and RFC 9053 give, assembled by
+/// hand around the signature `ic_ec` makes over the hand-assembled
+/// `Sig_structure`.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn ed25519_messages_are_deterministic_and_assembled_as_specified() {
+    let seed = [9u8; 32];
+    let signer = ed25519_signer(&seed);
+    for alg in [Algorithm::EdDsa, Algorithm::Ed25519] {
+        let signed = sign1(b"abc", &signer, alg, &[], b"", &mut rng()).unwrap();
+        let protected = [
+            0xa1,
+            0x01,
+            if alg == Algorithm::EdDsa { 0x27 } else { 0x32 },
+        ];
+        let mut tbs = vec![0x84, 0x6a];
+        tbs.extend_from_slice(b"Signature1");
+        tbs.extend_from_slice(&[0x43]);
+        tbs.extend_from_slice(&protected);
+        tbs.extend_from_slice(&[0x40, 0x43, b'a', b'b', b'c']);
+        let mut signature = [0u8; 64];
+        ic_ec::Ed25519::sign(&seed, &tbs, &mut signature).unwrap();
+        let mut want = vec![0xd2, 0x84, 0x43];
+        want.extend_from_slice(&protected);
+        want.extend_from_slice(&[0xa0, 0x43, b'a', b'b', b'c', 0x58, 0x40]);
+        want.extend_from_slice(&signature);
+        assert_eq!(signed, want, "{}", alg.name());
+    }
+}
+
+#[test]
+fn the_builder_writes_extra_headers_in_order_and_reads_them_back() {
+    let (alg, signer) = signers()[1];
+    let key = key_of(signer);
+    // C2PA's timestamp header: {"tstTokens": [{"val": h'...'}]}.
+    let mut tst = Encoder::new();
+    tst.map(1)
+        .text("tstTokens")
+        .array(1)
+        .map(1)
+        .text("val")
+        .bytes(b"token");
+    let tst = tst.finish();
+    let chain: &[&[u8]] = &[b"leaf"];
+    let signed = Sign1Builder::new(alg)
+        .unprotected(Label::Text("sigTst2"), Value::Cbor(&tst))
+        .unprotected(Label::Text("pad"), Value::Bytes(&[0; 4]))
+        .protected(Label::Text("c2pa"), Value::Text("v"))
+        .protected(Label::Int(-70000), Value::Int(-1))
+        .protected(Label::Int(300), Value::Bytes(b"x"))
+        .x5chain(chain)
+        .kid(b"k")
+        .external_aad(b"aad")
+        .sign_detached(b"claim", signer, &mut rng())
+        .unwrap();
+    let v = verify1(&signed, Some(b"claim"), b"aad", &key).unwrap();
+    assert_eq!(v.kid(), Some(&b"k"[..]));
+    assert_eq!(v.x5chain(), chain);
+    assert_eq!(v.unprotected().get(Label::Text("sigTst2")), Some(&tst[..]));
+    assert_eq!(
+        v.unprotected().item(Label::Text("pad")),
+        Some(Item::Bytes(&[0; 4]))
+    );
+    assert_eq!(
+        v.protected()
+            .item(Label::Int(-70000))
+            .and_then(|i| i.as_i64()),
+        Some(-1)
+    );
+    let labels: Vec<Label<'_>> = v.protected().iter().map(|(l, _)| *l).collect();
+    // Bytewise order of the encoded labels: 1 (01), 4 (04), 33 (18 21),
+    // 300 (19 01 2c), -70000 (3a 00 01 11 6f), "c2pa" (64 ...).
+    assert_eq!(
+        labels,
+        [
+            Label::Int(1),
+            Label::Int(4),
+            Label::Int(33),
+            Label::Int(300),
+            Label::Int(-70000),
+            Label::Text("c2pa")
+        ]
+    );
+    let labels: Vec<Label<'_>> = v.unprotected().iter().map(|(l, _)| *l).collect();
+    assert_eq!(labels, [Label::Text("pad"), Label::Text("sigTst2")]);
+}
+
+#[test]
+fn the_builder_refuses_reserved_repeated_and_non_deterministic_headers() {
+    let (alg, signer) = signers()[0];
+    let sign = |b: Sign1Builder<'_>| b.sign(b"p", signer, &mut rng());
+    for label in [ALG, CRIT, KID, X5CHAIN] {
+        assert_eq!(
+            kind(sign(
+                Sign1Builder::new(alg).protected(Label::Int(label), Value::Int(0))
+            )),
+            ErrorKind::InvalidParameter
+        );
+        assert_eq!(
+            kind(sign(
+                Sign1Builder::new(alg).unprotected(Label::Int(label), Value::Int(0))
+            )),
+            ErrorKind::InvalidParameter
+        );
+    }
+    // The same label twice, in one bucket or across both.
+    assert_eq!(
+        kind(sign(
+            Sign1Builder::new(alg)
+                .protected(Label::Text("a"), Value::Int(0))
+                .protected(Label::Text("a"), Value::Int(1))
+        )),
+        ErrorKind::InvalidParameter
+    );
+    assert_eq!(
+        kind(sign(
+            Sign1Builder::new(alg)
+                .protected(Label::Int(7), Value::Int(0))
+                .unprotected(Label::Int(7), Value::Int(0))
+        )),
+        ErrorKind::InvalidParameter
+    );
+    // A value that is not one deterministic item.
+    for bad in [
+        &[0x18, 0x01][..],
+        &[0xa2, 0x02, 0x00, 0x01, 0x00],
+        &[0x01, 0x02],
+        &[],
+    ] {
+        assert_eq!(
+            kind(sign(
+                Sign1Builder::new(alg).unprotected(Label::Int(9), Value::Cbor(bad))
+            )),
+            ErrorKind::MalformedEncoding
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keys and algorithms
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_algorithm_the_key_is_not_for_is_refused() {
+    let all = signers();
+    let mut r = rng();
+    for (alg, signer) in &all {
+        let signed = sign1(b"p", *signer, *alg, &[], b"", &mut r).unwrap();
+        for (other, other_signer) in &all {
+            let key = key_of(*other_signer);
+            if key.supports(alg.signature_algorithm()) {
+                continue;
+            }
+            assert_eq!(
+                kind(verify1(&signed, None, b"", &key)),
+                ErrorKind::InvalidParameter,
+                "{} under a key for {}",
+                alg.name(),
+                other.name()
+            );
+            // Nor will a signer sign under an algorithm that is not its own.
+            assert_eq!(
+                kind(sign1(b"p", *other_signer, *alg, &[], b"", &mut r)),
+                ErrorKind::InvalidParameter
+            );
+        }
+    }
+    // An Ed448 key under EdDSA, which here means Ed25519 only.
+    let ed448 = PublicKey::Ed448(&[0u8; 57]);
+    let (_, es256) = all[0];
+    let signed = sign1(b"p", es256, Algorithm::Es256, &[], b"", &mut r).unwrap();
+    let mut eddsa = signed.clone();
+    // a1 01 26 -> a1 01 27: the same message claiming EdDSA.
+    eddsa[5] = 0x27;
+    assert_eq!(
+        kind(verify1(&eddsa, None, b"", &ed448)),
+        ErrorKind::InvalidParameter
+    );
+    // RSA under 2048 bits: RFC 8230 section 2.
+    let mut small = vec![0u8; 128];
+    small[0] = 0x80;
+    let rsa1024 = PublicKey::Rsa {
+        modulus: &small,
+        exponent: 65537,
+    };
+    let mut ps = signed.clone();
+    ps[5] = 0x38;
+    ps.insert(6, 0x24); // -37
+    ps[2] = 0x44; // protected bstr is a byte longer
+    assert_eq!(Sign1::parse(&ps).unwrap().alg(), Algorithm::Ps256);
+    assert_eq!(
+        kind(verify1(&ps, None, b"", &rsa1024)),
+        ErrorKind::InvalidParameter
+    );
+}
+
+#[test]
+fn an_unknown_algorithm_is_unsupported() {
+    // {1: -9} (ESP256): a registered value this module does not implement.
+    let msg = raw_message(&[0xa1, 0x01, 0x28], &[0xa0], Some(b"p"), &[0; 64]);
+    assert_eq!(kind(Sign1::parse(&msg)), ErrorKind::Unsupported);
+    // {1: "ES256"}: alg as text is not one of these either, and is refused.
+    let mut p = Encoder::new();
+    p.map(1).int(1).text("ES256");
+    let msg = raw_message(&p.finish(), &[0xa0], Some(b"p"), &[0; 64]);
+    assert_eq!(kind(Sign1::parse(&msg)), ErrorKind::MalformedEncoding);
+}
+
+// ---------------------------------------------------------------------------
+// Structure
+// ---------------------------------------------------------------------------
+
+/// A tagged COSE_Sign1 from parts, signed or not.
+fn raw_message(
+    protected: &[u8],
+    unprotected: &[u8],
+    payload: Option<&[u8]>,
+    sig: &[u8],
+) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.tag(TAG).array(4).bytes(protected);
+    let mut out = e.finish();
+    out.extend_from_slice(unprotected);
+    let mut e = Encoder::new();
+    match payload {
+        Some(p) => e.bytes(p),
+        None => e.null(),
+    };
+    e.bytes(sig);
+    out.extend_from_slice(&e.finish());
+    out
+}
+
+/// [`raw_message`], validly signed by the ES256 test key: what it refuses,
+/// it refuses for its headers and not its signature.
+fn signed_raw(
+    protected: &[u8],
+    unprotected: &[u8],
+    payload: &[u8],
+) -> (Vec<u8>, PublicKey<'static>) {
+    let (_, signer) = signers()[0];
+    let tbs = sig_structure(protected, b"", payload);
+    let mut der = [0u8; 72];
+    let n = signer
+        .sign(
+            SignatureAlgorithm::EcdsaP256Sha256,
+            &tbs,
+            &mut rng(),
+            &mut der,
+        )
+        .unwrap();
+    let mut sig = [0u8; 64];
+    ic_pkix::ecdsa_signature::from_der(&der[..n], &mut sig).unwrap();
+    (
+        raw_message(protected, unprotected, Some(payload), &sig),
+        key_of(signer),
+    )
+}
+
+/// Something that writes one item.
+type Part<'f> = &'f dyn Fn(&mut Encoder);
+
+/// A map of the parts given, in the order given: sorting is the test's job.
+fn map(entries: &[(Part<'_>, Part<'_>)]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.map(entries.len());
+    for (k, v) in entries {
+        k(&mut e);
+        v(&mut e);
+    }
+    e.finish()
+}
+
+#[test]
+fn a_hand_built_message_verifies_so_the_refusals_below_are_about_headers() {
+    let (msg, key) = signed_raw(&[0xa1, 0x01, 0x26], &[0xa0], b"p");
+    verify1(&msg, None, b"", &key).unwrap();
+}
+
+#[test]
+fn crit_is_enforced() {
+    let es256 = |e: &mut Encoder| {
+        e.int(1);
+    };
+    let neg7 = |e: &mut Encoder| {
+        e.int(-7);
+    };
+    let crit = |e: &mut Encoder| {
+        e.int(2);
+    };
+    let text_x = |e: &mut Encoder| {
+        e.text("x");
+    };
+    let one = |e: &mut Encoder| {
+        e.int(1);
+    };
+    let crit_x = |e: &mut Encoder| {
+        e.array(1).text("x");
+    };
+    let crit_kid = |e: &mut Encoder| {
+        e.array(1).int(4);
+    };
+    let kid_label = |e: &mut Encoder| {
+        e.int(4);
+    };
+    let kid = |e: &mut Encoder| {
+        e.bytes(b"k");
+    };
+    let empty = |e: &mut Encoder| {
+        e.array(0);
+    };
+
+    // {1: -7, 2: ["x"], "x": 1}: a critical header not understood.
+    let p = map(&[(&es256, &neg7), (&crit, &crit_x), (&text_x, &one)]);
+    let (msg, key) = signed_raw(&p, &[0xa0], b"p");
+    assert_eq!(kind(verify1(&msg, None, b"", &key)), ErrorKind::Unsupported);
+    // Understood once the caller says it is.
+    let options = VerifyOptions {
+        understood_critical: &[Label::Text("x")],
+    };
+    verify1_with(&msg, None, b"", &options, |_| Ok(key)).unwrap();
+
+    // {1: -7, 2: [4], 4: h'6b'}: kid is understood here.
+    let p = map(&[(&es256, &neg7), (&crit, &crit_kid), (&kid_label, &kid)]);
+    let (msg, key) = signed_raw(&p, &[0xa0], b"p");
+    verify1(&msg, None, b"", &key).unwrap();
+
+    // {1: -7, 2: [4]} with kid unprotected: a critical label not in the
+    // protected bucket is fatal (RFC 9052 section 3.1).
+    let p = map(&[(&es256, &neg7), (&crit, &crit_kid)]);
+    let u = map(&[(&kid_label, &kid)]);
+    let (msg, key) = signed_raw(&p, &u, b"p");
+    assert_eq!(
+        kind(verify1(&msg, None, b"", &key)),
+        ErrorKind::MalformedEncoding
+    );
+
+    // An empty crit.
+    let p = map(&[(&es256, &neg7), (&crit, &empty)]);
+    let (msg, key) = signed_raw(&p, &[0xa0], b"p");
+    assert_eq!(
+        kind(verify1(&msg, None, b"", &key)),
+        ErrorKind::MalformedEncoding
+    );
+
+    // crit in the unprotected bucket.
+    let u = map(&[(&crit, &crit_x), (&text_x, &one)]);
+    let (msg, key) = signed_raw(&[0xa1, 0x01, 0x26], &u, b"p");
+    assert_eq!(
+        kind(verify1(&msg, None, b"", &key)),
+        ErrorKind::MalformedEncoding
+    );
+}
+
+#[test]
+fn alg_must_be_protected() {
+    // alg unprotected, and absent from the protected header.
+    let (msg, key) = signed_raw(&[], &[0xa1, 0x01, 0x26], b"p");
+    assert_eq!(
+        kind(verify1(&msg, None, b"", &key)),
+        ErrorKind::MalformedEncoding
+    );
+    // An empty map serialized: still no alg.
+    let (msg, key) = signed_raw(&[0xa0], &[0xa1, 0x01, 0x26], b"p");
+    assert_eq!(
+        kind(verify1(&msg, None, b"", &key)),
+        ErrorKind::MalformedEncoding
+    );
+    // No alg anywhere.
+    let (msg, key) = signed_raw(&[], &[0xa0], b"p");
+    assert_eq!(
+        kind(verify1(&msg, None, b"", &key)),
+        ErrorKind::MalformedEncoding
+    );
+}
+
+#[test]
+fn duplicate_labels_are_refused() {
+    // {1: -7, 1: -7} protected.
+    let (msg, key) = signed_raw(&[0xa2, 0x01, 0x26, 0x01, 0x26], &[0xa0], b"p");
+    assert_eq!(
+        kind(verify1(&msg, None, b"", &key)),
+        ErrorKind::MalformedEncoding
+    );
+    // {4: 'a', 4: 'b'} unprotected.
+    let (msg, key) = signed_raw(
+        &[0xa1, 0x01, 0x26],
+        &[0xa2, 0x04, 0x41, b'a', 0x04, 0x41, b'b'],
+        b"p",
+    );
+    assert_eq!(
+        kind(verify1(&msg, None, b"", &key)),
+        ErrorKind::MalformedEncoding
+    );
+    // kid in both buckets.
+    let (msg, key) = signed_raw(
+        &[0xa2, 0x01, 0x26, 0x04, 0x41, b'a'],
+        &[0xa1, 0x04, 0x41, b'a'],
+        b"p",
+    );
+    assert_eq!(
+        kind(verify1(&msg, None, b"", &key)),
+        ErrorKind::MalformedEncoding
+    );
+    // And the same header once is fine.
+    let (msg, key) = signed_raw(&[0xa2, 0x01, 0x26, 0x04, 0x41, b'a'], &[0xa0], b"p");
+    verify1(&msg, None, b"", &key).unwrap();
+}
+
+#[test]
+fn non_canonical_cbor_and_trailing_bytes_are_refused() {
+    let (msg, key) = signed_raw(&[0xa1, 0x01, 0x26], &[0xa0], b"p");
+    verify1(&msg, None, b"", &key).unwrap();
+
+    let refused = |bytes: &[u8]| {
+        assert_eq!(
+            kind(verify1(bytes, None, b"", &key)),
+            ErrorKind::MalformedEncoding,
+            "{bytes:02x?}"
+        );
+    };
+    // Trailing bytes, of any kind.
+    refused(&[&msg[..], &[0x00]].concat());
+    refused(&[&msg[..], &msg[..]].concat());
+    // The payload's length in a longer head than it needs: 41 70 -> 58 01 70.
+    let at = msg.iter().position(|&b| b == 0x41).unwrap();
+    let mut long = msg.clone();
+    long.splice(at..at + 1, [0x58, 0x01]);
+    refused(&long);
+    // The array as indefinite-length.
+    let mut indefinite = msg.clone();
+    indefinite[1] = 0x9f;
+    indefinite.push(0xff);
+    refused(&indefinite);
+    // The tag in a one-byte argument: d2 -> d8 12.
+    refused(&[&[0xd8, 0x12][..], &msg[1..]].concat());
+    // Protected header itself not deterministic: {1: -7} as a1 01 38 06.
+    let (msg2, key2) = signed_raw(&[0xa1, 0x01, 0x38, 0x06], &[0xa0], b"p");
+    assert_eq!(
+        kind(verify1(&msg2, None, b"", &key2)),
+        ErrorKind::MalformedEncoding
+    );
+    // Protected header unsorted: {4: 'a', 1: -7}.
+    let (msg3, key3) = signed_raw(&[0xa2, 0x04, 0x41, b'a', 0x01, 0x26], &[0xa0], b"p");
+    assert_eq!(
+        kind(verify1(&msg3, None, b"", &key3)),
+        ErrorKind::MalformedEncoding
+    );
+    // Protected header with trailing bytes inside its string.
+    let (msg4, key4) = signed_raw(&[0xa1, 0x01, 0x26, 0x00], &[0xa0], b"p");
+    assert_eq!(
+        kind(verify1(&msg4, None, b"", &key4)),
+        ErrorKind::MalformedEncoding
+    );
+}
+
+#[test]
+fn the_shape_must_be_cose_sign1() {
+    let (msg, _) = signed_raw(&[0xa1, 0x01, 0x26], &[0xa0], b"p");
+    let refused = |bytes: &[u8]| {
+        assert_eq!(
+            kind(Sign1::parse(bytes)),
+            ErrorKind::MalformedEncoding,
+            "{bytes:02x?}"
+        );
+    };
+    // Another tag: COSE_Sign (98).
+    refused(&[&[0xd8, 0x62][..], &msg[1..]].concat());
+    // Three fields, five fields.
+    let mut three = msg.clone();
+    three[1] = 0x83;
+    refused(&three);
+    let mut five = msg.clone();
+    five[1] = 0x85;
+    five.push(0xf6);
+    refused(&five);
+    // Not an array; an unprotected header that is not a map; a payload that
+    // is text; a signature that is not a byte string.
+    refused(&[0xd2, 0xa0]);
+    refused(&raw_message(
+        &[0xa1, 0x01, 0x26],
+        &[0x80],
+        Some(b"p"),
+        &[0; 64],
+    ));
+    let mut text = msg.clone();
+    let at = text.iter().position(|&b| b == 0x41).unwrap();
+    text[at] = 0x61;
+    refused(&text);
+    let mut sig_text = msg.clone();
+    let at = sig_text.len() - 65;
+    assert_eq!(sig_text[at - 1], 0x58);
+    sig_text[at - 1] = 0x78;
+    refused(&sig_text);
+    // x5chain as an array of one, or holding something that is not bytes.
+    let (bad_chain, _) = signed_raw(
+        &[0xa2, 0x01, 0x26, 0x18, 0x21, 0x81, 0x41, 0x00],
+        &[0xa0],
+        b"p",
+    );
+    refused(&bad_chain);
+    let (bad_chain, _) = signed_raw(
+        &[0xa2, 0x01, 0x26, 0x18, 0x21, 0x82, 0x41, 0x00, 0x01],
+        &[0xa0],
+        b"p",
+    );
+    refused(&bad_chain);
+    // x5chain unprotected is read, and reported as such.
+    let (chain, key) = signed_raw(&[0xa1, 0x01, 0x26], &[0xa1, 0x18, 0x21, 0x41, 0x07], b"p");
+    let v = verify1(&chain, None, b"", &key).unwrap();
+    assert_eq!(v.x5chain(), [&[7u8][..]]);
+    assert!(!v.x5chain_protected());
+    // A label that is neither integer nor text: h'01'.
+    let (bad_label, _) = signed_raw(&[0xa1, 0x01, 0x26], &[0xa1, 0x41, 0x01, 0x00], b"p");
+    refused(&bad_label);
+    verify1(&msg, None, b"", &key).unwrap();
+}
+
+#[test]
+fn one_message_one_payload() {
+    let (_, signer) = signers()[0];
+    let key = key_of(signer);
+    let mut r = rng();
+    let attached = sign1(b"p", signer, Algorithm::Es256, &[], b"", &mut r).unwrap();
+    let detached = sign1_detached(b"p", signer, Algorithm::Es256, &[], b"", &mut r).unwrap();
+    assert_eq!(
+        kind(verify1(&attached, Some(b"p"), b"", &key)),
+        ErrorKind::InvalidParameter
+    );
+    assert_eq!(
+        kind(verify1(&detached, None, b"", &key)),
+        ErrorKind::InvalidParameter
+    );
+    verify1(&attached, None, b"", &key).unwrap();
+    verify1(&detached, Some(b"p"), b"", &key).unwrap();
+}
+
+#[test]
+fn a_resolver_sees_the_headers_and_its_refusal_stands() {
+    let (_, signer) = signers()[1];
+    let key = key_of(signer);
+    let chain: &[&[u8]] = &[b"leaf", b"ca"];
+    let signed = sign1(b"p", signer, Algorithm::Es384, chain, b"", &mut rng()).unwrap();
+    let v = verify1_with(&signed, None, b"", &VerifyOptions::default(), |m| {
+        assert_eq!(m.x5chain(), chain);
+        assert_eq!(m.alg(), Algorithm::Es384);
+        Ok(key)
+    })
+    .unwrap();
+    assert_eq!(v.x5chain(), chain);
+    assert_eq!(
+        kind(verify1_with(
+            &signed,
+            None,
+            b"",
+            &VerifyOptions::default(),
+            |_| { Err::<PublicKey<'_>, _>(err!(Unsupported, "no trust path")) }
+        )),
+        ErrorKind::Unsupported
+    );
+}
+
+/// Every truncation and every single-bit change of a valid message is
+/// refused, and none panics.
+#[test]
+fn mutations_never_verify_and_never_panic() {
+    let (_, signer) = signers()[0];
+    let key = key_of(signer);
+    let chain: &[&[u8]] = &[b"leaf", b"ca"];
+    let signed = Sign1Builder::new(Algorithm::Es256)
+        .x5chain(chain)
+        .unprotected(Label::Text("sigTst2"), Value::Bytes(b"t"))
+        .sign(b"payload", signer, &mut rng())
+        .unwrap();
+    verify1(&signed, None, b"", &key).unwrap();
+    for len in 0..signed.len() {
+        assert!(verify1(&signed[..len], None, b"", &key).is_err());
+    }
+    // Bits in the unprotected header are not covered by the signature, so
+    // a change there that keeps the message well formed may verify; it must
+    // not change anything the signature covers.
+    for i in 0..signed.len() {
+        for bit in 0..8 {
+            let mut m = signed.clone();
+            m[i] ^= 1 << bit;
+            if let Ok(v) = verify1(&m, None, b"", &key) {
+                assert_eq!(v.payload(), Some(&b"payload"[..]));
+                assert_eq!(v.x5chain(), chain);
+                assert_eq!(
+                    v.message().protected_bytes(),
+                    Sign1::parse(&signed).unwrap().protected_bytes()
+                );
+                let _ = format!("{v:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn algorithm_values_are_the_registrys() {
+    // RFC 9053 tables 1 and 2, RFC 8230 table 1, RFC 9864.
+    let want = [
+        ("ES256", -7),
+        ("ES384", -35),
+        ("ES512", -36),
+        ("PS256", -37),
+        ("PS384", -38),
+        ("PS512", -39),
+        ("EdDSA", -8),
+        ("Ed25519", -19),
+    ];
+    assert_eq!(Algorithm::ALL.len(), want.len());
+    for (alg, (name, value)) in Algorithm::ALL.iter().zip(want) {
+        assert_eq!(alg.name(), name);
+        assert_eq!(alg.value(), value);
+        assert_eq!(Algorithm::from_value(value), Some(*alg));
+    }
+    assert_eq!(Algorithm::DEFAULT, Algorithm::Es384);
+    assert_eq!(Algorithm::from_value(-9), None);
+}
