@@ -14,7 +14,7 @@
 //! AES (the default in many portable C implementations) leaves open.
 //!
 //! What is here is the byte-at-a-time form. It still runs AES decryption and
-//! the key schedule, but encryption goes through [`crate::aes::bitslice`],
+//! the key schedule, but encryption goes through `aes::bitslice`,
 //! which does the same algebra for sixty-four bytes at once and is some forty
 //! times faster for it.
 

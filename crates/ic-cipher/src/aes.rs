@@ -25,8 +25,11 @@
 //! is not an independent reimplementation to be trusted on its own; it is an
 //! optimization held to the output of something already known to be correct.
 
-pub mod bitslice;
-pub mod portable;
+// The backends are crate-private: each relies on its caller for the CPU
+// feature check, the DIT guard and the register clearing that `Aes128`,
+// `Aes192` and `Aes256` do around it. `ct_probes` reaches them from inside.
+pub(crate) mod bitslice;
+pub(crate) mod portable;
 
 // Only where something expands them: the real backend on aarch64, and the
 // model under test everywhere. A plain x86 build has neither, and an
@@ -48,13 +51,14 @@ mod armv8_rounds;
 mod armv8_model;
 
 #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"))]
-pub mod x86;
+pub(crate) mod x86;
 #[cfg(all(
     any(target_arch = "x86", target_arch = "x86_64"),
     not(feature = "std"),
     target_feature = "aes"
 ))]
-pub mod x86;
+#[allow(dead_code)]
+pub(crate) mod x86;
 // Also compiled, without `std` and without the detection that selects it, for
 // `ct-probes`, so `scripts/ct-audit` can read it.
 #[cfg(all(
@@ -64,7 +68,8 @@ pub mod x86;
     feature = "ct-probes",
     not(ic_approved_only)
 ))]
-pub mod x86;
+#[allow(dead_code)]
+pub(crate) mod x86;
 
 // Also compiled, without `std` and without the detection that selects it,
 // for `ct-probes`, so `scripts/ct-audit` can read it.
@@ -73,7 +78,8 @@ pub mod x86;
     feature = "aarch64-crypto",
     any(feature = "std", feature = "ct-probes")
 ))]
-pub mod aarch64;
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
+pub(crate) mod aarch64;
 
 use ic_core::traits::{Algorithm, BlockCipher, SelfTest};
 use ic_core::{ensure, Result};

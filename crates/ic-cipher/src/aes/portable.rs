@@ -32,7 +32,7 @@ fn rcon(i: usize) -> u8 {
 ///
 /// Dropping the schedule zeroizes it, so round keys never outlive the value.
 #[derive(Clone)]
-pub struct Schedule {
+pub(crate) struct Schedule {
     round_keys: [u8; MAX_ROUND_KEYS],
     pub(crate) rounds: usize,
 }
@@ -54,7 +54,7 @@ impl Schedule {
     }
 
     /// Expand a 16, 24, or 32 byte key.
-    pub fn expand(key: &[u8]) -> Result<Self> {
+    pub(crate) fn expand(key: &[u8]) -> Result<Self> {
         Self::expand_with(key, |w| u32::from_le_bytes(w.to_le_bytes().map(gf::sbox)))
     }
 
@@ -248,7 +248,7 @@ fn inv_mix_columns(s: &mut [u8; BLOCK_LEN]) {
 }
 
 /// Encrypt one block in place.
-pub fn encrypt_block(sched: &Schedule, block: &mut [u8]) -> Result<()> {
+pub(crate) fn encrypt_block(sched: &Schedule, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
     let mut s = [0u8; BLOCK_LEN];
     s.copy_from_slice(block);
@@ -268,7 +268,7 @@ pub fn encrypt_block(sched: &Schedule, block: &mut [u8]) -> Result<()> {
 }
 
 /// Decrypt one block in place.
-pub fn decrypt_block(sched: &Schedule, block: &mut [u8]) -> Result<()> {
+pub(crate) fn decrypt_block(sched: &Schedule, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
     let mut s = [0u8; BLOCK_LEN];
     s.copy_from_slice(block);

@@ -115,14 +115,14 @@ fn ctr_run(data: &mut [u8], mut run: impl FnMut(*mut u8, usize, u64)) -> u64 {
 /// interleaving eight independent blocks keeps the unit busy instead of
 /// stalling on each result. This is where most of the speedup over the portable
 /// backend comes from in CTR and GCM.
-pub const PARALLEL_BLOCKS: usize = 8;
+pub(crate) const PARALLEL_BLOCKS: usize = 8;
 
 /// AES round keys held in SIMD registers.
 ///
 /// Not `Copy`, and wiped on drop, as the portable schedule is: a copy made
 /// implicitly would be a copy of the expanded key that nothing wipes.
 #[derive(Clone)]
-pub struct Keys {
+pub(crate) struct Keys {
     enc: [__m128i; 15],
     dec: [__m128i; 15],
     rounds: usize,
@@ -225,8 +225,11 @@ impl Keys {
     ///
     /// The caller must ensure the `aes` and `sse2` target features are
     /// available on this CPU.
+    // Reached by `ct_probes` on x86-64 and by tests; production code expands
+    // keys directly with `expand_into`.
+    #[allow(dead_code)]
     #[target_feature(enable = "aes")]
-    pub unsafe fn load(sched: &Schedule) -> Keys {
+    pub(crate) unsafe fn load(sched: &Schedule) -> Keys {
         let mut keys = Keys::zeroed();
         // SAFETY: this function's own contract is `load_into`'s.
         unsafe { keys.load_into(sched) };
@@ -240,6 +243,7 @@ impl Keys {
     /// # Safety
     ///
     /// As for [`Keys::load`].
+    #[allow(dead_code)]
     #[target_feature(enable = "aes")]
     pub(crate) unsafe fn load_into(&mut self, sched: &Schedule) {
         let rounds = sched.rounds;
@@ -349,7 +353,7 @@ impl Keys {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
     // SAFETY: `block` is exactly BLOCK_LEN bytes, checked above; the loads and
     // stores are unaligned and so have no alignment requirement.
@@ -368,7 +372,7 @@ pub unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
     // SAFETY: as above.
     unsafe {
@@ -386,7 +390,7 @@ pub unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -449,7 +453,7 @@ pub unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn decrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn decrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -512,7 +516,11 @@ pub unsafe fn decrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn cbc_encrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn cbc_encrypt(
+    keys: &Keys,
+    chain: &mut [u8; BLOCK_LEN],
+    data: &mut [u8],
+) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -544,7 +552,7 @@ pub unsafe fn cbc_encrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn cbc_mac(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> Result<()> {
+pub(crate) unsafe fn cbc_mac(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -576,7 +584,7 @@ pub unsafe fn cbc_mac(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> 
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn ctr_xor_with(
+pub(crate) unsafe fn ctr_xor_with(
     keys: &Keys,
     counter: &mut [u8; BLOCK_LEN],
     data: &mut [u8],
@@ -649,7 +657,7 @@ pub unsafe fn ctr_xor_with(
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+pub(crate) unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
     // SAFETY: as the caller guarantees.
     unsafe {
         ctr_xor_with(keys, counter, data, |c| {
@@ -666,7 +674,7 @@ pub unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut 
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+pub(crate) unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
     // SAFETY: as the caller guarantees.
     unsafe {
         ctr_xor_with(keys, counter, data, |c| {
@@ -688,7 +696,11 @@ pub unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mu
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn cbc_decrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn cbc_decrypt(
+    keys: &Keys,
+    chain: &mut [u8; BLOCK_LEN],
+    data: &mut [u8],
+) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -750,7 +762,7 @@ pub unsafe fn cbc_decrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [
 #[cfg(not(ic_approved_only))]
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn ocb_blocks<const DECRYPT: bool>(
+pub(crate) unsafe fn ocb_blocks<const DECRYPT: bool>(
     keys: &Keys,
     offset: &mut [u8; BLOCK_LEN],
     checksum: &mut [u8; BLOCK_LEN],
@@ -884,7 +896,7 @@ fn xts_double(t: __m128i) -> __m128i {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn xts_blocks<const DECRYPT: bool>(
+pub(crate) unsafe fn xts_blocks<const DECRYPT: bool>(
     keys: &Keys,
     tweak: &mut [u8; BLOCK_LEN],
     data: &mut [u8],
@@ -981,7 +993,7 @@ pub unsafe fn xts_blocks<const DECRYPT: bool>(
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "aes")]
-pub unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+pub(crate) unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
     let mut n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
     let mut blocks = [[0u8; BLOCK_LEN]; PARALLEL_BLOCKS];
     for block in blocks.iter_mut() {
@@ -1051,7 +1063,7 @@ pub unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
     // SAFETY: AES-NI as the caller guarantees; `block` is one block, checked
     // above, and the keys are `Keys`' own.
@@ -1071,7 +1083,7 @@ pub unsafe fn encrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
     ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
     // SAFETY: as for `encrypt_block`, with the inverse cipher's keys.
     unsafe {
@@ -1090,7 +1102,7 @@ pub unsafe fn decrypt_block(keys: &Keys, block: &mut [u8]) -> Result<()> {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -1116,7 +1128,7 @@ pub unsafe fn encrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn decrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn decrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -1142,7 +1154,11 @@ pub unsafe fn decrypt_blocks(keys: &Keys, data: &mut [u8]) -> Result<()> {
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn cbc_encrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn cbc_encrypt(
+    keys: &Keys,
+    chain: &mut [u8; BLOCK_LEN],
+    data: &mut [u8],
+) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -1168,7 +1184,7 @@ pub unsafe fn cbc_encrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn cbc_mac(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> Result<()> {
+pub(crate) unsafe fn cbc_mac(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -1199,7 +1215,11 @@ pub unsafe fn cbc_mac(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &[u8]) -> 
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn cbc_decrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+pub(crate) unsafe fn cbc_decrypt(
+    keys: &Keys,
+    chain: &mut [u8; BLOCK_LEN],
+    data: &mut [u8],
+) -> Result<()> {
     ensure!(
         data.len().is_multiple_of(BLOCK_LEN),
         InvalidLength,
@@ -1232,7 +1252,7 @@ pub unsafe fn cbc_decrypt(keys: &Keys, chain: &mut [u8; BLOCK_LEN], data: &mut [
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+pub(crate) unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
     let v = u128::from_be_bytes(*counter);
     let used = ctr_run(data, |p, groups, first| {
         let c = v.wrapping_add(first as u128);
@@ -1256,7 +1276,7 @@ pub unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut 
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+pub(crate) unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
     let n = u32::from_le_bytes([counter[0], counter[1], counter[2], counter[3]]);
     let lb = le64(counter, 0) & !0xffff_ffff;
     let hi = le64(counter, 8);
@@ -1283,7 +1303,7 @@ pub unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mu
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+pub(crate) unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
     let n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
     let lo = le64(counter, 0);
     let hb = u32::from_le_bytes([counter[8], counter[9], counter[10], counter[11]]) as u64;
@@ -1309,7 +1329,7 @@ pub unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [
 /// Requires the `aes` target feature.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
-pub unsafe fn xts_blocks<const DECRYPT: bool>(
+pub(crate) unsafe fn xts_blocks<const DECRYPT: bool>(
     keys: &Keys,
     tweak: &mut [u8; BLOCK_LEN],
     data: &mut [u8],
@@ -1347,7 +1367,7 @@ pub unsafe fn xts_blocks<const DECRYPT: bool>(
 /// Requires the `aes` target feature.
 #[cfg(all(target_arch = "x86_64", not(ic_approved_only)))]
 #[target_feature(enable = "aes")]
-pub unsafe fn ocb_blocks<const DECRYPT: bool>(
+pub(crate) unsafe fn ocb_blocks<const DECRYPT: bool>(
     keys: &Keys,
     offset: &mut [u8; BLOCK_LEN],
     checksum: &mut [u8; BLOCK_LEN],
