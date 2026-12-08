@@ -885,6 +885,41 @@ was `ic-core` at 2026-12-06 00:21:23 UTC (2026-12-05 in the maintainer's time
 zone) and the last `ic-cli` at 00:22:15 UTC. `ic-frodokem`'s first
 publication followed the notice the maintainer reported sent.
 
+## Notification submission for 0.8.0
+
+On 2026-12-07 an updated notice for 0.8.0 was drafted against `e57bb13`, and
+on 2026-12-08 it was updated and re-checked against the integrated tree,
+`integrate-0.8h` at `5e6ba3c`. It adds no new package (the twenty-six
+crates.io packages and the GitHub repository are unchanged from 0.7.0) and
+adds new cryptographic functionality: HPKE base mode with post-quantum and
+hybrid KEMs (`MLKEM1024-P384`, `ML-KEM-1024` and `X-Wing`,
+`draft-ietf-hpke-pq-05`, with SHAKE256 `DeriveKeyPair` from
+`draft-ietf-hpke-hpke-06`) in `ic-hpke`, and finite-field Diffie-Hellman
+over the RFC 3526 2048- to 8192-bit MODP groups (groups 14 to 18) in
+`ic-rsa`, alongside new interfaces and formats over existing primitives
+(allocation-free ML-DSA and signature-verification entry points, in-place
+keying for HMAC/AES-GCM/ChaCha20-Poly1305, an RFC 4303 / RFC 6479
+anti-replay window, `COSE_Sign1` signing and verification, and RFC 3161 /
+C2PA `sigTst2` time-stamp token verification). The text, now in
+`docs/export/update-0.8.0-as-printed.md`, is addressed to `crypt@bis.doc.gov`
+and `enc@nsa.gov`. It names the GitHub repository and the twenty-six
+crates.io packages, and leaves the contact fields and the date of the
+previous notification blank. It was printed in full for the maintainer on
+2026-12-08 ("Print out the export notice"). The maintainer then wrote "Sent"
+and, asked, answered that it went out as printed, with version 0.8.0,
+keeping the FrodoKEM `draft-longa-cfrg-frodokem-03` citation and all
+`CHANGES` bullets.
+
+The as-printed file's "Checked against" section, which was not part of the
+printed message, says that `draft-ietf-hpke-pq-05`, `draft-ietf-hpke-hpke-06`,
+RFC 9180, the IANA HPKE registry and the rows carried over from 0.7.0 were
+not re-verified against external standards documents for the notice: its
+statements about them are the repository's.
+
+This records those replies. It does not record the sent message, its
+completed fields, its sending time or its recipients, none of which have been
+supplied here.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
