@@ -1660,7 +1660,8 @@ impl Modulus {
     /// same public `exp_bits`.
     ///
     /// Where the CPU has AVX-512 IFMA, both moduli are the primes of
-    /// RSA-2048 and the exponents fit the 64-word capacity, the two run
+    /// RSA-2048, -3072 or -4096, of one width, and the exponents fit the
+    /// 64-word capacity, the two run
     /// together in one loop (`ifma::pow2_into`), each product of the one
     /// interleaved with the same product of the other; elsewhere one after
     /// the other. Which is taken depends only on the CPU and the widths. The
@@ -2693,10 +2694,10 @@ mod tests {
 
     /// Two exponentiations together ([`Modulus::pow2_into_exp`]) against
     /// each alone ([`FixedModulus::pow_into_exp`]) on the portable path, and
-    /// the pair on the portable path too: at 16 words, the width of
-    /// RSA-2048's primes, where the dual IFMA kernel takes them on a CPU
-    /// with it; at 24 and 32, RSA-3072's and -4096's, where they run one
-    /// after the other; and with moduli of two widths, which never pair.
+    /// the pair on the portable path too: at 16, 24 and 32 words, the widths
+    /// of RSA-2048's, -3072's and -4096's primes, where the dual IFMA kernel
+    /// of that width takes them on a CPU with it; and with moduli of two
+    /// widths, which never pair.
     /// Exponents a word wider than the moduli, as the CRT's blinded ones
     /// are, random, all ones and zero; bases zero, one below the modulus,
     /// and random, each against each.
@@ -2775,8 +2776,10 @@ mod tests {
         assert!(together >= pairs.len() * 2 * 9, "{together} pairs checked");
         #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
         std::println!(
-            "{together} pairs checked; dual IFMA path: {}",
-            ifma::handles2(16)
+            "{together} pairs checked; dual IFMA path: {} {} {}",
+            ifma::handles2(16),
+            ifma::handles2(24),
+            ifma::handles2(32)
         );
     }
 
@@ -2845,10 +2848,12 @@ mod tests {
     }
 
     /// The IFMA exponentiations leave nothing in the vector registers but
-    /// their results (`ic_core::vregs`; `pow_fixed` clears its own, and
-    /// `pow_public` holds a guard), read by one asm block straight after each
-    /// returns; and both take Intel's MCDT mitigation (counted in debug
-    /// builds).
+    /// their results (`ic_core::vregs`; `pow_fixed` and `pow2_fixed` clear
+    /// their own, and `pow_public` holds a guard), read by one asm block
+    /// straight after each returns; and all take Intel's MCDT mitigation
+    /// (counted in debug builds). The pair runs at each width with a dual
+    /// kernel: 16 words (`amm3x2`), 24 (`amm4x2`) and 32 (`amm5x2`, which
+    /// also leaves a mask in `k1`).
     #[test]
     #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
     fn ifma_exponentiations_leave_no_vector_residue() {
@@ -2868,11 +2873,25 @@ mod tests {
             n.0[half + 15] |= 1 << 63;
         }
         let (base, exp) = (g.below(&n, 32), g.below(&n, 32));
+        // For the pairs at 24 and 32 words: two 32-word blocks, each odd with
+        // its top bit set and its 24-word prefix odd with its top bit set,
+        // so that `[0..l]` and `[32..32 + l]` are moduli for both `l`.
+        let mut wide = Uint::ZERO;
+        for w in wide.0.iter_mut() {
+            *w = g.next();
+        }
+        for half in [0, 32] {
+            wide.0[half] |= 1;
+            wide.0[half + 23] |= 1 << 63;
+            wide.0[half + 31] |= 1 << 63;
+        }
         std::thread_local! {
             static IO: Cell<(Uint, Uint, Uint, Uint)> =
                 const { Cell::new((Uint::ZERO, Uint::ZERO, Uint::ZERO, Uint::ZERO)) };
+            static WIDE: Cell<(Uint, Uint)> = const { Cell::new((Uint::ZERO, Uint::ZERO)) };
         }
         IO.with(|io| io.set((n, base, exp, Uint::ZERO)));
+        WIDE.with(|io| io.set((wide, Uint::ZERO)));
         extern "sysv64" fn private(_: *mut ()) {
             let (n, base, exp, _) = IO.with(|io| io.get());
             let out = Modulus::new(n).unwrap().pow(&base, &exp, 2048);
@@ -2902,12 +2921,46 @@ mod tests {
             out.0[16..32].copy_from_slice(&o1.0[..16]);
             IO.with(|io| io.set((n, base, exp, out)));
         }
+        // Both halves together at `l` words, 24 or 32, under the two blocks
+        // of `wide`: the results in the two halves of `WIDE`'s second slot.
+        // Bases from `base`, which the check does not allow.
+        fn wide_pair(l: usize) {
+            let (_, base, exp, _) = IO.with(|io| io.get());
+            let (wide, _) = WIDE.with(|io| io.get());
+            let (mut n0, mut n1) = (Uint::ZERO, Uint::ZERO);
+            n0.0[..l].copy_from_slice(&wide.0[..l]);
+            n1.0[..l].copy_from_slice(&wide.0[32..32 + l]);
+            let (m0, m1) = (Modulus::new(n0).unwrap(), Modulus::new(n1).unwrap());
+            let (mut b0, mut b1) = (Uint::ZERO, Uint::ZERO);
+            b0.0[..l - 1].copy_from_slice(&base.0[..l - 1]);
+            b1.0[..l - 1].copy_from_slice(&base.0[1..l]);
+            let (mut o0, mut o1) = (Uint::ZERO, Uint::ZERO);
+            m0.pow2_into_exp(
+                &m1,
+                [&b0, &b1],
+                [&exp, &exp],
+                64 * l + 64,
+                [&mut o0, &mut o1],
+            );
+            let mut out = Uint::ZERO;
+            out.0[..l].copy_from_slice(&o0.0[..l]);
+            out.0[32..32 + l].copy_from_slice(&o1.0[..l]);
+            WIDE.with(|io| io.set((wide, out)));
+        }
+        extern "sysv64" fn pair24(_: *mut ()) {
+            wide_pair(24);
+        }
+        extern "sysv64" fn pair32(_: *mut ()) {
+            wide_pair(32);
+        }
         let bytes =
             |u: &Uint| -> std::vec::Vec<u8> { u.0.iter().flat_map(|w| w.to_le_bytes()).collect() };
         for (name, run) in [
             ("pow", private as extern "sysv64" fn(*mut ())),
             ("pow_public", public),
             ("pow2_into_exp", pair),
+            ("pow2_into_exp at 24 words", pair24),
+            ("pow2_into_exp at 32 words", pair32),
         ] {
             let before = ic_core::mcdt::taken();
             let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
@@ -2916,8 +2969,12 @@ mod tests {
             let taken = ic_core::mcdt::taken() - before;
             // The modulus is public and the result the operation's output;
             // the base and the exponent are not allowed.
-            let out = IO.with(|io| io.get()).3;
-            let stray = ic_core::vregs::stray_words(&regs, &[&bytes(&out), &bytes(&n)]);
+            let (out, moduli) = match name.ends_with("words") {
+                // At 24 and 32 words the moduli and results are `WIDE`'s.
+                true => (WIDE.with(|io| io.get()).1, wide),
+                false => (IO.with(|io| io.get()).3, n),
+            };
+            let stray = ic_core::vregs::stray_words(&regs, &[&bytes(&out), &bytes(&moduli)]);
             assert!(
                 stray.is_empty(),
                 "{name} left in vector registers: {stray:x?}"

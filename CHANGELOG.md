@@ -51,7 +51,8 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 - **`X86_PUBLIC_ARGUMENTS` names a stack parameter** (wider, x86-64), as
   its eight bytes on entry (`8(%rsp)`): `exp_bits` of
   `ct_rsa_ifma_pow2_1024`, its seventh parameter, bits(p) + 64 in the
-  private operation, the only such entry. A call or tail jump passes public
+  private operation, and the same of `ct_rsa_ifma_pow2_1536` and
+  `ct_rsa_ifma_pow2_2048`, the only such entries. A call or tail jump passes public
   stack slots on as its callee's stack arguments, united over the calls. An
   escaped address below the return address, in the function's own frame,
   no longer counts against a stack argument; any other escape still does.
@@ -406,6 +407,29 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   behind `ct_rsa_ifma_pow_1024`, `_1536`, `_2048` and `ct_rsa_ifma_amm_2048`
   changed, and each passes at its old ceiling. Other CPUs and paths are
   unchanged.
+
+- **RSA-3072 and RSA-4096 private operations are faster again on AVX-512
+  IFMA**, about 1.1 to 1.15 times as fast (per-round medians 1.09 to 1.17
+  under load): their two CRT halves now run in one loop too, as
+  RSA-2048's do, on new dual kernels at 1536 and 2048 bits (`amm4x2`,
+  `amm5x2`; docs/CONSTANT_TIME.md, "The dual IFMA exponentiation at 1536
+  and 2048 bits"). Two sets of accumulators a half, as the single kernels
+  keep, do not fit the 32 vector registers beside both halves' operands;
+  one set a half does, with a longer chain a row in each half and the two
+  chains side by side, about 1.15 times as fast a pair of rows as two
+  single kernels. Keeping two sets and reading one half's operands from
+  memory measured 1.0 to 1.07. Results are byte-identical: the existing
+  tests now run the pair at these widths against each half alone and
+  against the portable path on random 3072- and 4096-bit keys, including
+  blocks that are multiples of a prime, and the blinded-exponent and
+  vector-residue tests run on them too. The exponentiation ends by clearing
+  `zmm16`-`zmm31` and `k1` (`clear_vregs_dual`); the kernels and that
+  clear are `#[inline(never)]` and listed in
+  `ic-core/tests/avx512_clobbers.rs`. New compiled-code probes,
+  `ct_rsa_ifma_pow2_1536` and `ct_rsa_ifma_pow2_2048`, with `exp_bits`
+  named public on the stack; the code behind `ct_rsa_ifma_pow_1536` and
+  `_2048` changed only in calling the context's drop rather than inlining
+  it, and both pass at their old counts.
 
 - **ChaCha20-Poly1305 without AVX-512: one pass, 1.2 to 1.4 times
   faster from 512 bytes up.** On the AVX2 backend, Poly1305 in radix 2^64

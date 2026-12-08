@@ -7065,7 +7065,8 @@ passes `crt.half_bits + 64`, bits(p) + 64, public with the key's size
 
 - `X86_PUBLIC_ARGUMENTS` names a stack parameter as its eight bytes on
   entry, `8(%rsp)` the first, and `ct_rsa_ifma_pow2_1024` names
-  `exp_bits` so. The dataflow starts the slot as "arg"; a call or tail
+  `exp_bits` so (as, since "The dual IFMA exponentiation at 1536 and 2048
+  bits", do `ct_rsa_ifma_pow2_1536` and `ct_rsa_ifma_pow2_2048`). The dataflow starts the slot as "arg"; a call or tail
   jump passes on, as the callee's stack arguments, the public slots at and
   above the stack pointer (the caller's `0(%rsp)` is a callee's `8(%rsp)`
   across a call, its own `8(%rsp)` across a tail jump), united over every
@@ -7943,6 +7944,172 @@ processes running, gave 305 -> 204 and 322 -> 182 us at 2048 bits (1.50x,
 agree within the spread; the call a product costs is not visible.
 
 Signatures were byte-identical in every run.
+
+## The dual IFMA exponentiation at 1536 and 2048 bits, 2026-12-08
+
+RSA-3072's and RSA-4096's CRT halves now run together too, as RSA-2048's
+have since "The dual IFMA exponentiation" above, through new dual kernels,
+`amm4x2` and `amm5x2`, in `pow2_fixed::<32>` and `pow2_fixed::<40>`.
+
+### Whether it fits, and whether it pays
+
+There the diagnosis was the opposite of 1024 bits: once `a` and the
+modulus were in registers, the single kernels were no longer limited by an
+issue rate, and the question was whether two halves could share the
+register file at all. A dual kernel in `amm4`'s and `amm5`'s shape -- two
+accumulator sets a half, both halves' `a` and modulus resident -- needs
+`2 x 2 x K` accumulators and `4K` operands, 32 and 40 registers at
+`K = 4` and 5, before the two broadcasts, the zero and the extraction
+temporary. It does not fit.
+
+Measured on the Ryzen 9 9900X (Zen 5), standalone copies of the kernels in
+one binary, each round timing two calls of the single kernel and one of the
+candidate in alternating order, 301 rounds, the median and interquartile
+range of the rounds' ratios; under load (the machine at 100%, 11 to 51
+compiler processes). Throughout, one cycle was 0.88 TSC ticks, and from
+registers `VPMADD52LUQ` issued at two a cycle with a latency of four,
+`VALIGNQ` at two a cycle with a latency of five, on ports apart from the
+multiply-adds' (eight multiply-adds and four shifts in five cycles);
+`VPERMT2Q` and `VPERMQ` were no shorter than `VALIGNQ`.
+
+| candidate | 1536 bits | 2048 bits |
+| --- | --- | --- |
+| two sets a half, one half's `a` (1536) or both (2048) from memory | 1.07 [0.98..1.19] | 1.04 to 1.07 [0.98..1.14] |
+| `a * b[i]` and `m * u` in separate sets, `a` from memory likewise | 1.05 to 1.07 [0.99..1.16] | 0.85 (fifteen rounds) |
+| **one set a half, all operands in registers** | **1.15 to 1.16 [1.11..1.21]** | **1.14 to 1.15 [1.08..1.22]** |
+
+With one accumulator set a half, both halves' operands fit: at 1536 bits
+8 accumulators, 4 broadcasts, a zero and 16 operands, 29 registers; at 2048
+bits 10 accumulators, 2 broadcasts and 20 operands, all 32, so the top
+register's shift takes its zero lane from a mask (`k1 = 0x7f`, zeroing)
+instead of a zero register. Each half's chain a row is longer -- four
+multiply-adds and a shift, where two sets have two and a shift; a single
+one-set kernel measured 20 to 21 TSC a row against `amm4`'s 17.5 to 18 --
+but the two halves' chains run side by side: the pair's median was 29 to
+31 TSC a pair of rows where two single kernels took 34 to 36. That 1.15 is
+the kernel's; the exponentiation is nearly all kernel. Even so the pair is
+not at either limit: 32 multiply-adds a pair of rows is 16 cycles of issue,
+and one half's chain about 22 cycles.
+
+Neither half's `a` from memory helped: a memory-operand multiply-add issues
+at one a cycle, which costs what the second set saves.
+
+### What changed
+
+- **`amm4x2` and `amm5x2`**, new, beside the existing kernels: row `i` of
+  the first half, then row `i` of the second, each half's scalar side
+  exactly `amm4`'s (`amm5`'s), its vector side the same products and shift
+  into one set of registers rather than two. Each half computes what the
+  single kernel computes for it alone: the same columns, which the tests
+  below compare.
+- **`pow2_fixed`** is no longer 1024-bit only: `product2` picks the dual
+  kernel by width, a constant, and `pow2_into` matches the width once, as
+  `pow_into` does. `handles2` takes 16, 24 and 32 words. At 32 and 40
+  words the two halves' column carries after each product are one
+  out-of-line call, `take2`, where at 24 they stay inline: inlined, the
+  two carries of 30 and 40 limbs took every general register, and the
+  squaring loop's counter went to the stack, stored and reloaded as a
+  32-bit `movl`, which the counter rule refused (`jne` after `decl %eax`,
+  once in each new probe). Called, the counter keeps a callee-saved
+  register, as it does at 1024 bits.
+- **The clear.** `amm4x2` leaves both halves' operands in `zmm16`-`zmm31`,
+  `amm5x2` in `zmm12`-`zmm31` and its mask in `k1`. `pow2_fixed` at those
+  widths ends with a new never-inlined `clear_vregs_dual`: `vzeroall`,
+  `VPXORD` of `zmm16`-`zmm31` and `KXORW` of `k1`. `clear_vregs_upper`,
+  which the existing probes follow, is unchanged. All three new functions
+  write registers above `zmm15` undeclared where the build lacks AVX-512F;
+  each is `#[inline(never)]`, not generic, and listed in
+  `crates/ic-core/tests/avx512_clobbers.rs`.
+
+### Constant time
+
+The structure is `ct_rsa_ifma_pow2_1024`'s: the sequence of products
+depends only on `exp_bits`, both exponents are read at the same public
+window position, and each window's value reaches only `select`. New probes,
+`ct_rsa_ifma_pow2_1536` and `ct_rsa_ifma_pow2_2048`, read
+`pow2_fixed::<32>` and `::<40>` whole, kernels and clear included; each
+names its `exp_bits`, the seventh parameter and so `8(%rsp)` on entry, in
+`X86_PUBLIC_ARGUMENTS`, as the 1024-bit probe does ("A public parameter on
+the stack"). No rule changed.
+
+`check-ct.py`, rustc 1.100.0, on 2026-12-08: passes on all nine targets and
+both x86-64 feature builds (`+avx512f` and `+bmi2+adx`), 0 failures
+(`x86_64-unknown-linux-gnu` and `x86_64-linux-android` 280 probes each, 60
+checked for cleared vector registers; the four aarch64 targets 92 each; the
+three 32-bit targets 47 each). The new probes are excused 13 and 14 counter
+loops and one constant `memset` each, their ceilings exactly: nine loops in
+`pow2_fixed` itself, and one each in the out-of-line product (`amm4`'s or
+`amm5`'s rows), the conversion into radix 2^52, the dual kernel's rows and
+the conversion out, which at 2048 bits also keeps its masked subtraction a
+loop, as in `ct_rsa_ifma_pow_2048`. The existing probes' counts are
+unchanged: `ct_rsa_ifma_pow2_1024` 11, `ct_rsa_ifma_pow_1024` 9, `_1536` 9,
+`_2048` 10.
+
+Compared function by function with the base's x86-64 probe assembly
+(9cdc930, same compiler; crate hashes, local labels and anonymous constants'
+names normalised), every function the existing probes reach is identical --
+`pow2_fixed::<24>`, `amm3x2`, `amm3` (inline), `amm4`, `amm5`,
+`clear_vregs_upper`, `leave`, `to_radix52`, `Ctx::rr`, `Ctx::mul_raw` --
+except `pow_fixed::<32>` and `pow_fixed::<40>`. Those used to inline the
+context's drop, 85 volatile zero stores, and now call it: with
+`pow2_fixed::<32>` and `::<40>` calling it too, LLVM keeps the drop out of
+line, one body merged for every width, which is the same stores. So the
+code behind `ct_rsa_ifma_pow_1536` and `ct_rsa_ifma_pow_2048` changed, and
+both pass at their old counts; IronProof's results for those two are stale
+until it re-records them.
+
+### Tests and break-checks
+
+`two_exponentiations_together_equal_each_alone` already ran pairs at 24
+and 32 words; they now take the dual kernels. So does
+`the_crt_halves_together_equal_each_alone`, whose 3072- and 4096-bit keys
+compare the private operation with the portable path on blocks of zero,
+`p`, `2p` and `q` (zero modulo one prime), `n - 1` and random, and
+`blinded_pow2` (dual) with `blinded_pow` (single kernel) on bases of zero,
+`p - 1` and random. `the_blinded_exponents_reach_the_exponentiation` now
+also runs on generated 3072- and 4096-bit keys, where `record_exponent` is
+reached through the same branch of `pow2_into_exp`.
+`ifma_exponentiations_leave_no_vector_residue` runs the pair at 24 and 32
+words besides 16.
+
+Broken on purpose, each restored:
+
+- the first half's `u` taken with the second half's `k0` (q's Montgomery
+  constant in p's lane), in `amm4x2` and separately in `amm5x2`: the pair
+  test failed at 24 and at 32 limbs, the CRT test and the blinded-exponent
+  test with the operation's own check;
+- one window's multiplication skipped at 1536 and 2048 bits only: the same
+  three failed;
+- `zmm28`-`zmm31` left out of `clear_vregs_dual`: the residue test failed
+  at 24 words, naming them.
+- `k1` left out of the clear: the residue test passes, by its design --
+  `stray_words` passes over masks of the form `2^n - 1`, which the C
+  runtime's `memcpy` leaves, and `0x7f` is one -- and so does check-ct,
+  whose `X86_WIPED` check reads vector registers and not masks. The value
+  is a public constant; the clear is hygiene, and nothing tests it.
+
+### Speed
+
+Ryzen 9 9900X, the private operation through `Pkcs1Sha256::sign` and
+`OaepSha256::decrypt` on one generated key a size, the base (9cdc930) and
+this change linked into one binary, alternating which runs first, 201
+rounds of four operations each, the median and interquartile range of the
+rounds; under load (the machine at 100%, 11 to 13 compiler processes). Two
+runs minutes apart:
+
+| | base, us | new, us | per-round ratio | new faster |
+| --- | --- | --- | --- | --- |
+| RSA-3072 sign | 637, 650 | 560, 572 | 1.12 [1.02..1.26], 1.14 [0.98..1.27] | 151, 149 of 201 |
+| RSA-3072 decrypt | 634, 659 | 561, 582 | 1.13 [1.05..1.24], 1.13 [1.05..1.22] | 164, 161 |
+| RSA-4096 sign | 1249, 1210 | 1059, 1032 | 1.17 [0.94..1.49], 1.14 [1.03..1.38] | 144, 164 |
+| RSA-4096 decrypt | 1177, 1135 | 1018, 1049 | 1.14 [1.04..1.25], 1.09 [0.92..1.17] | 161, 139 |
+
+About 1.1 to 1.15, the kernel's 1.15 less what is not kernel. Signatures
+were byte-identical between the two in every round (asserted). The same
+comparison as two binaries, alternated per process, 36 rounds on the same
+loaded machine, gave per-round medians of 1.03 to 1.16 with ranges from
+0.4 to 2.8: the load moved more between processes than the change does,
+so the one-binary figures are the ones to trust.
 
 ## ChaCha20-Poly1305 stitched on AVX2, 2026-12-07
 
