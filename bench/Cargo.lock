@@ -295,9 +295,9 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
  "libc",
@@ -321,7 +321,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bc0377ccc5ef095424121430046e475cf06658e23475b1af526655cfad0b86b2"
 dependencies = [
  "cfg-if",
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
 ]
 
 [[package]]
@@ -387,18 +387,18 @@ dependencies = [
 
 [[package]]
 name = "ic-cipher"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
 ]
 
 [[package]]
 name = "ic-core"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "ic-drbg"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "ic-ec"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "ic-fips"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "ic-frodokem"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -451,14 +451,14 @@ dependencies = [
 
 [[package]]
 name = "ic-hash"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
 ]
 
 [[package]]
 name = "ic-hpke"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "ic-kdf"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "ic-lms"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "ic-mac"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "ic-mldsa"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "ic-mlkem"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -515,14 +515,14 @@ dependencies = [
 
 [[package]]
 name = "ic-ontology"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
 ]
 
 [[package]]
 name = "ic-pkix"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "ic-ratchet"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "ic-rsa"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
  "ic-drbg",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "ic-sig"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
  "ic-ec",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "ic-slhdsa"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "ic-xmss"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "ironcrypto"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ic-cipher",
  "ic-core",
@@ -725,9 +725,9 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "6.0.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rand_core"
@@ -903,7 +903,7 @@ name = "verified-garbage"
 version = "0.1.0"
 source = "git+https://github.com/pyca/verified-garbage?rev=95c56cc0871502c5b66c8e059011310ad003b368#95c56cc0871502c5b66c8e059011310ad003b368"
 dependencies = [
- "getrandom 0.4.3",
+ "getrandom 0.4.4",
  "verified-garbage-asm-aarch64",
  "verified-garbage-asm-arm",
  "verified-garbage-asm-powerpc64le",

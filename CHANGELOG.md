@@ -3,7 +3,7 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
-## Unreleased
+## 0.8.0
 
 ### For reviewers: constant-time audit rule changes
 
@@ -91,6 +91,9 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   key; `ic_cipher::aes::active_backend()` still says which one.
   `ic_cipher::aes::BLOCK_LEN` stays. The `ct-probes` feature's
   `#[doc(hidden)]` wrappers, which `scripts/ct-audit` reads, are unchanged.
+- **`ic_ontology::Class` gains `SignedMessage`** (`signed-message`), for
+  `cose-sign1` and `rfc3161-tst`. `Class` is not `#[non_exhaustive]`, so an
+  exhaustive `match` on it outside `ic-ontology` needs a new arm.
 
 ### Added
 
