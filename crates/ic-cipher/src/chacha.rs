@@ -1038,8 +1038,11 @@ impl ChaCha20Poly1305 {
         let len = in_out.len();
         // As `xor_keystream` refuses, before anything is touched: the
         // message's blocks from counter 1 must not run past the last counter.
+        // The dispatch sends such a message to the two-pass path instead
+        // (`fits_the_counter`), which opens it in the old order -- the tag
+        // checked first -- so this is a backstop.
         ensure!(
-            (len as u64).div_ceil(64) < 1 << 32,
+            fits_the_counter(len),
             CounterExhausted,
             "chacha20 block counter"
         );
@@ -1048,8 +1051,15 @@ impl ChaCha20Poly1305 {
         // radix-2^64 Poly1305 is `MUL` on general registers, not on Intel's
         // MCDT list, as on the short path.
         let _wipe = ic_core::vregs::Wipe::new();
+        // The one-time Poly1305 key, block 0, made where it is kept and
+        // wiped there ("Keyed in place", docs/CONSTANT_TIME.md): returned
+        // by value from `poly_key`, it was copied through the frame and the
+        // copy left behind.
         let mut st = {
-            let poly_key = Scratch::new(self.poly_key(nonce)?);
+            let mut block = Scratch::new([0u8; 64]);
+            chacha20_block(&self.key, 0, nonce, &mut block);
+            let mut poly_key = Scratch::new([0u8; 32]);
+            poly_key.copy_from_slice(&block[..32]);
             poly64::State::new(&poly_key)
         };
         st.padded(aad);
@@ -1157,6 +1167,13 @@ impl ChaCha20Poly1305 {
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
 const STITCH_MIN: usize = 512;
 
+/// Whether a message of `len` bytes, from block counter 1, stays within the
+/// 32-bit counter (RFC 8439's `P_MAX`, about 256 GiB).
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+fn fits_the_counter(len: usize) -> bool {
+    (len as u64).div_ceil(64) < 1 << 32
+}
+
 /// The longest message [`ChaCha20Poly1305`] seals and opens by its short
 /// path: three blocks, so that with the Poly1305 key's block it is one call
 /// of the two-block kernel on two pairs.
@@ -1253,7 +1270,10 @@ impl Aead for ChaCha20Poly1305 {
             return Ok(());
         }
         #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        if in_out.len() >= STITCH_MIN && best_backend() == Backend::Avx2 {
+        if in_out.len() >= STITCH_MIN
+            && fits_the_counter(in_out.len())
+            && best_backend() == Backend::Avx2
+        {
             let n: &[u8; 12] = nonce
                 .try_into()
                 .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 nonce"))?;
@@ -1296,7 +1316,10 @@ impl Aead for ChaCha20Poly1305 {
             return unsafe { self.scattered(n, aad, in_out, &mut t, false) };
         }
         #[cfg(all(target_arch = "x86_64", feature = "std"))]
-        if in_out.len() >= STITCH_MIN && best_backend() == Backend::Avx2 {
+        if in_out.len() >= STITCH_MIN
+            && fits_the_counter(in_out.len())
+            && best_backend() == Backend::Avx2
+        {
             let n: &[u8; 12] = nonce
                 .try_into()
                 .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 nonce"))?;
@@ -1566,6 +1589,33 @@ mod tests {
                 o[2048..2064].copy_from_slice(&tag);
             });
         }
+        // The stitched AVX2 path, called directly, so that a CPU whose
+        // dispatch takes the AVX-512 path still runs it: a tail over one
+        // block, sealed by one more stitched group.
+        fn stitched(open: bool) {
+            let c = ChaCha20Poly1305::new(&[7u8; 32]).unwrap();
+            let mut data = [0x5au8; 1000];
+            let mut tag = [0u8; 16];
+            // SAFETY: the test returns early without AVX2.
+            unsafe { c.stitched(&[3u8; 12], b"aad", &mut data, &mut tag, true) }.unwrap();
+            let ct = data;
+            if open {
+                // SAFETY: as above.
+                unsafe { c.stitched(&[3u8; 12], b"aad", &mut data, &mut tag, false) }.unwrap();
+            }
+            OUT.with(|o| {
+                let mut o = o.borrow_mut();
+                o[..1000].copy_from_slice(&data);
+                o[1000..2000].copy_from_slice(&ct);
+                o[2000..2016].copy_from_slice(&tag);
+            });
+        }
+        extern "sysv64" fn stitched_seal(_: *mut ()) {
+            stitched(false)
+        }
+        extern "sysv64" fn stitched_open(_: *mut ()) {
+            stitched(true)
+        }
         // Sealing ends in Poly1305's `finalize`, whose clear would hide what
         // the keystream left; opening ends in the keystream.
         extern "sysv64" fn open_long(_: *mut ()) {
@@ -1627,6 +1677,8 @@ mod tests {
             ("seal 100", seal_short),
             ("seal 2048", seal_groups),
             ("open 1000", open_long),
+            ("stitched seal 1000", stitched_seal),
+            ("stitched open 1000", stitched_open),
         ];
         if ifma() {
             runs.push(("poly1305 ifma", poly_ifma));
@@ -1724,6 +1776,8 @@ mod tests {
             for len in [1000usize, 2048, 2100] {
                 assert_eq!(guards(&|| seal(len)), want, "seal, {len} B");
             }
+            // Under a group the AVX2 backend still runs the vector Poly1305.
+            assert_eq!(guards(&|| seal(400)), 1, "seal, 400 B");
             assert_eq!(guards(&|| seal(100)), 0, "seal, 100 B");
         }
     }
@@ -1776,6 +1830,47 @@ mod tests {
         probe::reset();
         xor_keystream(Backend::Avx2, &k, &n, 1, &mut short).unwrap();
         assert_eq!(probe::snapshot(), (0, 0), "under a group");
+    }
+
+    /// The stitched AVX2 path holds its secrets in `Scratch` guards: block 0
+    /// and the one-time Poly1305 key taken from it, the eight-block kernel's
+    /// `words` (its key-bearing starting rows and keystream), and, sealing a
+    /// tail of more than one block, the tail group's keystream. Each is
+    /// dropped, clear, exactly once per message; a guard unwrapped to a plain
+    /// array drops out of the count, and a `Drop` that does not wipe leaves
+    /// it dirty. Called directly, so an AVX-512 CPU checks it too.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_stitched_path_wipes_its_scratch() {
+        use scratch::probe;
+        if !avx2() {
+            println!("no AVX2; the stitched path was not exercised");
+            return;
+        }
+        let c = ChaCha20Poly1305::new(&[7u8; 32]).unwrap();
+        let n = [3u8; 12];
+        // Whole groups; a tail sealed by one more group; a one-block tail,
+        // sealed by the block function.
+        for (len, seal_drops) in [(1024, 3), (1000, 4), (1040, 3)] {
+            let mut buf = std::vec![5u8; len];
+            let mut tag = [0u8; 16];
+            probe::reset();
+            // SAFETY: `avx2()` confirmed AVX2.
+            unsafe { c.stitched(&n, b"aad", &mut buf, &mut tag, true) }.unwrap();
+            assert_eq!(probe::snapshot(), (seal_drops, 0), "seal, {len} B");
+            let mut forged = tag;
+            forged[0] ^= 1;
+            let mut copy = buf.clone();
+            probe::reset();
+            // SAFETY: as above.
+            let refused = unsafe { c.stitched(&n, b"aad", &mut copy, &mut forged, false) };
+            assert!(refused.is_err());
+            assert_eq!(probe::snapshot(), (3, 0), "refused open, {len} B");
+            probe::reset();
+            // SAFETY: as above.
+            unsafe { c.stitched(&n, b"aad", &mut buf, &mut tag, false) }.unwrap();
+            assert_eq!(probe::snapshot(), (3, 0), "open, {len} B");
+        }
     }
 
     /// Under `--cfg ic_no_avx512` the sixteen-block kernel must not be chosen,

@@ -258,8 +258,13 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   1.40 to 1.48 times slower before; now 1.1 to 1.3, at parity in some
   runs, the rest about the keystream's own gap. The AVX-512 backend does
   not take this path: parity. New probe `ct_chacha20_avx2_eight_blocks_mac`;
-  no existing probe's code changed. New test
-  `the_stitched_aead_matches_the_two_pass_one`.
+  no existing probe's code changed. New tests
+  `the_stitched_aead_matches_the_two_pass_one` and
+  `the_stitched_path_wipes_its_scratch`. The one-time Poly1305 key is made
+  in wiped scratch rather than returned by value, which left a copy in the
+  frame; one word of it is still spilled there, as recorded in
+  `docs/CONSTANT_TIME.md`. A message too long for the 32-bit counter goes
+  to the two-pass path, which checks the tag before refusing it.
 - **`ic_hpke::pq::KeyPair` keeps its seed expanded.** Decapsulation no
   longer repeats ML-KEM's key generation and the other half's public key
   on every call: the pair holds the ML-KEM decapsulation key and the P-384

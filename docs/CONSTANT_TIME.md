@@ -3762,7 +3762,7 @@ surveyed.
 | ML-KEM on AVX2 (`ic-mlkem/src/avx2_kernels.rs`, generated assembly since 2026-12-03; intrinsics in `avx2.rs` before) | `vpmulhw` (412), `vpmullw` (268), `vpmulld` (320, compression), counted in the sixteen blocks' text; no `vpmaddwd`, which this row listed for the intrinsics | `s`, `e`, `r`, `m` | guard per operation (`scheme::mcdt_and_wipe`) |
 | ML-KEM portable, as compiled | `pmullw`, `pmulhuw`, `pmaddwd`, `pmuludq`, vectorised by the compiler in `pke_decrypt`, `decapsulate`, `keygen_body`, the NTT and reductions | as above | the same guard |
 | ML-DSA | the AVX2 NTT, inverse NTT and pointwise products (`ic-mldsa/src/avx2_kernels.rs`, generated assembly since 2026-12-03; intrinsics before): `vpmuldq` (`vpmulld` too, in the intrinsics); signing's rounding and bound checks (`ic-mldsa/src/avx2_round.rs`, generated, 2026-12-03): `vpmulld`; at `x86-64-v4` also the compiler's in `sign_mu_core`'s helpers (`c_s1`, `c_s2`, `mul_acc`), `vpmullq` among them | `s1`, `s2`, `t0`, `y` | guard in `keygen_inner` and `sign_mu_core`, which every key generation and signature reaches |
-| AES-NI, VAES, PCLMULQDQ/VPCLMULQDQ GHASH and AES-GCM, ChaCha20 (AVX2, AVX-512), SHA-NI, SHA-512 schedule on AVX2, Keccak (AVX2, AVX-512, AVX-512VL), BLAKE3, the P-256 and Ed25519 table scans, RSA's selects, the MULX/ADX field code | none, in all three builds | | nothing |
+| AES-NI, VAES, PCLMULQDQ/VPCLMULQDQ GHASH and AES-GCM, ChaCha20 (AVX2, AVX-512), ChaCha20-Poly1305 stitched on AVX2 (its Poly1305 is scalar `MUL`), SHA-NI, SHA-512 schedule on AVX2, Keccak (AVX2, AVX-512, AVX-512VL), BLAKE3, the P-256 and Ed25519 table scans, RSA's selects, the MULX/ADX field code | none, in all three builds | | nothing |
 | Ed25519 point decompression (`vpmuludq`, at v3), certificate time formatting in `ic-pkix` (`pmuludq`), ML-DSA verification (at v3) | listed | public data | nothing |
 
 Whether the "integer-domain" assembly avoids the listed instructions: it does
@@ -3884,6 +3884,7 @@ of the scope it guards.
 | RSA IFMA `pow_public` | product limbs | `ifma::pow_public` (`pow_fixed` already cleared) | once |
 | ChaCha20 on AVX2 (eight-block kernel and tail) | keystream, key-bearing state rows | `xor_keystream` | once per message |
 | ChaCha20-Poly1305's short path | keystream, the one-time Poly1305 key | `short` | once per message |
+| ChaCha20-Poly1305 stitched on AVX2 (`eight_blocks_mac`, 2026-12-07) | keystream, key-bearing state rows, the one-time Poly1305 key (the residue test found key bytes in `xmm5` with the clear deleted) | `ChaCha20Poly1305::stitched` | once per message |
 | Poly1305 on AVX2 | powers of `r`, accumulator limbs | around `absorb` | once per `update` that reaches it |
 | Poly1305 on AVX-512 IFMA (the kernel ends in `vzeroall`; the compiled conversions around it do not) | accumulator limbs (the residue test found two 26-bit limbs in `xmm1` with the clear deleted, default build) | around `poly_ifma::absorb` | once per `update` that reaches it |
 | ChaCha20-Poly1305's scattered group on AVX-512 (the group ends in `vzeroall`; the XOR of its keystream is compiled Rust) | nothing found; cleared all the same, as `xor_keystream` is | `ChaCha20Poly1305::scattered` | once per message that is not whole kilobytes |
@@ -7522,7 +7523,8 @@ themselves becoming `vbroadcastss` and `vxorps`. The kernel stores each
 starting row into the wiped `Words` scratch with a volatile store of the
 `vpxor`'s register and reads it back the same way for the feed-forward, so
 the rows are not live across the rounds; the compiled kernel has no
-float-domain instruction, and its frame went from 632 bytes to 152.
+float-domain instruction. It still spills: see "Review", below, which
+corrects a frame size given here first.
 
 A new probe, `ct_chacha20_avx2_eight_blocks_mac` (x86-64), reads it: adds,
 xors, shifts and byte shuffles on `ymm` registers, `MUL`, `IMUL`, `ADD`,
@@ -7552,3 +7554,54 @@ branch only on lengths.
 
 `check-ct.py` passes on all nine targets: x86-64 and x86_64-linux-android
 272 probes each, up from 271.
+
+### Review
+
+An independent review of the change found the AEAD logic and the failure
+contract sound, and these, fixed or recorded in a second commit:
+
+- **The one-time Poly1305 key was returned by value.**
+  `Scratch::new(self.poly_key(nonce)?)` copied `r` and `s` through the
+  frame (the reviewer found it stored to `1184(%rsp)` in the default,
+  `x86-64-v3` and `x86-64-v4` release builds), and nothing wiped the
+  copy. `stitched` now
+  computes block 0 into a wiped `Scratch`, copies the key into a second
+  one and builds the radix-2^64 state from it, as `short` and `scattered`
+  do ("Keyed in place"). Read again in the release assembly at all three
+  levels: block 0 goes to its scratch, 32 bytes of it to the key's
+  scratch, both are wiped by `zeroize` right after `State::new`, and the
+  state's `h`, `r` and `s` are wiped by its `Drop`; nothing else stores
+  the block or the key.
+- **One copy is left, and it is a spill.** Every build spills `r`'s upper
+  word (`r1`, eight bytes) to one slot of `stitched`'s frame for the
+  Poly1305 loop over the associated data and the tail (`72(%rsp)`), and
+  on a seal whose tail is one block or less nothing writes that slot
+  again. `short` has no such spill. Moving the loop out of line would move
+  the spill into a callee's frame; this is the stack-spill class that
+  "Stack spills", above, leaves open, as it does the kernels' own.
+- **The kernel's frame.** The 152 bytes given above are wrong for the
+  library. In its release build, `eight_blocks_mac`
+  has a 312-byte frame at the default level and at `x86-64-v3`, holding 29
+  and 33 spills of round state (`vmovdqa`/`vmovdqu`, integer domain), and
+  none at `x86-64-v4`, which has 32 registers. `eight_blocks` already
+  leaves the same kind of residue, in a 552-byte frame at the first two
+  levels and 32 bytes at `x86-64-v4`. Neither frame is wiped.
+- **Tests.** `the_stitched_path_wipes_its_scratch` counts the `Scratch`
+  drops of a stitched seal and open (whole groups, a tail sealed by a
+  stitched group, a one-block tail, a refused open), so that the kernel's
+  `words` or the tail's keystream taken out of `Scratch` is a failure:
+  both mutations, broken on purpose, failed it. The register-residue test
+  runs the stitched path directly, so an AVX-512 machine checks it too;
+  with `stitched`'s clear deleted it found key bytes in `xmm5`. The guard
+  test, which lost its AVX2 coverage of 257 to 511 bytes when the
+  stitched path took the longer lengths, seals 400 bytes and expects one
+  guard on either backend.
+- **The counter limit.** Above 256 GiB the stitched open refused with
+  `CounterExhausted` before checking the tag, where the two-pass open
+  checks the tag first; the buffer was untouched either way. The dispatch
+  now sends such a message to the two-pass path, so the order is the old
+  one; `stitched` keeps its own check as a backstop.
+- **The MCDT list.** Neither `stitched` nor `eight_blocks_mac` has any of
+  Intel's listed mnemonics at the three levels, so the path takes no
+  guard, as recorded in "Which kernels run listed instructions on
+  secrets".
