@@ -7500,3 +7500,55 @@ was 1.60-1.91x slower), and 53.8 to 36.2 us under `--cfg ic_no_avx512`
 (1.49x; against verified-garbage 1.34-1.43x slower, parity in three rounds,
 where e57bb13 was 2.03-2.15x). What remains there is `kG`: split again
 without AVX-512, 26.5 of 34.3 us, the nonce 3.4 and the inverse 2.1.
+
+## ChaCha20-Poly1305 stitched on AVX2, 2026-12-07
+
+Without AVX-512, the AEAD now seals and opens messages of 512 bytes and up
+in one pass: `avx2::eight_blocks_mac` is the eight-block kernel with the
+radix-2^64 Poly1305 (`poly64::State::block`) written between its quarter
+rounds, one block every two or three of them, thirty-two per 512-byte
+group. Sealing MACs the previous group's ciphertext; opening MACs the
+group it decrypts, every read of it before the keystream is XORed in, and
+wipes the whole buffer if the tag does not match, as the two-pass open
+does. The rounds and the transpose are `eight_blocks`' own, written out
+again rather than shared, so that the probed kernel's code is unchanged.
+
+One thing is done differently. `eight_blocks` keeps its key's splats in the
+integer domain with an empty assembly block that reads each starting row
+just after its `vpxor`. Copied as it is, the compiler moved those blocks
+past the first rounds and fed them from spill slots with `vmovups`;
+passing each row through the block instead (`inout`) was worse, the splats
+themselves becoming `vbroadcastss` and `vxorps`. The kernel stores each
+starting row into the wiped `Words` scratch with a volatile store of the
+`vpxor`'s register and reads it back the same way for the feed-forward, so
+the rows are not live across the rounds; the compiled kernel has no
+float-domain instruction, and its frame went from 632 bytes to 152.
+
+A new probe, `ct_chacha20_avx2_eight_blocks_mac` (x86-64), reads it: adds,
+xors, shifts and byte shuffles on `ymm` registers, `MUL`, `IMUL`, `ADD`,
+`ADC`, shifts and masks on general ones, the starting rows and the
+keystream through the wiped `Words` scratch the caller passes. One counter loop is excused, over the
+eight double rounds that carry three Poly1305 blocks each, counted by the
+byte offset of the next three (`xorl`, then `addq $48`, `cmpl $384`,
+`jne`); the two that carry four are written out before it, since
+as a loop of two the compiler counted them with a flag that the rule does
+not accept. Broken on purpose -- an early return when the key's first
+byte is `0x12` -- the probe failed on `je`, and was restored.
+
+The existing probes' code is unchanged: `ct_chacha20_avx2_eight_blocks`,
+`ct_chacha20_avx2_pair`, `ct_chacha20_avx2_two_pairs` and
+`ct_poly1305_short` compile to the same instructions as before, compared
+with labels and symbol hashes normalised. (Moving the radix-2^64 block
+into a free function for the kernel to call did change
+`ct_poly1305_short`'s register allocation; the kernel calls the method
+instead, through a `&mut State`, and `poly64.rs` changes only in
+visibility.)
+
+Not covered, as before: the dispatch (`seal_detached` and `open_detached`
+choose the stitched path on the length and the backend), the loop over
+groups, the associated data, the tail, the lengths and the tag comparison
+(`ic_core::ct::verify`), which are compiled Rust around the kernel and
+branch only on lengths.
+
+`check-ct.py` passes on all nine targets: x86-64 and x86_64-linux-android
+272 probes each, up from 271.

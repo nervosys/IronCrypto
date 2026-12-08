@@ -237,6 +237,29 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Changed
 
+- **ChaCha20-Poly1305 without AVX-512: one pass, 1.2 to 1.4 times
+  faster from 512 bytes up.** On the AVX2 backend, Poly1305 in radix 2^64
+  is now written between the eight-block ChaCha20 kernel's quarter rounds
+  (`chacha::avx2::eight_blocks_mac`), one block every two or three, so the
+  scalar multiplies run while the vector units do the rounds. Before, the
+  AEAD cost the keystream and the MAC added, where verified-garbage's AVX2
+  AEAD, read in its assembly, does exactly this. Sealing MACs each group
+  while the next group's keystream is made, and the last group while a
+  tail over one block has its keystream made as one more group, into the
+  wiped scratch; opening MACs each group in the call that decrypts it, its
+  reads before the XOR, checks the tag before the tail is decrypted, and
+  wipes the whole buffer on a mismatch, as before. Measured under
+  `--cfg ic_no_avx512`, base and change alternated eight times, median of
+  per-run medians [range] MiB/s, the machine at 90-99% CPU: seal 1 KiB
+  1384 [1285..1563] to 1716 [1627..1811], 16 KiB 1989 [1727..2092] to
+  2716 [2594..2824], 1 MiB 2147 [1837..2231] to 2853 [2702..2943]; open
+  (with a copy in) 1079 to 1542, 1563 to 1919 (ranges overlap), 1551 to
+  2202; seal 1000 bytes 889 to 1642. Against verified-garbage's AVX2 seal,
+  1.40 to 1.48 times slower before; now 1.1 to 1.3, at parity in some
+  runs, the rest about the keystream's own gap. The AVX-512 backend does
+  not take this path: parity. New probe `ct_chacha20_avx2_eight_blocks_mac`;
+  no existing probe's code changed. New test
+  `the_stitched_aead_matches_the_two_pass_one`.
 - **`ic_hpke::pq::KeyPair` keeps its seed expanded.** Decapsulation no
   longer repeats ML-KEM's key generation and the other half's public key
   on every call: the pair holds the ML-KEM decapsulation key and the P-384
