@@ -296,6 +296,9 @@ X86_ONLY = (
     "ct_mldsa_avx2_hint_32", "ct_mldsa_avx2_hint_88",
     # Argon2's compression function on AVX2, writing and XORing.
     "ct_argon2_avx2_compress", "ct_argon2_avx2_compress_xor",
+    # AES-NI's key expansion at each key length (aes/x86_keyexp.rs), both
+    # schedules: straight-line, and what a key set up per message runs.
+    "ct_aes128_aesni_expand", "ct_aes192_aesni_expand", "ct_aes256_aesni_expand",
     # AES-NI at AES-256 outside the bulk loops, and AES-GCM's short path.
     "ct_aes256_aesni_encrypt", "ct_aes256_aesni_decrypt", "ct_aes256_aesni_encrypt8",
     "ct_aes256_aesni_ctr8", "ct_gcm_short_seal", "ct_gcm_short_open",
@@ -2327,6 +2330,7 @@ def inspect(assembly, target, excused=None, only=None):
 # does after the block (copying a result out) is outside the check.
 # docs/CONSTANT_TIME.md, "Registers and stack after a kernel".
 X86_WIPED = (
+    "ct_aes128_aesni_expand", "ct_aes192_aesni_expand", "ct_aes256_aesni_expand",
     "ct_gcm_clmul8_seal", "ct_gcm_clmul8_open", "ct_gcm_clmul8_group",
     "ct_gcm_vaes256_seal", "ct_gcm_vaes256_open", "ct_gcm_vaes256_group",
     "ct_gcm_vaes512_seal", "ct_gcm_vaes512_open",

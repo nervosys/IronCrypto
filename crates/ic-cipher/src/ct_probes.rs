@@ -55,6 +55,46 @@ mod aesni {
         (sched, keys)
     }
 
+    /// AES-NI round keys, for the expansion probes to write: opaque to the
+    /// harness.
+    pub struct AesniKeys(pub(crate) Keys);
+
+    /// AES-128's key expansion on AES-NI (`aes/x86_keyexp.rs`): the
+    /// encryption round keys and the inverse cipher's, written into `keys`
+    /// where they lie. Straight-line; the key's length is the type's.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes128_aesni_expand(key: &[u8; 16], keys: &mut AesniKeys) {
+        // SAFETY: as the caller guarantees. The length is right, so this
+        // cannot fail.
+        let _ = unsafe { keys.0.expand_into(key) };
+    }
+
+    /// AES-192's, likewise.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes192_aesni_expand(key: &[u8; 24], keys: &mut AesniKeys) {
+        // SAFETY: as above.
+        let _ = unsafe { keys.0.expand_into(key) };
+    }
+
+    /// AES-256's, likewise.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub unsafe fn aes256_aesni_expand(key: &[u8; 32], keys: &mut AesniKeys) {
+        // SAFETY: as above.
+        let _ = unsafe { keys.0.expand_into(key) };
+    }
+
     /// One block encrypted under an AES-256 key.
     ///
     /// # Safety
@@ -510,6 +550,49 @@ mod aesni_probe_tests {
         // SAFETY: `setup` found AES-NI.
         unsafe { aes256_aesni_ocb8_decrypt(&rk, &mut o2, &mut s2, &l, &mut d) };
         assert_eq!((d, o1, s1), (plain, o2, s2));
+    }
+
+    /// The expansion probes write what `Keys::load` of the portable
+    /// schedule holds, both schedules, at each key length.
+    #[test]
+    fn expansion_probes_match_the_portable_schedule() {
+        if setup().is_none() {
+            return;
+        }
+        fn check(key: &[u8], expand: impl Fn(&mut AesniKeys)) {
+            let mut got = AesniKeys(x86::Keys::zeroed());
+            expand(&mut got);
+            let sched = portable::Schedule::expand(key).unwrap();
+            // SAFETY: `setup` found AES-NI.
+            let want = unsafe { x86::Keys::load(&sched) };
+            #[cfg(target_arch = "x86")]
+            use core::arch::x86::__m128i;
+            #[cfg(target_arch = "x86_64")]
+            use core::arch::x86_64::__m128i;
+            let bytes = |k: &x86::Keys| -> std::vec::Vec<u8> {
+                let (enc, rounds) = k.enc_round_keys();
+                let (dec, _) = k.dec_round_keys();
+                let mut out = std::vec![rounds as u8];
+                for v in enc.iter().chain(dec) {
+                    // SAFETY: `__m128i` and `[u8; 16]` are the same size,
+                    // and every bit pattern is a valid `[u8; 16]`.
+                    out.extend(unsafe { core::mem::transmute::<__m128i, [u8; 16]>(*v) });
+                }
+                out
+            };
+            assert_eq!(bytes(&got.0), bytes(&want), "{} bytes", key.len());
+        }
+        let k: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(37) ^ 0x5c);
+        // SAFETY: `setup` found AES-NI (each call).
+        check(&k[..16], |o| unsafe {
+            aes128_aesni_expand(k[..16].try_into().unwrap(), o)
+        });
+        // SAFETY: as above.
+        check(&k[..24], |o| unsafe {
+            aes192_aesni_expand(k[..24].try_into().unwrap(), o)
+        });
+        // SAFETY: as above.
+        check(&k, |o| unsafe { aes256_aesni_expand(&k, o) });
     }
 
     #[test]

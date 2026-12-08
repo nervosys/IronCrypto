@@ -2,15 +2,16 @@
 //!
 //! # What is and is not reimplemented here
 //!
-//! Only the *round function* is accelerated, and the S-box the key schedule
-//! applies. Key expansion stays in
-//! [`portable::Schedule`][super::portable::Schedule], and this backend loads
-//! its output into SIMD registers. A second implementation of the expansion
-//! would risk a divergence — particularly for AES-192, whose SIMD key schedule
-//! is the fiddliest part of a typical AES-NI implementation. But expansion is
-//! not free when a key is used once: the portable, algebraic S-box was nearly
-//! all of setting up an AES-GCM key. So the recurrence stays there and only
-//! `SubWord` comes from here, through `AESENCLAST` (`sub_word`).
+//! The round function, and the key expansion. Expansion was once left to
+//! [`portable::Schedule`][super::portable::Schedule], with only its `SubWord`
+//! from `AESENCLAST`, so that there was one recurrence to get right. But a
+//! key set up per message (AES-GCM under TLS or HPKE) pays for the expansion
+//! every time, and the portable recurrence and the copy out of it were most
+//! of that: [`Keys::expand_into`] now runs FIPS 197's `KeyExpansion` with
+//! `AESKEYGENASSIST` (`x86_keyexp.rs`), straight into the keys. It is held to
+//! the portable schedule over many keys of every length, and to FIPS 197
+//! Appendix A word for word. [`Keys::load`] still loads a portable schedule,
+//! for the probes.
 //!
 //! Decryption uses the equivalent inverse cipher: the encryption round keys are
 //! passed through `AESIMC` and reversed at construction, which is what lets
@@ -49,6 +50,9 @@ use core::arch::x86_64::*;
 #[cfg(target_arch = "x86_64")]
 #[path = "x86_asm.rs"]
 mod kernels;
+
+#[path = "x86_keyexp.rs"]
+mod keyexp;
 
 /// `kernels::$k::<R, ...>(...)` for the key's round count `R`: the kernels
 /// assemble their rounds for a constant count. A schedule's count is 10, 12
@@ -151,50 +155,6 @@ impl Drop for Keys {
     }
 }
 
-/// `SubWord`: the AES S-box on each byte of `w`, by the hardware.
-///
-/// `AESENCLAST` is `ShiftRows`, then `SubBytes`, then the round-key XOR. With
-/// `w` in all four columns, `ShiftRows` moves each byte into a column holding
-/// the same bytes, so it changes nothing, and the round key here is zero. What
-/// is left is `SubBytes`, whose first column is `SubWord(w)`. One instruction
-/// with data-independent latency, and no table.
-///
-/// # Safety
-///
-/// The CPU must have AES-NI.
-#[target_feature(enable = "aes")]
-#[inline]
-pub(crate) unsafe fn sub_word(w: u32) -> u32 {
-    let x = _mm_set1_epi32(w as i32);
-    let y = _mm_aesenclast_si128(x, _mm_setzero_si128());
-    _mm_cvtsi128_si32(y) as u32
-}
-
-/// [`Schedule::expand`], with [`sub_word`] as its S-box.
-///
-/// # Safety
-///
-/// The CPU must have AES-NI.
-// Unused in the `ct-probes` build without `std`, which selects no backend.
-#[cfg_attr(not(any(feature = "std", target_feature = "aes")), allow(dead_code))]
-#[target_feature(enable = "aes")]
-pub(crate) unsafe fn expand(key: &[u8]) -> Result<Schedule> {
-    // SAFETY: this function's own contract is `sub_word`'s.
-    Schedule::expand_with(key, |w| unsafe { sub_word(w) })
-}
-
-/// [`expand`] into `schedule`, where it lies (`Schedule::expand_into`).
-///
-/// # Safety
-///
-/// The CPU must have AES-NI.
-#[cfg_attr(not(any(feature = "std", target_feature = "aes")), allow(dead_code))]
-#[target_feature(enable = "aes")]
-pub(crate) unsafe fn expand_into(schedule: &mut Schedule, key: &[u8]) -> Result<()> {
-    // SAFETY: this function's own contract is `sub_word`'s.
-    schedule.expand_into_with(key, |w| unsafe { sub_word(w) })
-}
-
 impl Keys {
     /// Round keys that hold no key, for storage that [`Keys::load_into`]
     /// then fills where it lies.
@@ -206,6 +166,57 @@ impl Keys {
             dec: unsafe { core::mem::zeroed() },
             rounds: 0,
         }
+    }
+
+    /// FIPS 197's `KeyExpansion` of a 16, 24 or 32 byte `key` by AES-NI,
+    /// into these keys where they lie, replacing whatever they held: the
+    /// encryption round keys and the equivalent inverse cipher's, as
+    /// [`Keys::load`] of the portable schedule would leave them, slots past
+    /// the last round key zero. Nothing is built in a local and moved
+    /// (docs/CONSTANT_TIME.md, "Keyed in place"). A key of another length
+    /// is refused, and the keys left as they were.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub(crate) unsafe fn expand_into(&mut self, key: &[u8]) -> Result<()> {
+        let k = key.as_ptr();
+        let enc = self.enc.as_mut_ptr().cast::<u8>();
+        let dec = self.dec.as_mut_ptr().cast::<u8>();
+        // SAFETY: AES-NI as the caller guarantees; `key` is the length each
+        // arm names, and `enc` and `dec` are fifteen aligned `__m128i`, more
+        // than any key length's round keys.
+        let rounds = unsafe {
+            match key.len() {
+                16 => {
+                    keyexp::expand128(k, enc, dec);
+                    10
+                }
+                24 => {
+                    keyexp::expand192(k, enc, dec);
+                    12
+                }
+                32 => {
+                    keyexp::expand256(k, enc, dec);
+                    14
+                }
+                _ => {
+                    return Err(ic_core::err!(
+                        InvalidLength,
+                        "aes key must be 16, 24, or 32 bytes"
+                    ))
+                }
+            }
+        };
+        // Past the last round key, nothing: a key of another length may have
+        // left its own there. The length is public.
+        for r in rounds + 1..15 {
+            self.enc[r] = _mm_setzero_si128();
+            self.dec[r] = _mm_setzero_si128();
+        }
+        self.rounds = rounds;
+        Ok(())
     }
 
     /// Load an expanded schedule into SIMD registers.
@@ -1425,6 +1436,118 @@ mod tests {
         // vector fields are read afterwards, which drop leaves in place.
         unsafe { core::mem::ManuallyDrop::drop(&mut keys) };
         assert!(round_key_bytes(&keys).iter().all(|b| *b == 0));
+    }
+
+    /// InvMixColumns of one round key, in software (FIPS 197 section 5.3.3),
+    /// apart from `AESIMC` and from `Keys::load`.
+    fn inv_mix_columns(rk: [u8; 16]) -> [u8; 16] {
+        use crate::gf::mul;
+        let mut out = [0u8; 16];
+        for (o, c) in out.chunks_exact_mut(4).zip(rk.chunks_exact(4)) {
+            for (r, o) in o.iter_mut().enumerate() {
+                *o = mul(c[r], 14)
+                    ^ mul(c[(r + 1) % 4], 11)
+                    ^ mul(c[(r + 2) % 4], 13)
+                    ^ mul(c[(r + 3) % 4], 9);
+            }
+        }
+        out
+    }
+
+    /// The AES-NI expansion (`Keys::expand_into`, `x86_keyexp.rs`) is FIPS
+    /// 197 Appendix A's, every word of all three examples; the inverse
+    /// cipher's keys are those round keys reversed, InvMixColumns, computed
+    /// here in software, applied to all but the first and last; and the
+    /// slots past the last round key are zero.
+    #[test]
+    fn expansion_matches_fips197_appendix_a() {
+        if !available() {
+            return;
+        }
+        for w in crate::aes::tests::fips197_appendix_a() {
+            let (nk, nr) = crate::aes::tests::nk_nr(w);
+            let key: Vec<u8> = w[..nk].iter().flat_map(|x| x.to_be_bytes()).collect();
+            let mut keys = Keys::zeroed();
+            // SAFETY: guarded by the runtime feature check above.
+            unsafe { keys.expand_into(&key).unwrap() };
+            assert_eq!(keys.rounds, nr);
+            let got = round_key_bytes(&keys);
+            let (enc, dec) = got.split_at(15 * BLOCK_LEN);
+            let rk = |r: usize| -> [u8; 16] {
+                core::array::from_fn(|b| w[4 * r + b / 4].to_be_bytes()[b % 4])
+            };
+            for (i, want) in w.iter().enumerate() {
+                assert_eq!(enc[4 * i..][..4], want.to_be_bytes(), "Nk {nk}, w[{i}]");
+            }
+            for r in 0..=nr {
+                let want = match r {
+                    0 => rk(nr),
+                    _ if r == nr => rk(0),
+                    _ => inv_mix_columns(rk(nr - r)),
+                };
+                assert_eq!(dec[16 * r..][..16], want, "Nk {nk}, inverse key {r}");
+            }
+            let past = (nr + 1) * BLOCK_LEN;
+            assert!(enc[past..].iter().chain(&dec[past..]).all(|b| *b == 0));
+        }
+    }
+
+    /// The AES-NI expansion against the portable schedule, as `Keys::load`
+    /// loads it, over 10,000 random keys of each length: every slot of both
+    /// the encryption and the inverse cipher's keys, and the round count.
+    /// Each is also expanded in place over the keys of the last, of another
+    /// length. A key of another length is refused and leaves the keys as
+    /// they were.
+    #[test]
+    fn expansion_matches_the_portable_schedule_over_random_keys() {
+        if !available() {
+            return;
+        }
+        // SplitMix64: not a secret, only spread.
+        let mut state = 0x6a09_e667_f3bc_c908u64;
+        let mut next = move || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut reused = Keys::zeroed();
+        for n in 0..10_000 {
+            for key_len in [16usize, 24, 32] {
+                let mut key = [0u8; 32];
+                for c in key.chunks_exact_mut(8) {
+                    c.copy_from_slice(&next().to_le_bytes());
+                }
+                let key = &key[..key_len];
+                let sched = portable::Schedule::expand(key).unwrap();
+                // SAFETY: guarded by the runtime feature check above.
+                let want = unsafe { Keys::load(&sched) };
+                let mut fresh = Keys::zeroed();
+                // SAFETY: as above.
+                unsafe { fresh.expand_into(key).unwrap() };
+                assert_eq!(fresh.rounds, want.rounds);
+                assert_eq!(
+                    round_key_bytes(&fresh),
+                    round_key_bytes(&want),
+                    "key {n}, {key_len} bytes"
+                );
+                // SAFETY: as above.
+                unsafe { reused.expand_into(key).unwrap() };
+                assert_eq!(reused.rounds, want.rounds);
+                assert_eq!(
+                    round_key_bytes(&reused),
+                    round_key_bytes(&want),
+                    "key {n}, {key_len} bytes, in place"
+                );
+            }
+        }
+        let before = round_key_bytes(&reused);
+        for bad in [0usize, 1, 15, 17, 20, 23, 25, 31, 33, 64] {
+            // SAFETY: as above.
+            assert!(unsafe { reused.expand_into(&vec![0x5au8; bad]) }.is_err());
+        }
+        assert_eq!(round_key_bytes(&reused), before);
     }
 
     /// The whole point of this backend is that it agrees with the portable one

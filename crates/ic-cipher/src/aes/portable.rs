@@ -24,17 +24,11 @@ fn rcon(i: usize) -> u8 {
 
 /// An expanded AES key schedule.
 ///
-/// This is the *only* key expansion in the library. The accelerated backends
-/// consume its output rather than reimplementing it, so there is one
-/// recurrence to get right and no second one to diverge from it.
-///
-/// One thing in it can come from a backend: the S-box that `SubWord` applies
-/// (`Schedule::expand_with`). The AES-NI backend evaluates it with
-/// `AESENCLAST`, the same function computed by the hardware. Expansion is off
-/// the hot path only while a key is used for many messages; where a key is
-/// set up per message, the byte-at-a-time algebraic S-box here, some 2
-/// microseconds over an AES-256 schedule, was nearly all of setting up an
-/// AES-GCM key.
+/// The reference expansion. The ARMv8 backend loads its output; the AES-NI
+/// backend runs its own, with `AESKEYGENASSIST` (`x86::Keys::expand_into`),
+/// because a key set up per message pays for the expansion every time. That
+/// one is held to this one over many keys of every length, and both to
+/// FIPS 197 Appendix A.
 ///
 /// Dropping the schedule zeroizes it, so round keys never outlive the value.
 #[derive(Clone)]
@@ -128,14 +122,13 @@ impl Schedule {
     /// significant.
     ///
     /// `sub_word` sees key material, so it must be constant time, and it must
-    /// be the S-box: `hardware_sub_word_expands_every_key_as_the_portable_one_does`
-    /// holds the AES-NI one to the portable one over many keys of each length.
+    /// be the S-box.
     ///
     /// On whole words, as FIPS 197 §5.2 writes it. It ran on bytes before,
     /// storing each word a byte at a time and reading it back as the next
-    /// word's input; once the S-box was cheap, moving to words took the
-    /// AES-NI expansion from about 240 to about 80 ns, most likely because a
-    /// load cannot be forwarded from four narrower stores still in flight.
+    /// word's input; with a cheap S-box, moving to words took the expansion
+    /// from about 240 to about 80 ns, most likely because a load cannot be
+    /// forwarded from four narrower stores still in flight.
     #[inline]
     pub(crate) fn expand_with(key: &[u8], sub_word: impl Fn(u32) -> u32) -> Result<Self> {
         // One copy of the recurrence per key length, so that `NK` is a

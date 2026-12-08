@@ -314,9 +314,8 @@ fn xor_in(dst: &mut [u8], src: &[u8]) {
 
 /// Expand a key using whichever backend is active.
 fn expand(key: &[u8]) -> Result<Keys> {
-    // The portable schedule is always built: the accelerated backend consumes
-    // its output rather than duplicating the expansion. On AES-NI only its
-    // S-box comes from the hardware; see `portable::Schedule`.
+    // AES-NI expands the key itself (`x86::Keys::expand_into`); the ARMv8
+    // backend loads the portable schedule.
     #[cfg(any(
         all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
         all(
@@ -326,14 +325,14 @@ fn expand(key: &[u8]) -> Result<Keys> {
         )
     ))]
     if aesni_available() {
-        // The schedule's S-box is `AESENCLAST` on an `xmm` register, so the
-        // key's words pass through the vector registers; cleared on every
-        // way out (`ic_core::vregs`). No MCDT guard: `AESENCLAST` is not on
-        // Intel's list.
+        // The expansion runs in the vector registers, so the key's words pass
+        // through them; cleared on every way out (`ic_core::vregs`). No MCDT
+        // guard: neither `AESKEYGENASSIST` nor `AESIMC` is on Intel's list.
         let _wipe = ic_core::vregs::Wipe::new();
+        let mut keys = x86::Keys::zeroed();
         // SAFETY: `aesni_available()` established the `aes` target feature,
-        // which is all both calls require.
-        let keys = unsafe { x86::Keys::load(&x86::expand(key)?) };
+        // which is all it requires.
+        unsafe { keys.expand_into(key)? };
         return Ok(Keys::Aesni(keys));
     }
 
@@ -356,11 +355,11 @@ fn expand(key: &[u8]) -> Result<Keys> {
 /// in place, its variant first set to an unkeyed one if it was another.
 ///
 /// `expand` builds the schedule in locals and returns it by value, and the
-/// copies those moves make -- the round keys, the AES-NI ones twice over --
-/// are left in dead frames (docs/CONSTANT_TIME.md, "Keyed in place"). Here
-/// only the portable schedule the AES-NI and Armv8 loads read from is a
-/// local, and it wipes itself as it drops. A key of another length is
-/// refused, and `keys` is then unkeyed or as it was.
+/// copies those moves make are left in dead frames (docs/CONSTANT_TIME.md,
+/// "Keyed in place"). Here AES-NI expands straight into `keys`, and only the
+/// portable schedule the Armv8 load reads from is a local, which wipes
+/// itself as it drops. A key of another length is refused, and `keys` is
+/// then unkeyed or as it was.
 fn expand_into(keys: &mut Keys, key: &[u8]) -> Result<()> {
     #[cfg(any(
         all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
@@ -374,16 +373,13 @@ fn expand_into(keys: &mut Keys, key: &[u8]) -> Result<()> {
         // As in `expand`: the key's words pass through the vector registers,
         // cleared on every way out (`ic_core::vregs`).
         let _wipe = ic_core::vregs::Wipe::new();
-        let mut sched = portable::Schedule::zeroed();
-        // SAFETY: `aesni_available()` established the `aes` target feature,
-        // which is all both calls require.
-        unsafe { x86::expand_into(&mut sched, key)? };
         if !matches!(keys, Keys::Aesni(_)) {
             *keys = Keys::Aesni(x86::Keys::zeroed());
         }
         if let Keys::Aesni(k) = keys {
-            // SAFETY: as above.
-            unsafe { k.load_into(&sched) };
+            // SAFETY: `aesni_available()` established the `aes` target
+            // feature, which is all it requires.
+            unsafe { k.expand_into(key)? };
         }
         return Ok(());
     }
@@ -1636,43 +1632,201 @@ mod tests {
         assert!(c.encrypt_blocks(&mut [0u8; 17]).is_err());
     }
 
-    /// The AES-NI `SubWord` is the S-box on every byte value in every
-    /// position, and the schedule built with it is the portable schedule, round
-    /// key for round key, over many keys of each length.
-    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"))]
+    // FIPS 197 (updated 2023, NIST.FIPS.197-upd1), Appendix A, "Key
+    // Expansion Examples": `w[i]` for every `i` of A.1 (AES-128), A.2
+    // (AES-192) and A.3 (AES-256), each table's last column, transcribed
+    // from the standard's text. The cipher key is `w[0..Nk]`; a word's first
+    // byte is its most significant, as the standard writes them.
+    pub(crate) const FIPS197_A1_W: [u32; 44] = [
+        0x2b7e1516, 0x28aed2a6, 0xabf71588, 0x09cf4f3c, 0xa0fafe17, 0x88542cb1, 0x23a33939,
+        0x2a6c7605, 0xf2c295f2, 0x7a96b943, 0x5935807a, 0x7359f67f, 0x3d80477d, 0x4716fe3e,
+        0x1e237e44, 0x6d7a883b, 0xef44a541, 0xa8525b7f, 0xb671253b, 0xdb0bad00, 0xd4d1c6f8,
+        0x7c839d87, 0xcaf2b8bc, 0x11f915bc, 0x6d88a37a, 0x110b3efd, 0xdbf98641, 0xca0093fd,
+        0x4e54f70e, 0x5f5fc9f3, 0x84a64fb2, 0x4ea6dc4f, 0xead27321, 0xb58dbad2, 0x312bf560,
+        0x7f8d292f, 0xac7766f3, 0x19fadc21, 0x28d12941, 0x575c006e, 0xd014f9a8, 0xc9ee2589,
+        0xe13f0cc8, 0xb6630ca6,
+    ];
+    pub(crate) const FIPS197_A2_W: [u32; 52] = [
+        0x8e73b0f7, 0xda0e6452, 0xc810f32b, 0x809079e5, 0x62f8ead2, 0x522c6b7b, 0xfe0c91f7,
+        0x2402f5a5, 0xec12068e, 0x6c827f6b, 0x0e7a95b9, 0x5c56fec2, 0x4db7b4bd, 0x69b54118,
+        0x85a74796, 0xe92538fd, 0xe75fad44, 0xbb095386, 0x485af057, 0x21efb14f, 0xa448f6d9,
+        0x4d6dce24, 0xaa326360, 0x113b30e6, 0xa25e7ed5, 0x83b1cf9a, 0x27f93943, 0x6a94f767,
+        0xc0a69407, 0xd19da4e1, 0xec1786eb, 0x6fa64971, 0x485f7032, 0x22cb8755, 0xe26d1352,
+        0x33f0b7b3, 0x40beeb28, 0x2f18a259, 0x6747d26b, 0x458c553e, 0xa7e1466c, 0x9411f1df,
+        0x821f750a, 0xad07d753, 0xca400538, 0x8fcc5006, 0x282d166a, 0xbc3ce7b5, 0xe98ba06f,
+        0x448c773c, 0x8ecc7204, 0x01002202,
+    ];
+    pub(crate) const FIPS197_A3_W: [u32; 60] = [
+        0x603deb10, 0x15ca71be, 0x2b73aef0, 0x857d7781, 0x1f352c07, 0x3b6108d7, 0x2d9810a3,
+        0x0914dff4, 0x9ba35411, 0x8e6925af, 0xa51a8b5f, 0x2067fcde, 0xa8b09c1a, 0x93d194cd,
+        0xbe49846e, 0xb75d5b9a, 0xd59aecb8, 0x5bf3c917, 0xfee94248, 0xde8ebe96, 0xb5a9328a,
+        0x2678a647, 0x98312229, 0x2f6c79b3, 0x812c81ad, 0xdadf48ba, 0x24360af2, 0xfab8b464,
+        0x98c5bfc9, 0xbebd198e, 0x268c3ba7, 0x09e04214, 0x68007bac, 0xb2df3316, 0x96e939e4,
+        0x6c518d80, 0xc814e204, 0x76a9fb8a, 0x5025c02d, 0x59c58239, 0xde136967, 0x6ccc5a71,
+        0xfa256395, 0x9674ee15, 0x5886ca5d, 0x2e2f31d7, 0x7e0af1fa, 0x27cf73c3, 0x749c47ab,
+        0x18501dda, 0xe2757e4f, 0x7401905a, 0xcafaaae3, 0xe4d59b34, 0x9adf6ace, 0xbd10190d,
+        0xfe4890d1, 0xe6188d0b, 0x046df344, 0x706c631e,
+    ];
+
+    /// The three Appendix A expansions: `w`, whose length gives the key's.
+    pub(crate) fn fips197_appendix_a() -> [&'static [u32]; 3] {
+        [&FIPS197_A1_W, &FIPS197_A2_W, &FIPS197_A3_W]
+    }
+
+    /// An Appendix A expansion's key length in words, `Nk`, and its round
+    /// count, `Nr`: `4 * (Nr + 1)` words in all, and `Nr = Nk + 6`.
+    pub(crate) fn nk_nr(w: &[u32]) -> (usize, usize) {
+        let nr = w.len() / 4 - 1;
+        (nr - 6, nr)
+    }
+
+    /// The portable schedule is FIPS 197 Appendix A's, every word of all
+    /// three examples. The AES-NI expansion is held to the same words in
+    /// `x86::tests`.
     #[test]
-    fn hardware_sub_word_expands_every_key_as_the_portable_one_does() {
-        if !aesni_available() {
-            return;
-        }
-        for b in 0..=255u8 {
-            let w = [b, b.wrapping_add(1), b.wrapping_mul(7), !b];
-            // SAFETY: AES-NI was detected above.
-            let got = unsafe { x86::sub_word(u32::from_le_bytes(w)) }.to_le_bytes();
-            assert_eq!(got, w.map(crate::gf::sbox), "{w:02x?}");
-        }
-        for key_len in [16usize, 24, 32] {
-            for seed in 0u32..200 {
-                let key: Vec<u8> = (0..key_len)
-                    .map(|i| {
-                        (seed.wrapping_mul(0x9e37_79b9).rotate_left(i as u32 * 5) as u8) ^ i as u8
-                    })
-                    .collect();
-                let want = portable::Schedule::expand(&key).unwrap();
-                // SAFETY: AES-NI was detected above.
-                let got = unsafe { x86::expand(&key) }.unwrap();
-                assert_eq!(got.rounds, want.rounds);
-                for r in 0..=want.rounds {
-                    assert_eq!(
-                        got.round_key(r),
-                        want.round_key(r),
-                        "len {key_len} seed {seed} round {r}"
-                    );
-                }
+    fn fips197_appendix_a_key_expansion() {
+        for w in fips197_appendix_a() {
+            let (nk, nr) = nk_nr(w);
+            let key: Vec<u8> = w[..nk].iter().flat_map(|x| x.to_be_bytes()).collect();
+            let sched = portable::Schedule::expand(&key).unwrap();
+            assert_eq!(sched.rounds, nr);
+            for (i, want) in w.iter().enumerate() {
+                assert_eq!(
+                    sched.round_key(i / 4)[i % 4 * 4..][..4],
+                    want.to_be_bytes(),
+                    "Nk {nk}, w[{i}]"
+                );
             }
         }
-        // SAFETY: AES-NI was detected above.
-        assert!(unsafe { x86::expand(&[0u8; 20]) }.is_err());
+    }
+
+    /// No eight-byte run of any round key, of the encryption keys or the
+    /// inverse cipher's, in either byte order, is left in the dead stack
+    /// below keying AES-128, -192 or -256 in place on AES-NI, or AES-GCM
+    /// through `new_in`: the expansion runs in registers and writes only
+    /// `Keys` (`x86_keyexp.rs`). Each is keyed twice, the second time over
+    /// the first key's round keys. Optimised builds only: unoptimised, every
+    /// local is a stack slot of its own. The images are taken as in
+    /// `gcm::tests::filling_the_powers_leaves_none_of_them_in_dead_stack`.
+    #[cfg(all(not(debug_assertions), target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn keying_in_place_leaves_no_round_key_in_dead_stack() {
+        use core::arch::x86_64::__m128i;
+        use std::hint::black_box;
+        const REGION: usize = 32 * 1024;
+        #[inline(never)]
+        fn paint() {
+            let mut b = [0xA5u8; REGION + 4096];
+            black_box(&mut b);
+        }
+        #[inline(never)]
+        fn here() -> usize {
+            let m = 0u8;
+            black_box(&m) as *const u8 as usize
+        }
+        #[inline(never)]
+        fn call(f: &mut dyn FnMut()) {
+            f();
+        }
+        #[inline(never)]
+        fn image(f: &mut dyn FnMut()) -> std::vec::Vec<u8> {
+            let mut out = std::vec![0u8; REGION];
+            let top = here();
+            paint();
+            call(f);
+            for (i, o) in out.iter_mut().enumerate() {
+                // SAFETY: below this frame, inside what `paint` wrote, so
+                // mapped and readable; nothing else writes it meanwhile.
+                *o = unsafe { core::ptr::read_volatile((top - REGION + i) as *const u8) };
+            }
+            out
+        }
+        /// Every round key, both schedules, as bytes.
+        fn round_keys(keys: &x86::Keys) -> std::vec::Vec<[u8; 16]> {
+            let (enc, rounds) = keys.enc_round_keys();
+            let (dec, _) = keys.dec_round_keys();
+            enc[..=rounds]
+                .iter()
+                .chain(&dec[..=rounds])
+                // SAFETY: `__m128i` and `[u8; 16]` are the same size, and
+                // every bit pattern is a valid `[u8; 16]`.
+                .map(|k| unsafe { core::mem::transmute::<__m128i, [u8; 16]>(*k) })
+                .collect()
+        }
+        fn hit(keys: &[[u8; 16]], img: &[u8]) -> bool {
+            keys.iter().any(|k| {
+                let mut r = *k;
+                r.reverse();
+                [k, &r]
+                    .iter()
+                    .any(|v| v.windows(8).any(|run| img.windows(8).any(|w| w == run)))
+            })
+        }
+        fn run() -> std::vec::Vec<std::string::String> {
+            use ic_core::traits::Aead;
+            let mut left = std::vec::Vec::new();
+            macro_rules! cipher {
+                ($ty:ty, $len:literal) => {{
+                    // On the heap, so that no copy of the key or the round
+                    // keys is the test's own.
+                    // Written where they lie: built in a local and boxed,
+                    // a key was left in a dead frame of the test's own.
+                    let keys: std::vec::Vec<std::boxed::Box<[u8; $len]>> = [0x3cu8, 0xc5]
+                        .iter()
+                        .map(|b| {
+                            let mut k = std::boxed::Box::new([0u8; $len]);
+                            for (i, x) in k.iter_mut().enumerate() {
+                                *x = b.wrapping_add((i as u8).wrapping_mul(29));
+                            }
+                            black_box(k)
+                        })
+                        .collect();
+                    let mut c = std::boxed::Box::new(<$ty>::unkeyed());
+                    for (n, key) in keys.iter().enumerate() {
+                        // The keys' bytes, built above, may still be in this
+                        // frame's vector registers, and on Windows x64 a
+                        // callee saves xmm6..xmm15 in its frame: the test's
+                        // copy, not the library's.
+                        ic_core::vregs::clear();
+                        let img = image(&mut || c.key_in_place(&key[..]).unwrap());
+                        let Some(k) = c.aesni_keys() else { return left };
+                        if hit(&round_keys(k), &img) {
+                            left.push(std::format!("{}, key {n}", stringify!($ty)));
+                        }
+                    }
+                }};
+            }
+            cipher!(Aes128, 16);
+            cipher!(Aes192, 24);
+            cipher!(Aes256, 32);
+            let mut key = std::boxed::Box::new([0u8; 32]);
+            for (i, x) in key.iter_mut().enumerate() {
+                *x = 0x6e ^ (i as u8).wrapping_mul(53);
+            }
+            let key = black_box(key);
+            let mut slot = None;
+            ic_core::vregs::clear();
+            let img = image(&mut || {
+                crate::Aes256Gcm::new_in(&mut slot, &key[..]).unwrap();
+            });
+            let c = Aes256::new(&key[..]).unwrap();
+            if let Some(k) = c.aesni_keys() {
+                if hit(&round_keys(k), &img) {
+                    left.push("Aes256Gcm::new_in".into());
+                }
+            }
+            left
+        }
+        let left = std::thread::Builder::new()
+            .stack_size(4 << 20)
+            .spawn(run)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(
+            left.is_empty(),
+            "a round key was left in dead stack: {left:?}"
+        );
     }
 
     /// Whichever backend is active must agree with the portable one exactly.
