@@ -27,6 +27,12 @@ mod x86;
 #[cfg_attr(not(feature = "std"), allow(dead_code))]
 mod avx2_512;
 
+// SHA-512 two blocks at a time: both schedules in `ymm` registers, `W + K`
+// stored, the rounds scalar with BMI2. For runs of two blocks or more.
+#[cfg(all(target_arch = "x86_64", any(feature = "std", feature = "ct-probes")))]
+#[cfg_attr(not(feature = "std"), allow(dead_code))]
+mod avx2_512x2;
+
 // The guard the SHA-NI short paths hold their padded tails and pads in, so
 // that the wipe is their `Drop` and cannot be skipped by a return.
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
@@ -87,6 +93,20 @@ pub mod ct_probes {
     ) {
         // SAFETY: as the caller guarantees, and `block` is 128 bytes.
         unsafe { super::avx2_512::compress_bmi2(h, w, block) }
+    }
+
+    /// SHA-512's compression of two blocks at once, both schedules in `ymm`
+    /// registers and `W + K` stored and wiped, which is what runs over a run
+    /// of two blocks or more where the CPU has AVX2, BMI1 and BMI2.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2, BMI1 and BMI2.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2")]
+    pub unsafe fn sha512_avx2_bmi2_compress2(h: &mut [u64; 8], blocks: &[u8; 256]) {
+        // SAFETY: as the caller guarantees; two whole blocks.
+        unsafe { super::avx2_512x2::compress_pair_bmi2(h, blocks) }
     }
 
     /// HMAC-SHA256's two key-pad compressions, the outer pad made from the
@@ -798,6 +818,11 @@ impl Drop for Core512 {
 /// machine, issues fewer: OpenSSL's arrangement, the schedule of two blocks at
 /// once in `ymm` registers, `W + K` stored for the rounds, and the second
 /// block's rounds with no vector work at all. That is a different kernel.
+///
+/// It is now `avx2_512x2::compress2_bmi2`, which runs over every run of two
+/// blocks or more where the CPU has AVX2, BMI1 and BMI2, leaving an odd block
+/// over to the kernel above. Its module records what its rounds needed and
+/// the AVX-512VL schedule that measured as parity.
 impl Core512 {
     const fn new(iv: [u64; 8]) -> Self {
         Self {
@@ -866,9 +891,29 @@ impl Core512 {
             unsafe { aarch64::compress512(&mut self.h, data) };
             return;
         }
+        let data = Self::compress_pairs(&mut self.h, data);
         for block in data.chunks_exact(128) {
             self.compress(block);
         }
+    }
+
+    /// Compress as many whole pairs of blocks from the front of `data` as the
+    /// two-block kernel can take, where the CPU has it, and return the rest.
+    /// Elsewhere this compresses nothing and returns all of `data`.
+    #[cfg_attr(
+        not(all(target_arch = "x86_64", feature = "std")),
+        allow(unused_variables)
+    )]
+    fn compress_pairs<'a>(h: &mut [u64; 8], data: &'a [u8]) -> &'a [u8] {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if data.len() >= 256 && avx2_bmi() {
+            let pairs = data.len() - data.len() % 256;
+            // SAFETY: `avx2_bmi()` is the feature test this requires, and
+            // `pairs` is a whole number of pairs of blocks.
+            unsafe { avx2_512x2::compress2_bmi2(h, &data[..pairs]) };
+            return &data[pairs..];
+        }
+        data
     }
 
     /// Build the message schedule.
@@ -992,7 +1037,7 @@ impl Core512 {
     fn one_shot(h: &mut [u64; 8], data: &[u8]) {
         let mut w = Scratch::new([0u64; 80]);
         let whole = data.len() - data.len() % 128;
-        for block in data[..whole].chunks_exact(128) {
+        for block in Self::compress_pairs(h, &data[..whole]).chunks_exact(128) {
             Self::compress_hw(h, &mut w, block);
         }
         let rest = &data[whole..];
@@ -1520,6 +1565,87 @@ mod tests {
                 portable::<28>(Sha512_224::default().0.h, msg),
                 "sha-512/224, {len} bytes"
             );
+        }
+    }
+
+    /// The SHA-384, SHA-512, SHA-512/224 and SHA-512/256 digests, one-shot
+    /// and incremental, against the portable compression alone, at every
+    /// length to 2048 bytes and at random lengths to 64 KiB.
+    ///
+    /// Runs of two blocks or more go through the two-block kernel where the
+    /// CPU has it, and what is left over through the one-block kernel, so the
+    /// lengths cover every count of pairs to eight with and without a block
+    /// over, and the buffered block in front of them. The incremental hashes
+    /// are fed in random pieces, so a run of pairs starts after a buffered
+    /// partial block and at every alignment of the input.
+    #[test]
+    fn every_sha512_variant_matches_the_portable_path_at_every_length() {
+        fn portable<const N: usize>(iv: [u64; 8], msg: &[u8]) -> [u8; N] {
+            let mut padded = msg.to_vec();
+            padded.push(0x80);
+            while padded.len() % 128 != 112 {
+                padded.push(0);
+            }
+            padded.extend_from_slice(&((msg.len() as u128) * 8).to_be_bytes());
+            let mut h = iv;
+            let mut w = [0u64; 80];
+            for block in padded.chunks_exact(128) {
+                Core512::schedule(&mut w, block);
+                Core512::rounds(&mut h, &w);
+            }
+            let mut out = [0u8; N];
+            for (o, v) in out.chunks_mut(8).zip(h) {
+                o.copy_from_slice(&v.to_be_bytes()[..o.len()]);
+            }
+            out
+        }
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        // `msg` in random pieces, some empty, through `update`.
+        fn pieces<D: Digest>(msg: &[u8], next: &mut impl FnMut() -> u64) -> D::Output {
+            let mut d = D::new();
+            let mut rest = msg;
+            while !rest.is_empty() {
+                let cut = match next() % 4 {
+                    0 => 0,
+                    1 => (next() % 130) as usize,
+                    _ => (next() % (rest.len() as u64 + 1)) as usize,
+                };
+                let (a, b) = rest.split_at(cut.min(rest.len()));
+                d.update(a);
+                rest = b;
+            }
+            d.finalize()
+        }
+        let source = pattern(64 * 1024 + 7, 5);
+        let mut lengths: Vec<usize> = (0..=2048).collect();
+        for _ in 0..48 {
+            lengths.push((next() % (64 * 1024 + 1)) as usize);
+        }
+        for len in lengths {
+            let off = len % 7;
+            let msg = &source[off..off + len];
+            macro_rules! check {
+                ($t:ty, $n:literal, $name:literal) => {{
+                    let want = portable::<$n>(<$t>::default().0.h, msg);
+                    assert_eq!(<$t>::digest(msg), want, "{}, {len} bytes", $name);
+                    assert_eq!(
+                        pieces::<$t>(msg, &mut next),
+                        want,
+                        "{}, {len} bytes in pieces",
+                        $name
+                    );
+                }};
+            }
+            check!(Sha384, 48, "sha-384");
+            check!(Sha512, 64, "sha-512");
+            check!(Sha512_224, 28, "sha-512/224");
+            check!(Sha512_256, 32, "sha-512/256");
         }
     }
 

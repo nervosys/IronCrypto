@@ -1324,6 +1324,51 @@ class SpilledCounterTests(unittest.TestCase):
         self.assertTrue(audit._writes_slot("movb", ["%al", "-4(%rsp)"], -8))
         self.assertFalse(audit._writes_slot("movq", ["%rax", "-16(%rsp)"], -8))
 
+    # As SHA-512's two-block kernel's second loop compiles: the offset stored
+    # to its slot before the loop and its register reused at once, reloaded
+    # into a free register for each address (and once stored back from it),
+    # then reloaded, stepped, stored and compared at the bottom. No register
+    # holds it on entry; the slot does.
+    SLOT_FIRST = ["movl $248, %eax", "movq %rax, 8(%rsp)", "movq %rdi, %rax", ".LBB0_1:",
+                  "rorxq $14, %r14, %rax", "movq 8(%rsp), %r11",
+                  "addq -104(%rsp,%r11), %rcx", "movq %r11, 8(%rsp)", "movq 8(%rsp), %rbx",
+                  "addq 32(%rsp,%rbx), %r12", "movq 8(%rsp), %rax", "addq $256, %rax",
+                  "movq %rax, 8(%rsp)", "cmpq $1528, %rax", "jne .LBB0_1", "retq"]
+
+    def slot_variant(self, old, new):
+        k = self.SLOT_FIRST.index(old)
+        return self.SLOT_FIRST[:k] + new + self.SLOT_FIRST[k + 1:]
+
+    def test_a_counter_held_only_in_its_slot_passes(self):
+        failures, excused = self.run_on(self.SLOT_FIRST)
+        self.assertEqual(failures, [])
+        self.assertEqual(excused, collections.Counter({(self.PROBE, "counter loop"): 1}))
+
+    def test_a_slot_that_takes_a_value_is_not(self):
+        cases = {
+            "a value stored back in its place": self.slot_variant(
+                "movq %r11, 8(%rsp)", ["movq %rbx, 8(%rsp)"]),
+            "the stored-back register changed first": self.slot_variant(
+                "movq %r11, 8(%rsp)", ["addq %rcx, %r11", "movq %r11, 8(%rsp)"]),
+            "the stored-back register loaded from elsewhere": self.slot_variant(
+                "movq 8(%rsp), %r11", ["movq 16(%rsp), %r11"]),
+            "the slot overwritten before the reload": self.slot_variant(
+                "movq 8(%rsp), %rax", ["movq %rcx, 8(%rsp)", "movq 8(%rsp), %rax"]),
+            # Compared while it held the counter, but a value carried round
+            # the back edge in the slot.
+            "a value stored over the slot after the compare": self.slot_variant(
+                "jne .LBB0_1", ["movq %rcx, 8(%rsp)", "jne .LBB0_1"]),
+            "the counter not reloaded before the step": self.slot_variant(
+                "movq 8(%rsp), %rax", []),
+            "reloaded half": self.slot_variant(
+                "movq 8(%rsp), %rax", ["movl 8(%rsp), %eax"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines)
+                self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures, name)
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (name, excused))
+
     def test_a_counter_without_a_spill_is_read_as_before(self):
         # Every write a step: no slot needed, and none looked for.
         failures, excused = self.run_on(["movl $16, %ebx", ".LBB0_1:",

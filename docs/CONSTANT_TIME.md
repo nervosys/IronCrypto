@@ -229,7 +229,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
 - On x86-64 only, on AVX2, P-256's generator table scan
   (`ct_p256_scan_avx2`), SHA-512's compression (`ct_sha512_avx2_compress`,
   and the same source compiled with BMI1 and BMI2,
-  `ct_sha512_avx2_bmi2_compress`) and
+  `ct_sha512_avx2_bmi2_compress`; and two blocks at once, both schedules in
+  `ymm` registers and `W + K` stored and wiped,
+  `ct_sha512_avx2_bmi2_compress2`) and
   ML-KEM's routines that see secrets (`ct_mlkem_avx2_*`, eleven; generated
   assembly since 2026-12-03). See "ML-KEM, P-256's table scan and SHA-512 on
   AVX2" below, and its "ML-KEM's AVX2 kernels as generated assembly".
@@ -6910,6 +6912,27 @@ Three mutations of the change each fail a test: the exemption removed,
 every one-operand instruction exempted, and the pattern matching any
 mnemonic; any mnemonic with any operand count, and every instruction taken
 as a read, fail the real-store test too.
+
+**"Spilled counters" may start from the slot.** SHA-512's two-block
+kernel (`ct_sha512_avx2_bmi2_compress2`, added 2026-12-07) keeps its second
+loop's offset into the `W + K` area only in a stack slot: stored there
+before the loop, its register reused at once, reloaded into whichever
+register is free for each address (and once stored back from it), then
+reloaded, stepped, stored and compared at the bottom. The dataflow assumed
+the register held the counter on entry to the header, which here it does
+not, and tracked only that one register, so the store back from another
+lost the slot. It now also tries the other start, the slot holding the
+counter and no register, and requires every back edge to hold at least what
+the start assumed; and it tracks every register that holds the counter, so
+a store from one keeps the slot. What may reach the branch is still only
+what the slot or the register started with, stepped by constants. No other
+probe's excused counts changed. `SpilledCounterTests` tests it both ways:
+the kernel's shape passes; a value stored back in the counter's place, the
+stored-back register changed or loaded from another slot first, the slot
+overwritten before the bottom reload or after the compare, the reload
+removed or halved, each fail. Three mutations of the change each fail a
+test: the slot start removed, any register's store taken to keep the slot,
+and the back edge's slot not required.
 
 **`STACK_CLEAN` sees arithmetic into the frame.** On x86-64 it counted a
 store only from a move or a `set<cc>`, so `orq %r11, -88(%rsp)` -- the

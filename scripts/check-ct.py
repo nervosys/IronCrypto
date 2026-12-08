@@ -273,6 +273,9 @@ X86_ONLY = (
     # The same SHA-512 source compiled with BMI1 and BMI2 (`rorx`, `andn`),
     # which is what runs where the CPU has them.
     "ct_sha512_avx2_bmi2_compress",
+    # SHA-512 two blocks at a time, both schedules in `ymm` registers and
+    # `W + K` stored and wiped, which runs over two blocks or more.
+    "ct_sha512_avx2_bmi2_compress2",
     # ML-KEM's AVX2 routines that see secrets.
     "ct_mlkem_avx2_ntt",
     "ct_mlkem_avx2_inv_ntt",
@@ -565,6 +568,13 @@ X86_EXCUSE_CEILINGS = {
     # schedule group, over the eighty. The data decide no branch.
     "ct_sha512_avx2_compress": {"counter loop": 1},
     "ct_sha512_avx2_bmi2_compress": {"counter loop": 1},
+    # SHA-512 two blocks at a time: the first block's rounds with both
+    # schedules, eight passes of ten (`cmpq $688`/`jne`, the offset into the
+    # W + K area and K, spilled and reloaded), and the second block's, five
+    # passes of sixteen (`cmpq $1528`/`jne`, the offset kept in its slot and
+    # reloaded for each address: "spilled counters" from the slot). The wipe
+    # is written out.
+    "ct_sha512_avx2_bmi2_compress2": {"counter loop": 2},
     # ML-KEM's AVX2 routines need none. They were intrinsics with one counter
     # loop each in `ntt`, `basemul_add`, `compress_1`, `compress_11`,
     # `decode12` and `to_mont` and two in `inv_ntt`; they are now generated
@@ -1140,12 +1150,17 @@ def excuse(target, ins, i):
 # use the register for other values in between, a write to the register other
 # than a constant step does not disqualify it, provided a forward dataflow
 # over the loop shows that the register holds the counter at the instruction
-# whose flags the branch reads and on every edge back to the header. The
-# register holds it on entry to the header; a constant step keeps that, a
-# reload `movq off(%rsp), %r64` from the slot gives it what the slot holds,
-# and anything else loses it; the slot holds the counter after a store of the
-# whole register while the register holds it, and loses it at any other
-# store that names those bytes by `%rsp` and an offset. A store that reaches
+# whose flags the branch reads and on every edge back to the header. On
+# entry to the header either the register holds it, or the slot does and no
+# register is assumed to; every edge back must hold at least what was
+# assumed. A constant step keeps what a register holds, a reload `movq
+# off(%rsp), %r64` from the slot gives that register what the slot holds,
+# and anything else loses it; the slot holds the counter after a store of a
+# whole register that holds it, which may be another register reloaded from
+# the slot, and loses it at any other store that names those bytes by `%rsp`
+# and an offset. (The slot-first start is SHA-512's two-block kernel, whose
+# second loop keeps its offset only in the slot, reloading it into a free
+# register for each address.) A store that reaches
 # the slot by an index or through another register is not seen: compiled
 # code does not address its own spill slots that way. The loop may not move
 # the stack pointer. A counter whose only writes are constant steps needs
@@ -1605,38 +1620,55 @@ class X86Body:
                                for slot in sorted(slots))
 
     def _holds_counter(self, body, family, header, at, slot):
-        """The dataflow of `_spilled_counter` for one slot: forward over the
-        loop, must, (the register holds the counter, the slot does). On entry
-        to the header the register holds it and the slot is unknown. A
-        constant step keeps what the register holds; a reload from the slot
-        gives it what the slot holds; any other write loses it. A store of
-        the whole register into the slot gives the slot what the register
-        holds; any other store that names those bytes loses it. The register
-        must hold the counter at `at` and on every edge back to the header."""
-        state = {header: (True, False)}
+        """The dataflow of `_spilled_counter` for one slot, from either of two
+        starting points: on entry to the header the register holds the
+        counter and the slot is unknown, or the slot holds it and no register
+        does."""
+        return any(self._holds_counter_from(body, family, header, at, slot, start)
+                   for start in ((frozenset({family}), False), (frozenset(), True)))
+
+    def _holds_counter_from(self, body, family, header, at, slot, start):
+        """Forward over the loop, must, (the registers that hold the counter,
+        whether the slot does), from `start` at the header. A constant step
+        keeps what a register holds; a reload from the slot gives it what the
+        slot holds; any other write loses it. A store of a whole register
+        into the slot gives the slot what that register holds; any other
+        store that names those bytes loses it. `family` must hold the counter
+        at `at`, and every edge back to the header must hold at least what
+        `start` assumed there."""
+        regs0, held0 = start
+        state = {header: start}
         work = [header]
         while work:
             b = work.pop()
-            reg, held = state[b]
+            regs, held = state[b]
             for i in self.blocks[b]:
                 op, operands = self.ins[i]
-                if i == at and not reg:
+                if i == at and family not in regs:
                     return False
                 if _writes_slot(op, operands, slot):
-                    held = reg and op == "movq" and operands[0] == _QWORD.get(family)
-                if family in self._loop_writes(op, operands, i):
-                    if _spill_reload(op, operands, family) == slot:
-                        reg = held
-                    elif _step(op, operands) != family:
-                        reg = False
+                    src = _family(operands[0]) if op == "movq" and len(operands) == 2 else None
+                    held = src is not None and operands[0] == _QWORD.get(src) and src in regs
+                written = self._loop_writes(op, operands, i)
+                if written:
+                    kept = set(regs)
+                    for fam in written:
+                        if _spill_reload(op, operands, fam) == slot:
+                            if held:
+                                kept.add(fam)
+                            else:
+                                kept.discard(fam)
+                        elif _step(op, operands) != fam:
+                            kept.discard(fam)
+                    regs = frozenset(kept)
             for t in self.succ[b]:
                 if t not in body:
                     continue
                 if t == header:
-                    if not reg:
+                    if not regs0 <= regs or (held0 and not held):
                         return False
                     continue
-                new = (reg, held) if t not in state else (state[t][0] and reg,
+                new = (regs, held) if t not in state else (state[t][0] & regs,
                                                           state[t][1] and held)
                 if state.get(t) != new:
                     state[t] = new
