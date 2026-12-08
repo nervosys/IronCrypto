@@ -1076,7 +1076,9 @@ where
 }
 
 /// The unprotected header label under which C2PA 2.2 section 10.3.2.5.4
-/// stores v2 time-stamps.
+/// stores v2 time-stamps. A time-stamp covers the signature, so it cannot be
+/// in the protected header, which the signature covers; one found there is
+/// refused, not read.
 pub const SIG_TST2: &str = "sigTst2";
 
 /// The bytes a C2PA v2 time-stamp's imprint hashes: C2PA 2.2's
@@ -1109,12 +1111,19 @@ pub fn c2pa_timestamp_to_be_signed(message: &Sign1<'_>) -> Vec<u8> {
 }
 
 /// The RFC 3161 tokens in `message`'s `sigTst2` header, DER, in order; empty
-/// without one.
+/// without one. Use this to ask whether a message is time-stamped at all,
+/// before [`verify_sig_tst2`], which refuses a message that is not.
 ///
 /// C2PA 2.2 section 10.3.2.5.4: `tstContainer = { "tstTokens": [1* tstToken]
-/// }`, `tstToken = { "val": bstr }`. A container that is not that shape is
+/// }`, `tstToken = { "val": bstr }`, in the unprotected header. A container
+/// that is not that shape, or a `sigTst2` in the protected header, is
 /// `MalformedEncoding`; other keys beside these are ignored.
 pub fn sig_tst2_tokens<'a>(message: &Sign1<'a>) -> Result<Vec<&'a [u8]>> {
+    ensure!(
+        !message.protected.contains(Label::Text(SIG_TST2)),
+        MalformedEncoding,
+        "sigTst2 is in the protected header; C2PA 2.2 section 10.3.2.5.4 puts it in the unprotected"
+    );
     let mut tokens = Vec::new();
     let Some(container) = message.unprotected.item(Label::Text(SIG_TST2)) else {
         return Ok(tokens);
@@ -1162,8 +1171,32 @@ pub fn sig_tst2_tokens<'a>(message: &Sign1<'a>) -> Result<Vec<&'a [u8]>> {
 
 /// Verify every RFC 3161 token in `message`'s `sigTst2` header as a C2PA v2
 /// time-stamp over its signature, [`c2pa_timestamp_to_be_signed`], and
-/// return them verified, in order. If any token fails, so does the call. A
-/// message without `sigTst2` gives none.
+/// return them verified, in order.
+///
+/// `Ok` means the message is time-stamped: the vector holds at least one
+/// verified token. If any token fails, so does the call. A message without
+/// `sigTst2` is `InvalidParameter`, as a call missing a required input is,
+/// so `verify_sig_tst2(..)?` cannot pass a message no TSA stamped. A
+/// `sigTst2` that is malformed, or in the protected header, is
+/// `MalformedEncoding` (see [`sig_tst2_tokens`]).
+///
+/// Where a time-stamp is optional, ask [`sig_tst2_tokens`] first:
+///
+/// ```
+/// # fn stamps(verified: &ic_sig::cose::Verified<'_>) -> ic_core::Result<()> {
+/// let message = verified.message();
+/// if ic_sig::cose::sig_tst2_tokens(message)?.is_empty() {
+///     // Not time-stamped, which this caller accepts: no time to report.
+/// } else {
+///     let options = ic_sig::tsp::VerifyOptions::default();
+///     for stamp in ic_sig::cose::verify_sig_tst2(message, &options)? {
+///         ic_sig::tsp::check_time_stamping_eku(stamp.tsa_cert_der)?;
+///         // ...and validate stamp.tsa_cert_der to a trust anchor.
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// This verifies the time-stamps, not the message: verify the message with
 /// [`verify1`] or [`verify1_with`] and pass [`Verified::message`]. The
@@ -1175,8 +1208,14 @@ pub fn verify_sig_tst2<'a>(
     message: &Sign1<'a>,
     options: &crate::tsp::VerifyOptions<'a>,
 ) -> Result<Vec<crate::tsp::Verified<'a>>> {
+    let tokens = sig_tst2_tokens(message)?;
+    ensure!(
+        !tokens.is_empty(),
+        InvalidParameter,
+        "the message has no sigTst2 time-stamp"
+    );
     let to_be_signed = c2pa_timestamp_to_be_signed(message);
-    sig_tst2_tokens(message)?
+    tokens
         .into_iter()
         .map(|token| crate::tsp::verify(token, &to_be_signed, options))
         .collect()

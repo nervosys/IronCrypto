@@ -105,7 +105,11 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   `Unsupported`. `ic_sig::cose` adds `c2pa_timestamp_to_be_signed`,
   `sig_tst2_tokens` and `verify_sig_tst2`, for C2PA 2.2 section 10.3.2.5's
   v2 time-stamps over a COSE_Sign1's countersignature structure, and
-  `Sign1::signature_encoded`. `ic_pkix::der` gains `Reader::any`,
+  `Sign1::signature_encoded`. `verify_sig_tst2` succeeds only with at least
+  one verified token: a message without `sigTst2` is `InvalidParameter`, and
+  a `sigTst2` in the protected header, where C2PA does not put it, is
+  refused rather than passed over; where a time-stamp is optional, ask
+  `sig_tst2_tokens` first. `ic_pkix::der` gains `Reader::any`,
   `expect_element`, `integer_bytes` and `check_set_of_order`. RFC 3161
   publishes no token: checked against tokens OpenSSL 3.5.9 issued
   (`scripts/gen_tst_vectors.py`, `testvectors/rfc3161-tst.json`), read field
