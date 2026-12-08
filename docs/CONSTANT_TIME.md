@@ -6964,10 +6964,12 @@ flags it reads. On every edge into the loop from outside it, the counter --
 in its register, or in its slot where the loop starts from the slot -- and
 a two-register `cmp`'s bound must be constant or argument. The argument
 allowance is narrow: a probe's own parameters are public only where
-`X86_PUBLIC_ARGUMENTS` names them, and the one entry is `exp_bits`, rcx, of
+`X86_PUBLIC_ARGUMENTS` names them, and the entries are `exp_bits`, rcx, of
 the three IFMA exponentiation probes, whose window loop runs
-max(1, ceil(exp_bits / 4)) times; a function the probe calls gets, per
-argument register, the union of what every call reaching it passes, iterated
+max(1, ceil(exp_bits / 4)) times, and the same `exp_bits` of
+`ct_rsa_ifma_pow2_1024`, passed on the stack (below, "A public parameter on
+the stack"); a function the probe calls gets, per
+argument, the union of what every call reaching it passes, iterated
 to a fixed point, so `signed_digits_into`'s length is constant where its
 callers pass `movl $32` or `movl $48`. A slot's value is followed only while
 nothing may have written it. The dataflow follows the stack pointer (a new
@@ -7022,6 +7024,80 @@ besides: the same loop counting far enough to reach it, never meeting its
 bound, from a loaded start, or with its pointer stepped twice or loaded.
 Fourteen mutations, each tightening and each precision reverted in turn,
 each fail a test.
+
+**A public parameter on the stack, 2026-12-08.** `ct_rsa_ifma_pow2_1024`
+(both CRT halves of RSA-2048 in one window loop, `pow2_fixed::<24>`) takes
+`exp_bits` as its seventh parameter, so on x86-64 it arrives on the stack,
+not in a register, and `X86_PUBLIC_ARGUMENTS` could not name it. Once the
+integration branch put this probe under the tightened start-and-bound
+check, its window loop failed (`jne .LBB512_5` on both x86-64 targets).
+The probe is `jmp pow2_fixed`, and in `pow2_fixed`:
+
+```
+movq    10896(%rsp), %rcx     # exp_bits, 8(%rsp) on entry: 10888 of frame
+cmpq    $4096, %rcx           # exp_bits.min(64 * MAX_LIMBS)
+movl    $4096, %eax
+cmovbq  %rcx, %rax
+movq    %rax, 16(%rsp)
+...                           # each half into its domain, exponents masked
+movq    16(%rsp), %rcx        # max(exp_bits.div_ceil(4), 1)
+movq    %rcx, %r14
+shrq    $2, %r14
+leaq    1(%r14), %rax
+cmpq    $1, %r14
+adcq    $0, %r14
+testb   $3, %cl
+cmovneq %rax, %r14
+.LBB512_5:                    # the window loop
+movq    %r14, 16(%rsp)        # spilled across the products
+...
+movq    16(%rsp), %r14
+decq    %r14                  # i -= 1
+...
+testq   %r14, %r14
+jne     .LBB512_5
+```
+
+The count is a function of `exp_bits` alone, as in `pow_fixed`, never of
+the exponents' values, which reach only `select`. The private operation
+passes `crt.half_bits + 64`, bits(p) + 64, public with the key's size
+(`blinded_pow2`). Two changes make the rule see it, and nothing else:
+
+- `X86_PUBLIC_ARGUMENTS` names a stack parameter as its eight bytes on
+  entry, `8(%rsp)` the first, and `ct_rsa_ifma_pow2_1024` names
+  `exp_bits` so. The dataflow starts the slot as "arg"; a call or tail
+  jump passes on, as the callee's stack arguments, the public slots at and
+  above the stack pointer (the caller's `0(%rsp)` is a callee's `8(%rsp)`
+  across a call, its own `8(%rsp)` across a tail jump), united over every
+  call as register arguments are; one not passed public is "other", and so
+  is one whose address, or an address below it, the call is also passed in
+  a register, through which the callee could write it.
+- An address that escapes is taken to reach every slot above it. One below
+  the return address points into an object of the function's own frame,
+  and compiled code does not derive a pointer past the end of the object
+  it points into, so it no longer counts against a stack argument.
+  `pow2_fixed` needs this: `black_box(&mut w[0].exp)` stores the address
+  of `5528(%rsp)` to `8(%rsp)` before `exp_bits` is read. An address that
+  is not placed, in another epoch, or at or below the slot itself, still
+  counts.
+
+Every other probe's excused counts are unchanged on both x86-64 targets,
+read from the same assembly with the checker before and after;
+`ct_rsa_ifma_pow2_1024`'s counter loops go from 10 to 11, what the
+checker of the branch that added the probe excuses on that assembly, under
+its ceiling of 12. `CounterStartTests`
+accepts the shape through a tail jump and passed on by a call, and refuses
+it with the entry removed, in a probe that does not name it, read one
+slot higher or at the return address, stored over or its address
+escaping before the read, after an unplaced frame address escapes or the
+stack is realigned, and passed by a call from a load, one slot off, or
+with its address in rdi.
+Break-checks, each restored: the entry removed fails `check-ct` on the
+probe again on both targets and fails the accept test; the escape
+refinement removed, the call's offset ignored, or stack arguments not
+passed on, each fail the accept test; the refinement widened to any frame
+address fails three refusals; the call's address arguments ignored fails
+the refusal with its address in rdi.
 
 **`STACK_CLEAN` sees arithmetic into the frame.** On x86-64 it counted a
 store only from a move or a `set<cc>`, so `orq %r11, -88(%rsp)` -- the
@@ -7820,7 +7896,8 @@ sequence of products depends only on `exp_bits`, which is the same public
 `bits(p) + 64` for both halves; both exponents are read at the same window
 position; each window's value reaches only `select`. `ct_rsa_ifma_pow2_1024`
 reads it whole and passes under the counter-loop rule with a ceiling of
-twelve and one constant `memset`. The three existing probes' code changed
+twelve and one constant `memset`. Its `exp_bits` is a stack parameter, named
+public since 2026-12-08: "A public parameter on the stack". The three existing probes' code changed
 (`ct_rsa_ifma_pow_1536`, `_2048` through their kernels, `_1024` only in
 that `pow_fixed` is now called rather than inlined and clears the upper
 registers) and pass at their old ceilings, 11, 12 and 9; so does

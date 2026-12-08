@@ -1713,6 +1713,84 @@ class CounterStartTests(unittest.TestCase):
             "the probe's own argument, not named": ["callq _RNv4test6helper", "retq"],
         }, branch="jne .LBB9_1", helper=self.HELPER_LOOP)
 
+    # A parameter passed on the stack, as `ct_rsa_ifma_pow2_1024`'s `exp_bits`,
+    # its seventh: the probe tail-jumps to `pow2_fixed`, which finds it at
+    # 8(%rsp) on entry, past its own frame, after an address in that frame
+    # escapes (`black_box(&mut w[0].exp)`, stored to a slot), and reads it
+    # there, clamps it with `cmov`, and counts its window loop from it.
+    POW2 = "ct_rsa_ifma_pow2_1024"   # 8(%rsp), `exp_bits`, named public
+
+    def pow2(self, read="movq 80(%rsp), %rcx", before=(), loop=None):
+        return ["pushq %rbx", "subq $64, %rsp", "leaq 32(%rsp), %rax", "movq %rax, 8(%rsp)",
+                *before, read, "cmpq $4096, %rcx", "movl $4096, %r9d", "cmovbq %rcx, %r9",
+                "shrq $2, %r9", *(loop or [".LBB9_1:", "addq (%rdi), %rax", "decq %r9",
+                                           "jne .LBB9_1"]),
+                "addq $64, %rsp", "popq %rbx", "retq"]
+
+    def run_pow2(self, helper, probe=POW2, lines=("jmp _RNv4test6helper",)):
+        return self.run_with(list(lines), probe, helper)
+
+    # The probe passing its stack parameter on by a call instead: its 0(%rsp)
+    # at the call is the callee's 8(%rsp).
+    def by_call(self, value="movq 8(%rsp), %rax"):
+        return [value, "subq $24, %rsp", "movq %rax, (%rsp)", "callq _RNv4test6helper",
+                "addq $24, %rsp", "retq"]
+
+    def test_a_named_stack_parameter_is_public(self):
+        cases = {
+            "through a tail jump, past an escaped frame address": ("jmp _RNv4test6helper",),
+            "passed on by a call": self.by_call(),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_pow2(self.pow2(), lines=lines)
+                self.assertEqual(failures, [], name)
+                self.assertEqual(excused[(self.POW2, "counter loop")], 1, name)
+        self.assertEqual(audit.X86_PUBLIC_ARGUMENTS.get(self.POW2), ("8(%rsp)",))
+
+    def test_but_not_unnamed_or_redefined(self):
+        where = f"{self.POW2} -> _RNv4test6helper: jne .LBB9_1"
+        # The same shape with the parameter not named.
+        with mock.patch.dict(audit.X86_PUBLIC_ARGUMENTS):
+            audit.X86_PUBLIC_ARGUMENTS.pop(self.POW2, None)
+            failures, excused = self.run_pow2(self.pow2())
+            self.assertIn(where, failures)
+            self.assertFalse(excused.get((self.POW2, "counter loop")))
+        # Named for one probe, not another: the ADX product's ceiling has room.
+        failures, _ = self.run_pow2(self.pow2(), probe=self.ADX)
+        self.assertIn(f"{self.ADX} -> _RNv4test6helper: jne .LBB9_1", failures)
+        cases = {
+            "the next stack argument, not named": self.pow2(read="movq 88(%rsp), %rcx"),
+            "the return address": self.pow2(read="movq 72(%rsp), %rcx"),
+            "stored over first": self.pow2(before=["movq (%rsi), %rdx", "movq %rdx, 80(%rsp)"]),
+            "its own address escaping": self.pow2(before=["leaq 80(%rsp), %rdx",
+                                                          "movq %rdx, (%rsi)"]),
+            # An address in the frame not placed may be any of it, and above.
+            "an unplaced frame address escaping": self.pow2(before=[
+                "leaq 32(%rsp,%rdx,8), %rdx", "movq %rdx, (%rsi)"]),
+            "the stack realigned": self.pow2(before=[
+                "andq $-64, %rsp"]),
+        }
+        for name, helper in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_pow2(helper)
+                self.assertIn(where, failures, name)
+                self.assertFalse(excused.get((self.POW2, "counter loop")), name)
+        # A call that passes on the stack something it loaded, or the
+        # parameter one slot higher than the callee reads it, or passes the
+        # slot's address too, through which the callee could write it.
+        for name, lines in {"loaded": self.by_call("movq (%rsi), %rax"),
+                            "one slot off": ["movq 8(%rsp), %rax", "subq $24, %rsp",
+                                             "movq %rax, 8(%rsp)", "callq _RNv4test6helper",
+                                             "addq $24, %rsp", "retq"],
+                            "its address passed too": ["movq 8(%rsp), %rax", "subq $24, %rsp",
+                                                       "movq %rax, (%rsp)", "movq %rsp, %rdi",
+                                                       "callq _RNv4test6helper",
+                                                       "addq $24, %rsp", "retq"]}.items():
+            with self.subTest(name):
+                failures, _ = self.run_pow2(self.pow2(), lines=lines)
+                self.assertIn(where, failures, name)
+
 
 class Aarch64LoopTests(unittest.TestCase):
     """On aarch64 a loop over a counter is excused, in the probes listed in

@@ -48,6 +48,15 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   addresses it is passed. Nothing in the library was found to
   exploit the gaps; no probe's excused counts changed (docs/CONSTANT_TIME.md,
   "The counter's start and bound, for reviewers").
+- **`X86_PUBLIC_ARGUMENTS` names a stack parameter** (wider, x86-64), as
+  its eight bytes on entry (`8(%rsp)`): `exp_bits` of
+  `ct_rsa_ifma_pow2_1024`, its seventh parameter, bits(p) + 64 in the
+  private operation, the only such entry. A call or tail jump passes public
+  stack slots on as its callee's stack arguments, united over the calls. An
+  escaped address below the return address, in the function's own frame,
+  no longer counts against a stack argument; any other escape still does.
+  Other probes' excused counts are unchanged (docs/CONSTANT_TIME.md, "A
+  public parameter on the stack").
 - **`STACK_CLEAN`** (new, then stricter) requires the listed probes -- the
   four NIST selects and the three vector scans the multiplications pass
   their masks to -- to leave zeros wherever they stored in their frames,

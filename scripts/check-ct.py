@@ -799,11 +799,13 @@ X86_EXCUSE_CEILINGS = {
 }
 
 # Probe parameters the counter rule takes as public where a loop's count or
-# bound is made from them: the argument register, by family. Every other
-# argument register of a probe holds a value the rule does not trust, so a
-# count made from it is refused, as one loaded from memory is. A function the
-# probe calls gets, for each argument register, what every call reaching it
-# passes (`x86_bodies`). docs/CONSTANT_TIME.md, "Loops on x86-64".
+# bound is made from them: the argument register, by family, or, for a
+# parameter passed on the stack, its eight bytes as the probe sees them on
+# entry, `8(%rsp)` the first (`_STACK_ARGUMENT`). Every other argument of a
+# probe holds a value the rule does not trust, so a count made from it is
+# refused, as one loaded from memory is. A function the probe calls gets,
+# for each argument register and each stack argument, what every call
+# reaching it passes (`x86_bodies`). docs/CONSTANT_TIME.md, "Loops on x86-64".
 X86_PUBLIC_ARGUMENTS = {
     # `exp_bits`, the exponent's length in bits, the fourth argument: the
     # window loop runs max(1, ceil(exp_bits / 4)) times (docs/CONSTANT_TIME.md,
@@ -811,6 +813,11 @@ X86_PUBLIC_ARGUMENTS = {
     "ct_rsa_ifma_pow_1024": ("c",),
     "ct_rsa_ifma_pow_1536": ("c",),
     "ct_rsa_ifma_pow_2048": ("c",),
+    # The same `exp_bits`, shared by both halves of the CRT, here the seventh
+    # argument and so the first on the stack: the window loop runs
+    # max(1, ceil(exp_bits / 4)) times. The private operation passes
+    # bits(p) + 64 (docs/CONSTANT_TIME.md, "A public parameter on the stack").
+    "ct_rsa_ifma_pow2_1024": ("8(%rsp)",),
 }
 
 # On aarch64 one rule (A64Body, below) excuses loops over a public count, and
@@ -1346,6 +1353,18 @@ def _step(op, operands):
 
 
 _RSP_SLOT = re.compile(r"(-?\d+)?\(%rsp\)")
+# An argument passed on the stack, named by where it lies on entry, above the
+# return address: `8(%rsp)` the first, `16(%rsp)` the second.
+_STACK_ARGUMENT = re.compile(r"([1-9]\d*)\(%rsp\)")
+
+
+def _stack_argument(name):
+    """The entry offset of the stack argument `name` (`_STACK_ARGUMENT`), a
+    positive multiple of eight; None for a register family or anything else."""
+    m = _STACK_ARGUMENT.fullmatch(name)
+    return int(m[1]) if m and int(m[1]) % 8 == 0 else None
+
+
 # The one-operand widening multiplies, which read their operand and write
 # rdx:rax: see `_writes_slot`.
 _MUL_READS = re.compile(r"i?mul[bwlq]?")
@@ -1416,11 +1435,15 @@ def _rsp_offset(operand, op, operands):
 # A forward dataflow over a whole function body (`X86Body._frame`) records,
 # for each general-purpose register and each eight-byte stack slot stored
 # whole, where its value may have come from: "const", made in registers from
-# immediates alone; "arg", made from an argument register that holds a public
-# value on entry (X86_PUBLIC_ARGUMENTS for a probe's own parameters, or, for
-# a function the probe calls, whatever every call reaching it passes), or
-# from that and constants; "other", anything else -- a load from memory, a
-# vector register, a call's result, a register the caller left. Register
+# immediates alone; "arg", made from an argument register or a stack argument
+# that holds a public value on entry (X86_PUBLIC_ARGUMENTS for a probe's own
+# parameters, or, for a function the probe calls, whatever every call reaching
+# it passes), or from that and constants; "other", anything else -- a load
+# from memory, a vector register, a call's result, a register the caller
+# left. A stack argument is a slot above the return address, `8(%rsp)` on
+# entry the first, followed as the slots the function stores are; a call or
+# tail jump passes on, as its callee's stack arguments, the public slots at
+# and above the stack pointer (`_stack_arguments`). Register
 # arithmetic unions its inputs, and so does a `cmov`, `set` or `adc` with the
 # instruction that set the flags it reads. The counter rule requires both
 # the counter's value and the compared register's, on every edge into the
@@ -1445,7 +1468,9 @@ def _rsp_offset(operand, op, operands):
 # A slot's value is not followed, and a spilled counter's slot is refused,
 # where it escapes. The address of an object is taken to reach the object,
 # which lies above it; compiled code does not derive a pointer below the
-# object it points into.
+# object it points into, nor past its end, so an address below the return
+# address, in an object of the function's own frame, does not reach its
+# stack arguments.
 
 _PUBLIC = frozenset({"const", "arg"})
 _CONST = frozenset({"const"})
@@ -1548,6 +1573,12 @@ class _Frame:
 
 def _argument_epoch(epoch):
     return isinstance(epoch, tuple) and epoch[0] == "arg"
+
+
+def _unite_arguments(a, b):
+    """What two calls pass, {argument: origins}, united; an argument one of
+    them does not list (a stack argument it does not pass public) is "other"."""
+    return {f: a.get(f, _OTHER) | b.get(f, _OTHER) for f in set(a) | set(b)}
 
 
 def _hits(region, key):
@@ -1964,9 +1995,10 @@ class X86Body:
         return True
 
     def call_arguments(self):
-        """{callee: {argument register family: origins}} over every direct
-        call and tail jump in the body to a function in the file, the
-        origins united over the calls."""
+        """{callee: {argument: origins}} over every direct call and tail
+        jump in the body to a function in the file, the origins united over
+        the calls: each argument register by family, and each stack argument
+        passed public by name (`_stack_arguments`)."""
         if not getattr(self, "blocks", None):
             return {}
         self._frame()
@@ -1975,10 +2007,43 @@ class X86Body:
     def _frame_initial(self):
         org = {f: _OTHER for f in _GPRS}
         org["sp"] = _CONST
+        slots = {}
         for f, origins in self.public.items():
-            org[f] = origins
+            off = _stack_argument(f)
+            if off is None:
+                org[f] = origins
+            else:
+                slots[(0, off)] = (origins, None)
         alias = {f: (("arg", f), 0, True) for f in _X86_ARGS}
-        return _Frame(org, {}, _OTHER, (0, 0), {}, alias)
+        return _Frame(org, {}, _OTHER, (0, 0), slots, alias)
+
+    def _stack_arguments(self, st, i):
+        """{stack argument name: origins} for the public values the call or
+        tail jump at `i` passes on the stack, from the state `st` before it:
+        the slots at and above the stack pointer, where a callee finds its
+        stack arguments from `8(%rsp)` up (a call pushes its return address
+        below them; a tail jump leaves the caller's own there), their
+        addresses not escaping, and not passed in an argument register,
+        at or below them: the callee could write the slot through that,
+        which it does not see as its own frame. A stack argument not listed
+        is not public."""
+        if st.sp is None:
+            return {}
+        epoch, at = st.sp
+        above = 8 if self.ins[i][0].startswith("call") else 0
+        passed = [st.alias[f] for f in _X86_ARGS if f in st.alias]
+        if "?" in passed:
+            return {}
+        out = {}
+        for (e, off), (origins, _) in st.slots.items():
+            s = off - at + above
+            if (e == epoch and s >= 8 and s % 8 == 0 and origins <= _PUBLIC
+                    and not self._escaped((e, off))
+                    and not any(not _argument_epoch(a[0]) and (a[0] != e or a[1] is None
+                                                               or a[1] < off + 8)
+                                for a in passed)):
+                out[f"{s}(%rsp)"] = origins
+        return out
 
     def _frame(self):
         """The forward dataflow described under "Where a counter starts",
@@ -2013,9 +2078,9 @@ class X86Body:
                 name = self._frame_info(i)["name"]
                 if name in self.defined and self.ins[i][0].startswith(("call", "jmp")):
                     org = {f: st.org.get(f, _OTHER) for f in _X86_ARGS}
+                    org.update(self._stack_arguments(st, i))
                     prev = self._frame_calls.get(name)
-                    self._frame_calls[name] = (org if prev is None else
-                                               {f: prev[f] | org[f] for f in org})
+                    self._frame_calls[name] = (org if prev is None else _unite_arguments(prev, org))
                 self._frame_regions[i] = self._frame_step(st, i, set())
             self._frame_exit[b] = st
         self._frame_entry = states
@@ -2184,13 +2249,19 @@ class X86Body:
     def _escaped(self, key):
         """Whether the slot `key` may be reached through an address that
         escaped: one in the frame at or below its last byte, or in another
-        epoch of it, or one not placed."""
+        epoch of it, or one not placed. A stack argument, at or above
+        `8(%rsp)` on entry, is not reached through an address placed below the
+        return address: that points into an object of this function's own
+        frame, which ends below the return address, and compiled code does not
+        derive a pointer past the object it points into."""
         for e in self._escapes:
             if e == "?":
                 return True
             if _argument_epoch(e[0]):
                 continue
             if e[0] != key[0] or e[1] is None or e[1] < key[1] + 8:
+                if e[0] == key[0] == 0 and e[1] is not None and e[1] < 0 <= key[1] - 8:
+                    continue
                 return True
         return False
 
@@ -3195,8 +3266,9 @@ def external_body(target, symbol):
 
 def x86_bodies(probe, functions, cache=None):
     """{name: X86Body} for the probe and every function it reaches by a direct
-    call or tail jump, each built knowing which of its argument registers hold
-    a public value on entry: for the probe, those X86_PUBLIC_ARGUMENTS names;
+    call or tail jump, each built knowing which of its argument registers and
+    stack arguments hold a public value on entry: for the probe, those
+    X86_PUBLIC_ARGUMENTS names;
     for a callee, those that every call reaching it passes public ("const" or
     "arg" in `X86Body._frame`), with that origin. Starts from no callee
     argument public and adds what the calls show, to a fixed point. `cache`,
@@ -3218,7 +3290,7 @@ def x86_bodies(probe, functions, cache=None):
             built[name] = cache[key]
             for callee, org in built[name].call_arguments().items():
                 prev = sites.get(callee)
-                sites[callee] = org if prev is None else {f: prev[f] | org[f] for f in org}
+                sites[callee] = org if prev is None else _unite_arguments(prev, org)
                 stack.append(callee)
         new = {probe: declared}
         for callee, org in sites.items():
