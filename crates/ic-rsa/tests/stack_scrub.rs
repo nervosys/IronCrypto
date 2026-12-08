@@ -13,6 +13,13 @@
 //! scrub, in debug and release builds alike (on x86-64; 2026-12-05); with it,
 //! none.
 //!
+//! The RSA private operation blinds its CRT exponents with factors derived
+//! from a per-key call counter, so two runs with one key are not alike
+//! unless the counter is set back between them; each run here sets it to
+//! the same value first. A further check holds the key and the block and
+//! varies only the counter, so that a byte counts when it depends on the
+//! blinding factors and the blinded exponents alone.
+//!
 //! What it does not check is whether each scrub is deep enough. That depends
 //! on the optimiser, and this runs in whatever profile the tests are built in
 //! (unoptimised by default, where frames are larger than in a release build);
@@ -168,7 +175,20 @@ fn rsa(failures: &mut Vec<String>) {
         "RSA-2048 raw_private",
         MARGIN,
         SCRUB_32K,
-        &mut |w| keys[w].raw_private(black_box(&c), &mut out).unwrap(),
+        &mut |w| {
+            keys[w].set_blinding_counter(0);
+            keys[w].raw_private(black_box(&c), &mut out).unwrap()
+        },
+        failures,
+    );
+    check(
+        "RSA-2048 raw_private, blinding counter",
+        MARGIN,
+        SCRUB_32K,
+        &mut |w| {
+            keys[0].set_blinding_counter(black_box(w as u32));
+            keys[0].raw_private(black_box(&c), &mut out).unwrap()
+        },
         failures,
     );
 }

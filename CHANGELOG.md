@@ -283,6 +283,35 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   its two halves added and so appears to interleave them in one pass, is
   not closed here.
 
+- **The RSA private operation blinds its CRT exponents on every call.**
+  Signing and decryption with a key that has its primes raise to
+  `dP + kP (p - 1)` and `dQ + kQ (q - 1)` rather than to `dP` and `dQ`, with
+  64-bit `kP` and `kQ` new for each call, so the exponent the exponentiation
+  sees changes from call to call. Results are unchanged (Fermat), and every
+  existing vector and CAST passes as it did. The factors are HMAC-SHA-256,
+  under a key derived from `d` when the key is built, of a per-key salt, 16
+  bytes of the caller's randomness where the operation has a random source
+  (PSS signing with a key that has its primes, which draws them after the
+  salt, and key generation's pairwise test), a per-key call counter and the
+  input block: secret, and unpredictable without the private key, with
+  no random source added to the API. The salt is drawn each time a key is
+  built -- with `std` from the operating system (`ic-rsa` now depends on
+  `ic-drbg` under `std`), without it by `generate` from its random source --
+  so a key loaded again does not repeat its factors. Without `std`, a key
+  built by `from_primes` has no salt, and repeats its factors from one
+  build to the next for PKCS#1 v1.5 signing and OAEP decryption; the
+  module docs say how to avoid that.
+  The blinded exponents are a fixed 64 bits longer than the primes, and the
+  exponentiation's sequence of operations depends only on that length. The
+  factors, the blinded exponents and the HMAC state are wiped; the residue
+  and stack-scrub tests look for them. Covers the portable, MULX/ADX and
+  IFMA paths, every key size to 8192 bits, and the pairwise consistency
+  test of key generation. Keys built from `n`, `e` and `d` alone are not
+  blinded. `ic-rsa` now depends on `ic-mac`. Expected cost about 3 to 6
+  percent of a signature (64 more exponent bits per half); measured on a
+  loaded machine, RSA-2048, -3072 and -4096 signing were within noise of
+  parity to about 8 percent slower on the IFMA and on the MULX/ADX path.
+
 - **Three branches on public values gone from the NIST curves' windowed
   multiplications.** `gentable::signed_digits_w`, every windowed
   recoding's, reads the next scalar word

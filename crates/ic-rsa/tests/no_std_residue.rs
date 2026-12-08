@@ -10,7 +10,10 @@
 //! - after `RsaPrivateKey::from_primes`, `generate`, `raw_private`,
 //!   `exponent_bytes` and the primality test on each prime, no eight-byte
 //!   run of `p`, `q`, `p - 1`, `q - 1`, `d`, `dP`, `dQ` or `qInv`
-//!   (docs/CONSTANT_TIME.md, "RSA keys built in place").
+//!   (docs/CONSTANT_TIME.md, "RSA keys built in place"), nor of the
+//!   exponent blinding values: the key's blinding key, the factors `kP` and
+//!   `kQ` of the operation checked, and the blinded exponents
+//!   `dP + kP (p - 1)` and `dQ + kQ (q - 1)`.
 //!
 //! With `std` it runs too: the scrubs cover the key operations, and the
 //! primality test, which has none, runs the IFMA exponentiation there.
@@ -215,14 +218,35 @@ fn rsa_secrets(key: &RsaPrivateKey) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// The call count the checked private operation runs at.
+const COUNT: u32 = 3;
+
+/// The exponent blinding values of the private operation on `c` at
+/// [`COUNT`]: the blinding key, `kP`, `kQ`, and the two blinded exponents.
+fn blinding_secrets(key: &RsaPrivateKey, c: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let len = key.size() / 2 + 8;
+    let (mut bk, mut factors) = ([0u8; 32], [0u8; 16]);
+    let (mut dp, mut dq) = (vec![0u8; len], vec![0u8; len]);
+    key.blinding_values(c, COUNT, &mut bk, &mut factors, &mut dp, &mut dq)
+        .unwrap();
+    vec![
+        ("blinding key", bk.to_vec()),
+        ("kP", factors[..8].to_vec()),
+        ("kQ", factors[8..].to_vec()),
+        ("dP + kP (p - 1)", dp),
+        ("dQ + kQ (q - 1)", dq),
+    ]
+}
+
 fn rsa_check() {
     let mut failures = Vec::new();
     for seed in [0x51, 0xc3] {
         let key = ic_rsa::generate(2048, &mut rng(seed)).unwrap();
-        let secrets = rsa_secrets(&key);
-        let (p, q) = (&secrets[0].1, &secrets[1].1);
         let mut c = vec![0u8; key.size()];
         c[key.size() - 1] = 2;
+        let mut secrets = rsa_secrets(&key);
+        secrets.extend(blinding_secrets(&key, &c));
+        let (p, q) = (&secrets[0].1, &secrets[1].1);
         let mut out = vec![0u8; key.size()];
         for op in [
             "from_primes",
@@ -244,7 +268,10 @@ fn rsa_check() {
                     let k = ic_rsa::generate(2048, &mut rng(black_box(seed)));
                     assert!(black_box(&k).is_ok());
                 }
-                "raw_private" => key.raw_private(black_box(&c), &mut out).unwrap(),
+                "raw_private" => {
+                    key.set_blinding_counter(COUNT);
+                    key.raw_private(black_box(&c), &mut out).unwrap()
+                }
                 "exponent_bytes" => key.exponent_bytes(black_box(&mut out)).unwrap(),
                 _ => {
                     let mut bases = rng(0x77);

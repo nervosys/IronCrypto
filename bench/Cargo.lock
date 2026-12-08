@@ -550,7 +550,9 @@ name = "ic-rsa"
 version = "0.7.0"
 dependencies = [
  "ic-core",
+ "ic-drbg",
  "ic-hash",
+ "ic-mac",
 ]
 
 [[package]]

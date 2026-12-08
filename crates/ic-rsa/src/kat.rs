@@ -218,6 +218,7 @@ macro_rules! pss_kat {
                     &kat_key()?,
                     KAT_MESSAGE,
                     &KAT_SALT[..<$hash>::OUTPUT_LEN],
+                    None,
                     &mut got,
                 )?;
                 ensure!(
@@ -502,6 +503,7 @@ mod tests {
                     &key,
                     KAT_MESSAGE,
                     &KAT_SALT[..<$hash>::OUTPUT_LEN],
+                    None,
                     &mut sig,
                 )
                 .unwrap();

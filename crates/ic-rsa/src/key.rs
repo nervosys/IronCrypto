@@ -30,14 +30,70 @@
 //! That makes the CRT path strictly safer than the non-CRT one, which has no
 //! output check to make. A key built from `n`, `e`, and `d` alone still uses
 //! the slow path, because there is nothing to recombine.
+//!
+//! # Exponent blinding
+//!
+//! The CRT path does not raise to `dP` and `dQ` themselves. Each call raises
+//! to `dP + kP (p - 1)` and `dQ + kQ (q - 1)`, with 64-bit `kP` and `kQ`
+//! drawn afresh for that call, so the exponent that reaches the
+//! exponentiation differs from one call to the next and no two traces share
+//! it. The result does not change: for `x` coprime to `p`,
+//! `x^(p - 1) = 1 mod p` (Fermat), so `x^(dP + k (p - 1)) = x^dP mod p`; and
+//! for `x = 0 mod p` both sides are zero, since neither exponent is.
+//!
+//! The raw private operation takes no random source, and works without
+//! `std`, so `kP` and `kQ` are not simply drawn from an RNG. They are
+//! HMAC-SHA-256 under a key derived from `d` when the key is built
+//! (`HMAC-SHA-256(d, "ic-rsa exponent blinding")`, `d` big-endian at the
+//! modulus length), over
+//!
+//! ```text
+//! salt (16 bytes) || fresh (16 bytes) || count (4 bytes, big-endian) || c
+//! ```
+//!
+//! - `salt` is drawn for the key each time it is built: with `std`, from
+//!   the operating system through `ic_drbg::Rng::from_os`; by [`generate`]
+//!   without `std`, from its random source. So a key loaded again, or a
+//!   device started again, does not repeat its factors.
+//! - `fresh` is drawn from the caller's random source where the operation
+//!   has one -- PSS signing, and key generation's pairwise consistency
+//!   test -- and is zero otherwise (PKCS#1 v1.5 signing, OAEP decryption,
+//!   [`RsaPrivateKey::raw_private`]).
+//! - `count` is a per-key call counter, so two calls on the same block use
+//!   different factors. It wraps after 2^32 calls, and on a target without
+//!   atomic read-modify-write (Cortex-M0) it is advanced by a load and a
+//!   store, so two calls racing on one key may share a value.
+//! - `c` is the input block.
+//!
+//! The factors are secret, and unpredictable to anyone without the private
+//! key, which is the attacker this is for; they are not unpredictable to the
+//! key's holder, who needs nothing blinded from.
+//!
+//! **Without `std`, a key built with [`RsaPrivateKey::from_primes`] has a
+//! salt of zero**, and its counter starts at zero each time it is built. A
+//! key built again from the same primes then repeats, call for call, the
+//! factors of its earlier life for the same blocks: after a restart, an
+//! adversary who can choose the block (an OAEP ciphertext) or the message
+//! (a PKCS#1 v1.5 signature, which is deterministic) can have the same
+//! exponents used again. To avoid it without `std`, sign with PSS, which
+//! draws `fresh` from its random source; or keep the key built for the
+//! device's life and do not rebuild it per operation.
+//!
+//! The blinded exponent is always 64 bits longer than the prime, whatever
+//! its value, and the exponentiation's sequence of operations depends only
+//! on that length. It costs 64 more bits of exponent per half: about six
+//! percent of an RSA-2048 signature, and three of an RSA-4096 one.
 
 use crate::uint::{
-    Cap, Capacity, FixedModulus, FixedUint, Modulus, Uint, WideModulus, WideUint, MAX_BYTES,
-    MAX_LIMBS, WIDE_BYTES, WIDE_LIMBS,
+    BlindedUint, Cap, Capacity, FixedModulus, FixedUint, Modulus, Uint, WideModulus, WideUint,
+    MAX_BYTES, MAX_LIMBS, WIDE_BYTES, WIDE_LIMBS,
 };
+use core::sync::atomic::{AtomicU32, Ordering};
 use ic_core::ct::Choice;
+use ic_core::traits::internal::Mac;
 use ic_core::traits::RandomSource;
 use ic_core::{ensure, Result, WipedSlot, Zeroize, Zeroizing};
+use ic_mac::HmacSha256;
 
 /// The smallest modulus this accepts, in bits.
 ///
@@ -258,6 +314,34 @@ struct CrtParams {
     qinv: Uint,
     /// Bit width of the half-size exponentiations.
     half_bits: usize,
+    /// The key the exponent blinding factors are derived under,
+    /// `HMAC-SHA-256(d, BLINDING_LABEL)`; see the module docs.
+    blind_key: [u8; 32],
+    /// Drawn afresh each time the key is built, so that a key built again
+    /// does not repeat its factors; zero without `std` outside [`generate`].
+    salt: [u8; 16],
+    /// Private operations begun on this key, mod 2^32: the counter the
+    /// blinding factors are derived from beside the input.
+    calls: AtomicU32,
+}
+
+impl CrtParams {
+    /// The counter for a new private operation, advancing it.
+    fn next_call(&self) -> u32 {
+        #[cfg(target_has_atomic = "32")]
+        {
+            self.calls.fetch_add(1, Ordering::Relaxed)
+        }
+        // Cortex-M0 has atomic loads and stores and nothing that reads and
+        // writes at once. A call that races another on the same key may read
+        // the value it did; see the module docs for what that costs.
+        #[cfg(not(target_has_atomic = "32"))]
+        {
+            let n = self.calls.load(Ordering::Relaxed);
+            self.calls.store(n.wrapping_add(1), Ordering::Relaxed);
+            n
+        }
+    }
 }
 
 impl Zeroize for CrtParams {
@@ -267,8 +351,18 @@ impl Zeroize for CrtParams {
         self.dp.zeroize();
         self.dq.zeroize();
         self.qinv.zeroize();
+        self.blind_key.zeroize();
+        self.salt.zeroize();
+        self.calls.store(0, Ordering::Relaxed);
     }
 }
+
+/// The HMAC message the key's blinding key is derived from, under `d`.
+const BLINDING_LABEL: &[u8] = b"ic-rsa exponent blinding";
+
+/// Bytes of the caller's randomness mixed into the blinding factors where
+/// the operation has a random source.
+pub(crate) const BLINDING_FRESH: usize = 16;
 
 /// A private exponent `d`, at the capacity of its modulus.
 ///
@@ -416,6 +510,9 @@ impl RsaPrivateKey {
                 dq: Uint::ZERO,
                 qinv: Uint::ZERO,
                 half_bits: 0,
+                blind_key: [0u8; 32],
+                salt: [0u8; 16],
+                calls: AtomicU32::new(0),
             }),
         }
     }
@@ -576,6 +673,18 @@ impl RsaPrivateKey {
     /// window tables, the reductions of `c` modulo the primes and the
     /// half-results, which nothing else overwrites.
     pub fn raw_private(&self, c: &[u8], out: &mut [u8]) -> Result<()> {
+        self.raw_private_fresh(c, out, None)
+    }
+
+    /// [`Self::raw_private`] with `fresh`, bytes drawn from the caller's
+    /// random source, mixed into the exponent blinding factors (see the
+    /// module docs): for the operations that have a random source.
+    pub(crate) fn raw_private_fresh(
+        &self,
+        c: &[u8],
+        out: &mut [u8],
+        fresh: Option<&[u8; BLINDING_FRESH]>,
+    ) -> Result<()> {
         ic_core::module::operational()?;
         let size = self.size();
         ensure!(
@@ -583,7 +692,7 @@ impl RsaPrivateKey {
             InvalidLength,
             "rsa block"
         );
-        let outcome = self.raw_private_unscrubbed(c, out);
+        let outcome = self.raw_private_unscrubbed(c, out, fresh);
         // Which capacity the modulus is held at is public.
         scrub_stack(matches!(self.public.n, PublicModulus::Wide(_)));
         outcome
@@ -593,11 +702,16 @@ impl RsaPrivateKey {
     /// exponentiation lives in this frame and below it, where `scrub_stack`
     /// reaches once it returns.
     #[inline(never)]
-    fn raw_private_unscrubbed(&self, c: &[u8], out: &mut [u8]) -> Result<()> {
+    fn raw_private_unscrubbed(
+        &self,
+        c: &[u8],
+        out: &mut [u8],
+        fresh: Option<&[u8; BLINDING_FRESH]>,
+    ) -> Result<()> {
         let e = self.public.e;
         match &self.public.n {
-            PublicModulus::Std(n) => private_op(n, e, &self.secret, c, out),
-            PublicModulus::Wide(n) => private_op_wide(n, e, &self.secret, c, out),
+            PublicModulus::Std(n) => private_op(n, e, &self.secret, c, out, fresh),
+            PublicModulus::Wide(n) => private_op_wide(n, e, &self.secret, c, out, fresh),
         }
     }
 
@@ -648,8 +762,73 @@ impl RsaPrivateKey {
                 region(&crt.dp, &mut f);
                 region(&crt.dq, &mut f);
                 region(&crt.qinv, &mut f);
+                region(&crt.blind_key, &mut f);
             }
         }
+    }
+
+    /// Sets the exponent blinding counter (see the module docs) to `value`.
+    ///
+    /// For the stack-scrub test in `tests/`, which compares two runs of the
+    /// private operation and needs them to use the same blinding factors.
+    /// Only in the crate's own tests, and with the `test-hooks` feature,
+    /// which only this crate's dev-dependency on itself enables: not API,
+    /// and in no other build.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn set_blinding_counter(&self, value: u32) {
+        if let Some(crt) = self.crt() {
+            crt.calls.store(value, Ordering::Relaxed);
+        }
+    }
+
+    /// The exponent blinding values the private operation on `c` uses when
+    /// the counter is `count`, big-endian: the key's blinding key into
+    /// `blind_key`, `kP` then `kQ` into `factors`, and the blinded exponents
+    /// `dP + kP (p - 1)` and `dQ + kQ (q - 1)`, half the modulus size and
+    /// eight bytes, into `dp_out` and `dq_out`. `Err(Unsupported)` for a key
+    /// without its primes.
+    ///
+    /// For the residue tests in `tests/`, which look for these values in
+    /// dead stack. Computed by the private operation's own functions, for
+    /// an operation without `fresh`. Built only as
+    /// [`Self::set_blinding_counter`] is: it reads the blinding key, which
+    /// is secret. The caller is responsible for erasing the output.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn blinding_values(
+        &self,
+        c: &[u8],
+        count: u32,
+        blind_key: &mut [u8; 32],
+        factors: &mut [u8; 16],
+        dp_out: &mut [u8],
+        dq_out: &mut [u8],
+    ) -> Result<()> {
+        let crt = self.crt().ok_or(ic_core::err!(
+            Unsupported,
+            "this key does not carry crt parameters"
+        ))?;
+        let len = self.size() / 2 + 8;
+        ensure!(
+            c.len() == self.size() && dp_out.len() == len && dq_out.len() == len,
+            InvalidLength,
+            "rsa blinding buffer"
+        );
+        let mut k = Zeroizing::new([0u64; 2]);
+        blinding_factors(crt, count, None, c, &mut k)?;
+        blind_key.copy_from_slice(&crt.blind_key);
+        factors[..8].copy_from_slice(&k[0].to_be_bytes());
+        factors[8..].copy_from_slice(&k[1].to_be_bytes());
+        let mut exp = Zeroizing::new(BlindedUint::ZERO);
+        for (m, d, k, out) in [
+            (&crt.p, &crt.dp, k[0], dp_out),
+            (&crt.q, &crt.dq, k[1], dq_out),
+        ] {
+            blind_exponent(m, d, k, &mut exp);
+            exp.to_be_bytes(out);
+        }
+        Ok(())
     }
 }
 
@@ -732,6 +911,12 @@ where
         InvalidParameter,
         "rsa exponent is not coprime to q-1"
     );
+    derive_blind_key::<O>(&d, size, &mut crt.blind_key)?;
+    // The key's salt, so that building it again does not repeat its
+    // blinding factors. Without `std`, `generate` draws it from its own
+    // random source, and `from_primes` has none (see the module docs).
+    #[cfg(feature = "std")]
+    ic_drbg::Rng::from_os()?.fill(&mut crt.salt)?;
 
     ensure!(crt.p.prepare(), InvalidParameter, "p must be odd");
     ensure!(crt.q.prepare(), InvalidParameter, "q must be odd");
@@ -754,6 +939,81 @@ where
         });
     }
     Ok(())
+}
+
+/// The key's exponent blinding key, `HMAC-SHA-256(d, BLINDING_LABEL)`, with
+/// `d` big-endian at the modulus length, `size` bytes, into `out`. The bytes
+/// of `d` and the HMAC state are wiped here.
+fn derive_blind_key<const O: usize>(
+    d: &FixedUint<O>,
+    size: usize,
+    out: &mut [u8; 32],
+) -> Result<()> {
+    let mut d_bytes = [[0u8; 8]; O];
+    let d_bytes = d_bytes.as_flattened_mut();
+    ensure!(size <= d_bytes.len(), Internal, "rsa exponent");
+    d.to_be_bytes(&mut d_bytes[..size]);
+    let mut slot: Option<HmacSha256> = None;
+    let keyed = HmacSha256::new_in(&mut slot, &d_bytes[..size]).map(|mac| {
+        mac.update(BLINDING_LABEL);
+        mac.finalize_into(out);
+    });
+    d_bytes.zeroize();
+    keyed
+}
+
+/// `kP` and `kQ` for the private operation on `c`, the input block, as the
+/// key's `count`-th call, with `fresh` from the caller's random source if
+/// it has one: the first sixteen bytes of
+/// `HMAC-SHA-256(blind_key, salt || fresh || count || c)`, `fresh` zero
+/// where there is none and the count four bytes big-endian, into `k` as two
+/// big-endian words. The HMAC state and the tag are wiped here; `k` is the
+/// caller's to wipe.
+fn blinding_factors(
+    crt: &CrtParams,
+    count: u32,
+    fresh: Option<&[u8; BLINDING_FRESH]>,
+    c: &[u8],
+    k: &mut [u64; 2],
+) -> Result<()> {
+    let mut slot: Option<HmacSha256> = None;
+    let mac = HmacSha256::new_in(&mut slot, &crt.blind_key)?;
+    mac.update(&crt.salt);
+    mac.update(fresh.unwrap_or(&[0u8; BLINDING_FRESH]));
+    mac.update(&count.to_be_bytes());
+    mac.update(c);
+    let mut tag = Zeroizing::new([0u8; 16]);
+    mac.finalize_into(&mut tag[..]);
+    for (word, bytes) in k.iter_mut().zip(tag.chunks_exact(8)) {
+        *word = bytes.iter().fold(0u64, |w, &b| (w << 8) | u64::from(b));
+    }
+    Ok(())
+}
+
+/// `out = d + k (p - 1)`, for `d` and the prime `p` of `m.limbs()` words:
+/// one word more than the prime, whatever the values. Every word is computed
+/// whatever `k` is, by multiply-and-add with carries; nothing branches on
+/// the values. `p` is odd, so `p - 1` is `p` with its low bit cleared.
+fn blind_exponent(m: &Modulus, d: &Uint, k: u64, out: &mut BlindedUint) {
+    let limbs = m.limbs();
+    let p = m.value();
+    *out = BlindedUint::ZERO;
+    let mut carry = 0u64;
+    for i in 0..limbs {
+        // Which word is the low one is public.
+        let w = if i == 0 { p.0[0] & !1 } else { p.0[i] };
+        (out.0[i], carry) = crate::uint::mac(d.0[i], w, k, carry);
+    }
+    out.0[limbs] = carry;
+}
+
+/// `base^(d + k (p - 1)) mod p`, which is `base^d mod p`, into `out`, over
+/// an exponent of a fixed `bits(p) + 64` bits. The blinded exponent is wiped
+/// here.
+fn blinded_pow(m: &Modulus, base: &Uint, d: &Uint, k: u64, half_bits: usize, out: &mut Uint) {
+    let mut exp = Zeroizing::new(BlindedUint::ZERO);
+    blind_exponent(m, d, k, &mut exp);
+    m.pow_into_exp(base, &exp, half_bits + 64, out);
 }
 
 /// `d = e^-1 mod (p-1)(q-1)` from a key's CRT parameters, at the capacity
@@ -853,8 +1113,15 @@ impl Drop for KeygenScrub {
 /// of line for the reason [`public_op_wide`] is, with the 16 KiB window table
 /// of a plain exponentiation besides.
 #[inline(never)]
-fn private_op_wide(n: &WideUint, e: u64, secret: &Secret, c: &[u8], out: &mut [u8]) -> Result<()> {
-    private_op(&prepare_wide(n)?, e, secret, c, out)
+fn private_op_wide(
+    n: &WideUint,
+    e: u64,
+    secret: &Secret,
+    c: &[u8],
+    out: &mut [u8],
+    fresh: Option<&[u8; BLINDING_FRESH]>,
+) -> Result<()> {
+    private_op(&prepare_wide(n)?, e, secret, c, out, fresh)
 }
 
 /// [`RsaPrivateKey::raw_private`] in one capacity, after its length checks.
@@ -864,6 +1131,7 @@ fn private_op<const L: usize>(
     secret: &Secret,
     c: &[u8],
     out: &mut [u8],
+    fresh: Option<&[u8; BLINDING_FRESH]>,
 ) -> Result<()>
 where
     Cap: KeyClass<L>,
@@ -876,7 +1144,7 @@ where
         "rsa block is not less than the modulus"
     );
     let mut result = match secret {
-        Secret::Crt(crt) => crt_private(n, e, crt, &value)?,
+        Secret::Crt(crt) => crt_private(n, e, crt, &value, c, fresh)?,
         Secret::Plain(d) => {
             let d = <Cap as KeyClass<L>>::exponent(d)
                 .ok_or(ic_core::err!(Internal, "rsa exponent capacity"))?;
@@ -903,26 +1171,41 @@ where
 /// See the module docs: without it, one faulted half-exponentiation hands
 /// an attacker the factorization of `n`.
 ///
+/// The exponents are `dP` and `dQ` blinded by fresh multiples of `p - 1` and
+/// `q - 1` (see the module docs), which leaves `m1` and `m2` as they were.
+///
 /// The primes are of the 64-word capacity at every size; `n`, `c` and the
-/// result are of `n`'s.
+/// result are of `n`'s. `c_bytes` is `c` as the caller gave it, which the
+/// blinding factors are derived from.
 fn crt_private<const L: usize>(
     n: &FixedModulus<L>,
     e: u64,
     crt: &CrtParams,
     c: &FixedUint<L>,
+    c_bytes: &[u8],
+    fresh: Option<&[u8; BLINDING_FRESH]>,
 ) -> Result<FixedUint<L>>
 where
     Cap: Capacity<L>,
 {
     let half_limbs = crt.p.limbs();
 
+    let mut k = Zeroizing::new([0u64; 2]);
+    blinding_factors(crt, crt.next_call(), fresh, c_bytes, &mut k)?;
+    #[cfg(test)]
+    tests::LAST_BLINDING.with(|last| last.set(*k));
+    #[cfg(test)]
+    tests::LAST_FRESH.with(|last| last.set(fresh.copied()));
+
     // Every value from here to `m` is secret -- `c mod p` alone factors `n`
     // -- and is wiped when it goes out of scope, so that no build leaves it
     // in this frame, `std` or not.
     let cp = Zeroizing::new(crt.p.reduce_wide(c));
     let cq = Zeroizing::new(crt.q.reduce_wide(c));
-    let m1 = Zeroizing::new(crt.p.pow(&cp, &crt.dp, crt.half_bits));
-    let m2 = Zeroizing::new(crt.q.pow(&cq, &crt.dq, crt.half_bits));
+    let mut m1 = Zeroizing::new(Uint::ZERO);
+    blinded_pow(&crt.p, &cp, &crt.dp, k[0], crt.half_bits, &mut m1);
+    let mut m2 = Zeroizing::new(Uint::ZERO);
+    blinded_pow(&crt.q, &cq, &crt.dq, k[1], crt.half_bits, &mut m2);
 
     // h = qInv * (m1 - m2) mod p. The subtraction is modulo p, so m2 is
     // first brought into p's range; it is already below q, and p and q are
@@ -1380,12 +1663,16 @@ where
             *crt.p.value_mut() = **larger;
             *crt.q.value_mut() = **smaller;
             key.derive_from_primes(PUBLIC_EXPONENT)?;
+            #[cfg(not(feature = "std"))]
+            rng.fill(&mut key.crt_mut()?.salt)?;
+            let mut fresh = Zeroizing::new([0u8; BLINDING_FRESH]);
+            rng.fill(&mut fresh[..])?;
             // FIPS 140-3 requires a pairwise consistency test on a generated
             // key pair before it is used. It runs here rather than being
             // offered as a separate function a caller has to know to invoke.
             // A failure means this module disagrees with itself, so it ends
             // the module and not only this call.
-            return ic_core::module::conditional_self_test(pairwise_consistency(key));
+            return ic_core::module::conditional_self_test(pairwise_consistency(key, Some(&fresh)));
         }
     }
 
@@ -1414,25 +1701,28 @@ where
 /// fixed point of exponentiation the way `0` and `1` are. Those two satisfy
 /// `m^(ed) = m` for *any* exponents at all, so a test using them would pass for
 /// a completely broken key.
-fn pairwise_consistency(key: &RsaPrivateKey) -> Result<()> {
+fn pairwise_consistency(key: &RsaPrivateKey, fresh: Option<&[u8; BLINDING_FRESH]>) -> Result<()> {
     if key.size() <= MAX_BYTES {
-        pairwise_consistency_in::<MAX_BYTES>(key)
+        pairwise_consistency_in::<MAX_BYTES>(key, fresh)
     } else {
-        pairwise_consistency_in::<WIDE_BYTES>(key)
+        pairwise_consistency_in::<WIDE_BYTES>(key, fresh)
     }
 }
 
 /// [`pairwise_consistency`] with buffers of `B` bytes, at least the modulus;
 /// not inlined, for the reason [`from_primes_in`] is not.
 #[inline(never)]
-fn pairwise_consistency_in<const B: usize>(key: &RsaPrivateKey) -> Result<()> {
+fn pairwise_consistency_in<const B: usize>(
+    key: &RsaPrivateKey,
+    fresh: Option<&[u8; BLINDING_FRESH]>,
+) -> Result<()> {
     let size = key.size();
     ensure!(size <= B, Internal, "rsa pairwise buffer");
     let mut m = [0u8; B];
     m[size - 1] = 2;
 
     let mut signed = [0u8; B];
-    key.raw_private(&m[..size], &mut signed[..size])?;
+    key.raw_private_fresh(&m[..size], &mut signed[..size], fresh)?;
 
     let mut recovered = [0u8; B];
     key.public_key()
@@ -1568,6 +1858,7 @@ fn small_modinv(a: u64, m: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::uint::with_portable;
     use std::{println, vec};
 
     /// `e * d = 1 + m * k` for some `k < e`, checked in arithmetic one limb
@@ -1914,16 +2205,16 @@ mod tests {
 
         // The genuine key passes, including when rebuilt from its components
         // (which takes the non-CRT path, so both paths are covered).
-        pairwise_consistency(&good).expect("a real key must pass");
+        pairwise_consistency(&good, None).expect("a real key must pass");
         let rebuilt = RsaPrivateKey::from_components(&n, good.public_key().exponent(), &d).unwrap();
-        pairwise_consistency(&rebuilt).expect("the rebuilt key must pass too");
+        pairwise_consistency(&rebuilt, None).expect("the rebuilt key must pass too");
 
         // Disturb d, leaving every structural property intact.
         let last = d.len() - 1;
         d[last] ^= 0x02;
         let bad = RsaPrivateKey::from_components(&n, good.public_key().exponent(), &d).unwrap();
         assert!(
-            pairwise_consistency(&bad).is_err(),
+            pairwise_consistency(&bad, None).is_err(),
             "a key whose d does not match e passed the consistency test"
         );
     }
@@ -2389,5 +2680,363 @@ mod tests {
     fn key_sizes_do_not_grow_with_the_maximum() {
         assert!(core::mem::size_of::<RsaPublicKey>() <= 1056);
         assert!(core::mem::size_of::<RsaPrivateKey>() <= 5 * 1024);
+    }
+
+    std::thread_local! {
+        /// `kP` and `kQ` of the last CRT private operation on this thread.
+        pub(super) static LAST_BLINDING: core::cell::Cell<[u64; 2]> =
+            const { core::cell::Cell::new([0; 2]) };
+    }
+
+    std::thread_local! {
+        /// What the last CRT private operation on this thread had of the
+        /// caller's randomness.
+        pub(super) static LAST_FRESH: core::cell::Cell<Option<[u8; BLINDING_FRESH]>> =
+            const { core::cell::Cell::new(None) };
+    }
+
+    fn last_blinding() -> [u64; 2] {
+        LAST_BLINDING.with(|last| last.get())
+    }
+
+    fn last_fresh() -> Option<[u8; BLINDING_FRESH]> {
+        LAST_FRESH.with(|last| last.get())
+    }
+
+    /// The exponents the exponentiations of a private operation were given
+    /// are `dP + kP (p - 1)` and `dQ + kQ (q - 1)`, with the factors that
+    /// operation derived, neither of them zero, and of `bits(p) + 64` bits:
+    /// on the backend this CPU takes (IFMA, where it has it) and on the
+    /// portable 64-bit Montgomery path. Recorded where the exponentiation
+    /// receives them, so a blinded exponent computed and not passed on
+    /// fails here.
+    #[test]
+    fn the_blinded_exponents_reach_the_exponentiation() {
+        let key = crate::testkey::test_private_key();
+        let crt = key.crt().unwrap();
+        let size = key.size();
+        let mut block = vec![0x3cu8; size];
+        block[0] = 0;
+        let mut out = vec![0u8; size];
+        let bits = crt.half_bits + 64;
+        let ifma_here = crate::uint::backend_for(crt.p.limbs()) == crate::uint::Backend::Ifma;
+        for portable in [false, true] {
+            let (result, seen) = crate::uint::record_exponents(|| {
+                if portable {
+                    with_portable(|| key.raw_private(&block, &mut out))
+                } else {
+                    key.raw_private(&block, &mut out)
+                }
+            });
+            result.unwrap();
+            let k = last_blinding();
+            assert!(k[0] != 0 && k[1] != 0, "a factor of zero");
+            let seen: std::vec::Vec<_> = seen.into_iter().filter(|(_, _, b)| *b == bits).collect();
+            assert_eq!(
+                seen.len(),
+                2,
+                "portable {portable}: two blinded exponentiations"
+            );
+            for ((ifma, words, _), (m, d, k)) in seen
+                .iter()
+                .zip([(&crt.p, &crt.dp, k[0]), (&crt.q, &crt.dq, k[1])])
+            {
+                assert_eq!(*ifma, !portable && ifma_here, "which path took it");
+                let mut want = BlindedUint::ZERO;
+                blind_exponent(m, d, k, &mut want);
+                let n = words.len().min(want.0.len());
+                assert_eq!(words[..n], want.0[..n], "portable {portable}, ifma {ifma}");
+                assert!(words[n..].iter().all(|&w| w == 0));
+                assert!(want.0[n..].iter().all(|&w| w == 0));
+                let mut unblinded = BlindedUint::ZERO;
+                blind_exponent(m, d, 0, &mut unblinded);
+                assert_ne!(words[..n], unblinded.0[..n], "the exponent was not blinded");
+            }
+            println!("portable {portable}: ifma {}", seen[0].0);
+        }
+    }
+
+    /// Two keys built from the same primes use different blinding factors
+    /// for the same block at the same count: each draws its own salt when it
+    /// is built, so a key loaded again does not repeat its factors.
+    #[cfg(feature = "std")]
+    #[test]
+    fn keys_built_again_use_different_factors() {
+        let first = crate::testkey::test_private_key();
+        let half = first.size() / 2;
+        let (mut p, mut q) = (vec![0u8; half], vec![0u8; half]);
+        first.prime_bytes(&mut p, &mut q).unwrap();
+        let second = RsaPrivateKey::from_primes(&p, &q, PUBLIC_EXPONENT).unwrap();
+        let size = first.size();
+        let mut block = vec![0x6du8; size];
+        block[0] = 0;
+        let (mut a, mut b) = (vec![0u8; size], vec![0u8; size]);
+        first.set_blinding_counter(0);
+        first.raw_private(&block, &mut a).unwrap();
+        let ka = last_blinding();
+        second.set_blinding_counter(0);
+        second.raw_private(&block, &mut b).unwrap();
+        let kb = last_blinding();
+        assert_eq!(a, b);
+        assert_ne!(ka, kb, "a key built again repeated its factors");
+    }
+
+    /// With the caller's randomness, the same key, block and count give
+    /// different factors; without it, the same ones. PSS signing and key
+    /// generation's pairwise consistency test pass it; PKCS#1 v1.5 signing,
+    /// having no random source, does not.
+    #[test]
+    fn the_callers_randomness_changes_the_factors() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0xb4u8; 32], b"blinding").unwrap();
+        let key = crate::testkey::test_private_key();
+        let size = key.size();
+        let mut block = vec![0x21u8; size];
+        block[0] = 0;
+        let (mut a, mut b) = (vec![0u8; size], vec![0u8; size]);
+        let mut factors = vec![];
+        for _ in 0..2 {
+            let mut fresh = [0u8; BLINDING_FRESH];
+            rng.fill(&mut fresh).unwrap();
+            key.set_blinding_counter(9);
+            key.raw_private_fresh(&block, &mut a, Some(&fresh)).unwrap();
+            assert_eq!(last_fresh(), Some(fresh));
+            factors.push(last_blinding());
+        }
+        assert_ne!(
+            factors[0], factors[1],
+            "the caller's randomness was ignored"
+        );
+        key.set_blinding_counter(9);
+        key.raw_private(&block, &mut b).unwrap();
+        assert_eq!(a, b);
+        let without = last_blinding();
+        assert!(!factors.contains(&without));
+        key.set_blinding_counter(9);
+        key.raw_private(&block, &mut b).unwrap();
+        assert_eq!(last_blinding(), without);
+
+        let mut sig = vec![0u8; size];
+        crate::pss::PssSha256::sign(&key, b"fresh", &mut rng, &mut sig).unwrap();
+        assert!(
+            last_fresh().is_some_and(|f| f != [0u8; BLINDING_FRESH]),
+            "PSS"
+        );
+        crate::pkcs1::Pkcs1Sha256::sign(&key, b"fresh", &mut sig).unwrap();
+        assert_eq!(last_fresh(), None, "PKCS#1 v1.5");
+        let generated = generate(2176, &mut rng).unwrap();
+        assert!(generated.uses_crt());
+        assert!(last_fresh().is_some(), "the pairwise consistency test");
+    }
+
+    /// A random prime of `limbs` words, with the generator's own candidate
+    /// search and primality test.
+    fn random_prime(limbs: usize, rng: &mut ic_drbg::Rng) -> Modulus {
+        loop {
+            let mut c = Uint::ZERO;
+            random_candidate_into(64 * limbs, rng, &mut c).unwrap();
+            if is_probable_prime(&c, limbs, 4, rng).unwrap() {
+                return Modulus::new(c).unwrap();
+            }
+        }
+    }
+
+    /// A random value below `2^(64 limbs)`.
+    fn random_uint(limbs: usize, rng: &mut ic_drbg::Rng) -> Uint {
+        let mut bytes = vec![0u8; 8 * limbs];
+        rng.fill(&mut bytes).unwrap();
+        Uint::from_be_bytes(&bytes).unwrap()
+    }
+
+    /// The blinded exponentiation is the unblinded one: for random primes
+    /// `p`, exponents `d` and bases `x`, `x^(d + k (p - 1)) = x^d mod p`, by
+    /// Fermat, for random `k` and for 0, 1 and `2^64 - 1`. The bases include
+    /// zero, where both sides are zero, and `p - 1`. On the portable path and
+    /// on the backend this CPU takes. Checked against [`Modulus::pow`] with
+    /// `d` itself, not against stored values.
+    #[test]
+    fn the_blinded_exponentiation_equals_the_unblinded_one() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0xb1u8; 32], b"blinding").unwrap();
+        let widths: &[usize] = if cfg!(debug_assertions) {
+            &[4, 8, 16, 17]
+        } else {
+            &[4, 8, 16, 17, 24, 32]
+        };
+        let mut checked = 0;
+        for &limbs in widths {
+            for _ in 0..3 {
+                let p = random_prime(limbs, &mut rng);
+                let bits = 64 * limbs;
+                let mut p1 = *p.value();
+                p1.sub_assign(&Uint::one(), limbs);
+                let mut bases = vec![Uint::ZERO, p1];
+                for _ in 0..3 {
+                    bases.push(p.reduce_once(&random_uint(limbs, &mut rng)));
+                }
+                let mut d = p.reduce_once(&random_uint(limbs, &mut rng));
+                // dP is never zero, and 0^0 is one where 0^(k (p - 1)) is not.
+                d.0[0] |= 1;
+                let mut ks = vec![0u64, 1, u64::MAX];
+                for _ in 0..3 {
+                    let mut k = [0u8; 8];
+                    rng.fill(&mut k).unwrap();
+                    ks.push(u64::from_be_bytes(k));
+                }
+                for x in &bases {
+                    let want = with_portable(|| p.pow(x, &d, bits));
+                    for &k in &ks {
+                        let mut got = Uint::ZERO;
+                        blinded_pow(&p, x, &d, k, bits, &mut got);
+                        assert_eq!(got, want, "{limbs} limbs, k = {k:#x}");
+                        let mut got = Uint::ZERO;
+                        with_portable(|| blinded_pow(&p, x, &d, k, bits, &mut got));
+                        assert_eq!(got, want, "{limbs} limbs, k = {k:#x}, portable");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        println!("{checked} blinded exponentiations checked");
+    }
+
+    /// `d + k (p - 1)` is what it says, against a product computed another
+    /// way: `k (p - 1)` by [`mul_vartime`] at two words of `k`.
+    #[test]
+    fn the_blinded_exponent_is_d_plus_k_times_p_minus_1() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0xb2u8; 32], b"blinding").unwrap();
+        for limbs in [1usize, 4, 16, 32, 64] {
+            let mut n = random_uint(limbs, &mut rng);
+            n.0[0] |= 1;
+            n.0[limbs - 1] |= 1 << 63;
+            let m = Modulus::new(n).unwrap();
+            let d = m.reduce_once(&random_uint(limbs, &mut rng));
+            for k in [0u64, 1, 0x8000_0000_0000_0001, u64::MAX] {
+                let mut got = BlindedUint::ZERO;
+                blind_exponent(&m, &d, k, &mut got);
+                let mut n1 = n;
+                n1.sub_assign(&Uint::one(), limbs);
+                let product: FixedUint<{ MAX_LIMBS + 2 }> = mul_vartime(
+                    &n1.resize::<{ MAX_LIMBS + 2 }>(),
+                    &FixedUint::from_u64(k),
+                    limbs,
+                    1,
+                );
+                let mut want = product;
+                want.add_assign(&d.resize(), limbs + 1);
+                assert_eq!(
+                    got.resize::<{ MAX_LIMBS + 2 }>(),
+                    want,
+                    "{limbs} limbs, k = {k:#x}"
+                );
+            }
+        }
+    }
+
+    /// The private operation on blocks that are zero modulo `p` or `q` --
+    /// zero itself, `p`, `2p`, `q` and `p q - p` -- and on random blocks
+    /// gives what the plain exponentiation by `d` gives, on the pinned key
+    /// and on a generated one, on both paths.
+    #[test]
+    fn blinded_crt_agrees_with_plain_d_including_multiples_of_the_primes() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0xb3u8; 32], b"blinding").unwrap();
+        let mut keys = vec![crate::testkey::test_private_key()];
+        keys.push(generate(2176, &mut rng).unwrap());
+        if !cfg!(debug_assertions) {
+            keys.push(generate(2048, &mut rng).unwrap());
+            keys.push(generate(3072, &mut rng).unwrap());
+        }
+        for key in &keys {
+            let size = key.size();
+            let half = size / 2;
+            let mut n = vec![0u8; size];
+            key.public_key().modulus_bytes(&mut n).unwrap();
+            let mut d = vec![0u8; size];
+            key.exponent_bytes(&mut d).unwrap();
+            let plain = RsaPrivateKey::from_components(&n, PUBLIC_EXPONENT, &d).unwrap();
+            let (mut p, mut q) = (vec![0u8; half], vec![0u8; half]);
+            key.prime_bytes(&mut p, &mut q).unwrap();
+
+            let pad = |x: &[u8]| {
+                let mut b = vec![0u8; size];
+                b[size - x.len()..].copy_from_slice(x);
+                b
+            };
+            let nu = WideUint::from_be_bytes(&n).unwrap();
+            let pu = WideUint::from_be_bytes(&p).unwrap();
+            let mut two_p = pu;
+            two_p.add_assign(&pu, 2 * MAX_LIMBS);
+            let mut n_minus_p = nu;
+            n_minus_p.sub_assign(&pu, 2 * MAX_LIMBS);
+            let mut blocks = vec![vec![0u8; size], pad(&p), pad(&q)];
+            for x in [two_p, n_minus_p] {
+                let mut b = vec![0u8; size];
+                x.to_be_bytes(&mut b);
+                blocks.push(b);
+            }
+            for _ in 0..8 {
+                let mut b = vec![0u8; size];
+                rng.fill(&mut b).unwrap();
+                b[0] = 0;
+                blocks.push(b);
+            }
+            for block in &blocks {
+                let mut want = vec![0u8; size];
+                plain.raw_private(block, &mut want).unwrap();
+                let mut got = vec![0u8; size];
+                key.raw_private(block, &mut got).unwrap();
+                assert_eq!(got, want, "{} bits", 8 * size);
+                with_portable(|| key.raw_private(block, &mut got)).unwrap();
+                assert_eq!(got, want, "{} bits, portable", 8 * size);
+            }
+        }
+    }
+
+    /// Two private operations on the same block use different blinding
+    /// factors, and give the same result: the call counter is part of what
+    /// the factors are derived from. Set back to a count it has had, the
+    /// counter gives that count's factors again, which is what makes the
+    /// test hooks' values the private operation's.
+    #[test]
+    fn two_calls_on_one_block_use_different_factors() {
+        let key = crate::testkey::test_private_key();
+        let size = key.size();
+        let mut block = vec![0x5au8; size];
+        block[0] = 0;
+        let (mut first, mut second) = (vec![0u8; size], vec![0u8; size]);
+
+        key.set_blinding_counter(7);
+        key.raw_private(&block, &mut first).unwrap();
+        let k1 = last_blinding();
+        key.raw_private(&block, &mut second).unwrap();
+        let k2 = last_blinding();
+        assert_eq!(first, second);
+        assert_ne!(k1[0], k2[0], "kP repeated across calls");
+        assert_ne!(k1[1], k2[1], "kQ repeated across calls");
+        assert_ne!(k1[0], k1[1], "kP and kQ are one value");
+
+        // Many calls, no repeat.
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..64 {
+            key.raw_private(&block, &mut second).unwrap();
+            assert!(seen.insert(last_blinding()), "factors repeated");
+        }
+
+        // The same count and block, the same factors; a different block at
+        // that count, different ones.
+        key.set_blinding_counter(7);
+        key.raw_private(&block, &mut second).unwrap();
+        assert_eq!(last_blinding(), k1);
+        key.set_blinding_counter(7);
+        block[size - 1] ^= 1;
+        key.raw_private(&block, &mut second).unwrap();
+        assert_ne!(last_blinding(), k1);
+
+        // The test hook reports the factors the operation used.
+        let (mut bk, mut factors) = ([0u8; 32], [0u8; 16]);
+        let (mut dp, mut dq) = (vec![0u8; size / 2 + 8], vec![0u8; size / 2 + 8]);
+        block[size - 1] ^= 1;
+        key.blinding_values(&block, 7, &mut bk, &mut factors, &mut dp, &mut dq)
+            .unwrap();
+        assert_eq!(factors[..8], k1[0].to_be_bytes());
+        assert_eq!(factors[8..], k1[1].to_be_bytes());
     }
 }

@@ -14,11 +14,11 @@
 //! with that top bit cleared. That is what guarantees `EM < n`, so the private
 //! operation always has a valid input — no rejection sampling, no retry loop.
 
-use crate::key::{RsaPrivateKey, RsaPublicKey};
+use crate::key::{RsaPrivateKey, RsaPublicKey, BLINDING_FRESH};
 use crate::uint::{MAX_BYTES, WIDE_BYTES};
 use ic_core::traits::internal::Digest;
 use ic_core::traits::RandomSource;
-use ic_core::{ct, ensure, Result};
+use ic_core::{ct, ensure, Result, Zeroizing};
 
 /// Largest digest this module handles, which bounds the stack buffers.
 const MAX_HASH: usize = 64;
@@ -139,6 +139,11 @@ fn verify_encoding<H: Digest, const B: usize>(
 }
 
 /// Sign `message` with a fresh random salt of the hash's length.
+///
+/// For a key with its primes, sixteen more bytes are then drawn from `rng`
+/// and mixed into the private operation's exponent blinding factors
+/// (`crate::key`, "Exponent blinding"); the signature does not depend on
+/// them. A key without its primes is not blinded, and draws the salt alone.
 pub fn sign<H: Digest, R: RandomSource + ?Sized>(
     key: &RsaPrivateKey,
     message: &[u8],
@@ -149,7 +154,16 @@ pub fn sign<H: Digest, R: RandomSource + ?Sized>(
     let mut salt = [0u8; MAX_HASH];
     let salt = &mut salt[..H::OUTPUT_LEN];
     rng.fill(salt)?;
-    sign_with_salt::<H>(key, message, salt, signature)
+    let mut fresh_bytes = Zeroizing::new([0u8; BLINDING_FRESH]);
+    // Whether the key has its primes is public, and only then is the private
+    // operation blinded.
+    let fresh = if key.uses_crt() {
+        rng.fill(&mut fresh_bytes[..])?;
+        Some(&*fresh_bytes)
+    } else {
+        None
+    };
+    sign_with_salt::<H>(key, message, salt, fresh, signature)
 }
 
 /// Sign with a caller-supplied salt.
@@ -161,6 +175,7 @@ pub(crate) fn sign_with_salt<H: Digest>(
     key: &RsaPrivateKey,
     message: &[u8],
     salt: &[u8],
+    fresh: Option<&[u8; BLINDING_FRESH]>,
     signature: &mut [u8],
 ) -> Result<()> {
     let size = key.size();
@@ -171,9 +186,9 @@ pub(crate) fn sign_with_salt<H: Digest>(
     );
 
     if size <= MAX_BYTES {
-        sign_in::<H, MAX_BYTES>(key, message, salt, signature)
+        sign_in::<H, MAX_BYTES>(key, message, salt, fresh, signature)
     } else {
-        sign_in::<H, WIDE_BYTES>(key, message, salt, signature)
+        sign_in::<H, WIDE_BYTES>(key, message, salt, fresh, signature)
     }
 }
 
@@ -187,6 +202,7 @@ fn sign_in<H: Digest, const B: usize>(
     key: &RsaPrivateKey,
     message: &[u8],
     salt: &[u8],
+    fresh: Option<&[u8; BLINDING_FRESH]>,
     signature: &mut [u8],
 ) -> Result<()> {
     let size = key.size();
@@ -204,7 +220,7 @@ fn sign_in<H: Digest, const B: usize>(
     // eight.
     let mut input = [0u8; B];
     input[size - em_len..size].copy_from_slice(&block[..em_len]);
-    key.raw_private(&input[..size], signature)
+    key.raw_private_fresh(&input[..size], signature, fresh)
 }
 
 /// Verify a PSS signature over `message`.
