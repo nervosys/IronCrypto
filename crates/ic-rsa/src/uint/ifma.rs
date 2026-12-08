@@ -44,6 +44,15 @@
 //! its high word and the low 52 bits, shifted, in its low word. About eleven
 //! cycles a row remain on the critical path.
 //!
+//! At 1536 and 2048 bits the kernels hold `a` and the modulus in `zmm16`
+//! and up for the whole product ([`amm4`], [`amm5`]): on Zen 5 a 512-bit
+//! multiply-add issues at one a cycle with a memory operand and two from
+//! registers, and at those widths that, not the chain through `u`, was the
+//! limit. At 1024 bits the chain is the limit, and the two halves of an
+//! RSA-2048 private operation run together ([`pow2_fixed`], [`amm3x2`]), two
+//! independent chains in one loop (docs/CONSTANT_TIME.md, "The dual IFMA
+//! exponentiation").
+//!
 //! Inputs below `2^(B+1)`, for a `B`-bit modulus, give an output below
 //! `2^(B+1)`, because `R'` is at least `2^(B+16)`; so outputs chain into
 //! inputs without the conditional subtraction the 64-bit form needs, and
@@ -284,9 +293,13 @@ impl<const N: usize> Work<N> {
 /// window would give; the conversion out reduces fully, so the result is the
 /// same residue.
 ///
+/// Not inlined: it ends by writing registers above `zmm15`
+/// ([`clear_vregs_upper`]), which a build without AVX-512F cannot declare.
+///
 /// # Safety
 ///
 /// The CPU must have AVX-512F, IFMA and BMI2.
+#[inline(never)]
 pub(crate) unsafe fn pow_fixed<const N: usize>(
     m: &Modulus,
     base: &Uint,
@@ -377,21 +390,292 @@ pub(crate) unsafe fn pow_fixed<const N: usize>(
     w.wipe();
     // The kernel ends with `vzeroupper`, which leaves the low 128 bits of
     // `zmm0`-`zmm15` as the last product left them: limbs of the result.
-    // Cleared once per exponentiation rather than per product, where it
-    // would be paid some fifteen hundred times (hardening;
-    // `docs/CONSTANT_TIME.md`).
-    // SAFETY: AVX-512F, as the caller guarantees, implies AVX. No memory,
-    // no flags, and every register written is declared clobbered.
-    unsafe {
-        asm!(
-            "vzeroall",
-            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
-            out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
-            out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
-            out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
-            options(nomem, nostack, preserves_flags),
-        );
+    // At 1536 and 2048 bits it also leaves its operands above `zmm15`: the
+    // last accumulator and the modulus, a prime of the key. Cleared once
+    // per exponentiation rather than per product, where it would be paid
+    // some fifteen hundred times (hardening; `docs/CONSTANT_TIME.md`).
+    // SAFETY: AVX-512F, as the caller guarantees.
+    unsafe { clear_vregs_upper() };
+}
+
+/// Whether [`pow2_into`] will take a pair of moduli of `limbs` words each on
+/// this CPU: the primes of RSA-2048, 1024 bits, whose dual kernel fits the
+/// sixteen vector registers this module names.
+pub(crate) fn handles2(limbs: usize) -> bool {
+    limbs == 16 && available()
+}
+
+/// `base[h]^exp[h] mod m[h]` for both `h`, over the low `exp_bits` bits of
+/// each exponent, into `out[h]`, as two calls of [`pow_into`] would write
+/// them; `false`, with `out` untouched, where [`handles2`] says no for the
+/// width or the two moduli differ in width. Both widths and `exp_bits` are
+/// public.
+///
+/// The two halves of an RSA private operation, `c^dP mod p` and
+/// `c^dQ mod q`, run in one loop through [`pow2_fixed`]: each product of
+/// the one is interleaved with the same product of the other, so that the
+/// CPU has two independent dependency chains to schedule rather than one
+/// (see [`pow2_fixed`]).
+pub(crate) fn pow2_into(
+    m: [&Modulus; 2],
+    base: [&Uint; 2],
+    exp: [&Uint; 2],
+    exp_bits: usize,
+    out: [&mut Uint; 2],
+) -> bool {
+    if !handles2(m[0].limbs) || m[1].limbs != m[0].limbs {
+        return false;
     }
+    let _mcdt = ic_core::mcdt::Guard::enter();
+    let [o0, o1] = out;
+    *o0 = Uint::ZERO;
+    *o1 = Uint::ZERO;
+    // SAFETY: `handles2` asked the CPU for AVX-512F, IFMA and BMI2, and both
+    // moduli are of the width the arm is compiled for.
+    unsafe { pow2_fixed::<24>(m, base, exp, exp_bits, [prefix(o0), prefix(o1)]) };
+    true
+}
+
+/// Two exponentiations as [`pow_fixed`] computes each, under two moduli of
+/// the same width, advanced together: one window loop, in which each of the
+/// five products of a window is a single call of the dual kernel ([`amm3x2`])
+/// that runs row `i` of the first product and then row `i` of the second.
+/// The kernel's rows are a serial chain through `u`, about eleven cycles a
+/// row of latency with execution units to spare; two independent chains
+/// interleaved fill them.
+///
+/// Constant-time in both exponents, as [`pow_fixed`] is in its one: the
+/// sequence of products depends only on `exp_bits`, both exponents are read
+/// window by window at the same public position, and each window's value
+/// reaches only [`select`]. Every result, and every intermediate value, is
+/// the one [`pow_fixed`] computes for its half alone: the two halves share
+/// no data, only the loop.
+///
+/// The two halves' work areas are one array, `[Work<N>; 2]`, and their
+/// contexts another, so that the second half's operands are the first's at a
+/// constant offset, and the kernel reaches both through three pointers.
+///
+/// Not inlined: the dual kernel writes `zmm16`-`zmm27`, which a build
+/// without AVX-512F cannot declare, and that is sound only in a function
+/// compiled without the feature and called, never inlined, from any other
+/// (see [`amm3x2`]).
+///
+/// # Safety
+///
+/// The CPU must have AVX-512F, IFMA and BMI2, and both moduli must be
+/// `N - 8 = 16` words wide.
+#[inline(never)]
+pub(crate) unsafe fn pow2_fixed<const N: usize>(
+    m: [&Modulus; 2],
+    base: [&Uint; 2],
+    exp: [&Uint; 2],
+    exp_bits: usize,
+    out: [&mut [u64; N]; 2],
+) {
+    const { assert!(N == 24, "the dual kernel is at 1024 bits only") };
+    let mut ctx = [
+        Ctx::<N> {
+            k: [const { MaybeUninit::uninit() }; CTX_WORDS],
+        },
+        Ctx::<N> {
+            k: [const { MaybeUninit::uninit() }; CTX_WORDS],
+        },
+    ];
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        ctx[0].init(m[0]);
+        ctx[1].init(m[1]);
+    }
+    let mut w = [
+        Work::<N> {
+            table: [[0u64; N]; 16],
+            acc: [0u64; N],
+            sel: [0u64; N],
+            unit: [0u64; N],
+            wide: [0u64; N],
+            spare: [0u64; N],
+            exp: [0u64; MAX_LIMBS],
+            masks: [0u64; 16],
+        },
+        Work::<N> {
+            table: [[0u64; N]; 16],
+            acc: [0u64; N],
+            sel: [0u64; N],
+            unit: [0u64; N],
+            wide: [0u64; N],
+            spare: [0u64; N],
+            exp: [0u64; MAX_LIMBS],
+            masks: [0u64; 16],
+        },
+    ];
+    // Zeroed in one `memset`, as in `pow_fixed`.
+    core::hint::black_box(&mut w[0].exp);
+
+    // Each half into its domain, its table built and its exponent masked,
+    // as `pow_fixed` does its one. Two calls rather than a loop over the
+    // halves, which the gate would not excuse with calls in it.
+    let exp_bits = exp_bits.min(64 * MAX_LIMBS);
+    {
+        let [c0, c1] = &mut ctx;
+        let [w0, w1] = &mut w;
+        enter(c0, w0, m[0], base[0], exp[0], exp_bits);
+        enter(c1, w1, m[1], base[1], exp[1], exp_bits);
+    }
+
+    let mut i = core::cmp::max(exp_bits.div_ceil(4), 1);
+    loop {
+        i -= 1;
+        for _ in 0..4 {
+            product2(&mut ctx, &mut w, false);
+        }
+        {
+            let [w0, w1] = &mut w;
+            select(&w0.table, window(&w0.exp, i), &mut w0.masks, &mut w0.sel);
+            select(&w1.table, window(&w1.exp, i), &mut w1.masks, &mut w1.sel);
+        }
+        product2(&mut ctx, &mut w, true);
+        if i == 0 {
+            break;
+        }
+    }
+
+    let [o0, o1] = out;
+    {
+        let [c0, c1] = &mut ctx;
+        let [w0, w1] = &mut w;
+        leave(c0, m[0], &mut w0.acc, &w0.unit, &mut w0.wide, o0);
+        leave(c1, m[1], &mut w1.acc, &w1.unit, &mut w1.wide, o1);
+        w0.wipe();
+        w1.wipe();
+    }
+    // As at the end of `pow_fixed`, and the kernel's operands in
+    // `zmm16`-`zmm27` too: both halves' last accumulators and the primes,
+    // which `vzeroall` does not reach.
+    // SAFETY: AVX-512F, as the caller guarantees.
+    unsafe { clear_vregs_upper() };
+}
+
+/// `vzeroall`, and `zmm16`-`zmm27` zeroed: what [`amm3x2`], [`amm4`] and
+/// [`amm5`] leave holding operands. Called at the end of [`pow_fixed`] and
+/// [`pow2_fixed`].
+///
+/// Not inlined, and not generic, for the reason [`amm4`] gives: where the
+/// build does not enable AVX-512F, `zmm16`-`zmm27` are written undeclared
+/// (`ic-core/tests/avx512_clobbers.rs` lists the site). check-ct's wipe
+/// check follows the call.
+///
+/// # Safety
+///
+/// The CPU must have AVX-512F.
+#[inline(never)]
+unsafe fn clear_vregs_upper() {
+    macro_rules! run {
+        ($($more:tt)*) => {
+            asm!(
+                "vzeroall",
+                "vpxord zmm16, zmm16, zmm16",
+                "vpxord zmm17, zmm17, zmm17",
+                "vpxord zmm18, zmm18, zmm18",
+                "vpxord zmm19, zmm19, zmm19",
+                "vpxord zmm20, zmm20, zmm20",
+                "vpxord zmm21, zmm21, zmm21",
+                "vpxord zmm22, zmm22, zmm22",
+                "vpxord zmm23, zmm23, zmm23",
+                "vpxord zmm24, zmm24, zmm24",
+                "vpxord zmm25, zmm25, zmm25",
+                "vpxord zmm26, zmm26, zmm26",
+                "vpxord zmm27, zmm27, zmm27",
+                out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
+                out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
+                out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
+                out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
+                $($more)*
+                options(nomem, nostack, preserves_flags),
+            )
+        };
+    }
+    #[cfg(not(target_feature = "avx512f"))]
+    // SAFETY: AVX-512F, as the caller guarantees. No memory, no flags;
+    // `zmm16`-`zmm27` undeclared, as [`amm3x2`] explains.
+    unsafe {
+        run!()
+    }
+    #[cfg(target_feature = "avx512f")]
+    // SAFETY: as above, with every register declared.
+    unsafe {
+        run!(
+            out("xmm16") _, out("xmm17") _, out("xmm18") _, out("xmm19") _,
+            out("xmm20") _, out("xmm21") _, out("xmm22") _, out("xmm23") _,
+            out("xmm24") _, out("xmm25") _, out("xmm26") _, out("xmm27") _,
+        )
+    }
+}
+
+/// One half of [`pow2_fixed`] made ready, as [`pow_fixed`] makes its one:
+/// one and the base into the domain, the table, and the exponent's low
+/// `exp_bits` bits into `w.exp`.
+#[inline(always)]
+fn enter<const N: usize>(
+    c: &mut Ctx<N>,
+    w: &mut Work<N>,
+    m: &Modulus,
+    base: &Uint,
+    exp: &Uint,
+    exp_bits: usize,
+) {
+    w.unit[0] = 1;
+    c.rr(m, &mut w.spare, &mut w.wide);
+    for x in [&mut w.table[0], &mut w.acc] {
+        x[0] = 1;
+        c.mul_assign(x, &w.spare);
+    }
+    to_radix52::<MAX_LIMBS, N>(&base.0, &mut w.table[1]);
+    c.mul_assign(&mut w.table[1], &w.spare);
+    let mut entries = |k: usize| {
+        let (lo, hi) = w.table.split_at_mut(2 * k);
+        let (even, odd) = hi.split_at_mut(1);
+        c.mul(&lo[k], &lo[k], &mut even[0]);
+        c.mul(&even[0], &lo[1], &mut odd[0]);
+    };
+    entries(1);
+    entries(2);
+    entries(3);
+    entries(4);
+    entries(5);
+    entries(6);
+    entries(7);
+    for (t, (e, &x)) in w.exp.iter_mut().zip(&exp.0).enumerate() {
+        let r = exp_bits.saturating_sub(64 * t).min(64);
+        *e = x & ((1u64 << (r / 2)) << (r - r / 2)).wrapping_sub(1);
+    }
+}
+
+/// One product in each half of [`pow2_fixed`], the kernel inlined: each
+/// half's accumulator squared, or with `mul`, times its selected entry; into
+/// the accumulator.
+#[inline(always)]
+fn product2<const N: usize>(ctx: &mut [Ctx<N>; 2], w: &mut [Work<N>; 2], mul: bool) {
+    const { assert!(N == 24) };
+    // From the arrays as a whole, so that each pointer reaches both halves.
+    let wp: *const Work<N> = w.as_ptr();
+    // SAFETY: `wp` points to `w[0]`, a valid `Work<N>`; nothing is read.
+    let (acc, sel) = unsafe { (&raw const (*wp).acc, &raw const (*wp).sel) };
+    let a = acc.cast::<u64>();
+    let b = match mul {
+        true => sel.cast::<u64>(),
+        false => a,
+    };
+    let k = ctx.as_mut_ptr().cast::<u64>();
+    // SAFETY: `init`'s caller promised AVX-512F, IFMA and BMI2. `a` and `b`
+    // are fields of `w[0]`, and the same fields of `w[1]` lie
+    // `size_of::<Work<N>>()` bytes on, which is where the kernel reads the
+    // second half's; `k` is `ctx[0]`, and `ctx[1]` lies
+    // `size_of::<Ctx<N>>()` bytes on. Within each, the kernel reads and
+    // writes what [`amm3`] does in its one, at `W = 20` rows.
+    unsafe { amm3x2(a, b, k, Ctx::<N>::W) };
+    let [w0, w1] = w;
+    ctx[0].take(&mut w0.acc);
+    ctx[1].take(&mut w1.acc);
 }
 
 /// `base^e mod m` for a non-zero public `e`, left to right, branching on its
@@ -962,26 +1246,699 @@ kernel!(amm3, 3,
     sum: [(0, 3), (6, 9), (0, 6), (1, 4), (7, 10), (1, 7), (2, 5), (8, 11), (2, 8)],
     store: [(0, 0), (1, 1), (2, 2)]);
 
-// 1536 and 2048 bits: two sets, low and high halves. Four would need more
-// registers than the sixteen this can name.
-kernel!(amm4, 4,
-    zero: [0, 1, 2, 3, 5, 6, 7, 8],
-    extract: [0, 5],
-    luq_b: [(0, 0), (1, 1), (2, 2), (3, 3)],
-    luq_u: [(0, 0), (1, 1), (2, 2), (3, 3)],
-    shift: [(0, 1), (1, 2), (2, 3), (3, 13), (5, 6), (6, 7), (7, 8), (8, 13)],
-    huq_b: [(5, 0), (6, 1), (7, 2), (8, 3)],
-    huq_u: [(5, 0), (6, 1), (7, 2), (8, 3)],
-    sum: [(0, 5), (1, 6), (2, 7), (3, 8)],
-    store: [(0, 0), (1, 1), (2, 2), (3, 3)]);
+/// The kernel at 1536 bits, 4 registers a value, as [`kernel!`]'s with
+/// the multiply-adds' operands in registers: `a` and the modulus are loaded
+/// once per product into `zmm16`-`zmm23`, and every multiply-add reads
+/// them from there. Two accumulator sets, low and high halves.
+///
+/// On Zen 5 a 512-bit multiply-add with a memory operand issues at one a
+/// cycle, against two from registers; at this width, with 16 of them a
+/// row, that and not the chain through `u` was the limit
+/// (docs/CONSTANT_TIME.md, "The dual IFMA exponentiation").
+///
+/// Not inlined, and not generic: where the build does not enable
+/// AVX-512F, `zmm16` and up are written undeclared, which Rust's `asm!`
+/// cannot name there, and that is sound only in a function compiled without
+/// the feature and never inlined (`ic_core::vregs` gives the argument;
+/// `ic-core/tests/avx512_clobbers.rs` lists the site). Leaves `a` and the
+/// modulus in those registers: [`pow_fixed`] clears them at its end, and
+/// [`pow_public`] runs under `ic_core::vregs::Wipe`.
+///
+/// # Safety
+///
+/// As [`amm3`]'s, at 4 registers: the CPU must have AVX-512F, IFMA and
+/// BMI2; `a` readable for 32 words; `k` laid out as [`Ctx::k`]
+/// describes, readable for 33 words and at `MASK_AT`, writable for the
+/// three words after those and for 32 words from `LANES`; `b` readable
+/// for `words` words; and `3 <= words <= 32`.
+#[inline(never)]
+unsafe fn amm4(a: *const u64, b: *const u64, k: *mut u64, words: usize) -> u64 {
+    let s: u64;
+    // SAFETY: memory operands are `[a + 64c]` and `[k + 64c]` for `c < 4`
+    // (words `0..32`), read once before the loop; `[a + 8j]` for
+    // `j < 3`; `[k + 256 + 8j]` for `j < 4` (`k0`, read, and the shifted
+    // words, written and then read); `[b]`, advanced one word per row for
+    // `words` rows; `[k + 8 * LANES + 64c]` for `c < 4`; and
+    // `[k + 8 * MASK_AT]`. Nothing is pushed. Every general register written
+    // is an operand or declared clobbered; `xmm0`-`xmm15` are declared
+    // clobbered, which in LLVM's model covers the `zmm0`-`zmm15` they alias,
+    // and `xmm16`-`xmm23` where the build can name them (see above).
+    // `vzeroupper` leaves the upper halves of `zmm0`-`zmm15` clean for
+    // whatever SSE code runs next.
+    macro_rules! run {
+        ($($more:tt)*) => {
+            asm!(
+                // a[0..3] << 12, for the scalar side's MULX; a and the modulus into
+                // zmm16-19 and zmm20-23, once, for the multiply-adds to read.
+                "mov {x1}, [{a}]",
+                "shl {x1}, 12",
+                "mov [{k} + {ash}], {x1}",
+                "mov {x1}, [{a} + 8]",
+                "shl {x1}, 12",
+                "mov [{k} + {ash} + 8], {x1}",
+                "mov {x1}, [{a} + 16]",
+                "shl {x1}, 12",
+                "mov [{k} + {ash} + 16], {x1}",
+                "vmovdqu64 zmm16, [{a}]",
+                "vmovdqu64 zmm17, [{a} + 64]",
+                "vmovdqu64 zmm18, [{a} + 128]",
+                "vmovdqu64 zmm19, [{a} + 192]",
+                "vmovdqu64 zmm20, [{k}]",
+                "vmovdqu64 zmm21, [{k} + 64]",
+                "vmovdqu64 zmm22, [{k} + 128]",
+                "vmovdqu64 zmm23, [{k} + 192]",
+                // Low set zmm0-3, high set zmm5-8.
+                "vpxorq zmm0, zmm0, zmm0",
+                "vpxorq zmm1, zmm1, zmm1",
+                "vpxorq zmm2, zmm2, zmm2",
+                "vpxorq zmm3, zmm3, zmm3",
+                "vpxorq zmm5, zmm5, zmm5",
+                "vpxorq zmm6, zmm6, zmm6",
+                "vpxorq zmm7, zmm7, zmm7",
+                "vpxorq zmm8, zmm8, zmm8",
+                "vpxorq zmm13, zmm13, zmm13",
+                "xor {s:e}, {s:e}",
+                "xor {r:e}, {r:e}",
+                "2:",
+                // x3 = the vector's part of column i + 2: lane 2 of each set, before
+                // this row touches them.
+                "xor {x3:e}, {x3:e}",
+                "vextracti32x4 xmm12, zmm0, 1",
+                "vmovq {x4}, xmm12",
+                "add {x3}, {x4}",
+                "vextracti32x4 xmm12, zmm5, 1",
+                "vmovq {x4}, xmm12",
+                "add {x3}, {x4}",
+                "mov rdx, [{b}]",
+                "vpbroadcastq zmm14, rdx",
+                // s = x0 = column i + lo(a0 b); r = column i + 1 so far,
+                // plus hi(a0 b) + lo(a1 b); x3 += hi(a1 b) + lo(a2 b).
+                "mulx {x2}, {x1}, [{k} + {ash}]",
+                "shr {x1}, 12",
+                "add {s}, {x1}",
+                "add {r}, {x2}",
+                "mulx {x2}, {x1}, [{k} + {ash} + 8]",
+                "shr {x1}, 12",
+                "add {r}, {x1}",
+                "add {x3}, {x2}",
+                "mulx {x2}, {x1}, [{k} + {ash} + 16]",
+                "shr {x1}, 12",
+                "add {x3}, {x1}",
+                // rdx = u << 12; the vector side gets u. r += the carry out of column i.
+                "mov rdx, {s}",
+                "imul rdx, [{k} + {koff}]",
+                "mov {u}, rdx",
+                "shr {u}, 12",
+                "vpbroadcastq zmm15, {u}",
+                "mov {x4}, {s}",
+                "add {x4}, [{k} + {moff}]",
+                "shr {x4}, 52",
+                "add {r}, {x4}",
+                // s = column i + 1 = r + lo(m1 u) + hi(m0 u);
+                // r = column i + 2 so far = x3 + hi(m1 u) + lo(m2 u).
+                "mulx {x4}, {s}, [{k} + 8]",
+                "mulx {x2}, {x1}, [{k}]",
+                "shr {s}, 12",
+                "add {s}, {r}",
+                "add {s}, {x2}",
+                "add {x3}, {x4}",
+                "mulx {x2}, {x1}, [{k} + 16]",
+                "shr {x1}, 12",
+                "add {x3}, {x1}",
+                "mov {r}, {x3}",
+                // The vector side: low halves, shift, high halves.
+                "vpmadd52luq zmm0, zmm14, zmm16",
+                "vpmadd52luq zmm1, zmm14, zmm17",
+                "vpmadd52luq zmm2, zmm14, zmm18",
+                "vpmadd52luq zmm3, zmm14, zmm19",
+                "vpmadd52luq zmm0, zmm15, zmm20",
+                "vpmadd52luq zmm1, zmm15, zmm21",
+                "vpmadd52luq zmm2, zmm15, zmm22",
+                "vpmadd52luq zmm3, zmm15, zmm23",
+                "valignq zmm0, zmm1, zmm0, 1",
+                "valignq zmm1, zmm2, zmm1, 1",
+                "valignq zmm2, zmm3, zmm2, 1",
+                "valignq zmm3, zmm13, zmm3, 1",
+                "valignq zmm5, zmm6, zmm5, 1",
+                "valignq zmm6, zmm7, zmm6, 1",
+                "valignq zmm7, zmm8, zmm7, 1",
+                "valignq zmm8, zmm13, zmm8, 1",
+                "vpmadd52huq zmm5, zmm14, zmm16",
+                "vpmadd52huq zmm6, zmm14, zmm17",
+                "vpmadd52huq zmm7, zmm14, zmm18",
+                "vpmadd52huq zmm8, zmm14, zmm19",
+                "vpmadd52huq zmm5, zmm15, zmm20",
+                "vpmadd52huq zmm6, zmm15, zmm21",
+                "vpmadd52huq zmm7, zmm15, zmm22",
+                "vpmadd52huq zmm8, zmm15, zmm23",
+                "lea {b}, [{b} + 8]",
+                "dec {rows}",
+                "jnz 2b",
+                "vpaddq zmm0, zmm0, zmm5",
+                "vpaddq zmm1, zmm1, zmm6",
+                "vpaddq zmm2, zmm2, zmm7",
+                "vpaddq zmm3, zmm3, zmm8",
+                "vmovdqu64 [{k} + {loff}], zmm0",
+                "vmovdqu64 [{k} + {loff} + 64], zmm1",
+                "vmovdqu64 [{k} + {loff} + 128], zmm2",
+                "vmovdqu64 [{k} + {loff} + 192], zmm3",
+                "vzeroupper",
+                a = in(reg) a,
+                k = in(reg) k,
+                b = inout(reg) b => _,
+                rows = inout(reg) words => _,
+                loff = const 8 * LANES,
+                moff = const 8 * MASK_AT,
+                koff = const 64 * 4,
+                ash = const 64 * 4 + 8,
+                s = out(reg) s,
+                r = out(reg) _,
+                u = out(reg) _,
+                x1 = out(reg) _,
+                x2 = out(reg) _,
+                x3 = out(reg) _,
+                x4 = out(reg) _,
+                out("rdx") _,
+                out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
+                out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
+                out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
+                out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
+                $($more)*
+                options(nostack),
+            )
+        };
+    }
+    #[cfg(not(target_feature = "avx512f"))]
+    // SAFETY: as above.
+    unsafe {
+        run!()
+    }
+    #[cfg(target_feature = "avx512f")]
+    // SAFETY: as above, with every register written declared.
+    unsafe {
+        run!(
+            out("xmm16") _, out("xmm17") _, out("xmm18") _, out("xmm19") _,
+            out("xmm20") _, out("xmm21") _, out("xmm22") _, out("xmm23") _,
+        )
+    }
+    s
+}
 
-kernel!(amm5, 5,
-    zero: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
-    extract: [0, 5],
-    luq_b: [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)],
-    luq_u: [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)],
-    shift: [(0, 1), (1, 2), (2, 3), (3, 4), (4, 13), (5, 6), (6, 7), (7, 8), (8, 9), (9, 13)],
-    huq_b: [(5, 0), (6, 1), (7, 2), (8, 3), (9, 4)],
-    huq_u: [(5, 0), (6, 1), (7, 2), (8, 3), (9, 4)],
-    sum: [(0, 5), (1, 6), (2, 7), (3, 8), (4, 9)],
-    store: [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]);
+/// The kernel at 2048 bits, 5 registers a value, as [`kernel!`]'s with
+/// the multiply-adds' operands in registers: `a` and the modulus are loaded
+/// once per product into `zmm16`-`zmm25`, and every multiply-add reads
+/// them from there. Two accumulator sets, low and high halves.
+///
+/// On Zen 5 a 512-bit multiply-add with a memory operand issues at one a
+/// cycle, against two from registers; at this width, with 20 of them a
+/// row, that and not the chain through `u` was the limit
+/// (docs/CONSTANT_TIME.md, "The dual IFMA exponentiation").
+///
+/// Not inlined, and not generic: where the build does not enable
+/// AVX-512F, `zmm16` and up are written undeclared, which Rust's `asm!`
+/// cannot name there, and that is sound only in a function compiled without
+/// the feature and never inlined (`ic_core::vregs` gives the argument;
+/// `ic-core/tests/avx512_clobbers.rs` lists the site). Leaves `a` and the
+/// modulus in those registers: [`pow_fixed`] clears them at its end, and
+/// [`pow_public`] runs under `ic_core::vregs::Wipe`.
+///
+/// # Safety
+///
+/// As [`amm3`]'s, at 5 registers: the CPU must have AVX-512F, IFMA and
+/// BMI2; `a` readable for 40 words; `k` laid out as [`Ctx::k`]
+/// describes, readable for 41 words and at `MASK_AT`, writable for the
+/// three words after those and for 40 words from `LANES`; `b` readable
+/// for `words` words; and `3 <= words <= 40`.
+#[inline(never)]
+unsafe fn amm5(a: *const u64, b: *const u64, k: *mut u64, words: usize) -> u64 {
+    let s: u64;
+    // SAFETY: memory operands are `[a + 64c]` and `[k + 64c]` for `c < 5`
+    // (words `0..40`), read once before the loop; `[a + 8j]` for
+    // `j < 3`; `[k + 320 + 8j]` for `j < 4` (`k0`, read, and the shifted
+    // words, written and then read); `[b]`, advanced one word per row for
+    // `words` rows; `[k + 8 * LANES + 64c]` for `c < 5`; and
+    // `[k + 8 * MASK_AT]`. Nothing is pushed. Every general register written
+    // is an operand or declared clobbered; `xmm0`-`xmm15` are declared
+    // clobbered, which in LLVM's model covers the `zmm0`-`zmm15` they alias,
+    // and `xmm16`-`xmm25` where the build can name them (see above).
+    // `vzeroupper` leaves the upper halves of `zmm0`-`zmm15` clean for
+    // whatever SSE code runs next.
+    macro_rules! run {
+        ($($more:tt)*) => {
+            asm!(
+                // a[0..3] << 12, for the scalar side's MULX; a and the modulus into
+                // zmm16-20 and zmm21-25, once, for the multiply-adds to read.
+                "mov {x1}, [{a}]",
+                "shl {x1}, 12",
+                "mov [{k} + {ash}], {x1}",
+                "mov {x1}, [{a} + 8]",
+                "shl {x1}, 12",
+                "mov [{k} + {ash} + 8], {x1}",
+                "mov {x1}, [{a} + 16]",
+                "shl {x1}, 12",
+                "mov [{k} + {ash} + 16], {x1}",
+                "vmovdqu64 zmm16, [{a}]",
+                "vmovdqu64 zmm17, [{a} + 64]",
+                "vmovdqu64 zmm18, [{a} + 128]",
+                "vmovdqu64 zmm19, [{a} + 192]",
+                "vmovdqu64 zmm20, [{a} + 256]",
+                "vmovdqu64 zmm21, [{k}]",
+                "vmovdqu64 zmm22, [{k} + 64]",
+                "vmovdqu64 zmm23, [{k} + 128]",
+                "vmovdqu64 zmm24, [{k} + 192]",
+                "vmovdqu64 zmm25, [{k} + 256]",
+                // Low set zmm0-4, high set zmm5-9.
+                "vpxorq zmm0, zmm0, zmm0",
+                "vpxorq zmm1, zmm1, zmm1",
+                "vpxorq zmm2, zmm2, zmm2",
+                "vpxorq zmm3, zmm3, zmm3",
+                "vpxorq zmm4, zmm4, zmm4",
+                "vpxorq zmm5, zmm5, zmm5",
+                "vpxorq zmm6, zmm6, zmm6",
+                "vpxorq zmm7, zmm7, zmm7",
+                "vpxorq zmm8, zmm8, zmm8",
+                "vpxorq zmm9, zmm9, zmm9",
+                "vpxorq zmm13, zmm13, zmm13",
+                "xor {s:e}, {s:e}",
+                "xor {r:e}, {r:e}",
+                "2:",
+                // x3 = the vector's part of column i + 2: lane 2 of each set, before
+                // this row touches them.
+                "xor {x3:e}, {x3:e}",
+                "vextracti32x4 xmm12, zmm0, 1",
+                "vmovq {x4}, xmm12",
+                "add {x3}, {x4}",
+                "vextracti32x4 xmm12, zmm5, 1",
+                "vmovq {x4}, xmm12",
+                "add {x3}, {x4}",
+                "mov rdx, [{b}]",
+                "vpbroadcastq zmm14, rdx",
+                // s = x0 = column i + lo(a0 b); r = column i + 1 so far,
+                // plus hi(a0 b) + lo(a1 b); x3 += hi(a1 b) + lo(a2 b).
+                "mulx {x2}, {x1}, [{k} + {ash}]",
+                "shr {x1}, 12",
+                "add {s}, {x1}",
+                "add {r}, {x2}",
+                "mulx {x2}, {x1}, [{k} + {ash} + 8]",
+                "shr {x1}, 12",
+                "add {r}, {x1}",
+                "add {x3}, {x2}",
+                "mulx {x2}, {x1}, [{k} + {ash} + 16]",
+                "shr {x1}, 12",
+                "add {x3}, {x1}",
+                // rdx = u << 12; the vector side gets u. r += the carry out of column i.
+                "mov rdx, {s}",
+                "imul rdx, [{k} + {koff}]",
+                "mov {u}, rdx",
+                "shr {u}, 12",
+                "vpbroadcastq zmm15, {u}",
+                "mov {x4}, {s}",
+                "add {x4}, [{k} + {moff}]",
+                "shr {x4}, 52",
+                "add {r}, {x4}",
+                // s = column i + 1 = r + lo(m1 u) + hi(m0 u);
+                // r = column i + 2 so far = x3 + hi(m1 u) + lo(m2 u).
+                "mulx {x4}, {s}, [{k} + 8]",
+                "mulx {x2}, {x1}, [{k}]",
+                "shr {s}, 12",
+                "add {s}, {r}",
+                "add {s}, {x2}",
+                "add {x3}, {x4}",
+                "mulx {x2}, {x1}, [{k} + 16]",
+                "shr {x1}, 12",
+                "add {x3}, {x1}",
+                "mov {r}, {x3}",
+                // The vector side: low halves, shift, high halves.
+                "vpmadd52luq zmm0, zmm14, zmm16",
+                "vpmadd52luq zmm1, zmm14, zmm17",
+                "vpmadd52luq zmm2, zmm14, zmm18",
+                "vpmadd52luq zmm3, zmm14, zmm19",
+                "vpmadd52luq zmm4, zmm14, zmm20",
+                "vpmadd52luq zmm0, zmm15, zmm21",
+                "vpmadd52luq zmm1, zmm15, zmm22",
+                "vpmadd52luq zmm2, zmm15, zmm23",
+                "vpmadd52luq zmm3, zmm15, zmm24",
+                "vpmadd52luq zmm4, zmm15, zmm25",
+                "valignq zmm0, zmm1, zmm0, 1",
+                "valignq zmm1, zmm2, zmm1, 1",
+                "valignq zmm2, zmm3, zmm2, 1",
+                "valignq zmm3, zmm4, zmm3, 1",
+                "valignq zmm4, zmm13, zmm4, 1",
+                "valignq zmm5, zmm6, zmm5, 1",
+                "valignq zmm6, zmm7, zmm6, 1",
+                "valignq zmm7, zmm8, zmm7, 1",
+                "valignq zmm8, zmm9, zmm8, 1",
+                "valignq zmm9, zmm13, zmm9, 1",
+                "vpmadd52huq zmm5, zmm14, zmm16",
+                "vpmadd52huq zmm6, zmm14, zmm17",
+                "vpmadd52huq zmm7, zmm14, zmm18",
+                "vpmadd52huq zmm8, zmm14, zmm19",
+                "vpmadd52huq zmm9, zmm14, zmm20",
+                "vpmadd52huq zmm5, zmm15, zmm21",
+                "vpmadd52huq zmm6, zmm15, zmm22",
+                "vpmadd52huq zmm7, zmm15, zmm23",
+                "vpmadd52huq zmm8, zmm15, zmm24",
+                "vpmadd52huq zmm9, zmm15, zmm25",
+                "lea {b}, [{b} + 8]",
+                "dec {rows}",
+                "jnz 2b",
+                "vpaddq zmm0, zmm0, zmm5",
+                "vpaddq zmm1, zmm1, zmm6",
+                "vpaddq zmm2, zmm2, zmm7",
+                "vpaddq zmm3, zmm3, zmm8",
+                "vpaddq zmm4, zmm4, zmm9",
+                "vmovdqu64 [{k} + {loff}], zmm0",
+                "vmovdqu64 [{k} + {loff} + 64], zmm1",
+                "vmovdqu64 [{k} + {loff} + 128], zmm2",
+                "vmovdqu64 [{k} + {loff} + 192], zmm3",
+                "vmovdqu64 [{k} + {loff} + 256], zmm4",
+                "vzeroupper",
+                a = in(reg) a,
+                k = in(reg) k,
+                b = inout(reg) b => _,
+                rows = inout(reg) words => _,
+                loff = const 8 * LANES,
+                moff = const 8 * MASK_AT,
+                koff = const 64 * 5,
+                ash = const 64 * 5 + 8,
+                s = out(reg) s,
+                r = out(reg) _,
+                u = out(reg) _,
+                x1 = out(reg) _,
+                x2 = out(reg) _,
+                x3 = out(reg) _,
+                x4 = out(reg) _,
+                out("rdx") _,
+                out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
+                out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
+                out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
+                out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
+                $($more)*
+                options(nostack),
+            )
+        };
+    }
+    #[cfg(not(target_feature = "avx512f"))]
+    // SAFETY: as above.
+    unsafe {
+        run!()
+    }
+    #[cfg(target_feature = "avx512f")]
+    // SAFETY: as above, with every register written declared.
+    unsafe {
+        run!(
+            out("xmm16") _, out("xmm17") _, out("xmm18") _, out("xmm19") _,
+            out("xmm20") _, out("xmm21") _, out("xmm22") _, out("xmm23") _,
+            out("xmm24") _, out("xmm25") _,
+        )
+    }
+    s
+}
+
+/// The dual kernel: [`amm3`]'s product, at 1024 bits, for two independent
+/// operand sets in one loop, row `i` of the first and then row `i` of the
+/// second. The second set's operands are the first's at constant offsets:
+/// `a` and `b` advanced by `size_of::<Work<24>>()` bytes, `k` by
+/// `size_of::<Ctx<24>>()`.
+///
+/// Each half keeps two accumulator sets, as [`amm4`] does: the low halves of
+/// `a * b[i]` and `m * u` in one, the high halves in the other. The scalar
+/// side is [`amm3`]'s, with `u` in `x1`: the halves keep their own `s` and
+/// `r` across rows and share every other register, which the CPU renames.
+///
+/// Each half's `a` and `m` are loaded into `zmm16`-`zmm27` once, and the
+/// multiply-adds take them from there rather than from memory: on Zen 5 a
+/// 512-bit multiply-add with a memory operand issues at one a cycle, against
+/// two with registers, and with memory operands the two halves together were
+/// no faster than one after the other (docs/CONSTANT_TIME.md, "The dual IFMA
+/// exponentiation").
+///
+/// Writes each half's output columns from `LANES` in its context, the first
+/// from the scalar side, as [`Ctx::product`] leaves them for [`Ctx::take`].
+/// Leaves `a` and `m` of both halves in `zmm16`-`zmm27`, which
+/// [`pow2_fixed`] clears at its end.
+///
+/// # Safety
+///
+/// The CPU must have AVX-512F, IFMA and BMI2. For each half `h` in 0 and 1,
+/// with `a_h = a + h * size_of::<Work<24>>()` and so on: `a_h` readable for
+/// 24 words, `b_h` for `words` words, `k_h` laid out as [`Ctx::k`] describes
+/// and readable for 25 words and at `MASK_AT`, writable for the three words
+/// after those and for 24 words from `LANES`; and `3 <= words <= 24`.
+///
+/// Not inlined, and not generic: where the build does not enable AVX-512F,
+/// `zmm16`-`zmm27` are written without being declared, which Rust's `asm!`
+/// cannot name there, and that is sound only in a function compiled without
+/// the feature and never inlined (`ic_core::vregs` gives the argument;
+/// `ic-core/tests/avx512_clobbers.rs` lists the site). A call a product is
+/// a few cycles in some six hundred.
+#[inline(never)]
+unsafe fn amm3x2(a: *const u64, b: *const u64, k: *mut u64, words: usize) {
+    // SAFETY: memory operands, for each half at its offset (`aw`, `kw` for
+    // the second half; zero for the first): `[a + 64c]` for `c < 3` (words
+    // `0..24`) and `[a + 8j]` for `j < 3`; `[k + 64c]` for `c < 3`;
+    // `[k + 192 + 8j]` for `j < 4` (`k0`, read, and the shifted words,
+    // written and then read); `[b]`, advanced one word per row for `words`
+    // rows; `[k + 8 * LANES + 64c]` for `c < 3`, and its first word again for
+    // the scalar column; and `[k + 8 * MASK_AT]`. Each is inside the half's
+    // `Work` or `Ctx`, as the caller guarantees. Nothing is pushed. Every
+    // general register written is an operand or declared clobbered;
+    // `xmm0`-`xmm15` are declared clobbered, which in LLVM's model covers the
+    // `zmm0`-`zmm15` they alias, and `xmm16`-`xmm27` where the build can
+    // name them (see above). `vzeroupper` leaves the upper halves of
+    // `zmm0`-`zmm15` clean for whatever SSE code runs next.
+    macro_rules! run {
+        ($($more:tt)*) => {
+            asm!(
+                // Each half's a[0..3] << 12 for its scalar side, and a and m into
+                // registers for its vector side: zmm16-18 and zmm19-21 for the first
+                // half, zmm22-24 and zmm25-27 for the second.
+                "mov {x1}, [{a}]",
+                "shl {x1}, 12",
+                "mov [{k} + {ash}], {x1}",
+                "mov {x1}, [{a} + 8]",
+                "shl {x1}, 12",
+                "mov [{k} + {ash} + 8], {x1}",
+                "mov {x1}, [{a} + 16]",
+                "shl {x1}, 12",
+                "mov [{k} + {ash} + 16], {x1}",
+                "vmovdqu64 zmm16, [{a}]",
+                "vmovdqu64 zmm19, [{k}]",
+                "vmovdqu64 zmm17, [{a} + 64]",
+                "vmovdqu64 zmm20, [{k} + 64]",
+                "vmovdqu64 zmm18, [{a} + 128]",
+                "vmovdqu64 zmm21, [{k} + 128]",
+                "mov {x1}, [{a} + {aw}]",
+                "shl {x1}, 12",
+                "mov [{k} + {kw} + {ash}], {x1}",
+                "mov {x1}, [{a} + {aw} + 8]",
+                "shl {x1}, 12",
+                "mov [{k} + {kw} + {ash} + 8], {x1}",
+                "mov {x1}, [{a} + {aw} + 16]",
+                "shl {x1}, 12",
+                "mov [{k} + {kw} + {ash} + 16], {x1}",
+                "vmovdqu64 zmm22, [{a} + {aw}]",
+                "vmovdqu64 zmm25, [{k} + {kw}]",
+                "vmovdqu64 zmm23, [{a} + {aw} + 64]",
+                "vmovdqu64 zmm26, [{k} + {kw} + 64]",
+                "vmovdqu64 zmm24, [{a} + {aw} + 128]",
+                "vmovdqu64 zmm27, [{k} + {kw} + 128]",
+                // Accumulators: the first half's low set zmm0-2 and high set zmm3-5,
+                // the second half's zmm6-8 and zmm9-11.
+                "vpxorq zmm0, zmm0, zmm0",
+                "vpxorq zmm1, zmm1, zmm1",
+                "vpxorq zmm2, zmm2, zmm2",
+                "vpxorq zmm3, zmm3, zmm3",
+                "vpxorq zmm4, zmm4, zmm4",
+                "vpxorq zmm5, zmm5, zmm5",
+                "vpxorq zmm6, zmm6, zmm6",
+                "vpxorq zmm7, zmm7, zmm7",
+                "vpxorq zmm8, zmm8, zmm8",
+                "vpxorq zmm9, zmm9, zmm9",
+                "vpxorq zmm10, zmm10, zmm10",
+                "vpxorq zmm11, zmm11, zmm11",
+                "vpxorq zmm13, zmm13, zmm13",
+                "xor {s0:e}, {s0:e}",
+                "xor {r0:e}, {r0:e}",
+                "xor {s1:e}, {s1:e}",
+                "xor {r1:e}, {r1:e}",
+                "2:",
+                // The first half's row, as amm3's.
+                "xor {x3:e}, {x3:e}",
+                "vextracti32x4 xmm12, zmm0, 1",
+                "vmovq {x4}, xmm12",
+                "add {x3}, {x4}",
+                "vextracti32x4 xmm12, zmm3, 1",
+                "vmovq {x4}, xmm12",
+                "add {x3}, {x4}",
+                "mov rdx, [{b}]",
+                "vpbroadcastq zmm14, rdx",
+                "mulx {x2}, {x1}, [{k} + {ash}]",
+                "shr {x1}, 12",
+                "add {s0}, {x1}",
+                "add {r0}, {x2}",
+                "mulx {x2}, {x1}, [{k} + {ash} + 8]",
+                "shr {x1}, 12",
+                "add {r0}, {x1}",
+                "add {x3}, {x2}",
+                "mulx {x2}, {x1}, [{k} + {ash} + 16]",
+                "shr {x1}, 12",
+                "add {x3}, {x1}",
+                "mov rdx, {s0}",
+                "imul rdx, [{k} + {koff}]",
+                "mov {x1}, rdx",
+                "shr {x1}, 12",
+                "vpbroadcastq zmm15, {x1}",
+                "mov {x4}, {s0}",
+                "add {x4}, [{k} + {moff}]",
+                "shr {x4}, 52",
+                "add {r0}, {x4}",
+                "mulx {x4}, {s0}, [{k} + 8]",
+                "mulx {x2}, {x1}, [{k}]",
+                "shr {s0}, 12",
+                "add {s0}, {r0}",
+                "add {s0}, {x2}",
+                "add {x3}, {x4}",
+                "mulx {x2}, {x1}, [{k} + 16]",
+                "shr {x1}, 12",
+                "add {x3}, {x1}",
+                "mov {r0}, {x3}",
+                "vpmadd52luq zmm0, zmm14, zmm16",
+                "vpmadd52luq zmm1, zmm14, zmm17",
+                "vpmadd52luq zmm2, zmm14, zmm18",
+                "vpmadd52luq zmm0, zmm15, zmm19",
+                "vpmadd52luq zmm1, zmm15, zmm20",
+                "vpmadd52luq zmm2, zmm15, zmm21",
+                "valignq zmm0, zmm1, zmm0, 1",
+                "valignq zmm1, zmm2, zmm1, 1",
+                "valignq zmm2, zmm13, zmm2, 1",
+                "valignq zmm3, zmm4, zmm3, 1",
+                "valignq zmm4, zmm5, zmm4, 1",
+                "valignq zmm5, zmm13, zmm5, 1",
+                "vpmadd52huq zmm3, zmm14, zmm16",
+                "vpmadd52huq zmm4, zmm14, zmm17",
+                "vpmadd52huq zmm5, zmm14, zmm18",
+                "vpmadd52huq zmm3, zmm15, zmm19",
+                "vpmadd52huq zmm4, zmm15, zmm20",
+                "vpmadd52huq zmm5, zmm15, zmm21",
+                // The second half's row, the same at its offsets.
+                "xor {x3:e}, {x3:e}",
+                "vextracti32x4 xmm12, zmm6, 1",
+                "vmovq {x4}, xmm12",
+                "add {x3}, {x4}",
+                "vextracti32x4 xmm12, zmm9, 1",
+                "vmovq {x4}, xmm12",
+                "add {x3}, {x4}",
+                "mov rdx, [{b} + {aw}]",
+                "vpbroadcastq zmm14, rdx",
+                "mulx {x2}, {x1}, [{k} + {kw} + {ash}]",
+                "shr {x1}, 12",
+                "add {s1}, {x1}",
+                "add {r1}, {x2}",
+                "mulx {x2}, {x1}, [{k} + {kw} + {ash} + 8]",
+                "shr {x1}, 12",
+                "add {r1}, {x1}",
+                "add {x3}, {x2}",
+                "mulx {x2}, {x1}, [{k} + {kw} + {ash} + 16]",
+                "shr {x1}, 12",
+                "add {x3}, {x1}",
+                "mov rdx, {s1}",
+                "imul rdx, [{k} + {kw} + {koff}]",
+                "mov {x1}, rdx",
+                "shr {x1}, 12",
+                "vpbroadcastq zmm15, {x1}",
+                "mov {x4}, {s1}",
+                "add {x4}, [{k} + {kw} + {moff}]",
+                "shr {x4}, 52",
+                "add {r1}, {x4}",
+                "mulx {x4}, {s1}, [{k} + {kw} + 8]",
+                "mulx {x2}, {x1}, [{k} + {kw}]",
+                "shr {s1}, 12",
+                "add {s1}, {r1}",
+                "add {s1}, {x2}",
+                "add {x3}, {x4}",
+                "mulx {x2}, {x1}, [{k} + {kw} + 16]",
+                "shr {x1}, 12",
+                "add {x3}, {x1}",
+                "mov {r1}, {x3}",
+                "vpmadd52luq zmm6, zmm14, zmm22",
+                "vpmadd52luq zmm7, zmm14, zmm23",
+                "vpmadd52luq zmm8, zmm14, zmm24",
+                "vpmadd52luq zmm6, zmm15, zmm25",
+                "vpmadd52luq zmm7, zmm15, zmm26",
+                "vpmadd52luq zmm8, zmm15, zmm27",
+                "valignq zmm6, zmm7, zmm6, 1",
+                "valignq zmm7, zmm8, zmm7, 1",
+                "valignq zmm8, zmm13, zmm8, 1",
+                "valignq zmm9, zmm10, zmm9, 1",
+                "valignq zmm10, zmm11, zmm10, 1",
+                "valignq zmm11, zmm13, zmm11, 1",
+                "vpmadd52huq zmm9, zmm14, zmm22",
+                "vpmadd52huq zmm10, zmm14, zmm23",
+                "vpmadd52huq zmm11, zmm14, zmm24",
+                "vpmadd52huq zmm9, zmm15, zmm25",
+                "vpmadd52huq zmm10, zmm15, zmm26",
+                "vpmadd52huq zmm11, zmm15, zmm27",
+                "lea {b}, [{b} + 8]",
+                "dec {rows}",
+                "jnz 2b",
+                // Fold each half's sets and store its columns, then its scalar column
+                // 0 over the first.
+                "vpaddq zmm0, zmm0, zmm3",
+                "vpaddq zmm1, zmm1, zmm4",
+                "vpaddq zmm2, zmm2, zmm5",
+                "vpaddq zmm6, zmm6, zmm9",
+                "vpaddq zmm7, zmm7, zmm10",
+                "vpaddq zmm8, zmm8, zmm11",
+                "vmovdqu64 [{k} + {loff}], zmm0",
+                "vmovdqu64 [{k} + {loff} + 64], zmm1",
+                "vmovdqu64 [{k} + {loff} + 128], zmm2",
+                "vmovdqu64 [{k} + {kw} + {loff}], zmm6",
+                "vmovdqu64 [{k} + {kw} + {loff} + 64], zmm7",
+                "vmovdqu64 [{k} + {kw} + {loff} + 128], zmm8",
+                "mov [{k} + {loff}], {s0}",
+                "mov [{k} + {kw} + {loff}], {s1}",
+                "vzeroupper",
+                a = in(reg) a,
+                k = in(reg) k,
+                b = inout(reg) b => _,
+                rows = inout(reg) words => _,
+                aw = const core::mem::size_of::<Work<24>>(),
+                kw = const core::mem::size_of::<Ctx<24>>(),
+                loff = const 8 * LANES,
+                moff = const 8 * MASK_AT,
+                koff = const 64 * 3,
+                ash = const 64 * 3 + 8,
+                s0 = out(reg) _,
+                r0 = out(reg) _,
+                s1 = out(reg) _,
+                r1 = out(reg) _,
+                x1 = out(reg) _,
+                x2 = out(reg) _,
+                x3 = out(reg) _,
+                x4 = out(reg) _,
+                out("rdx") _,
+                out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
+                out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
+                out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
+                out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
+                $($more)*
+                options(nostack),
+            )
+        };
+    }
+    #[cfg(not(target_feature = "avx512f"))]
+    // SAFETY: as above.
+    unsafe {
+        run!()
+    }
+    #[cfg(target_feature = "avx512f")]
+    // SAFETY: as above.
+    unsafe {
+        run!(
+            out("xmm16") _, out("xmm17") _, out("xmm18") _, out("xmm19") _,
+            out("xmm20") _, out("xmm21") _, out("xmm22") _, out("xmm23") _,
+            out("xmm24") _, out("xmm25") _, out("xmm26") _, out("xmm27") _,
+        )
+    }
+}

@@ -1009,11 +1009,26 @@ fn blind_exponent(m: &Modulus, d: &Uint, k: u64, out: &mut BlindedUint) {
 
 /// `base^(d + k (p - 1)) mod p`, which is `base^d mod p`, into `out`, over
 /// an exponent of a fixed `bits(p) + 64` bits. The blinded exponent is wiped
-/// here.
+/// here. The private operation runs both halves through [`blinded_pow2`];
+/// this is the one-half form its tests compare against.
+#[cfg(test)]
 fn blinded_pow(m: &Modulus, base: &Uint, d: &Uint, k: u64, half_bits: usize, out: &mut Uint) {
     let mut exp = Zeroizing::new(BlindedUint::ZERO);
     blind_exponent(m, d, k, &mut exp);
     m.pow_into_exp(base, &exp, half_bits + 64, out);
+}
+
+/// [`blinded_pow`] for both halves of the CRT, `base[0]` under `p` with
+/// `dP` and `k[0]`, `base[1]` under `q` with `dQ` and `k[1]`, into `out[0]`
+/// and `out[1]`: together, where the backend runs the two in one loop
+/// ([`Modulus::pow2_into_exp`]). Both blinded exponents are wiped here.
+fn blinded_pow2(crt: &CrtParams, base: [&Uint; 2], k: [u64; 2], out: [&mut Uint; 2]) {
+    let mut ep = Zeroizing::new(BlindedUint::ZERO);
+    let mut eq = Zeroizing::new(BlindedUint::ZERO);
+    blind_exponent(&crt.p, &crt.dp, k[0], &mut ep);
+    blind_exponent(&crt.q, &crt.dq, k[1], &mut eq);
+    crt.p
+        .pow2_into_exp(&crt.q, base, [&ep, &eq], crt.half_bits + 64, out);
 }
 
 /// `d = e^-1 mod (p-1)(q-1)` from a key's CRT parameters, at the capacity
@@ -1203,9 +1218,8 @@ where
     let cp = Zeroizing::new(crt.p.reduce_wide(c));
     let cq = Zeroizing::new(crt.q.reduce_wide(c));
     let mut m1 = Zeroizing::new(Uint::ZERO);
-    blinded_pow(&crt.p, &cp, &crt.dp, k[0], crt.half_bits, &mut m1);
     let mut m2 = Zeroizing::new(Uint::ZERO);
-    blinded_pow(&crt.q, &cq, &crt.dq, k[1], crt.half_bits, &mut m2);
+    blinded_pow2(crt, [&cp, &cq], [k[0], k[1]], [&mut m1, &mut m2]);
 
     // h = qInv * (m1 - m2) mod p. The subtraction is modulo p, so m2 is
     // first brought into p's range; it is already below q, and p and q are
@@ -2896,6 +2910,97 @@ mod tests {
             }
         }
         println!("{checked} blinded exponentiations checked");
+    }
+
+    /// The private operation on random keys of 2048, 3072 and 4096 bits, on
+    /// the backend this CPU takes -- at 2048 bits with IFMA, both CRT halves
+    /// in one loop -- against the portable path, byte for byte: blocks of
+    /// zero, of `p`, `2p` and `q` (whose halves reduce to zero modulo one
+    /// prime and not the other), of `n - 1`, and random. And for each key
+    /// the two halves together ([`blinded_pow2`]) against each alone
+    /// ([`blinded_pow`]) at random factors, for bases of zero, `p - 1` and
+    /// random. The operation also checks its own result against the public
+    /// exponent. With `std` only, where the backend can be other than the
+    /// portable path it is compared with.
+    #[cfg(feature = "std")]
+    #[test]
+    fn the_crt_halves_together_equal_each_alone() {
+        let mut rng = ic_drbg::Rng::from_entropy(&[0xb5u8; 32], b"crt pair").unwrap();
+        for bits in [2048usize, 3072, 4096] {
+            let key = generate(bits, &mut rng).unwrap();
+            let crt = key.crt().unwrap();
+            let size = key.size();
+            let half = size / 2;
+            let (mut p, mut q) = (vec![0u8; half], vec![0u8; half]);
+            key.prime_bytes(&mut p, &mut q).unwrap();
+            let padded = |x: &[u8]| {
+                let mut b = vec![0u8; size];
+                b[size - x.len()..].copy_from_slice(x);
+                b
+            };
+            let mut blocks = vec![vec![0u8; size], padded(&p), padded(&q)];
+            // 2p, one bit wider than p and still below n.
+            let mut two_p = vec![0u8; half + 1];
+            let mut carry = 0u8;
+            for (o, &x) in two_p.iter_mut().rev().zip(p.iter().rev()) {
+                *o = (x << 1) | carry;
+                carry = x >> 7;
+            }
+            two_p[0] = carry;
+            blocks.push(padded(&two_p));
+            let mut n_minus_1 = vec![0u8; size];
+            key.public_key().modulus_bytes(&mut n_minus_1).unwrap();
+            n_minus_1[size - 1] -= 1; // n is odd
+            blocks.push(n_minus_1);
+            for _ in 0..3 {
+                let mut b = vec![0u8; size];
+                rng.fill(&mut b[1..]).unwrap();
+                blocks.push(b);
+            }
+            for (i, c) in blocks.iter().enumerate() {
+                let (mut got, mut want) = (vec![0u8; size], vec![0u8; size]);
+                key.raw_private(c, &mut got).unwrap();
+                with_portable(|| key.raw_private(c, &mut want)).unwrap();
+                assert_eq!(got, want, "{bits} bits, block {i}");
+            }
+
+            let mut p1 = *crt.p.value();
+            p1.sub_assign(&Uint::one(), crt.p.limbs());
+            let mut q1 = *crt.q.value();
+            q1.sub_assign(&Uint::one(), crt.q.limbs());
+            let limbs = crt.p.limbs();
+            let rand =
+                |rng: &mut ic_drbg::Rng, m: &Modulus| m.reduce_once(&random_uint(limbs, rng));
+            let bp = [Uint::ZERO, p1, rand(&mut rng, &crt.p)];
+            let bq = [Uint::ZERO, q1, rand(&mut rng, &crt.q)];
+            for (i, x0) in bp.iter().enumerate() {
+                for (j, x1) in bq.iter().enumerate() {
+                    let mut k = [0u8; 16];
+                    rng.fill(&mut k).unwrap();
+                    let k = [
+                        u64::from_be_bytes(k[..8].try_into().unwrap()),
+                        u64::from_be_bytes(k[8..].try_into().unwrap()),
+                    ];
+                    let (mut w0, mut w1) = (Uint::ZERO, Uint::ZERO);
+                    blinded_pow(&crt.p, x0, &crt.dp, k[0], crt.half_bits, &mut w0);
+                    blinded_pow(&crt.q, x1, &crt.dq, k[1], crt.half_bits, &mut w1);
+                    for portable in [false, true] {
+                        let (mut g0, mut g1) = (Uint::ZERO, Uint::ZERO);
+                        let mut run = || blinded_pow2(crt, [x0, x1], k, [&mut g0, &mut g1]);
+                        if portable {
+                            with_portable(run);
+                        } else {
+                            run();
+                        }
+                        assert_eq!(
+                            [g0, g1],
+                            [w0, w1],
+                            "{bits} bits, bases {i} and {j}, portable {portable}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// `d + k (p - 1)` is what it says, against a product computed another

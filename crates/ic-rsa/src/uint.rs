@@ -1653,6 +1653,58 @@ where
     }
 }
 
+impl Modulus {
+    /// [`FixedModulus::pow_into_exp`] under this modulus and under `other`,
+    /// as two calls would compute them, into `out[0]` and `out[1]`: the two
+    /// halves of an RSA private operation by the CRT, with exponents of the
+    /// same public `exp_bits`.
+    ///
+    /// Where the CPU has AVX-512 IFMA, both moduli are the primes of
+    /// RSA-2048 and the exponents fit the 64-word capacity, the two run
+    /// together in one loop (`ifma::pow2_into`), each product of the one
+    /// interleaved with the same product of the other; elsewhere one after
+    /// the other. Which is taken depends only on the CPU and the widths. The
+    /// exponents' low words are copied for it, as
+    /// [`FixedModulus::pow_into_exp`] copies its one, and the copies are
+    /// wiped.
+    pub(crate) fn pow2_into_exp<const X: usize>(
+        &self,
+        other: &Modulus,
+        base: [&Uint; 2],
+        exp: [&FixedUint<X>; 2],
+        exp_bits: usize,
+        out: [&mut Uint; 2],
+    ) {
+        let [o0, o1] = out;
+        #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
+        if !force_portable() && exp_bits <= 64 * MAX_LIMBS && ifma::handles2(self.limbs) {
+            let mut s0 = ic_core::Zeroizing::new(Uint::ZERO);
+            let mut s1 = ic_core::Zeroizing::new(Uint::ZERO);
+            for (s, e) in [(&mut *s0, exp[0]), (&mut *s1, exp[1])] {
+                for (s, &w) in s.0.iter_mut().zip(&e.0) {
+                    *s = w;
+                }
+            }
+            if ifma::pow2_into(
+                [self, other],
+                base,
+                [&s0, &s1],
+                exp_bits,
+                [&mut *o0, &mut *o1],
+            ) {
+                #[cfg(test)]
+                {
+                    record_exponent(true, &s0.0, exp_bits);
+                    record_exponent(true, &s1.0, exp_bits);
+                }
+                return;
+            }
+        }
+        self.pow_into_exp(base[0], exp[0], exp_bits, o0);
+        other.pow_into_exp(base[1], exp[1], exp_bits, o1);
+    }
+}
+
 impl<const L: usize> FixedModulus<L>
 where
     Cap: Capacity<L>,
@@ -2639,6 +2691,95 @@ mod tests {
         }
     }
 
+    /// Two exponentiations together ([`Modulus::pow2_into_exp`]) against
+    /// each alone ([`FixedModulus::pow_into_exp`]) on the portable path, and
+    /// the pair on the portable path too: at 16 words, the width of
+    /// RSA-2048's primes, where the dual IFMA kernel takes them on a CPU
+    /// with it; at 24 and 32, RSA-3072's and -4096's, where they run one
+    /// after the other; and with moduli of two widths, which never pair.
+    /// Exponents a word wider than the moduli, as the CRT's blinded ones
+    /// are, random, all ones and zero; bases zero, one below the modulus,
+    /// and random, each against each.
+    #[test]
+    fn two_exponentiations_together_equal_each_alone() {
+        let mut g = Gen(41);
+        let pairs: &[(usize, usize)] = if cfg!(debug_assertions) {
+            &[(16, 16), (24, 24), (32, 32), (16, 17)]
+        } else {
+            &[(16, 16), (24, 24), (32, 32), (16, 17), (16, 24)]
+        };
+        let mut together = 0;
+        for &(l0, l1) in pairs {
+            let ns: std::vec::Vec<_> = moduli::<MAX_LIMBS>(&mut g, l0)
+                .into_iter()
+                .zip(moduli::<MAX_LIMBS>(&mut g, l1))
+                .take(if cfg!(debug_assertions) { 2 } else { 6 })
+                .collect();
+            for (n0, n1) in ns {
+                let m = [Modulus::new(n0).unwrap(), Modulus::new(n1).unwrap()];
+                let bits = 64 * l0.max(l1) + 64;
+                let bases = |g: &mut Gen, n: &Uint, l: usize| {
+                    let mut top = *n;
+                    top.sub_assign(&Uint::one(), l);
+                    [Uint::ZERO, top, g.below(n, l)]
+                };
+                let (b0, b1) = (bases(&mut g, &n0, l0), bases(&mut g, &n1, l1));
+                for (i, x0) in b0.iter().enumerate() {
+                    for (j, x1) in b1.iter().enumerate() {
+                        let mut e = [BlindedUint::ZERO; 2];
+                        for (h, e) in e.iter_mut().enumerate() {
+                            for w in e.0[..bits / 64].iter_mut() {
+                                *w = g.next();
+                            }
+                            // All ones, and zero, in one half each.
+                            if (i, j, h) == (1, 1, 0) {
+                                e.0[..bits / 64].fill(u64::MAX);
+                            }
+                            if (i, j, h) == (2, 2, 1) {
+                                *e = BlindedUint::ZERO;
+                            }
+                        }
+                        let mut want = [Uint::ZERO; 2];
+                        with_portable(|| {
+                            m[0].pow_into_exp(x0, &e[0], bits, &mut want[0]);
+                            m[1].pow_into_exp(x1, &e[1], bits, &mut want[1]);
+                        });
+                        for portable in [false, true] {
+                            let (mut o0, mut o1) = (Uint::ZERO, Uint::ZERO);
+                            let mut run = || {
+                                m[0].pow2_into_exp(
+                                    &m[1],
+                                    [x0, x1],
+                                    [&e[0], &e[1]],
+                                    bits,
+                                    [&mut o0, &mut o1],
+                                )
+                            };
+                            if portable {
+                                with_portable(run);
+                            } else {
+                                run();
+                            }
+                            assert_eq!(
+                                [o0, o1],
+                                want,
+                                "{l0} and {l1} limbs, bases {i} and {j}, portable {portable}"
+                            );
+                        }
+                        together += 1;
+                    }
+                }
+            }
+        }
+        // Every width pair ran, at least two moduli each, nine base pairs.
+        assert!(together >= pairs.len() * 2 * 9, "{together} pairs checked");
+        #[cfg(all(target_arch = "x86_64", feature = "std", not(ic_limb32)))]
+        std::println!(
+            "{together} pairs checked; dual IFMA path: {}",
+            ifma::handles2(16)
+        );
+    }
+
     /// Exponentiation on the default backend -- IFMA where the CPU has it --
     /// against the portable one, at the widths IFMA takes and either side of
     /// them, for exponent lengths that do and do not fill their top window.
@@ -2733,11 +2874,33 @@ mod tests {
             let out = Modulus::new(n).unwrap().pow_public(&base, 65537);
             IO.with(|io| io.set((n, base, exp, out)));
         }
+        // Both halves together, at 16 words, under the two halves of `n`
+        // made odd: the result is both outputs, in the two halves of the
+        // last slot, and so are the moduli.
+        extern "sysv64" fn pair(_: *mut ()) {
+            let (n, base, exp, _) = IO.with(|io| io.get());
+            let (mut n0, mut n1) = (Uint::ZERO, Uint::ZERO);
+            n0.0[..16].copy_from_slice(&n.0[..16]);
+            n1.0[..16].copy_from_slice(&n.0[16..32]);
+            n0.0[0] |= 1;
+            n0.0[15] |= 1 << 63;
+            let (m0, m1) = (Modulus::new(n0).unwrap(), Modulus::new(n1).unwrap());
+            let (mut b0, mut b1) = (Uint::ZERO, Uint::ZERO);
+            b0.0[..15].copy_from_slice(&base.0[..15]);
+            b1.0[..15].copy_from_slice(&base.0[16..31]);
+            let (mut o0, mut o1) = (Uint::ZERO, Uint::ZERO);
+            m0.pow2_into_exp(&m1, [&b0, &b1], [&exp, &exp], 1088, [&mut o0, &mut o1]);
+            let mut out = Uint::ZERO;
+            out.0[..16].copy_from_slice(&o0.0[..16]);
+            out.0[16..32].copy_from_slice(&o1.0[..16]);
+            IO.with(|io| io.set((n, base, exp, out)));
+        }
         let bytes =
             |u: &Uint| -> std::vec::Vec<u8> { u.0.iter().flat_map(|w| w.to_le_bytes()).collect() };
         for (name, run) in [
             ("pow", private as extern "sysv64" fn(*mut ())),
             ("pow_public", public),
+            ("pow2_into_exp", pair),
         ] {
             let before = ic_core::mcdt::taken();
             let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {

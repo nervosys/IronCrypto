@@ -340,6 +340,10 @@ pub mod x86 {
 
     /// One almost-Montgomery product on AVX-512 IFMA at 2048 bits, 40 limbs
     /// of 52 bits: the kernel and the carry of its columns into limbs.
+    ///
+    /// Not inlined: the kernel writes registers above `zmm15` that a build
+    /// without AVX-512F cannot declare (`ifma::kernel_r!`).
+    #[inline(never)]
     pub fn ifma_amm_2048(ctx: &mut IfmaCtx, a: &[u64; 40], b: &[u64; 40], out: &mut [u64; 40]) {
         ctx.0.mul_inline(a, b, out);
     }
@@ -361,6 +365,38 @@ pub mod x86 {
     ) {
         // SAFETY: as the caller guarantees.
         unsafe { ifma::pow_fixed::<24>(m, base, exp, exp_bits, out) }
+    }
+
+    /// Both CRT exponentiations of an RSA-2048 private operation together,
+    /// on the dual kernel: two 1024-bit moduli, bases and secret exponents
+    /// of `exp_bits` bits, to both reduced results. Each `m` must be 16
+    /// words wide.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F, IFMA and BMI2.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn ifma_pow2_1024(
+        m0: &Modulus,
+        m1: &Modulus,
+        base0: &Uint,
+        base1: &Uint,
+        exp0: &Uint,
+        exp1: &Uint,
+        exp_bits: usize,
+        out0: &mut [u64; 24],
+        out1: &mut [u64; 24],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            ifma::pow2_fixed::<24>(
+                [m0, m1],
+                [base0, base1],
+                [exp0, exp1],
+                exp_bits,
+                [out0, out1],
+            )
+        }
     }
 
     /// The same at 1536 bits, a prime of RSA-3072, through the kernel only

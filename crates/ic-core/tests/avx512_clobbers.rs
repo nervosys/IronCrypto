@@ -67,6 +67,26 @@ const SITES: &[(&str, &str, &str)] = &[
         "rej_uniform",
         "SampleNTT's rejection step, masks in k1-k4",
     ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "amm4",
+        "the 1536-bit Montgomery kernel, a and the modulus in zmm16-23",
+    ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "amm5",
+        "the 2048-bit Montgomery kernel, a and the modulus in zmm16-25",
+    ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "amm3x2",
+        "the dual 1024-bit Montgomery kernel, both halves' operands in zmm16-27",
+    ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "clear_vregs_upper",
+        "the clear after an IFMA exponentiation, zmm16-27",
+    ),
 ];
 
 fn workspace_root() -> PathBuf {

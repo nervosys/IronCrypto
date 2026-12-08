@@ -1885,6 +1885,26 @@ mod x86_rsa {
     /// # Safety
     /// Requires AVX-512F, IFMA and BMI2.
     #[no_mangle]
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn ct_rsa_ifma_pow2_1024(
+        m0: &Modulus,
+        m1: &Modulus,
+        base0: &Uint,
+        base1: &Uint,
+        exp0: &Uint,
+        exp1: &Uint,
+        exp_bits: usize,
+        out0: &mut [u64; 24],
+        out1: &mut [u64; 24],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F, IFMA and BMI2.
+        unsafe { p::ifma_pow2_1024(m0, m1, base0, base1, exp0, exp1, exp_bits, out0, out1) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F, IFMA and BMI2.
+    #[no_mangle]
     pub unsafe fn ct_rsa_ifma_pow_1536(
         m: &Modulus,
         base: &Uint,

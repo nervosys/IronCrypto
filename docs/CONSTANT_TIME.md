@@ -205,8 +205,10 @@ release profile; this is not the workspace binary's overflow-checked profile.
   modulus, base and secret exponent to the reduced result, at 1024 bits
   (`ct_rsa_ifma_pow_1024`, each of RSA-2048's two CRT exponentiations), 1536
   bits (`ct_rsa_ifma_pow_1536`, each of RSA-3072's) and 2048 bits
-  (`ct_rsa_ifma_pow_2048`, RSA-2048's modulus): under the same rule, with
-  no branch but a loop's own counter. See "The IFMA exponentiation" below.
+  (`ct_rsa_ifma_pow_2048`, RSA-2048's modulus), and both of RSA-2048's
+  CRT exponentiations at once on the dual kernel (`ct_rsa_ifma_pow2_1024`):
+  under the same rule, with no branch but a loop's own counter. See "The
+  IFMA exponentiation" and "The dual IFMA exponentiation" below.
 
 - On both 64-bit targets, a secret digit's read of a window into the
   caller's entry: a prepared P-384 public key's in ECDH
@@ -7500,3 +7502,134 @@ was 1.60-1.91x slower), and 53.8 to 36.2 us under `--cfg ic_no_avx512`
 (1.49x; against verified-garbage 1.34-1.43x slower, parity in three rounds,
 where e57bb13 was 2.03-2.15x). What remains there is `kG`: split again
 without AVX-512, 26.5 of 34.3 us, the nonce 3.4 and the inverse 2.1.
+
+## The dual IFMA exponentiation, 2026-12-07
+
+RSA-2048 signing on the IFMA path was about 1.85x slower than
+verified-garbage in the comparison of 2026-12-07, beyond the spread in both
+runs. The working
+hypothesis was the CRT: the two half-exponentiations ran one after the
+other, each a serial chain of Montgomery products through the kernel's
+`u`, leaving the multiply-add units idle. It was half right.
+
+### Where the time went
+
+Measured on the Ryzen 9 9900X (Zen 5) these numbers come from, under load
+from other builds:
+
+- One half-exponentiation at 1024 bits (blinded, 1088-bit exponent) was
+  0.85 to 1.05 of half the whole private operation: the two
+  exponentiations are nearly all of it.
+- The 1024-bit kernel, `amm3`, timed alone: 21 to 23 cycles a row, where
+  the module's docs estimate the critical path at eleven.
+- A first dual kernel, the two halves' rows interleaved in one loop with
+  the operands still read from memory, was 48 to 50 cycles a pair of rows:
+  slower than two single products, and the private operation was at parity.
+- A 512-bit `VPMADD52LUQ` with a memory operand issues at one a cycle on
+  this core, and from registers at two; twelve independent ones took 12.3
+  and 6.0 cycles. `VALIGNQ` on zmm takes five cycles and issues at two.
+  Each row of the kernels had 12, 16 or 20 multiply-adds reading `a` and
+  the modulus from memory.
+- With `a` and the modulus loaded into `zmm16` and up once per product,
+  the single kernels measured 20 to 21 cycles a row at 1024 bits (no
+  better), 18 to 21 at 1536 (from 31 to 33) and 21 to 22 at 2048 (from 35
+  to 36); and the dual 1024-bit kernel 31 to 34 cycles a pair of rows,
+  where two single products are 42 to 46.
+
+So at 1536 and 2048 bits the limit was the memory operands' issue rate;
+at 1024 bits, once those are gone, the chain through `u`, which two
+interleaved halves fill.
+
+### What changed
+
+- **`amm4` and `amm5`** (1536 and 2048 bits) load `a` and the
+  modulus into `zmm16`-`zmm23` and `zmm16`-`zmm25` before the row loop, and
+  their multiply-adds read registers. Same algorithm, same rows, same
+  outputs. `amm3` (1024 bits) is unchanged.
+- **`pow2_fixed::<24>`**, new, runs both CRT halves of an RSA-2048
+  private operation in one window loop. Each product is one call of
+  `amm3x2`, which runs row `i` of the first half and then row `i` of the
+  second, each half with two accumulator sets and its `a` and modulus in
+  `zmm16`-`zmm27`. The two halves share the loop, the window position and
+  nothing else: each has its own context and work area, laid out in
+  arrays so that the second half's operands are the first's at a constant
+  offset. Each half computes exactly what `pow_fixed::<24>` computes for it
+  alone. `Modulus::pow2_into_exp` takes it where the CPU has IFMA and both
+  primes are 16 words, and otherwise runs the two halves one after the
+  other; `crt_private` calls it through `blinded_pow2`.
+- **Registers above `zmm15`.** This workspace's minimum Rust cannot
+  declare them without AVX-512F enabled in the build, so there they are
+  written undeclared, which is sound only in a function compiled without
+  the feature and never inlined into one that has it (`ic_core::vregs`
+  gives the argument). So `amm4`, `amm5`, `amm3x2` and the clear below,
+  `clear_vregs_upper`, are each `#[inline(never)]` and not generic, and
+  `crates/ic-core/tests/avx512_clobbers.rs` lists all four. A first draft
+  had them `#[inline(always)]` inside `#[inline(never)]` callers, and
+  built `amm4` and `amm5` from a macro whose register names arrived as
+  arguments, which that test's text scan cannot see; the commit hook's run
+  of the test caught the other two, and the kernels were written out so
+  that it sees them too. A call a product costs a few cycles in several
+  hundred. Where the build enables AVX-512F the registers are declared.
+  `check-ct.py` builds that variant too, and its wipe check follows the
+  call into the clear.
+- **The clear.** `pow_fixed` and `pow2_fixed` end with `vzeroall` and a
+  `VPXORD` of `zmm16`-`zmm27`, which held the last accumulators and the
+  modulus -- at the CRT a prime. `ifma_exponentiations_leave_no_vector_residue`
+  reads the upper registers after `pow` at 2048 bits and now after
+  `pow2_into_exp` too; with the second half of that clear removed from
+  `pow2_fixed` it failed. `pow_public` was already under
+  `ic_core::vregs::Wipe`.
+
+### Constant time
+
+The dual exponentiation is the single one's structure twice over: the
+sequence of products depends only on `exp_bits`, which is the same public
+`bits(p) + 64` for both halves; both exponents are read at the same window
+position; each window's value reaches only `select`. `ct_rsa_ifma_pow2_1024`
+reads it whole and passes under the counter-loop rule with a ceiling of
+twelve and one constant `memset`. The three existing probes' code changed
+(`ct_rsa_ifma_pow_1536`, `_2048` through their kernels, `_1024` only in
+that `pow_fixed` is now called rather than inlined and clears the upper
+registers) and pass at their old ceilings, 11, 12 and 9; so does
+`ct_rsa_ifma_amm_2048`, at 1. IronProof's results for those four are stale
+until it re-records them.
+
+### Tests and break-checks
+
+`uint::tests::two_exponentiations_together_equal_each_alone` compares the
+pair against each half alone on the portable path, and the pair on the
+portable path, at 16, 24 and 32 words and with moduli of two widths, for
+bases of zero, one below the modulus and random, and exponents random, all
+ones and zero. `key::tests::the_crt_halves_together_equal_each_alone`
+generates keys of 2048, 3072 and 4096 bits and compares the private
+operation with the portable path byte for byte on blocks of zero, `p`,
+`2p`, `q`, `n - 1` and random, and `blinded_pow2` against `blinded_pow`.
+Broken on purpose, each failed and was restored: the second half's
+multiply-add reading the first half's modulus register; the second half
+windowing the first half's exponent; `amm5` reading the wrong modulus
+register; and the upper clear removed (the residue test).
+
+### Speed
+
+The private operation, signing (PKCS#1 v1.5, SHA-256) and OAEP decryption,
+against f625f35 in a second worktree, six rounds alternating which ran
+first, each figure the median of nine batches of about 20 ms. Median of
+the rounds' medians, with the range of those medians, for the code as
+committed; the machine had 61 to 72 compiler, Python and solver processes
+running throughout, so the absolute figures are high on both sides:
+
+| | before, us | after, us | |
+| --- | --- | --- | --- |
+| RSA-2048 sign | 432 [366..895] | 275 [242..431] | 1.57x |
+| RSA-2048 decrypt | 521 [339..730] | 276 [246..453] | 1.89x |
+| RSA-3072 sign | 1056 [820..1973] | 664 [650..762] | 1.59x |
+| RSA-3072 decrypt | 937 [821..1022] | 698 [647..1528] | 1.34x |
+| RSA-4096 sign | 2030 [1570..2611] | 1404 [1167..1691] | 1.45x |
+| RSA-4096 decrypt | 2234 [1644..2876] | 1490 [1120..1787] | 1.50x |
+
+An earlier run the same way, with the kernels still inlined and 54 to 57
+processes running, gave 305 -> 204 and 322 -> 182 us at 2048 bits (1.50x,
+1.77x), 1.28x and 1.32x at 3072, 1.47x and 1.56x at 4096. The ratios
+agree within the spread; the call a product costs is not visible.
+
+Signatures were byte-identical in every run.
