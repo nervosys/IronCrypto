@@ -578,14 +578,51 @@ macro_rules! ml_dsa {
                 out
             }
 
+            /// [`z_within_bound`] at its edges, for this parameter set: one
+            /// coefficient at `gamma1 - beta` or `-(gamma1 - beta)` is
+            /// refused, and at `gamma1 - beta - 1` or its negative accepted,
+            /// with every other coefficient zero or at the accepted edges,
+            /// in the first, a middle and the last row, at the first, a
+            /// middle and the last position.
+            #[test]
+            fn z_bound_is_exact() {
+                let edge = GAMMA1 - BETA;
+                let mut checked = 0;
+                for fill in [0, edge - 1, -(edge - 1)] {
+                    for row in [0, L / 2, L - 1] {
+                        for at in [0, N / 2 + 1, N - 1] {
+                            for (value, accepted) in
+                                [(edge, false), (-edge, false), (edge - 1, true), (-(edge - 1), true)]
+                            {
+                                let mut z = [Poly::ZERO; L];
+                                for p in z.iter_mut() {
+                                    p.c = [fill; N];
+                                }
+                                z[row].c[at] = value;
+                                assert_eq!(
+                                    z_within_bound(&z),
+                                    accepted,
+                                    "fill {fill}, row {row}, position {at}, value {value}"
+                                );
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(checked, 3 * 3 * 3 * 4, "the comparison did not run");
+            }
+
             /// Verification's `w1'` against [`w1_reference`], byte for byte,
             /// held and streamed, over random keys and messages: for each
             /// valid signature, then with the challenge changed, with hints
             /// set, cleared and moved, and with `z` changed inside its bound,
             /// each of which gives a `w1'` unrelated to the signer's. Then
             /// the verdict against [`verify_framed_held`] for those and for
-            /// damage the decoder refuses: `z` at its bound, a hint index out
-            /// of order, a count past `omega`.
+            /// damage verification refuses: `z` at its bound, a hint index
+            /// out of order, a count past `omega`. A verdict on `z` at its
+            /// bound would also be a rejection if the bound check were wrong,
+            /// since the changed `z` changes `w1'` and the challenge no longer
+            /// matches; [`z_bound_is_exact`] tests the check itself.
             #[test]
             fn verification_w1_matches_the_two_transform_form() {
                 let mut x = 0x7631_5f76_6572_6966u64;
@@ -671,7 +708,8 @@ macro_rules! ml_dsa {
                         s[(next() % C_TILDE_LEN as u64) as usize] ^= 1;
                         damaged.push(s);
                         for bound in [GAMMA1 - BETA, -(GAMMA1 - BETA)] {
-                            // One coefficient of z[0] at the bound, which is refused.
+                            // One coefficient of z[0] at the bound, which is refused
+                            // (by the challenge too: `z_bound_is_exact` tests the check).
                             let mut s = sig;
                             let mut z0 = z[0];
                             z0.c[pick_z(next())] = bound;
@@ -2276,16 +2314,10 @@ macro_rules! ml_dsa {
                 return false;
             }
 
-            // ||z||inf < gamma1 - beta. Checked before any expensive work, and before
-            // the hash comparison, because it is cheap and rejects malformed input.
-            // BitUnpack gives `gamma1 - v` for `v < 2 * gamma1`, so every
-            // coefficient is already in [-gamma1 + 1, gamma1], where `reduce32`
-            // changes nothing (it subtracts a multiple of q only from 2^22 up),
-            // and none is reduced here.
-            for p in z.iter() {
-                if p.exceeds(GAMMA1 - BETA) {
-                    return false;
-                }
+            // Checked before any expensive work, and before the hash
+            // comparison, because it is cheap and rejects malformed input.
+            if !z_within_bound(&z) {
+                return false;
             }
 
             let w1_packed = w1_encoded::<STREAMED>(pk, &c_tilde, &mut z, &hints);
@@ -2300,6 +2332,18 @@ macro_rules! ml_dsa {
                 diff |= a ^ b;
             }
             diff == 0
+        }
+
+        /// Algorithm 8 line 13's first test, `||z||inf < gamma1 - beta`, for
+        /// a decoded `z`: false if any coefficient's magnitude reaches the
+        /// bound, on either side.
+        ///
+        /// BitUnpack gives `gamma1 - v` for `v < 2 * gamma1`, so every
+        /// coefficient is already in [-gamma1 + 1, gamma1], where `reduce32`
+        /// changes nothing (it subtracts a multiple of q only from 2^22 up),
+        /// and none is reduced here.
+        fn z_within_bound(z: &[Poly; L]) -> bool {
+            z.iter().all(|p| !p.exceeds(GAMMA1 - BETA))
         }
 
         /// Algorithm 8 lines 9 and 10, then `w1Encode`, for a decoded

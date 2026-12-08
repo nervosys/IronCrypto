@@ -251,7 +251,11 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   held to the scalar step over random and edge-of-`q` blocks and every
   starting count, and verification's `w1` to the two-transform form, byte
   for byte, held and streamed, over random keys and messages with the
-  challenge, hints and `z` changed; each break-checked. Median verify, in
+  challenge, hints and `z` changed; and the `z` bound check, now a function
+  of its own, directly at `+-(gamma1 - beta)` (refused) and
+  `+-(gamma1 - beta - 1)` (accepted) in every parameter set, since a
+  signature with `z` at the bound is refused by the challenge anyway and so
+  cannot test it; each break-checked. Median verify, in
   microseconds, alternating builds, ten rounds, heavy load (71 to 80
   compiler and solver processes): AVX2 (`--cfg ic_no_avx512`) 40.7 to 26.6
   (ML-DSA-44), 74.3 to 55.3 (-65), 113.1 to 72.2 (-87); AVX-512 37.9 to
