@@ -1457,6 +1457,41 @@ fn passphrase_seal_example_compiles_and_matches() -> Result<()> {
     Ok(())
 }
 
+/// COSE_Sign1, detached, under the default ES384, with a certificate chain.
+#[test]
+fn cose_sign1_example_compiles_and_matches() -> Result<()> {
+    let mut d = [0u8; 48];
+    d[47] = 0x5c;
+    let mut pkcs8 = [0u8; 200];
+    let n = ic_pkix::PrivateKeyInfo::Ec {
+        algorithm: ic_pkix::KeyAlgorithm::EcP384,
+        private_key: &d,
+        public_key: None,
+    }
+    .to_der(&mut pkcs8)?;
+    let signer = ic_sig::SoftwareSigner::from_pkcs8(&pkcs8[..n])?;
+    let leaf_key = ic_sig::PublicKey::from_spki(ic_core::sig::Signer::public_key(&signer))?;
+    let leaf_der: &[u8] = b"the leaf certificate, DER";
+    let payload: &[u8] = b"a C2PA claim";
+    let mut rng = drbg::Rng::from_entropy(&[0x3fu8; 32], b"examples/cose-sign1")?;
+    let signed = ic_sig::cose::sign1_detached(
+        payload,
+        &signer,
+        ic_sig::cose::Algorithm::Es384,
+        &[leaf_der],
+        b"",
+        &mut rng,
+    )?;
+    let verified = ic_sig::cose::verify1(&signed, Some(payload), b"", &leaf_key)?;
+    assert_eq!(verified.x5chain(), [leaf_der]);
+    check_example(
+        "cose-sign1",
+        "let signed = ic_sig::cose::sign1_detached(payload, &signer, ic_sig::cose::Algorithm::Es384, &[leaf_der], b\"\", &mut rng)?;
+let verified = ic_sig::cose::verify1(&signed, Some(payload), b\"\", &leaf_key)?;",
+    );
+    Ok(())
+}
+
 /// Encrypted PKCS#8, in the form OpenSSL reads.
 #[test]
 fn pkcs8_pbes2_example_compiles_and_matches() -> Result<()> {

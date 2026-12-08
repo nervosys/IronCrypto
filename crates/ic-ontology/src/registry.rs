@@ -4380,6 +4380,78 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 CMVP validated.",
     },
     Entry {
+        id: "cose-sign1",
+        name: "COSE_Sign1 (RFC 9052): ES256/384/512, PS256/384/512, EdDSA",
+        aliases: &["cose", "cose-sign1-tagged", "c2pa-signature"],
+        summary: "A signed message in CBOR: one signature over a payload, carried or detached, \
+                  with the signer's certificate chain in x5chain. The envelope C2PA manifests \
+                  are signed in.",
+        class: Class::SignedMessage,
+        family: "COSE",
+        purposes: &[Purpose::Authentication, Purpose::NonRepudiation, Purpose::Integrity],
+        // The default, ES384. The others: ES256 and Ed25519 128, ES512 256,
+        // PS* 112 at 2048 bits; the key, not the message, decides which.
+        strength: Strength::classical_only(192),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 9052", "RFC 9053", "RFC 8230", "RFC 9360", "RFC 9864", "RFC 8949"],
+        params: &NO_PARAMS,
+        constraints: &[
+            Constraint {
+                id: "cose-validate-x5chain",
+                requirement: "Validate the x5chain to a trust anchor before trusting the key \
+                              it names, and verify with that leaf's key: verify1 checks the \
+                              signature, not the certificates.",
+                consequence: "Anyone can put a chain in a message they signed with their own \
+                              key; a verifier that takes the leaf on trust accepts it.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "cose-external-aad-agreed",
+                requirement: "Pass the external data the signer used, and agree what it is \
+                              out of band: the message does not carry it.",
+                consequence: "Different external data fails as a bad signature, which is \
+                              indistinguishable from tampering.",
+                severity: Severity::Advisory,
+            },
+            Constraint {
+                id: "cose-unprotected-is-unsigned",
+                requirement: "Treat unprotected headers, such as a timestamp token, as \
+                              unauthenticated unless something else signs them.",
+                consequence: "Anyone can change an unprotected header without disturbing the \
+                              signature.",
+                severity: Severity::Serious,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "ecdsa-p384-sha384" },
+            Edge { relation: Relation::BuiltOn, target: "ecdsa-p256-sha256" },
+            Edge { relation: Relation::BuiltOn, target: "ecdsa-p521-sha512" },
+            Edge { relation: Relation::BuiltOn, target: "rsa-pss-sha256" },
+            Edge { relation: Relation::BuiltOn, target: "rsa-pss-sha384" },
+            Edge { relation: Relation::BuiltOn, target: "rsa-pss-sha512" },
+            Edge { relation: Relation::BuiltOn, target: "ed25519" },
+        ],
+        performance: Performance::Fast,
+        rust_path: "ic_sig::cose",
+        example: "let signed = ic_sig::cose::sign1_detached(payload, &signer, ic_sig::cose::Algorithm::Es384, &[leaf_der], b\"\", &mut rng)?;\n\
+                  let verified = ic_sig::cose::verify1(&signed, Some(payload), b\"\", &leaf_key)?;",
+        notes: "COSE_Sign1 tagged 18, signed through ic_core::sig::Signer, so a key in memory \
+                or in a device signs the same way; Sign1Builder adds headers under integer or \
+                text labels, such as C2PA's sigTst2. Defaults to ES384, CNSA's curve and \
+                hash. ECDSA is r || s per RFC 9053, PSS salts are the hash length per RFC \
+                8230, EdDSA (-8) means Ed25519 here, and RFC 9864's Ed25519 (-19) is read and \
+                written. Messages are written in RFC 8949 core deterministic CBOR; the \
+                reader takes any well-formed CBOR without indefinite lengths, since the \
+                protected header is hashed as received, unless VerifyOptions asks for \
+                canonical encoding. It refuses duplicate labels however written, an \
+                unprotected alg, an alg the key is not for, and crit labels it does not \
+                understand. Checked against RFC 9052 appendix C.2.1 and \
+                against messages a second implementation wrote with pyca cryptography \
+                (scripts/gen_cose_vectors.py), Ed25519 byte for byte. In an approved-only \
+                build the ES and PS algorithms remain and EdDSA is refused.",
+    },
+    Entry {
         id: "hash-to-curve-p256",
         name: "Hash to P-256 (P256_XMD:SHA-256_SSWU_RO_)",
         aliases: &["p256-xmd-sha256-sswu-ro", "hash-to-curve"],

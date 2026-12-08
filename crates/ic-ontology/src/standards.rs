@@ -936,6 +936,55 @@ const NO_REQS: [Requirement; 0] = [];
 // The documents.
 // ---------------------------------------------------------------------------
 
+/// RFC 9052's rules for COSE headers, as `ic_sig::cose` reads them.
+const RFC9052_REQS: [Requirement; 2] = [
+    Requirement {
+        id: "rfc-9052-crit-understood",
+        section: "3.1",
+        obligation: Obligation::Shall,
+        statement: "A crit header must be in the protected bucket, list at least one label, \
+                    and list only labels present there; a message listing a header the \
+                    recipient does not understand is refused.",
+        rationale: "crit is how a sender says a header changes the message's meaning; a \
+                    verifier that ignores one accepts a message under rules it never applied.",
+        applies_to: &["cose-sign1"],
+        compliance: Compliance::Met {
+            file: "crates/ic-sig/src/cose/tests.rs",
+            symbol: "crit_is_enforced",
+        },
+    },
+    Requirement {
+        id: "rfc-9052-sig-structure",
+        section: "4.4",
+        obligation: Obligation::Shall,
+        statement: "The bytes signed are the Sig_structure: the context \"Signature1\", the \
+                    serialized protected header as carried, the external data and the payload.",
+        rationale: "Signing anything else, such as the payload alone, leaves the protected \
+                    header and the external data unauthenticated.",
+        applies_to: &["cose-sign1"],
+        compliance: Compliance::Met {
+            file: "crates/ic-sig/src/cose/tests.rs",
+            symbol: "rfc_9052_c_2_1_verifies",
+        },
+    },
+];
+
+/// RFC 8230's floor on RSA keys for COSE.
+const RFC8230_REQS: [Requirement; 1] = [Requirement {
+    id: "rfc-8230-rsa-2048",
+    section: "2",
+    obligation: Obligation::Shall,
+    statement: "RSASSA-PSS in COSE uses a key of 2048 bits or more, with a salt as long as the \
+                hash.",
+    rationale: "A smaller modulus is within reach of factoring; the salt length is fixed so \
+                that verifier and signer agree without negotiating it.",
+    applies_to: &["cose-sign1"],
+    compliance: Compliance::Met {
+        file: "crates/ic-sig/src/cose/tests.rs",
+        symbol: "an_algorithm_the_key_is_not_for_is_refused",
+    },
+}];
+
 /// Every document the registry cites, plus the ones that govern the module.
 pub static STANDARDS: &[Standard] = &[
     Standard {
@@ -1869,6 +1918,89 @@ pub static STANDARDS: &[Standard] = &[
         url: "https://www.rfc-editor.org/rfc/rfc8032",
         summary: "Ed25519 and Ed448: deterministic signatures with no per-message randomness \
                   and no nonce to reuse.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 9052",
+        title: "CBOR Object Signing and Encryption (COSE): Structures and Process",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2022,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc9052",
+        summary: "COSE's message structures and headers: COSE_Sign1 and the Sig_structure it \
+                  signs, crit, and the protected and unprotected buckets. Appendix C.2.1 is the \
+                  ES256 COSE_Sign1 this library verifies.",
+        requirements: &RFC9052_REQS,
+    },
+    Standard {
+        id: "RFC 9053",
+        title: "CBOR Object Signing and Encryption (COSE): Initial Algorithms",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2022,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc9053",
+        summary: "COSE's ECDSA and EdDSA identifiers: ES256, ES384, ES512 with signatures as \
+                  fixed-width r || s rather than DER, and EdDSA (-8).",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 8230",
+        title: "Using RSA Algorithms with CBOR Object Signing and Encryption (COSE) Messages",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2017,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc8230",
+        summary: "PS256, PS384 and PS512: RSASSA-PSS in COSE, MGF1 over the same hash, a salt \
+                  as long as the hash, and keys of 2048 bits or more.",
+        requirements: &RFC8230_REQS,
+    },
+    Standard {
+        id: "RFC 9360",
+        title: "CBOR Object Signing and Encryption (COSE): Header Parameters for Carrying and \
+                Referencing X.509 Certificates",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2023,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc9360",
+        summary: "x5chain (label 33): the signer's certificates, leaf first, one as a byte \
+                  string and several as an array.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 9864",
+        title: "Fully-Specified Algorithms for JSON Object Signing and Encryption (JOSE) and \
+                CBOR Object Signing and Encryption (COSE)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2025,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc9864",
+        summary: "Algorithm identifiers that name the curve: Ed25519 (-19) and Ed448 (-53) in \
+                  place of the polymorphic EdDSA, which it deprecates.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 8949",
+        title: "Concise Binary Object Representation (CBOR)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2020,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc8949",
+        summary: "CBOR, and in section 4.2.1 its core deterministic encoding: shortest heads, \
+                  definite lengths and map keys in bytewise order, which COSE's signed bytes \
+                  are written in here. The reader takes any well-formed definite-length \
+                  CBOR, and this encoding only when asked to.",
         requirements: &NO_REQS,
     },
     Standard {
