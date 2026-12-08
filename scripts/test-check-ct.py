@@ -748,8 +748,8 @@ class X86LoopTests(unittest.TestCase):
             "cmp counter, imm": (self.CMP, {"counter loop": 1}),
             "jrcxz": (self.JRCXZ, {"counter loop": 1, "unconditional jump": 1}),
             "cmp counter, fixed register": (
-                ["movq %rdi, %r8", ".LBB0_1:", "addq (%rsi), %rax", "addq $8, %rsi",
-                 "cmpq %rsi, %r8", "jne .LBB0_1", "retq"], {"counter loop": 1}),
+                ["movl $256, %r8d", "xorl %ecx, %ecx", ".LBB0_1:", "addq (%rsi,%rcx), %rax",
+                 "addq $8, %rcx", "cmpq %rcx, %r8", "jne .LBB0_1", "retq"], {"counter loop": 1}),
             "exit from the middle": (
                 ["xorl %ebp, %ebp", "jmp .LBB0_1", ".LBB0_2:", "incq %rbp",
                  "cmpq $32, %rbp", "je .LBB0_3", ".LBB0_1:", "addq (%rsi,%rbp,8), %rax",
@@ -932,7 +932,8 @@ class X86LoopTests(unittest.TestCase):
         # Neither an exit nor the back edge: it picks a path within the
         # iteration. The back edge is excused; this one is not.
         failures, excused = self.run_on([
-            ".LBB0_1:", "incq %rcx", "cmpq $7, %rcx", "jne .LBB0_2", "addq (%rsi), %rax",
+            "xorl %ecx, %ecx", ".LBB0_1:", "incq %rcx", "cmpq $7, %rcx", "jne .LBB0_2",
+            "addq (%rsi), %rax",
             ".LBB0_2:", "cmpq $32, %rcx", "jne .LBB0_1", "retq"])
         self.assertEqual(failures, [f"{self.ADX}: jne .LBB0_2"])
         self.assertEqual(excused[(self.ADX, "counter loop")], 1)
@@ -994,15 +995,17 @@ class LoopCountGuardTests(unittest.TestCase):
     def run_on(self, lines, probe):
         return X86LoopTests.run_on(self, lines, probe)
 
+    # As the 32-block kernel compiles: the count of 512-byte groups set from a
+    # constant, then the guard, then the loop.
     def loop(self, guard_reg="r10", back_reg="r10"):
-        return [f"decq %{guard_reg}", "je .LBB0_2", ".LBB0_1:", "movq (%rsi), %rax",
+        return ["movl $2, %r10d", "movl $2, %r9d", f"decq %{guard_reg}", "je .LBB0_2", ".LBB0_1:", "movq (%rsi), %rax",
                 "addq %rax, %rdx", f"decq %{back_reg}", "jne .LBB0_1", ".LBB0_2:", "retq"]
 
     def test_a_back_edge_after_another_loop_is_not_a_guard(self):
         # The second loop's back edge is `dec r10; jne` and lands past the first
         # loop's back edge, the same shape as a guard, but it is within a loop.
-        lines = self.loop()[2:7] + [".LBB0_2:", "movq (%rsi), %rax", "decq %r10", "jne .LBB0_2", "retq"]
-        failures, excused = self.run_on(["decq %r10"] + lines, self.PROBE)
+        lines = self.loop()[4:9] + [".LBB0_2:", "movq (%rsi), %rax", "decq %r10", "jne .LBB0_2", "retq"]
+        failures, excused = self.run_on(["movl $3, %r10d", "decq %r10"] + lines, self.PROBE)
         self.assertNotIn((self.PROBE, "loop-count guard"), excused)
         self.assertEqual(excused[(self.PROBE, "counter loop")], 2)
 
@@ -1020,7 +1023,7 @@ class LoopCountGuardTests(unittest.TestCase):
     def test_a_guard_into_the_loop_is_not(self):
         # Jumping to the loop's header, not past its back edge.
         lines = self.loop()
-        lines[1] = "je .LBB0_1"
+        lines[3] = "je .LBB0_1"
         failures, excused = self.run_on(lines, self.PROBE)
         self.assertEqual(failures, [f"{self.PROBE}: je .LBB0_1"])
         self.assertNotIn((self.PROBE, "loop-count guard"), excused)
@@ -1236,8 +1239,10 @@ class SpilledCounterTests(unittest.TestCase):
     HELPER = StackCopyTests.HELPER
     # As the window's multiples compile: the counter spilled at the top of
     # the loop, the register used as scratch after the call, reloaded,
-    # stepped and compared.
-    SHAPE = ["movq $-1, %rax", ".LBB0_1:", "movq %rax, 8(%rsp)", "callq _RNv4test6helper",
+    # stepped and compared; the multiples stored from an offset that starts
+    # at zero and only grows, so above the slot.
+    SHAPE = ["movq $-1, %rax", "xorl %r14d, %r14d", ".LBB0_1:", "movq %rax, 8(%rsp)",
+             "callq _RNv4test6helper",
              "movq 4176(%rsp), %rax", "movq %rax, 1472(%rsp,%r14,2)", "movq 128(%rsp), %rax",
              "movq %rax, 4128(%rsp)", "movq 8(%rsp), %rax", "addq $2, %rax",
              "addq $144, %r14", "cmpq $13, %rax", "jb .LBB0_1", "retq"]
@@ -1344,6 +1349,192 @@ class SpilledCounterTests(unittest.TestCase):
         self.assertTrue(audit._writes_slot("movb", ["%al", "-4(%rsp)"], -8))
         self.assertFalse(audit._writes_slot("movq", ["%rax", "-16(%rsp)"], -8))
 
+    # As SHA-512's two-block kernel's second loop compiles: the offset stored
+    # to its slot before the loop and its register reused at once, reloaded
+    # into a free register for each address (and once stored back from it),
+    # then reloaded, stepped, stored and compared at the bottom. No register
+    # holds it on entry; the slot does.
+    SLOT_FIRST = ["movl $248, %eax", "movq %rax, 8(%rsp)", "movq %rdi, %rax", ".LBB0_1:",
+                  "rorxq $14, %r14, %rax", "movq 8(%rsp), %r11",
+                  "addq -104(%rsp,%r11), %rcx", "movq %r11, 8(%rsp)", "movq 8(%rsp), %rbx",
+                  "addq 32(%rsp,%rbx), %r12", "movq 8(%rsp), %rax", "addq $256, %rax",
+                  "movq %rax, 8(%rsp)", "cmpq $1528, %rax", "jne .LBB0_1", "retq"]
+
+    def slot_variant(self, old, new):
+        k = self.SLOT_FIRST.index(old)
+        return self.SLOT_FIRST[:k] + new + self.SLOT_FIRST[k + 1:]
+
+    def test_a_counter_held_only_in_its_slot_passes(self):
+        failures, excused = self.run_on(self.SLOT_FIRST)
+        self.assertEqual(failures, [])
+        self.assertEqual(excused, collections.Counter({(self.PROBE, "counter loop"): 1}))
+
+    def test_a_slot_that_takes_a_value_is_not(self):
+        cases = {
+            "a value stored back in its place": self.slot_variant(
+                "movq %r11, 8(%rsp)", ["movq %rbx, 8(%rsp)"]),
+            "the stored-back register changed first": self.slot_variant(
+                "movq %r11, 8(%rsp)", ["addq %rcx, %r11", "movq %r11, 8(%rsp)"]),
+            "the stored-back register loaded from elsewhere": self.slot_variant(
+                "movq 8(%rsp), %r11", ["movq 16(%rsp), %r11"]),
+            "the slot overwritten before the reload": self.slot_variant(
+                "movq 8(%rsp), %rax", ["movq %rcx, 8(%rsp)", "movq 8(%rsp), %rax"]),
+            # Compared while it held the counter, but a value carried round
+            # the back edge in the slot.
+            "a value stored over the slot after the compare": self.slot_variant(
+                "jne .LBB0_1", ["movq %rcx, 8(%rsp)", "jne .LBB0_1"]),
+            "the counter not reloaded before the step": self.slot_variant(
+                "movq 8(%rsp), %rax", []),
+            "reloaded half": self.slot_variant(
+                "movq 8(%rsp), %rax", ["movl 8(%rsp), %eax"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines)
+                self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures, name)
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (name, excused))
+
+    # Where the slot's counter comes from, and what may reach the slot. Each
+    # of these refuses the slot-first loop above; see "Where a counter starts".
+    def test_a_slot_started_from_a_loaded_value_is_not(self):
+        failures, _ = self.run_on(self.slot_variant("movl $248, %eax", ["movzbl (%rsi), %eax"]))
+        self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures)
+
+    # A function in the file that stores through its first argument.
+    WRITER = ("\t.type _RNv4test6writer,@function\n_RNv4test6writer:\n"
+              "\tmovq %rax, (%rdi)\n\tretq\n\t.size _RNv4test6writer, .-_RNv4test6writer\n")
+    # One that stores its first argument, the address, where a later call
+    # could find it.
+    KEEPER = ("\t.type _RNv4test6keeper,@function\n_RNv4test6keeper:\n"
+              "\tmovq %rdi, (%rsi)\n\tretq\n\t.size _RNv4test6keeper, .-_RNv4test6keeper\n")
+
+    def run_with_writer(self, lines):
+        body = "".join(line + "\n" if line.endswith(":") else f"\t{line}\n" for line in lines)
+        asm = (assembly("retq") + f"\n{self.PROBE}:\n{body}\t.size {self.PROBE}, .-{self.PROBE}\n"
+               + "\n" + self.HELPER + "\n" + self.WRITER + "\n" + self.KEEPER)
+        excused = collections.Counter()
+        failures = audit.inspect(asm, self.X86, excused, only=[self.PROBE])
+        return failures + audit.over_ceiling(self.X86, excused), excused
+
+    def slot_cases(self):
+        """Ways a value other than the constant could reach the slot-first
+        loop's slot, or its start: each must refuse the loop."""
+        v = self.slot_variant
+        return {
+            "started from a loaded value": v("movl $248, %eax", ["movzbl (%rsi), %eax"]),
+            "started from an argument": v("movl $248, %eax", ["movq %rdx, %rax"]),
+            "started from a register the caller left": v("movl $248, %eax", ["movq %rbx, %rax"]),
+            "started from a loaded value on one path": v(
+                "movl $248, %eax", ["movl $248, %eax", "testq %rcx, %rcx", "je .LBB0_9",
+                                    "movzbl (%rsi), %eax", ".LBB0_9:"]),
+            "stored over after the start": v(
+                "movq %rdi, %rax", ["movq %rcx, 8(%rsp)", "movq %rdi, %rax"]),
+            "exchanged with a register in the loop": v(
+                "movq %r11, 8(%rsp)", ["xchgq 8(%rsp), %rcx"]),
+            "exchanged with a register before the loop": v(
+                "movq %rdi, %rax", ["xchgq %rcx, 8(%rsp)", "movq %rdi, %rax"]),
+            # The slot's address taken and handed to a call that may store
+            # through it: one outside the file, or one in it that does.
+            "its address passed to a call outside the file": v(
+                "movq %rdi, %rax", ["leaq 8(%rsp), %rdi", "callq elsewhere", "movq %rdi, %rax"]),
+            "its address passed to a function that stores through it": v(
+                "movq %rdi, %rax", ["leaq 8(%rsp), %rdi", "callq _RNv4test6writer",
+                                    "movq %rdi, %rax"]),
+            "its address passed to a function that keeps it": v(
+                "movq %rdi, %rax", ["leaq 8(%rsp), %rdi", "callq _RNv4test6keeper",
+                                    "movq %rdi, %rax"]),
+            "an address below it passed to a call outside the file": v(
+                "movq %rdi, %rax", ["movq %rsp, %rdi", "callq elsewhere", "movq %rdi, %rax"]),
+            "an address below it, stored through where the slot is": v(
+                "movq %rdi, %rax", ["leaq -8(%rsp), %rdi", "addq $16, %rdi",
+                                    "callq _RNv4test6writer", "movq %rdi, %rax"]),
+            "its address stored to memory": v(
+                "movq %rdi, %rax", ["leaq 8(%rsp), %rax", "movq %rax, (%rdi)", "movq %rdi, %rax"]),
+            "its address taken after the loop": self.SLOT_FIRST[:-1] + [
+                "leaq 8(%rsp), %rdi", "callq elsewhere", "retq"],
+            # Stores that name the slot through another register.
+            "stored through a copy of rsp in the loop": v(
+                "movq %r11, 8(%rsp)", ["movq %rsp, %r9", "movq %rcx, 8(%r9)"]),
+            "stored through a copy of rsp before the loop": v(
+                "movq %rdi, %rax", ["movq %rsp, %r9", "movq %rcx, 8(%r9)", "movq %rdi, %rax"]),
+            "stored through an address below it": v(
+                "movq %r11, 8(%rsp)", ["leaq -16(%rsp), %r9", "movq %rcx, 24(%r9)"]),
+            "stored at an index from rsp in the loop": v(
+                "movq %r11, 8(%rsp)", ["movq %rcx, (%rsp,%rdx)"]),
+            "stored at an index from rsp before the loop": v(
+                "movq %rdi, %rax", ["movq %rcx, (%rsp,%rdx)", "movq %rdi, %rax"]),
+            "stored at a negative index": v(
+                "movq %r11, 8(%rsp)", ["movq $-8, %r9", "movq %rcx, 16(%rsp,%r9)"]),
+        }
+
+    def test_nothing_else_may_reach_the_slot_or_start_it(self):
+        for name, lines in self.slot_cases().items():
+            with self.subTest(name):
+                failures, excused = self.run_with_writer(lines)
+                self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures, name)
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (name, excused))
+
+    def test_what_cannot_reach_the_slot_is_not_counted(self):
+        # The same loop, passing: what the frame dataflow places away from
+        # the slot, as the real kernels have it.
+        v = self.slot_variant
+        cases = {
+            # The frame pointer: a copy of rsp that never escapes nor is
+            # stored through, the epilogue restoring rsp from it.
+            "a frame pointer": ["pushq %rbp", "movq %rsp, %rbp"] + self.SLOT_FIRST[:-1]
+                               + ["movq %rbp, %rsp", "popq %rbp", "retq"],
+            # Stores at an index whose value is the counter, which starts at
+            # 248 and only grows: above the slot (SHA-512's first loop).
+            "stored at an index above the slot": v(
+                "movq %r11, 8(%rsp)", ["movq %r11, 8(%rsp)", "movq %rcx, 16(%rsp,%r11)"]),
+            # An address above the slot passed to a call, and the slot's own
+            # address to a function in the file that only reads through it.
+            "an address above it passed to a call": v(
+                "movq %rdi, %rax", ["leaq 16(%rsp), %rdi", "callq _RNv4test6writer",
+                                    "movq %rdi, %rax"]),
+            # The writer stores 8 bytes at what rdi points to: below the slot.
+            "an address below it passed to a function storing only there": v(
+                "movq %rdi, %rax", ["movq %rsp, %rdi", "callq _RNv4test6writer",
+                                    "movq %rdi, %rax"]),
+            "its address passed to a function that only reads": v(
+                "movq %rdi, %rax", ["leaq 8(%rsp), %rdi", "callq _RNv4test6helper",
+                                    "movq %rdi, %rax"]),
+            "made from a constant by arithmetic": v(
+                "movl $248, %eax", ["movl $31, %eax", "shlq $3, %rax"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_with_writer(lines)
+                self.assertEqual(failures, [], name)
+                self.assertEqual(excused[(self.PROBE, "counter loop")], 1, name)
+
+    def test_a_register_started_spill_must_start_from_a_constant(self):
+        # The window's multiples (SHAPE): the register holds the counter on
+        # entry, and must hold a constant there.
+        cases = {
+            "started from a loaded value": self.variant("movq $-1, %rax", ["movq (%rsi), %rax"]),
+            "started from an argument": self.variant("movq $-1, %rax", ["movq %rdx, %rax"]),
+            "exchanged in the loop": self.variant(
+                "movq 8(%rsp), %rax", ["xchgq 8(%rsp), %rcx", "movq 8(%rsp), %rax"]),
+            # The register holds a constant at the loop; the slot it is
+            # spilled to has had its address passed out.
+            "its address passed out": self.variant(
+                "movq $-1, %rax", ["leaq 8(%rsp), %rdi", "callq elsewhere", "movq $-1, %rax"]),
+            "stored at an unknown index": self.variant(
+                "xorl %r14d, %r14d", ["movq (%rdx), %r14"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines)
+                self.assertIn(f"{self.PROBE}: jb .LBB0_1", failures, name)
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (name, excused))
+
+    def test_an_exchange_stores_into_either_operand(self):
+        self.assertTrue(audit._writes_slot("xchgq", ["8(%rsp)", "%rcx"], 8))
+        self.assertTrue(audit._writes_slot("xchgq", ["%rcx", "8(%rsp)"], 8))
+        self.assertTrue(audit._writes_slot("xaddq", ["%rcx", "8(%rsp)"], 8))
+        self.assertFalse(audit._writes_slot("xchgq", ["16(%rsp)", "%rcx"], 8))
+
     def test_a_counter_without_a_spill_is_read_as_before(self):
         # Every write a step: no slot needed, and none looked for.
         failures, excused = self.run_on(["movl $16, %ebx", ".LBB0_1:",
@@ -1351,6 +1542,176 @@ class SpilledCounterTests(unittest.TestCase):
                                          "jne .LBB0_1", "retq"])
         self.assertEqual(failures, [])
         self.assertEqual(excused[(self.PROBE, "counter loop")], 1)
+
+
+class CounterStartTests(unittest.TestCase):
+    """The counter rule on x86-64 requires the counter's value on every edge
+    into the loop, and the register a counter is compared with, to be public:
+    made in registers from constants, or from a probe parameter named in
+    X86_PUBLIC_ARGUMENTS, or, in a function the probe calls, from what every
+    call reaching it passes."""
+
+    X86 = "x86_64-unknown-linux-gnu"
+    ADX = "ct_rsa_adx_mont_mul_2048"
+    POW = "ct_rsa_ifma_pow_1024"   # rcx, `exp_bits`, named public
+
+    def run_on(self, lines, probe=ADX, helper=None):
+        failures, excused = X86LoopTests.run_on(self, lines, probe) if helper is None else \
+            self.run_with(lines, probe, helper)
+        return failures, excused
+
+    def run_with(self, lines, probe, helper):
+        def text(ls):
+            return "".join(line + "\n" if line.endswith(":") else f"\t{line}\n" for line in ls)
+        asm = assembly("retq").replace(f"{probe}:\n\tretq\n", f"{probe}:\n{text(lines)}")
+        asm += ("\n\t.type _RNv4test6helper,@function\n_RNv4test6helper:\n" + text(helper)
+                + "\t.size _RNv4test6helper, .-_RNv4test6helper\n")
+        excused = collections.Counter()
+        failures = audit.inspect(asm, self.X86, excused)
+        return failures + audit.over_ceiling(self.X86, excused), excused
+
+    LOOP = [".LBB0_1:", "addq (%rsi,%rcx,8), %rax", "decq %r9", "jne .LBB0_1", "retq"]
+
+    def refused(self, cases, probe=ADX, branch="jne .LBB0_1", helper=None):
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines, probe, helper)
+                where = probe if helper is not self.HELPER_LOOP else f"{probe} -> _RNv4test6helper"
+                self.assertIn(f"{where}: {branch}", failures, name)
+                self.assertFalse(excused.get((probe, "counter loop")), (name, excused))
+
+    def passed(self, cases, probe=ADX, helper=None, count=1):
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines, probe, helper)
+                self.assertEqual(failures, [], name)
+                self.assertEqual(excused[(probe, "counter loop")], count, name)
+
+    def test_a_counter_from_a_constant_passes(self):
+        self.passed({
+            "an immediate": ["movl $32, %r9d"] + self.LOOP,
+            "zeroed, stepped up": ["xorl %r9d, %r9d", "addq $32, %r9"] + self.LOOP,
+            "copied": ["movl $32, %r8d", "movq %r8, %r9"] + self.LOOP,
+            "arithmetic on constants": ["movl $4, %r9d", "shlq $3, %r9"] + self.LOOP,
+            # Flags from constants: a `cmov` between two constants on them.
+            "chosen on public flags": ["movl $32, %r9d", "movl $16, %r8d", "cmpq $7, %r9",
+                                       "cmovbq %r8, %r9"] + self.LOOP,
+        })
+
+    def test_a_counter_from_anything_else_is_not(self):
+        cases = {
+            "loaded": ["movzbl (%rsi), %r9d"] + self.LOOP,
+            "loaded, then stepped": ["movq (%rsi), %r9", "addq $32, %r9"] + self.LOOP,
+            "a constant plus a loaded value": ["movl $32, %r9d", "addq (%rsi), %r9"] + self.LOOP,
+            "an argument not named public": ["movq %rdx, %r9"] + self.LOOP,
+            "never written: the caller's": list(self.LOOP),
+            "a register the caller left": ["movq %rbx, %r9"] + self.LOOP,
+            "loaded on one path": ["movl $32, %r9d", "testq %rcx, %rcx", "je .LBB0_1",
+                                   "movzbl (%rsi), %r9d"] + self.LOOP,
+            "chosen on flags from memory": ["movl $32, %r9d", "movl $16, %r8d",
+                                            "cmpq (%rsi), %rax", "cmovbq %r8, %r9"] + self.LOOP,
+            "set from flags from memory": ["xorl %r9d, %r9d", "cmpq (%rsi), %rax",
+                                           "setb %r9b"] + self.LOOP,
+            "from a vector register": ["vmovq %xmm0, %r9"] + self.LOOP,
+        }
+        self.refused(cases)
+        # A call's result, in a probe whose ceiling has room for the call.
+        self.refused({"a call's result": ["callq _RNv4test6helper", "movq %rax, %r9"]
+                      + self.LOOP}, helper=["retq"])
+        self.refused({"jrcxz on a loaded rcx": [
+            "movq (%rsi), %rcx", ".Ltmp0:", "addq (%rdi), %rax", "leaq 4(%rcx), %rcx",
+            "jrcxz .Ltmp1", "jmp .Ltmp0", ".Ltmp1:", "retq"]}, branch="jrcxz .Ltmp1")
+
+    # The bound: `cmp r1, r2` with one the counter, the other fixed.
+    BOUND = ["xorl %eax, %eax", ".LBB0_1:", "addq (%rsi,%rax,8), %rcx", "incq %rax",
+             "cmpq %rdx, %rax", "jne .LBB0_1", "retq"]
+
+    def test_a_bound_from_a_constant_passes(self):
+        self.passed({"an immediate": ["movl $32, %edx"] + self.BOUND,
+                     "arithmetic on constants": ["movl $8, %edx", "shlq $2, %rdx"] + self.BOUND})
+
+    def test_a_bound_from_anything_else_is_not(self):
+        self.refused({
+            "loaded before the loop": ["movq (%rsi), %rdx"] + self.BOUND,
+            "an argument not named public": list(self.BOUND),
+            "loaded on one path": ["movl $32, %edx", "testq %rcx, %rcx", "je .LBB0_1",
+                                   "movq (%rsi), %rdx"] + self.BOUND,
+        })
+
+    # The named parameter: `exp_bits` in rcx, as the IFMA exponentiation's
+    # window count is made from it -- spilled, reloaded, clamped with `cmov`.
+    def test_a_named_parameter_is_public(self):
+        clamp = ["movq %rcx, 32(%rsp)", "callq _RNv4test6helper", "movq 32(%rsp), %rax",
+                 "cmpq $4096, %rax", "movl $4096, %ecx", "cmovbq %rax, %rcx", "movq %rcx, %r9",
+                 "shrq $2, %r9"]
+        self.passed({"the register itself": ["movq %rcx, %r9"] + self.LOOP,
+                     "spilled, reloaded and clamped": clamp + self.LOOP},
+                    probe=self.POW, helper=["retq"])
+
+    def test_but_not_once_redefined_from_memory(self):
+        self.refused({
+            "loaded through": ["movq (%rcx), %rcx", "movq %rcx, %r9"] + self.LOOP,
+            "another parameter": ["movq %rdx, %r9"] + self.LOOP,
+            "its spill slot stored over": [
+                "movq %rcx, 32(%rsp)", "movq (%rsi), %rax", "movq %rax, 32(%rsp)",
+                "movq 32(%rsp), %r9"] + self.LOOP,
+            # The spill slot's address stored where a call may find it.
+            "its spill slot's address stored": [
+                "movq %rcx, 32(%rsp)", "leaq 32(%rsp), %rax", "movq %rax, (%rdi)",
+                "callq _RNv4test6helper", "movq 32(%rsp), %r9"] + self.LOOP,
+        }, probe=self.POW, helper=["retq"])
+        self.assertEqual(audit.X86_PUBLIC_ARGUMENTS[self.POW], ("c",))
+
+    # The named parameter spilled, then a counted loop storing through a
+    # pointer stepped with its counter, before the reload: as the 2048-bit
+    # exponentiation converts its base to radix 2^52 into the context below
+    # `exp_bits`' slot. 39 stores of 8 bytes from 8(%rsp) end at 320.
+    def counted(self, start="xorl %edx, %edx", bound="$2028", extra=()):
+        return (["movq %rcx, 704(%rsp)", "leaq 8(%rsp), %rax", start, ".LBB0_7:",
+                 "movq %rsi, (%rax)", "addq $8, %rax", *extra, "addq $52, %rdx",
+                 f"cmpq {bound}, %rdx", "jne .LBB0_7", "movq 704(%rsp), %r9"] + self.LOOP)
+
+    def test_a_counted_loop_stores_only_as_far_as_it_counts(self):
+        self.passed({"39 words": self.counted(),
+                     "counted down by its step's flags": [
+                         "movq %rcx, 704(%rsp)", "leaq 8(%rsp), %rax", "movl $39, %edx",
+                         ".LBB0_7:", "movq %rsi, (%rax)", "addq $8, %rax", "decq %rdx",
+                         "jne .LBB0_7", "movq 704(%rsp), %r9"] + self.LOOP},
+                    probe=self.POW, count=2)
+
+    def test_a_loop_not_shown_to_stop_short_of_the_slot_reaches_it(self):
+        cases = {
+            "counting far enough": self.counted(bound="$5200"),
+            "never meeting its bound": self.counted(bound="$2030"),
+            "from a loaded start": self.counted(start="movq (%rdi), %rdx"),
+            "the pointer stepped twice": self.counted(extra=["addq $8, %rax"]),
+            "the pointer also loaded": self.counted(extra=["cmovneq (%rdi), %rax"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, _ = self.run_on(lines, self.POW)
+                self.assertIn(f"{self.POW}: jne .LBB0_1", failures, name)
+
+    # A function the probe calls: its arguments are what the calls pass.
+    HELPER_LOOP = ["movq %rsi, %r9", ".LBB9_1:", "addq (%rdi), %rax", "decq %r9",
+                   "jne .LBB9_1", "retq"]
+
+    def test_a_callee_argument_is_what_every_call_passes(self):
+        self.passed({
+            "a constant": ["movl $32, %esi", "callq _RNv4test6helper", "retq"],
+            "a constant at each call": ["movl $32, %esi", "callq _RNv4test6helper",
+                                        "movl $48, %esi", "callq _RNv4test6helper", "retq"],
+        }, helper=self.HELPER_LOOP)
+        self.refused({
+            "a loaded value": ["movzbl (%rdx), %esi", "callq _RNv4test6helper", "retq"],
+            "a loaded value at the first call of two": [
+                "movzbl (%rdx), %esi", "callq _RNv4test6helper", "movl $32, %esi",
+                "callq _RNv4test6helper", "retq"],
+            "a loaded value at one call of two": [
+                "movl $32, %esi", "callq _RNv4test6helper", "movzbl (%rdx), %esi",
+                "callq _RNv4test6helper", "retq"],
+            "the probe's own argument, not named": ["callq _RNv4test6helper", "retq"],
+        }, branch="jne .LBB9_1", helper=self.HELPER_LOOP)
 
 
 class Aarch64LoopTests(unittest.TestCase):

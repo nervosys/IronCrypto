@@ -231,7 +231,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
 - On x86-64 only, on AVX2, P-256's generator table scan
   (`ct_p256_scan_avx2`), SHA-512's compression (`ct_sha512_avx2_compress`,
   and the same source compiled with BMI1 and BMI2,
-  `ct_sha512_avx2_bmi2_compress`) and
+  `ct_sha512_avx2_bmi2_compress`; and two blocks at once, both schedules in
+  `ymm` registers and `W + K` stored and wiped,
+  `ct_sha512_avx2_bmi2_compress2`) and
   ML-KEM's routines that see secrets (`ct_mlkem_avx2_*`, eleven; generated
   assembly since 2026-12-03). See "ML-KEM, P-256's table scan and SHA-512 on
   AVX2" below, and its "ML-KEM's AVX2 kernels as generated assembly".
@@ -912,13 +914,18 @@ operand of `cmp`, excusing any branch in a loop, reading flags past an `adc`,
 allowing calls in a loop, excusing unlisted probes, dropping the ceiling,
 accepting any `memset` length -- fails the tests each time.
 
-What it does not establish: where a counter starts. The rule proves the
-branch is decided by the number of iterations, given the counter's value on
-entry; that the value on entry is public -- the width, a constant -- is what
-the reading below established for each probe, and why each probe is named
-with a ceiling rather than the rule applying everywhere. A counter loaded
-from a secret before the loop would pass the rule. The ceiling means such a
-loop has to arrive as a change that someone then reads.
+Where a counter starts, since 2026-12-07: the rule proves the branch is
+decided by the number of iterations given the counter's value on entry, and
+it now also requires that value, and the register a `cmp r1, r2` compares
+the counter with, to be public on every edge into the loop: made in
+registers from constants, or from a probe parameter named in
+`X86_PUBLIC_ARGUMENTS`, or, in a function the probe calls, from what every
+call reaching it passes. A load from memory, a vector register, a call's
+result, a register the caller left, or flags set from any of these, is not
+public. "The counter's start and bound, for reviewers" below gives the
+dataflow. The ceilings remain: the rule does not establish that a constant
+count is the one the algorithm needs, and a new loop still has to arrive as
+a change that someone reads.
 
 ### The ceilings, read on 2026-10-13, rustc 1.99.0
 
@@ -6543,8 +6550,9 @@ up to a ceiling:
   anything else loses it; the slot holds the counter after a store of the
   whole register while the register does, and loses it at any other store
   naming those bytes by `%rsp` and an offset. The loop may not move the
-  stack pointer. It assumes, and says so in `check-ct.py`, that compiled
-  code does not reach its own spill slot by an index or another register.
+  stack pointer. (Since 2026-12-07 a store by an index or through another
+  register is placed by the frame dataflow, and a slot whose address
+  escapes is refused: "The counter's start and bound, for reviewers".)
   A counter whose writes are all steps is read as before; on the 264
   default-build probes the excused counts are the same with and without the
   widening (277).
@@ -6922,6 +6930,98 @@ Three mutations of the change each fail a test: the exemption removed,
 every one-operand instruction exempted, and the pattern matching any
 mnemonic; any mnemonic with any operand count, and every instruction taken
 as a read, fail the real-store test too.
+
+**"Spilled counters" may start from the slot.** SHA-512's two-block
+kernel (`ct_sha512_avx2_bmi2_compress2`, added 2026-12-07) keeps its second
+loop's offset into the `W + K` area only in a stack slot: stored there
+before the loop, its register reused at once, reloaded into whichever
+register is free for each address (and once stored back from it), then
+reloaded, stepped, stored and compared at the bottom. The dataflow assumed
+the register held the counter on entry to the header, which here it does
+not, and tracked only that one register, so the store back from another
+lost the slot. It now also tries the other start, the slot holding the
+counter and no register, and requires every back edge to hold at least what
+the start assumed; and it tracks every register that holds the counter, so
+a store from one keeps the slot. What may reach the branch is still only
+what the slot or the register started with, stepped by constants. No other
+probe's excused counts changed. `SpilledCounterTests` tests it both ways:
+the kernel's shape passes; a value stored back in the counter's place, the
+stored-back register changed or loaded from another slot first, the slot
+overwritten before the bottom reload or after the compare, the reload
+removed or halved, each fail. Three mutations of the change each fail a
+test: the slot start removed, any register's store taken to keep the slot,
+and the back edge's slot not required.
+
+**The counter's start and bound, for reviewers.** The counter rule on
+x86-64 now requires a constant (or argument-register) start and bound, and
+refuses slots whose address escapes. Nothing in the library was found to
+exploit the gaps this closes. A forward dataflow over each function body
+(`X86Body._frame`) gives every general-purpose register, every eight-byte
+stack slot stored whole, and the flags, an origin: constant; argument, from
+a register that holds a public value on entry; or other. Register arithmetic
+unions its inputs, and a `cmov`, `set<cc>` or `adc` adds the origin of the
+flags it reads. On every edge into the loop from outside it, the counter --
+in its register, or in its slot where the loop starts from the slot -- and
+a two-register `cmp`'s bound must be constant or argument. The argument
+allowance is narrow: a probe's own parameters are public only where
+`X86_PUBLIC_ARGUMENTS` names them, and the one entry is `exp_bits`, rcx, of
+the three IFMA exponentiation probes, whose window loop runs
+max(1, ceil(exp_bits / 4)) times; a function the probe calls gets, per
+argument register, the union of what every call reaching it passes, iterated
+to a fixed point, so `signed_digits_into`'s length is constant where its
+callers pass `movl $32` or `movl $48`. A slot's value is followed only while
+nothing may have written it. The dataflow follows the stack pointer (a new
+epoch at each `andq $imm, %rsp`), a lower bound on values stepped from
+constants, and which registers hold an address in the frame. Each store is
+placed: `off(%rsp)` exactly, an index from its lower bound up or anywhere,
+through a register holding a frame address likewise, an exchange into both
+its operands; a store through a pointer stepped in a counted loop -- one
+edge back, a `jne` on a counter stepped once each time round from an
+immediate to a bound it meets exactly -- between the pointer's start and its
+value after the last iteration. A call to a Rust function in the file is
+read for what it stores through each argument register, placed relative to
+the address passed; `memcpy` and `memset` write their constant length. Any other address
+passed to a call, stored to memory, or passed to a function that may keep
+it, escapes, and a slot at or above an escaped address is neither followed
+nor accepted as the counter's.
+
+Inventory, by an independent scan of the saved probe assembly before the
+change: on `x86_64-unknown-linux-gnu` and `x86_64-linux-android`, 192
+excused counter loops start from a constant, 4 from an argument (the
+recoding's length, a constant at every call) and 3 from `exp_bits` through
+its spill and clamp; on the BMI2+ADX build 20 and 8, the 8 the same length.
+No excused loop started from a value loaded from memory, and the bounds of
+the two-register compares were constants or that length. Every probe's
+excused counts are the same before and after, on every target. One probe
+needed the rule made more precise, never an excuse: `ct_rsa_ifma_pow_2048`
+spills `exp_bits` at `704(%rsp)`, above the context at `8(%rsp)`, then
+converts the base into the context in a loop of 39 stores through a stepped
+pointer, and passes the context's address to `rr`, `mul_raw` and `leave`.
+Placed from the pointer's start up, the loop's stores reached the slot, and
+taken as an escape, so did the calls; with the counted-loop bound and the
+callees' stores placed (all below it), the slot is intact at its
+reload.
+
+`CounterStartTests` and `SpilledCounterTests` test it both ways. Refused: a
+counter or bound loaded, loaded on one path, plus a load, from an argument
+not named, never written, from a vector register, a call's result, `cmov` or
+`setb` on flags from memory, `jrcxz` on a loaded rcx; a named parameter
+loaded through, or its spill slot stored over or its address stored; a
+callee's loop on a loaded value at any of its calls. For the slot shapes,
+started from a loaded value (the review's case), an argument or a register
+the caller left; and the slot reached by `xchg` either way round, by its
+address passed to a call outside the file or to a function storing through
+it, by a lower address stepped up to it, by its address stored to memory or
+taken after the loop, by a copy of rsp, by an index from rsp unknown or
+negative. Accepted: constants, arithmetic on them, a choice between
+constants on public flags, the named parameter spilled and clamped, a frame
+pointer, an index that only grows from above the slot, an address above it
+passed out, and a function that only reads, or stores only below, through
+the slot's address; a counted loop that stops short of the slot. Refused
+besides: the same loop counting far enough to reach it, never meeting its
+bound, from a loaded start, or with its pointer stepped twice or loaded.
+Fourteen mutations, each tightening and each precision reverted in turn,
+each fail a test.
 
 **`STACK_CLEAN` sees arithmetic into the frame.** On x86-64 it counted a
 store only from a move or a `set<cc>`, so `orq %r11, -88(%rsp)` -- the

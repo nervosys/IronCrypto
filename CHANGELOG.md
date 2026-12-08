@@ -27,7 +27,27 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   compare and on every back edge; any other store to the slot by the stack
   pointer and an offset loses it. A one-operand `mul` or `imul` reading the
   slot is a read, not a store. It counts against "counter loop"'s
-  ceilings, which only the probes that list them have.
+  ceilings, which only the probes that list them have. The dataflow may
+  also start from the slot: no register holding the counter on entry to
+  the loop, the slot holding it, and every back edge holding it there
+  again; and a store from any register that holds the counter, such as
+  one reloaded from the slot, keeps the slot. That is the shape of
+  `ct_sha512_avx2_bmi2_compress2`'s second loop, which reloads its offset
+  into a free register for each address.
+- **"counter loop"** (stricter, x86-64) now requires a constant (or
+  argument-register) start and bound, and refuses slots whose address
+  escapes. On every edge into the loop the counter, in its register or its
+  slot, and a two-register `cmp`'s other register, must be made from
+  constants, or from a probe parameter named in `X86_PUBLIC_ARGUMENTS`
+  (only `exp_bits` of the three IFMA exponentiation probes), or in a callee
+  from what every call reaching it passes; a load, a call's result, a
+  register the caller left, or flags from these, is refused. A forward
+  dataflow over each body places every store, indexed or through another
+  register, a counted loop's stores between its pointer's start and end,
+  an exchange in both operands, and an in-file callee's stores through the
+  addresses it is passed. Nothing in the library was found to
+  exploit the gaps; no probe's excused counts changed (docs/CONSTANT_TIME.md,
+  "The counter's start and bound, for reviewers").
 - **`STACK_CLEAN`** (new, then stricter) requires the listed probes -- the
   four NIST selects and the three vector scans the multiplications pass
   their masks to -- to leave zeros wherever they stored in their frames,
@@ -302,6 +322,21 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   bytes; HMAC-SHA512 1.08 at 4 MiB (ic-bench vg-hash, alternating builds,
   under load). A new compiled-code probe, `ct_sha512_avx2_bmi2_compress`;
   the AVX2 kernel's own code is unchanged.
+
+- **SHA-384 and SHA-512 compress two blocks at a time on x86-64** where the
+  CPU has AVX2, BMI1 and BMI2, over every run of two blocks or more: both
+  blocks' message schedules in `ymm` registers, two words of each block to
+  a register, with `W + K` stored for the scalar rounds of both, OpenSSL's
+  arrangement. The `W + K` area is wiped when the call returns. An odd
+  block over goes to the one-block kernel. Digests are unchanged; a new
+  test holds SHA-384, SHA-512, SHA-512/224 and SHA-512/256 to the portable
+  path at every length to 2048 bytes and random lengths to 64 KiB, one-shot
+  and fed in random pieces. SHA-512 about 1.3 times as fast from 1 KiB to
+  4 MiB (632 to 823 MiB/s at 4 MiB), SHA-384 about 1.2, HMAC-SHA512 1.27
+  at 4 MiB; against verified-garbage, parity from 1 KiB up where it was
+  about 0.78 (ic-bench vg-hash, eight alternating runs of each build,
+  medians of the per-run ratio to verified-garbage, under load). A new compiled-code probe,
+  `ct_sha512_avx2_bmi2_compress2`; the one-block kernels are unchanged.
 
 - **SHA-256's one-shot `digest` builds its padded tail in registers** on
   SHA-NI, rather than padding into a buffer and reading it back: no buffer

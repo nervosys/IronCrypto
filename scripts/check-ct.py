@@ -279,6 +279,9 @@ X86_ONLY = (
     # The same SHA-512 source compiled with BMI1 and BMI2 (`rorx`, `andn`),
     # which is what runs where the CPU has them.
     "ct_sha512_avx2_bmi2_compress",
+    # SHA-512 two blocks at a time, both schedules in `ymm` registers and
+    # `W + K` stored and wiped, which runs over two blocks or more.
+    "ct_sha512_avx2_bmi2_compress2",
     # ML-KEM's AVX2 routines that see secrets.
     "ct_mlkem_avx2_ntt",
     "ct_mlkem_avx2_inv_ntt",
@@ -571,6 +574,13 @@ X86_EXCUSE_CEILINGS = {
     # schedule group, over the eighty. The data decide no branch.
     "ct_sha512_avx2_compress": {"counter loop": 1},
     "ct_sha512_avx2_bmi2_compress": {"counter loop": 1},
+    # SHA-512 two blocks at a time: the first block's rounds with both
+    # schedules, eight passes of ten (`cmpq $688`/`jne`, the offset into the
+    # W + K area and K, spilled and reloaded), and the second block's, five
+    # passes of sixteen (`cmpq $1528`/`jne`, the offset kept in its slot and
+    # reloaded for each address: "spilled counters" from the slot). The wipe
+    # is written out.
+    "ct_sha512_avx2_bmi2_compress2": {"counter loop": 2},
     # ML-KEM's AVX2 routines need none. They were intrinsics with one counter
     # loop each in `ntt`, `basemul_add`, `compress_1`, `compress_11`,
     # `decode12` and `to_mont` and two in `inv_ntt`; they are now generated
@@ -786,6 +796,21 @@ X86_EXCUSE_CEILINGS = {
     # The same loop read alone, the kernel called with the masks' address.
     "ct_p256_ifma_scan": {"counter loop": 1},
     "ct_p384_ifma_scan": {"counter loop": 1},
+}
+
+# Probe parameters the counter rule takes as public where a loop's count or
+# bound is made from them: the argument register, by family. Every other
+# argument register of a probe holds a value the rule does not trust, so a
+# count made from it is refused, as one loaded from memory is. A function the
+# probe calls gets, for each argument register, what every call reaching it
+# passes (`x86_bodies`). docs/CONSTANT_TIME.md, "Loops on x86-64".
+X86_PUBLIC_ARGUMENTS = {
+    # `exp_bits`, the exponent's length in bits, the fourth argument: the
+    # window loop runs max(1, ceil(exp_bits / 4)) times (docs/CONSTANT_TIME.md,
+    # "The IFMA exponentiation").
+    "ct_rsa_ifma_pow_1024": ("c",),
+    "ct_rsa_ifma_pow_1536": ("c",),
+    "ct_rsa_ifma_pow_2048": ("c",),
 }
 
 # On aarch64 one rule (A64Body, below) excuses loops over a public count, and
@@ -1178,16 +1203,24 @@ def excuse(target, ins, i):
 # use the register for other values in between, a write to the register other
 # than a constant step does not disqualify it, provided a forward dataflow
 # over the loop shows that the register holds the counter at the instruction
-# whose flags the branch reads and on every edge back to the header. The
-# register holds it on entry to the header; a constant step keeps that, a
-# reload `movq off(%rsp), %r64` from the slot gives it what the slot holds,
-# and anything else loses it; the slot holds the counter after a store of the
-# whole register while the register holds it, and loses it at any other
-# store that names those bytes by `%rsp` and an offset. A store that reaches
-# the slot by an index or through another register is not seen: compiled
-# code does not address its own spill slots that way. The loop may not move
-# the stack pointer. A counter whose only writes are constant steps needs
-# none of this, and the rule reads it as before.
+# whose flags the branch reads and on every edge back to the header. On
+# entry to the header either the register holds it, or the slot does and no
+# register is assumed to; every edge back must hold at least what was
+# assumed. A constant step keeps what a register holds, a reload `movq
+# off(%rsp), %r64` from the slot gives that register what the slot holds,
+# and anything else loses it; the slot holds the counter after a store of a
+# whole register that holds it, which may be another register reloaded from
+# the slot, and loses it at any other store that names those bytes by `%rsp`
+# and an offset. (The slot-first start is SHA-512's two-block kernel, whose
+# second loop keeps its offset only in the slot, reloading it into a free
+# register for each address.) Any store the frame dataflow below places on
+# the slot -- by an index, through another register holding a frame address,
+# in a call that writes through an address passed to it -- loses it too, and
+# a slot whose address escapes is refused outright. The counter's value on
+# every edge into the loop, from the register or from the slot, must be
+# public ("Where a counter starts"). The loop may not move the stack pointer.
+# A counter whose only writes are constant steps needs none of the slot
+# tracking, but its start is held to the same requirement.
 
 _X86_FAMILIES = {}
 for _fam, _names in {
@@ -1334,23 +1367,207 @@ def _spill_reload(op, operands, family):
 def _writes_slot(op, operands, slot):
     """Whether an instruction stores into any of the eight bytes at
     `slot(%rsp)`, by naming the stack pointer and an offset. A store that
-    reaches them some other way -- indexed, or through another register -- is
-    not seen: see "spilled counters". A one-operand `mul` or `imul` names
-    its memory operand to read it, a multiplicand, and stores nothing there:
-    it writes rdx:rax."""
-    if not operands or _READ_ONLY.fullmatch(op):
-        return False
-    if _MUL_READS.fullmatch(op) and len(operands) == 1:
-        return False
-    m = _RSP_SLOT.fullmatch(operands[-1])
-    if not m:
-        return False
-    at = int(m[1] or 0)
-    # A move's size from its source or suffix; anything else is taken to be
-    # as wide as a vector store can be.
+    reaches them some other way -- indexed, or through another register --
+    is the frame dataflow's (`X86Body._frame`): see "spilled counters". A
+    one-operand `mul` or `imul` names its memory operand to read it, a
+    multiplicand, and stores nothing there: it writes rdx:rax. An exchange
+    stores into whichever of its operands is memory."""
+    return any(at < slot + 8 and slot < at + size
+               for at, size in (_rsp_offset(x, op, operands) for x in _stored(op, operands))
+               if at is not None)
+
+
+# Instructions that store into either operand.
+_EXCHANGE = re.compile(r"(?:xchg|xadd)[bwlq]?")
+
+
+def _stored(op, operands):
+    """The memory operands an AT&T instruction stores into: the last operand,
+    or for an exchange any operand, where it is memory; none for an
+    instruction that only reads (`cmp`, `test`, `push`), a one-operand
+    multiply or divide, which reads its operand, or a jump or call."""
+    if (not operands or _READ_ONLY.fullmatch(op) or op.startswith(("j", "call"))
+            or re.fullmatch(r"i?(?:mul|div)[bwlq]?", op) and len(operands) == 1):
+        return []
+    targets = operands if _EXCHANGE.fullmatch(op) else operands[-1:]
+    return [x for x in targets if "(" in x]
+
+
+def _store_size(op, operands):
+    """Bytes a store may write: a move's from its source or suffix, an
+    exchange's from its suffix; anything else is taken to be as wide as a
+    vector store can be."""
     store = _x86_store(op, operands)
-    size = store[0] if store else 64
-    return at < slot + 8 and slot < at + size
+    if store:
+        return store[0]
+    if _EXCHANGE.fullmatch(op):
+        return _X86_STORE_SIZE.get(op[-1], 8)
+    return 64
+
+
+def _rsp_offset(operand, op, operands):
+    """(offset, size) of a store at `off(%rsp)`; (None, None) otherwise."""
+    m = _RSP_SLOT.fullmatch(operand)
+    return (int(m[1] or 0), _store_size(op, operands)) if m else (None, None)
+
+
+# --- Where a counter starts, and what its bound is -------------------------
+#
+# A forward dataflow over a whole function body (`X86Body._frame`) records,
+# for each general-purpose register and each eight-byte stack slot stored
+# whole, where its value may have come from: "const", made in registers from
+# immediates alone; "arg", made from an argument register that holds a public
+# value on entry (X86_PUBLIC_ARGUMENTS for a probe's own parameters, or, for
+# a function the probe calls, whatever every call reaching it passes), or
+# from that and constants; "other", anything else -- a load from memory, a
+# vector register, a call's result, a register the caller left. Register
+# arithmetic unions its inputs, and so does a `cmov`, `set` or `adc` with the
+# instruction that set the flags it reads. The counter rule requires both
+# the counter's value and the compared register's, on every edge into the
+# loop, to be "const" or "arg".
+#
+# The same dataflow follows the stack pointer, a lower bound on each value
+# where moves of immediates and constant steps give one, and which registers
+# may hold an address in the frame (a copy of rsp, a `lea` from it). It lists
+# the frame bytes each store may reach: `off(%rsp)` exactly, an indexed
+# `off(%rsp,%r,s)` from `off + s * lo(r)` up where `r` has a lower bound and
+# anywhere otherwise, and the same through a register holding a frame
+# address, and a store through a pointer stepped in a counted loop between
+# its start and its value after the last iteration (`_loop_spans`). A call
+# to a Rust function in the file is read for what it stores
+# through each argument register (`_writes_through`), and those stores are
+# placed relative to the address the call passes; `memcpy` and `memset`
+# write their constant length at rdi. An address stored to memory, passed to
+# any other call, or passed to a function that may keep it, escapes, and
+# every slot from it up is out of the dataflow's sight from then on, and from
+# the start: a callee, or a store through a pointer loaded back, could write
+# it. An exchange (`xchg`, `xadd`) stores into both its operands.
+# A slot's value is not followed, and a spilled counter's slot is refused,
+# where it escapes. The address of an object is taken to reach the object,
+# which lies above it; compiled code does not derive a pointer below the
+# object it points into.
+
+_PUBLIC = frozenset({"const", "arg"})
+_CONST = frozenset({"const"})
+_OTHER = frozenset({"other"})
+_GPRS = ("a", "b", "c", "d", "si", "di", "bp", *(f"r{k}" for k in range(8, 16)))
+# Instructions that read the flags as a value.
+_FLAG_READS = re.compile(r"cmov\w+|set\w+|adc\w*|sbb\w*|rc[lr]\w*|adox\w*|pushf\w*|lahf")
+# Instructions that set every flag a `cmov`, `set` or `adc` reads from their
+# operands alone (`adc` and `sbb` from the carry too).
+_FLAGS_FROM_OPERANDS = re.compile(r"(?:cmp|test|add|sub|adc|sbb|and|or|xor|neg)[bwlq]?")
+# Instructions that write a register from `rax` (and set rdx from its sign).
+_SIGN_EXTEND = {"cqto", "cqo", "cltd", "cdq", "cwtd", "cltq", "cdqe", "cwtl", "cbtw"}
+# A 32-bit register name: a write to it clears the upper half.
+_DWORD = re.compile(r"%(?:e(?:ax|bx|cx|dx|si|di|bp)|r(?:8|9|1[0-5])d)")
+_VECTOR_OPERAND = re.compile(r"%(?:[xyz]mm\d+|k[0-7]|mm\d|st)\b")
+_X86_MEMORY = re.compile(r"([^(]*)\((%\w+)?(?:,(%\w+)?(?:,(\d+))?)?\)")
+
+
+def _memory(operand):
+    """(displacement, base, index, scale) of an AT&T memory operand, families
+    for registers; the displacement None where it is a symbol, the base None
+    where it is `%rip` or absent. None for anything that is not memory."""
+    m = _X86_MEMORY.fullmatch(operand)
+    if not m:
+        return None
+    text = m[1].strip()
+    if not text:
+        disp = 0
+    elif re.fullmatch(r"-?\d+", text):
+        disp = int(text)
+    elif re.fullmatch(r"-?0x[0-9a-f]+", text):
+        disp = int(text, 16)
+    else:
+        disp = None
+    return (disp, _family(m[2]) if m[2] else None, _family(m[3]) if m[3] else None,
+            int(m[4] or 1))
+
+
+def _immediate(operand):
+    text = operand[1:]
+    return int(text, 16) if re.fullmatch(r"-?0x[0-9a-f]+", text) else int(text)
+
+
+class _Frame:
+    """The state of `X86Body._frame` at one point: `org` and `lo` per register
+    family (where its value may have come from; a lower bound on it, signed,
+    where one is known), `flags` (where they may have come from), `sp` (the
+    stack pointer as (epoch, offset), an epoch starting at the entry and at
+    each `and` of it; None where unknown), `slots` ((epoch, offset) of an
+    eight-byte slot stored whole -> (org, lo)), `alias` (register family ->
+    the address it may hold, (epoch, offset, exact): an address in this
+    frame, or, in the epoch ("arg", family), in whatever an argument register
+    pointed to on entry; not exact where it may be any address from that
+    offset up, the offset None where it may be anywhere in the epoch; "?"
+    where not even the epoch is known). A path that leaves a register without
+    an address leaves it as the other path has it: it then reaches that
+    memory or none."""
+
+    __slots__ = ("org", "lo", "flags", "sp", "slots", "alias")
+
+    def __init__(self, org, lo, flags, sp, slots, alias):
+        self.org, self.lo, self.flags = org, lo, flags
+        self.sp, self.slots, self.alias = sp, slots, alias
+
+    def copy(self):
+        return _Frame(dict(self.org), dict(self.lo), self.flags, self.sp, dict(self.slots),
+                      dict(self.alias))
+
+    def __eq__(self, other):
+        return (self.org == other.org and self.lo == other.lo and self.flags == other.flags
+                and self.sp == other.sp and self.slots == other.slots
+                and self.alias == other.alias)
+
+    def join(self, new):
+        """What holds on both paths: origins united, a lower bound kept only
+        where the new path's is no lower (a loop that steps a value down loses
+        it at once, so that this ends), a slot only where both paths stored it,
+        an address that differs between them unplaced."""
+        org = {f: self.org.get(f, _OTHER) | new.org.get(f, _OTHER)
+               for f in set(self.org) | set(new.org)}
+        lo = {f: self.lo[f] for f in set(self.lo) & set(new.lo) if new.lo[f] >= self.lo[f]}
+        slots = {}
+        for k in set(self.slots) & set(new.slots):
+            (oa, la), (ob, lb) = self.slots[k], new.slots[k]
+            slots[k] = (oa | ob, la if la is not None and lb is not None and lb >= la else None)
+        alias = {}
+        for f in set(self.alias) | set(new.alias):
+            a, b = self.alias.get(f), new.alias.get(f)
+            if a is None or b is None or a == b:
+                alias[f] = b if a is None else a
+            elif a == "?" or b == "?" or a[0] != b[0]:
+                alias[f] = "?"
+            elif a[1] is None or b[1] is None or b[1] < a[1]:
+                alias[f] = (a[0], None, False)
+            else:
+                alias[f] = (a[0], a[1], False)
+        return _Frame(org, lo, self.flags | new.flags, self.sp if self.sp == new.sp else None,
+                      slots, alias)
+
+
+def _argument_epoch(epoch):
+    return isinstance(epoch, tuple) and epoch[0] == "arg"
+
+
+def _hits(region, key):
+    """Whether a store's `region` (see `X86Body._frame_step`) may reach any
+    of the eight bytes of the slot `key`, (epoch, offset). Two epochs of the
+    frame may overlap, and so may what two arguments point to; the frame and
+    what an argument pointed to on entry, which the frame lies below, do not."""
+    kind = region[0]
+    if kind == "any":
+        return True
+    epoch, at = region[1]
+    if epoch != key[0]:
+        return _argument_epoch(epoch) == _argument_epoch(key[0])
+    if at is None:
+        return True
+    if kind == "at":
+        return region[1][1] < key[1] + 8 and key[1] < region[1][1] + region[2]
+    if kind == "from":
+        return key[1] + 8 > region[1][1]
+    return key[1] < region[1][1]  # "below": a call's return address and frame
 
 
 # The cache of CPUID answers, read RIP-relative: the one memory operand the
@@ -1412,9 +1629,15 @@ class X86Body:
     # Callees whose input-freedom is being decided, against a cycle of calls.
     _checking = set()
 
-    def __init__(self, lines, defined=()):
+    def __init__(self, lines, defined=(), public=None, shared=None, rules=True):
         self.rules = {}
         self.defined = defined
+        # Shared between the bodies of one reading: `_writes_through`'s answers.
+        self.shared = {} if shared is None else shared
+        # Where each argument register's value comes from on entry, for the
+        # registers that hold a public one: see `x86_bodies`.
+        self.public = dict(public or {})
+        self._frame_entry = None
         self.copies = set()
         self.ins, labels = [], {}
         for line in lines:
@@ -1462,6 +1685,8 @@ class X86Body:
         self.loops = self._natural_loops()
         self._input_free_cache = None
         self.copies = self._stack_copies()
+        if not rules:
+            return
         for i, (op, operands) in enumerate(self.ins):
             rule = self._excuse(i, op, operands)
             if (rule is None and _JCC.fullmatch(op) and self._target(operands) is not None
@@ -1599,15 +1824,17 @@ class X86Body:
                                 body.add(p)
                                 stack.append(p)
                     loops.setdefault(h, set()).update(body)
+        self.dom = dom
         return loops
 
-    def _counter(self, body, family, at=None):
-        """Whether `family` is a counter of the loop `body`: written there only
-        by constant steps, and stepped at least once. None of the loop may be
-        a call, other than one `_loop_writes` allows, or otherwise write
-        registers this cannot see. With `at`, `(header, index)` of the loop
-        and of the instruction whose flags the branch reads, a counter the
-        compiler spills and reloads also counts (`_spilled_counter`)."""
+    def _counter(self, body, family, header, at=None):
+        """Whether `family` is a counter of the loop `body`, whose header is
+        `header`: written there only by constant steps, stepped at least once,
+        and public on every edge into the loop (`_public_on_entry`). None of
+        the loop may be a call, other than one `_loop_writes` allows, or
+        otherwise write registers this cannot see. With `at`, the index of the
+        instruction whose flags the branch reads, a counter the compiler
+        spills and reloads also counts (`_spilled_counter`)."""
         stepped = False
         for b in body:
             for i in self.blocks[b]:
@@ -1617,9 +1844,9 @@ class X86Body:
                     return False
                 if family in written:
                     if _step(op, operands) != family:
-                        return at is not None and self._spilled_counter(body, family, *at)
+                        return at is not None and self._spilled_counter(body, family, header, at)
                     stepped = True
-        return stepped
+        return stepped and self._public_on_entry(header, body, family=family)
 
     def _spilled_counter(self, body, family, header, at):
         """Whether `family` is a counter of the loop `body`, whose header is
@@ -1643,43 +1870,716 @@ class X86Body:
                                for slot in sorted(slots))
 
     def _holds_counter(self, body, family, header, at, slot):
-        """The dataflow of `_spilled_counter` for one slot: forward over the
-        loop, must, (the register holds the counter, the slot does). On entry
-        to the header the register holds it and the slot is unknown. A
-        constant step keeps what the register holds; a reload from the slot
-        gives it what the slot holds; any other write loses it. A store of
-        the whole register into the slot gives the slot what the register
-        holds; any other store that names those bytes loses it. The register
-        must hold the counter at `at` and on every edge back to the header."""
-        state = {header: (True, False)}
+        """The dataflow of `_spilled_counter` for one slot, from either of two
+        starting points: on entry to the header the register holds the
+        counter and the slot is unknown, or the slot holds it and no register
+        does. Either way what holds it on entry must hold a public value there
+        (`_public_on_entry`), and the slot's address must not escape the
+        function (`_frame`)."""
+        self._frame()
+        sp = self._frame_entry[header].sp
+        if sp is None or self._escaped((sp[0], sp[1] + slot)):
+            return False
+        return any(self._holds_counter_from(body, family, header, at, slot, start)
+                   and self._public_on_entry(header, body, **({"slot": slot} if start[1]
+                                                               else {"family": family}))
+                   for start in ((frozenset({family}), False), (frozenset(), True)))
+
+    def _holds_counter_from(self, body, family, header, at, slot, start):
+        """Forward over the loop, must, (the registers that hold the counter,
+        whether the slot does), from `start` at the header. A constant step
+        keeps what a register holds; a reload from the slot gives it what the
+        slot holds; any other write loses it. A store of a whole register
+        into the slot gives the slot what that register holds; any other
+        store that may reach those bytes loses it: by the stack pointer and an
+        offset, or as `_frame` places it (indexed, through a copy of the stack
+        pointer, a call below the stack pointer). `family` must hold the
+        counter at `at`, and every edge back to the header must hold at least
+        what `start` assumed there."""
+        sp = self._frame_entry[header].sp
+        key = (sp[0], sp[1] + slot)
+        regs0, held0 = start
+        state = {header: start}
         work = [header]
         while work:
             b = work.pop()
-            reg, held = state[b]
+            regs, held = state[b]
             for i in self.blocks[b]:
                 op, operands = self.ins[i]
-                if i == at and not reg:
+                if i == at and family not in regs:
                     return False
-                if _writes_slot(op, operands, slot):
-                    held = reg and op == "movq" and operands[0] == _QWORD.get(family)
-                if family in self._loop_writes(op, operands, i):
-                    if _spill_reload(op, operands, family) == slot:
-                        reg = held
-                    elif _step(op, operands) != family:
-                        reg = False
+                if _writes_slot(op, operands, slot) or any(
+                        _hits(r, key) for r in self._frame_regions.get(i, ())):
+                    src = _family(operands[0]) if op == "movq" and len(operands) == 2 else None
+                    exact = src is not None and _rsp_offset(operands[1], op, operands)[0] == slot
+                    held = exact and operands[0] == _QWORD.get(src) and src in regs
+                written = self._loop_writes(op, operands, i)
+                if written:
+                    kept = set(regs)
+                    for fam in written:
+                        if _spill_reload(op, operands, fam) == slot:
+                            if held:
+                                kept.add(fam)
+                            else:
+                                kept.discard(fam)
+                        elif _step(op, operands) != fam:
+                            kept.discard(fam)
+                    regs = frozenset(kept)
             for t in self.succ[b]:
                 if t not in body:
                     continue
                 if t == header:
-                    if not reg:
+                    if not regs0 <= regs or (held0 and not held):
                         return False
                     continue
-                new = (reg, held) if t not in state else (state[t][0] and reg,
+                new = (regs, held) if t not in state else (state[t][0] & regs,
                                                           state[t][1] and held)
                 if state.get(t) != new:
                     state[t] = new
                     work.append(t)
         return True
+
+    def _public_on_entry(self, header, body, family=None, slot=None):
+        """Whether, on every edge into the loop `body` at `header` from
+        outside it (and on entry to the function, where the header is its
+        first block), `family` holds a public value, "const" or "arg" in
+        `_frame`, or the slot at `slot(%rsp)` does, its address not escaping."""
+        self._frame()
+        entries = [self._frame_exit[p] for p in self._frame_exit
+                   if header in self.succ[p] and p not in body]
+        if header == 0:
+            entries.append(self._frame_initial())
+        if not entries:
+            return False
+        for st in entries:
+            if family is not None and not st.org.get(family, _OTHER) <= _PUBLIC:
+                return False
+            if slot is not None:
+                if st.sp is None:
+                    return False
+                k = (st.sp[0], st.sp[1] + slot)
+                value = st.slots.get(k)
+                if value is None or not value[0] <= _PUBLIC or self._escaped(k):
+                    return False
+        return True
+
+    def call_arguments(self):
+        """{callee: {argument register family: origins}} over every direct
+        call and tail jump in the body to a function in the file, the
+        origins united over the calls."""
+        if not getattr(self, "blocks", None):
+            return {}
+        self._frame()
+        return self._frame_calls
+
+    def _frame_initial(self):
+        org = {f: _OTHER for f in _GPRS}
+        org["sp"] = _CONST
+        for f, origins in self.public.items():
+            org[f] = origins
+        alias = {f: (("arg", f), 0, True) for f in _X86_ARGS}
+        return _Frame(org, {}, _OTHER, (0, 0), {}, alias)
+
+    def _frame(self):
+        """The forward dataflow described under "Where a counter starts",
+        computed once. A first pass finds the addresses that escape, and the
+        stores in counted loops it can bound (`_loop_spans`); where either
+        finds any, a second pass, which does not follow values through the
+        slots an escape reaches and places those stores as bounded, replaces
+        the first. Neither changes the addresses registers hold, which the
+        bounds are made from. Sets
+        `_frame_entry` and `_frame_exit` (the state at each block's start and
+        end), `_frame_regions` (the bytes each store may reach), `_escapes`
+        and `_frame_calls` (see `call_arguments`)."""
+        if self._frame_entry is not None:
+            return
+        self._static, self._spans = {}, {}
+        self._escapes = frozenset()
+        escapes = set()
+        states = self._frame_flow(escapes)
+        spans = self._loop_spans(states)
+        own = any(e == "?" or not _argument_epoch(e[0]) for e in escapes)
+        if spans or own:
+            self._spans = spans
+            if own:
+                self._escapes = frozenset(escapes)
+            escapes = set()
+            states = self._frame_flow(escapes)
+        self._escapes = frozenset(escapes)
+        self._frame_regions, self._frame_exit, self._frame_calls = {}, {}, {}
+        for b, entry in states.items():
+            st = entry.copy()
+            for i in self.blocks[b]:
+                name = self._frame_info(i)["name"]
+                if name in self.defined and self.ins[i][0].startswith(("call", "jmp")):
+                    org = {f: st.org.get(f, _OTHER) for f in _X86_ARGS}
+                    prev = self._frame_calls.get(name)
+                    self._frame_calls[name] = (org if prev is None else
+                                               {f: prev[f] | org[f] for f in org})
+                self._frame_regions[i] = self._frame_step(st, i, set())
+            self._frame_exit[b] = st
+        self._frame_entry = states
+
+    def _frame_flow(self, escapes):
+        states = {0: self._frame_initial()}
+        work = [0]
+        while work:
+            b = work.pop()
+            st = states[b].copy()
+            for i in self.blocks[b]:
+                self._frame_step(st, i, escapes)
+            for t in self.succ[b]:
+                new = st.copy() if t not in states else states[t].join(st)
+                if t not in states or new != states[t]:
+                    states[t] = new
+                    work.append(t)
+        return states
+
+    def _loop_spans(self, states):
+        """{store instruction: ("at", (epoch, offset), size)} for the stores
+        through a pointer stepped in a counted loop, which the flow alone
+        places from the pointer's start up: here placed between its start and
+        its value after the last iteration. The loop has one edge back, a
+        `jne` to the header whose flags come from `cmp $B` of a counter, or
+        from the counter's own step (B is zero). Counter and pointer are each
+        written in the loop only by one constant step, which runs exactly once
+        each time round: its block dominates the edge back and lies on no
+        cycle that avoids the header, and the counter's comes before the
+        compare. The counter starts from one immediate, the same on every
+        edge in, written in the block that edge leaves; the pointer from one
+        exact address. The loop then runs (B - start) / step times, a whole
+        positive number, or this bounds nothing: the counter would wrap."""
+        spans = {}
+        exits = {}
+        for h, body in self.loops.items():
+            latches = [u for u in body if h in self.succ[u]]
+            outside = [p for p in states if h in self.succ[p] and p not in body]
+            if len(latches) != 1 or not outside:
+                continue
+            u = latches[0]
+            writes, ok = {}, True
+            for b in body:
+                for i in self.blocks[b]:
+                    w = self._loop_writes(*self.ins[i], i)
+                    if w is None:
+                        ok = False
+                        break
+                    for f in w:
+                        writes.setdefault(f, []).append(i)
+                if not ok:
+                    break
+            if not ok:
+                continue
+
+            def stepped(f):
+                """(instruction, step) of `f`'s one write in the loop, where
+                it is a constant step run once each time round; else None."""
+                ws = writes.get(f, [])
+                if len(ws) != 1:
+                    return None
+                i = ws[0]
+                op, operands = self.ins[i]
+                if _step(op, operands) != f or op.startswith("lea"):
+                    return None
+                b = self.block_of[i]
+                if b not in self.dom.get(u, ()) or not self._once(body, h, b):
+                    return None
+                return i, self._frame_info(i)["delta"]
+
+            # The counter and its bound.
+            last = self.blocks[u][-1]
+            op, operands = self.ins[last]
+            if op != "jne" or self._target(operands) != h:
+                continue
+            at = next((j for j in range(last - 1, self.blocks[u][0] - 1, -1)
+                       if not _NO_FLAGS.fullmatch(self.ins[j][0])), None)
+            if at is None:
+                continue
+            sop, sargs = self.ins[at]
+            if (re.fullmatch(r"cmp[lq]", sop) and len(sargs) == 2 and _IMM.fullmatch(sargs[0])
+                    and _family(sargs[1])):
+                c, bound = _family(sargs[1]), _immediate(sargs[0])
+                wide = sop == "cmpq"
+            elif _step(sop, sargs) and not sop.startswith("lea"):
+                c, bound, wide = _step(sop, sargs), 0, _QWORD.get(_step(sop, sargs)) in sargs
+            else:
+                continue
+            step = stepped(c)
+            if step is None or (self.block_of[step[0]] == u and step[0] > at):
+                continue
+            starts = {self._immediate_start(p, c) for p in outside}
+            if len(starts) != 1 or None in starts:
+                continue
+            start, delta = starts.pop(), step[1]
+            # Where the compare or the step is 32 bits wide, both ends small
+            # enough that neither width wraps between them.
+            wide = wide and _QWORD.get(c) in self.ins[step[0]][1]
+            if not wide and not (0 <= start < 2**31 and 0 <= bound < 2**31):
+                continue
+            if delta == 0 or (bound - start) % delta or (bound - start) // delta <= 0:
+                continue
+            trips = (bound - start) // delta
+
+            # The pointers stepped with it.
+            for b in body:
+                for i in self.blocks[b]:
+                    for mem, size in self._frame_info(i).get("stores", ()):
+                        if mem is None or mem[2] is not None or mem[0] is None:
+                            continue
+                        disp, base = mem[0], mem[1]
+                        if base in (None, "sp"):
+                            continue
+                        moved = stepped(base)
+                        if moved is None:
+                            continue
+                        found = set()
+                        for p in outside:
+                            if p not in exits:
+                                st = states[p].copy()
+                                for j in self.blocks[p]:
+                                    self._frame_step(st, j, set())
+                                exits[p] = st
+                            found.add(exits[p].alias.get(base))
+                        a = found.pop() if len(found) == 1 else None
+                        if a is None or a == "?" or a[1] is None or not a[2]:
+                            continue
+                        reach = trips * moved[1]
+                        lo = a[1] + disp + min(0, reach)
+                        spans[i] = ("at", (a[0], lo), abs(reach) + size)
+        return spans
+
+    def _once(self, body, header, b):
+        """Whether block `b` of the loop `body` lies on no cycle within it
+        that avoids `header`: it runs at most once each time round."""
+        if b == header:
+            return True
+        seen, stack = set(), [s for s in self.succ[b] if s in body and s != header]
+        while stack:
+            x = stack.pop()
+            if x == b:
+                return False
+            if x not in seen:
+                seen.add(x)
+                stack.extend(s for s in self.succ[x] if s in body and s != header)
+        return True
+
+    def _immediate_start(self, p, f):
+        """The value the last write to `f` in block `p` gives it, where that
+        is `xor` of it with itself or a move of an immediate; else None."""
+        for j in range(self.blocks[p][-1], self.blocks[p][0] - 1, -1):
+            op, operands = self.ins[j]
+            w = self._loop_writes(op, operands, j)
+            if w is None:
+                return None
+            if f in w:
+                if _ZERO_IDIOM.fullmatch(op) and len(set(operands)) == 1:
+                    return 0
+                if (re.fullmatch(r"mov(?:abs)?[lq]", op) and len(operands) == 2
+                        and _IMM.fullmatch(operands[0])):
+                    n = _immediate(operands[0])
+                    return n & 0xFFFFFFFF if op == "movl" else n
+                return None
+        return None
+
+    def _escaped(self, key):
+        """Whether the slot `key` may be reached through an address that
+        escaped: one in the frame at or below its last byte, or in another
+        epoch of it, or one not placed."""
+        for e in self._escapes:
+            if e == "?":
+                return True
+            if _argument_epoch(e[0]):
+                continue
+            if e[0] != key[0] or e[1] is None or e[1] < key[1] + 8:
+                return True
+        return False
+
+    def _writes_through(self, name, f):
+        """What the function `name`, in the file, may store into through the
+        address its argument register `f` holds on entry, as regions relative
+        to that address: ("at", offset, size) or ("from", offset), the offset
+        None for anywhere. An empty list where it only reads through it. None
+        where the address, or one made from it, may outlive the call -- stored
+        to memory, passed to a call that may keep it -- or a store of its
+        cannot be placed."""
+        key = ("writes through", name, f)
+        if key not in self.shared:
+            self.shared[key] = None  # until shown, and against a cycle of calls
+            body = X86Body(self.defined[name], self.defined, shared=self.shared, rules=False)
+            found = None
+            if getattr(body, "blocks", None):
+                body._frame()
+                epoch = ("arg", f)
+                found = []
+                for regions in body._frame_regions.values():
+                    for r in regions:
+                        if r[0] == "any":
+                            found = None
+                            break
+                        if r[1][0] == epoch:
+                            found.append((r[0], r[1][1], r[2] if r[0] == "at" else None))
+                    if found is None:
+                        break
+                if any(e == "?" or e[0] == epoch for e in body._escapes):
+                    found = None
+            self.shared[key] = None if found is None else sorted(set(found), key=repr)
+        return self.shared[key]
+
+    def _copy_length(self, i):
+        """The constant length a "stack copy" call at `i` was given in rdx,
+        from the last write to it in the call's block; None if not one."""
+        for j in range(i - 1, self.blocks[self.block_of[i]][0] - 1, -1):
+            op, operands = self.ins[j]
+            written = _writes(op, operands)
+            if written is None or "d" in written:
+                if (written is not None and re.fullmatch(r"mov[lq]", op)
+                        and _IMM.fullmatch(operands[0]) and operands[1] in {"%edx", "%rdx"}):
+                    return _immediate(operands[0])
+                return None
+        return None
+
+    def _region(self, st, mem, size):
+        """The bytes a store to memory `mem` (as `_memory` gives it) of `size`
+        bytes may reach, in this frame or in what an argument points to:
+        ("at", (epoch, offset), size), ("from", (epoch, offset)) for every
+        byte from `offset` up (anywhere in the epoch where the offset is
+        None), or ("any",); None for memory neither can be."""
+        if mem is None:
+            return ("any",)
+        disp, base, index, scale = mem
+        if base == "sp" or base in st.alias:
+            start = self._address(st, base)
+            if start == "?":
+                return ("any",)
+            epoch, offset, exact = start
+            if offset is None or disp is None:
+                return ("from", (epoch, None))
+            at = offset + disp
+            if index is None:
+                return ("at", (epoch, at), size) if exact else ("from", (epoch, at))
+            if index == "sp" or index in st.alias or st.lo.get(index) is None:
+                return ("from", (epoch, None))
+            return ("from", (epoch, at + scale * st.lo[index]))
+        if index == "sp" or index in st.alias:
+            start = self._address(st, index)
+            return ("any",) if start == "?" else ("from", (start[0], None))
+        return None
+
+    @staticmethod
+    def _address(st, f):
+        """The address `f` may hold, as in `_Frame.alias`; the stack pointer's
+        own, exact, or "?" where it is not followed."""
+        if f == "sp":
+            return (*st.sp, True) if st.sp is not None else "?"
+        return st.alias[f]
+
+    def _frame_info(self, i):
+        """What `_frame_step` needs of instruction `i` that does not depend
+        on the state, computed once."""
+        info = self._static.get(i)
+        if info is not None:
+            return info
+        op, operands = self.ins[i]
+        name = operands[0].removesuffix("@PLT") if len(operands) == 1 else ""
+        info = {"name": name, "call": op.startswith("call")}
+        if info["call"]:
+            info["written"] = self._loop_writes(op, operands, i)
+            self._static[i] = info
+            return info
+        written = _writes(op, operands)
+        info["written"] = written
+        if written is None:
+            self._static[i] = info
+            return info
+        mov = re.fullmatch(r"(?:mov|lea|set|cvt|vmov)\w*", op) is not None
+        lea = re.fullmatch(r"lea[wlq]?", op) is not None
+        sources = operands[:-1] if mov else operands
+        reads = _x86_reads(op, operands)
+        if reads is not None:
+            reads = {f for f in reads if not f.startswith("v")}
+            # `_x86_reads` takes every operand of an instruction other than a
+            # move to be read; these write their last one (two for `mulx`)
+            # without reading it.
+            pure = (operands[-2:] if re.fullmatch(r"mulx[lq]?", op)
+                    else operands[-1:] if len(operands) == 3 and not re.fullmatch(r"sh[lr]d\w*", op)
+                    else [])
+            for x in pure:
+                if _family(x) and x not in operands[:len(operands) - len(pure)]:
+                    reads.discard(_family(x))
+            if _MUL_READS.fullmatch(op) and len(operands) == 1 or op in _SIGN_EXTEND:
+                reads.add("a")
+            elif re.fullmatch(r"mulx[lq]?", op):
+                reads.add("d")
+            elif re.fullmatch(r"cmpxchg\w*", op):
+                reads.add("a")
+            elif op in _IMPLICIT:
+                reads = None
+        loads = (not lea and any("(" in x for x in sources)) or op.startswith("pop")
+        vector = any(_VECTOR_OPERAND.search(x) for x in sources)
+        # Registers read whole, as values rather than to address memory.
+        direct = {_family(x) for x in sources if "(" not in x and _family(x)}
+        if reads is not None:
+            direct &= reads | {"sp"}
+        stores = _stored(op, operands)
+        dest = operands[-1] if operands else ""
+        info.update(
+            mov=mov, lea=lea, reads=reads, opaque=reads is None or loads or vector,
+            direct=direct, flag_reads=_FLAG_READS.fullmatch(op) is not None,
+            stores=[(_memory(x), _store_size(op, operands)) for x in stores],
+            # Registers whose value a store puts in memory.
+            stored_values=[_family(x) for x in operands if "(" not in x and _family(x)]
+            if stores else [],
+            push=re.fullmatch(r"push[wq]?", op) is not None,
+            pop=re.fullmatch(r"pop[wq]?", op) is not None,
+            pushed=(_family(operands[0]) if op.startswith("push") and operands
+                    and "(" not in operands[0] else None),
+            dest=dest, partial=_PARTIAL.fullmatch(dest) is not None,
+            dword=_DWORD.fullmatch(dest) is not None,
+            zero=_ZERO_IDIOM.fullmatch(op) is not None and len(set(operands)) == 1,
+            imm=(_immediate(operands[0]) if re.fullmatch(r"mov(?:abs)?[lq]", op)
+                 and len(operands) == 2 and _IMM.fullmatch(operands[0]) else None),
+            step=_step(op, operands),
+            copy=(_family(operands[0]) if op in {"movq", "movl"} and len(operands) == 2
+                  and "(" not in operands[0] else None),
+            reload=(int(_RSP_SLOT.fullmatch(operands[0])[1] or 0) if op == "movq"
+                    and len(operands) == 2 and _RSP_SLOT.fullmatch(operands[0]) else None),
+            spill=(int(_RSP_SLOT.fullmatch(stores[0])[1] or 0)
+                   if op == "movq" and len(stores) == 1 and _RSP_SLOT.fullmatch(stores[0])
+                   else None),
+            lea_mem=_memory(operands[0]) if lea and len(operands) == 2 else None,
+            flags=("keep" if _NO_FLAGS.fullmatch(op) or re.fullmatch(r"not[bwlq]?", op)
+                   or op.startswith(("j", "ret"))
+                   else "set" if _FLAGS_FROM_OPERANDS.fullmatch(op)
+                   and not re.fullmatch(r"(?:adc|sbb)\w*", op) else "add"),
+        )
+        if info["step"] is not None:
+            info["delta"] = (1 if op.startswith("inc") else -1 if op.startswith("dec")
+                             else _immediate(operands[0]) if op.startswith("add")
+                             else -_immediate(operands[0]) if op.startswith("sub")
+                             else _memory(operands[0])[0])
+        if "sp" in written:
+            imm = len(operands) == 2 and _IMM.fullmatch(operands[0]) and operands[1] == "%rsp"
+            if info["push"] or info["pop"]:
+                info["sp"] = ("by", -8 if info["push"] else 8)
+            elif imm and op in {"subq", "addq"}:
+                info["sp"] = ("by", _immediate(operands[0]) * (1 if op == "addq" else -1))
+            elif imm and op == "andq":
+                # Aligned down by an amount not known here: a new epoch.
+                info["sp"] = ("epoch",)
+            elif op.startswith("leave"):
+                info["sp"] = ("from", "bp", 8)
+            elif op == "movq" and len(operands) == 2 and _family(operands[0]):
+                info["sp"] = ("from", _family(operands[0]), 0)
+            elif (lea and info["lea_mem"] and info["lea_mem"][0] is not None
+                  and info["lea_mem"][2] is None and info["lea_mem"][1]):
+                info["sp"] = ("from", info["lea_mem"][1], info["lea_mem"][0])
+            else:
+                info["sp"] = ("unknown",)
+        self._static[i] = info
+        return info
+
+    def _frame_step(self, st, i, escapes):
+        """`st` after instruction `i`, in place; returns the regions the
+        instruction may store into (`_region`, and ("below", key) for a call:
+        its return address and its frame). Adds to `escapes` every address
+        the instruction lets outlive it."""
+        info = self._frame_info(i)
+
+        def escape(f):
+            if f == "sp" or f in st.alias:
+                a = self._address(st, f)
+                escapes.add(a if a == "?" else a[:2])
+
+        def forget(families):
+            for f in families:
+                st.org[f] = _OTHER
+                st.lo.pop(f, None)
+                st.alias.pop(f, None)
+
+        def kill(regions):
+            if st.slots and regions:
+                for k in [k for k in st.slots if any(_hits(r, k) for r in regions)]:
+                    del st.slots[k]
+
+        def through(callee, f):
+            """Regions a call or tail call to `callee` stores into through
+            what `f` holds; escapes it where that cannot be bounded."""
+            if f not in st.alias:
+                return []
+            writes = (self._writes_through(callee, f)
+                      if callee in self.defined and callee.startswith(_RUST_MANGLED) else None)
+            if writes is None:
+                escape(f)
+                return []
+            a = st.alias[f]
+            out = []
+            for kind, off, size in writes:
+                if a == "?":
+                    out.append(("any",))
+                elif a[1] is None or off is None:
+                    out.append(("from", (a[0], None)))
+                elif kind == "at" and a[2]:
+                    out.append(("at", (a[0], a[1] + off), size))
+                else:
+                    out.append(("from", (a[0], a[1] + off)))
+            return out
+
+        written = info["written"]
+        name = info["name"]
+        if info["call"]:
+            regions = [("below", st.sp)] if st.sp is not None else [("any",)]
+            if i in self.copies:
+                # `memcpy` or `memset`: it writes its length from rdi, and
+                # only reads what rsi points to.
+                dest, n = st.alias.get("di"), self._copy_length(i)
+                if dest is not None:
+                    regions.append(("any",) if dest == "?" or n is None
+                                   else ("from", (dest[0], None)) if dest[1] is None
+                                   else ("at", dest[:2], n) if dest[2]
+                                   else ("from", dest[:2]))
+            elif written is not None:
+                for f in _X86_ARGS:
+                    regions += through(name, f)
+            if written is None:
+                for f in list(st.alias):
+                    escape(f)
+                st.slots.clear()
+                written = set(_GPRS)
+            forget(written)
+            st.flags = _OTHER
+            kill(regions)
+            return regions
+        if written is None:
+            for f in list(st.alias):
+                escape(f)
+            forget(_GPRS)
+            st.slots.clear()
+            st.flags = _OTHER
+            return [("any",)]
+        regions = []
+        if name in self.defined and self.ins[i][0].startswith("jmp"):
+            # A tail call: what it is passed may be written or kept.
+            for f in _X86_ARGS:
+                regions += through(name, f)
+
+        if info["opaque"]:
+            value = _OTHER
+        else:
+            value = frozenset().union(*(st.org.get(f, _OTHER) for f in info["reads"])) or _CONST
+            if info["flag_reads"]:
+                value |= st.flags
+
+        # Stores, and addresses stored.
+        for f in info["stored_values"]:
+            escape(f)
+        for mem, size in info["stores"]:
+            r = self._spans.get(i) or self._region(st, mem, size)
+            if r is not None:
+                regions.append(r)
+        if info["push"]:
+            if info["pushed"] is not None:
+                escape(info["pushed"])
+            regions.append(("at", (st.sp[0], st.sp[1] - 8), 8) if st.sp is not None
+                           else ("any",))
+        kill(regions)
+        if info["spill"] is not None and st.sp is not None:
+            k = (st.sp[0], st.sp[1] + info["spill"])
+            src = self.ins[i][1][0]
+            if _IMM.fullmatch(src):
+                st.slots[k] = (_CONST, _immediate(src))
+            elif _family(src) and src == _QWORD[_family(src)]:
+                st.slots[k] = (st.org.get(_family(src), _OTHER), st.lo.get(_family(src)))
+
+        # The stack pointer.
+        if "sp" in written:
+            how = info["sp"]
+            if how[0] == "by":
+                st.sp = None if st.sp is None else (st.sp[0], st.sp[1] + how[1])
+            elif how[0] == "epoch":
+                st.sp = (("and", i), 0)
+            elif how[0] == "from":
+                start = st.alias.get(how[1])
+                st.sp = (None if start in (None, "?") or not start[2] or start[1] is None
+                         or _argument_epoch(start[0]) else (start[0], start[1] + how[2]))
+            else:
+                st.sp = None
+
+        # The registers written.
+        for f in written - {"sp"}:
+            org, lo, alias = value, None, None
+            mine = _family(info["dest"]) == f
+            if info["partial"] and mine:
+                org = value | st.org.get(f, _OTHER)
+            elif info["zero"]:
+                org, lo = _CONST, 0
+            elif info["imm"] is not None:
+                n = info["imm"]
+                org, lo = _CONST, (n & 0xFFFFFFFF if self.ins[i][0] == "movl" else n)
+            elif info["step"] == f:
+                org = st.org.get(f, _OTHER)
+                if st.lo.get(f) is not None:
+                    lo = st.lo[f] + info["delta"]
+                a = st.alias.get(f)
+                if a is not None:
+                    alias = ("?" if a == "?" else (a[0], None, False) if a[1] is None
+                             else (a[0], a[1] + info["delta"], a[2]))
+            elif info["copy"] is not None:
+                src = info["copy"]
+                quad = self.ins[i][0] == "movq"
+                org = _CONST if src == "sp" else st.org.get(src, _OTHER)
+                lo = st.lo.get(src) if quad else None
+                if src == "sp" or src in st.alias:
+                    a = self._address(st, src)
+                    alias = a if quad or a == "?" else (a[0], None, False)
+            elif info["reload"] is not None:
+                k = None if st.sp is None else (st.sp[0], st.sp[1] + info["reload"])
+                if k in st.slots and not self._escaped(k):
+                    org, lo = st.slots[k]
+            elif info["lea"]:
+                mem = info["lea_mem"]
+                if mem is None:
+                    org = _OTHER
+                else:
+                    disp, base, index, scale = mem
+                    if base == "sp" or base in st.alias:
+                        a = self._address(st, base)
+                        alias = ("?" if a == "?"
+                                 else (a[0], a[1] + disp, a[2])
+                                 if a[1] is not None and disp is not None and index is None
+                                 else (a[0], None, False))
+                    elif index == "sp" or index in st.alias:
+                        a = self._address(st, index)
+                        alias = "?" if a == "?" else (a[0], None, False)
+                    elif (disp is not None and index is None and base is not None
+                          and st.lo.get(base) is not None):
+                        lo = st.lo[base] + disp
+            elif not info["pop"] and any(r == "sp" or r in st.alias for r in info["direct"]):
+                # Arithmetic on an address: somewhere in the same memory.
+                found = {self._address(st, r) for r in info["direct"]
+                         if r == "sp" or r in st.alias}
+                epochs = {a if a == "?" else a[0] for a in found}
+                alias = ((epochs.pop(), None, False) if len(epochs) == 1 and "?" not in epochs
+                         else "?")
+            # A 32-bit write clears the upper half: at least zero, and no
+            # more is taken from 32-bit arithmetic, which wraps.
+            if info["dword"] and mine and info["imm"] is None:
+                lo = 0
+            st.org[f] = org
+            if lo is None:
+                st.lo.pop(f, None)
+            else:
+                st.lo[f] = lo
+            if alias is None:
+                st.alias.pop(f, None)
+            else:
+                st.alias[f] = alias
+
+        # The flags.
+        if info["flags"] != "keep":
+            flags = (_OTHER if info["opaque"] else
+                     frozenset().union(*(st.org.get(f, _OTHER) for f in info["reads"])) or _CONST)
+            st.flags = flags if info["flags"] == "set" else st.flags | flags
+        return regions
 
     def _invariant(self, body, family):
         for b in body:
@@ -1755,13 +2655,14 @@ class X86Body:
             exits = [s for s in successors if s not in body]
             if not (target == header or exits):
                 continue
-            where = (header, at)
             if counters is None:
+                # The bound must be fixed in the loop and public on entry.
                 r1, r2 = fixed
-                if ((self._counter(body, r1, where) and self._invariant(body, r2))
-                        or (self._counter(body, r2, where) and self._invariant(body, r1))):
+                if any(self._counter(body, c, header, at) and self._invariant(body, k)
+                       and self._public_on_entry(header, body, family=k)
+                       for c, k in ((r1, r2), (r2, r1))):
                     return "counter loop"
-            elif all(self._counter(body, c, where) for c in counters):
+            elif all(self._counter(body, c, header, at) for c in counters):
                 return "counter loop"
         return None
 
@@ -1916,7 +2817,7 @@ class X86Body:
             return False  # a branch within a loop, which is not a guard
         past = self.blocks[target][0]
         for header, body in self.loops.items():
-            if b in body or not self._counter(body, reg):
+            if b in body or not self._counter(body, reg, header):
                 continue
             for u in body:
                 last = self.blocks[u][-1]
@@ -2292,6 +3193,46 @@ def external_body(target, symbol):
     return body
 
 
+def x86_bodies(probe, functions, cache=None):
+    """{name: X86Body} for the probe and every function it reaches by a direct
+    call or tail jump, each built knowing which of its argument registers hold
+    a public value on entry: for the probe, those X86_PUBLIC_ARGUMENTS names;
+    for a callee, those that every call reaching it passes public ("const" or
+    "arg" in `X86Body._frame`), with that origin. Starts from no callee
+    argument public and adds what the calls show, to a fixed point. `cache`,
+    a dict, keeps bodies across probes."""
+    cache = {} if cache is None else cache
+    declared = {f: frozenset({"arg"}) for f in X86_PUBLIC_ARGUMENTS.get(probe, ())}
+    args = {probe: declared}
+    for _ in range(64):
+        built, sites, stack = {}, {}, [probe]
+        while stack:
+            name = stack.pop()
+            if name in built:
+                continue
+            given = args.get(name, {})
+            key = (name, tuple(sorted(given.items(), key=lambda item: item[0])))
+            if key not in cache:
+                cache[key] = X86Body(functions[name], functions, given,
+                                     shared=cache.setdefault("reads only", {}))
+            built[name] = cache[key]
+            for callee, org in built[name].call_arguments().items():
+                prev = sites.get(callee)
+                sites[callee] = org if prev is None else {f: prev[f] | org[f] for f in org}
+                stack.append(callee)
+        new = {probe: declared}
+        for callee, org in sites.items():
+            public = {f: o for f, o in org.items() if o <= _PUBLIC}
+            if callee == probe:
+                # A probe that calls itself keeps only what every call passes.
+                public = {f: o | declared[f] for f, o in public.items() if f in declared}
+            new[callee] = public
+        if new == args:
+            return built
+        args = new
+    raise ValueError(f"{probe}: the arguments passed between its functions did not settle")
+
+
 def inspect(assembly, target, excused=None, only=None):
     """Forbidden instructions in the probes, as findings.
 
@@ -2315,7 +3256,8 @@ def inspect(assembly, target, excused=None, only=None):
     def walk(probe, name, lines, seen):
         ins = instructions_of(lines)
         pools = pool_jumps(lines) if target.startswith("thumb") else set()
-        loops = (X86Body(lines, functions).rules if x86 and probe in X86_EXCUSE_CEILINGS
+        loops = ((x86_built[probe].get(name) or X86Body(lines, functions)).rules
+                 if x86 and probe in X86_EXCUSE_CEILINGS
                  else A64Body(lines, functions).rules if a64 and probe in AARCH64_EXCUSE_CEILINGS
                  else {})
         ceilings = (X86_EXCUSE_CEILINGS if x86 else AARCH64_EXCUSE_CEILINGS).get(probe, {})
@@ -2358,9 +3300,14 @@ def inspect(assembly, target, excused=None, only=None):
             where = probe if name == probe else f"{probe} -> {name}"
             failures.append(f"{where}: {line.strip()}")
 
+    # x86-64: every body a listed probe reaches, built once per probe with the
+    # public values its argument registers hold (`x86_bodies`).
+    x86_built, cache = {}, {}
     for name in symbols_for(target) if only is None else only:
         if not instructions_of(functions[name]):
             failures.append(f"{name}: empty body")
+        if x86 and name in X86_EXCUSE_CEILINGS:
+            x86_built[name] = x86_bodies(name, functions, cache)
         walk(name, name, functions[name], {name})
     return failures
 
