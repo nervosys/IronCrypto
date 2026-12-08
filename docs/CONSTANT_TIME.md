@@ -227,7 +227,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
   without IFMA, on one buffer" below.
 
 - On x86-64 only, on AVX2, P-256's generator table scan
-  (`ct_p256_scan_avx2`), SHA-512's compression (`ct_sha512_avx2_compress`) and
+  (`ct_p256_scan_avx2`), SHA-512's compression (`ct_sha512_avx2_compress`,
+  and the same source compiled with BMI1 and BMI2,
+  `ct_sha512_avx2_bmi2_compress`) and
   ML-KEM's routines that see secrets (`ct_mlkem_avx2_*`, eleven; generated
   assembly since 2026-12-03). See "ML-KEM, P-256's table scan and SHA-512 on
   AVX2" below, and its "ML-KEM's AVX2 kernels as generated assembly".

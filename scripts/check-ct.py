@@ -270,6 +270,9 @@ X86_ONLY = (
     "ct_gcm_clmul8_seal", "ct_gcm_clmul8_open", "ct_gcm_clmul8_group",
     # P-256's generator table scan and SHA-512's compression, on AVX2.
     "ct_p256_scan_avx2", "ct_sha512_avx2_compress",
+    # The same SHA-512 source compiled with BMI1 and BMI2 (`rorx`, `andn`),
+    # which is what runs where the CPU has them.
+    "ct_sha512_avx2_bmi2_compress",
     # ML-KEM's AVX2 routines that see secrets.
     "ct_mlkem_avx2_ntt",
     "ct_mlkem_avx2_inv_ntt",
@@ -558,6 +561,7 @@ X86_EXCUSE_CEILINGS = {
     # SHA-512 on AVX2: `addq $5, %r15`/`cmpq $80`/`jne`, the five rounds to a
     # schedule group, over the eighty. The data decide no branch.
     "ct_sha512_avx2_compress": {"counter loop": 1},
+    "ct_sha512_avx2_bmi2_compress": {"counter loop": 1},
     # ML-KEM's AVX2 routines need none. They were intrinsics with one counter
     # loop each in `ntt`, `basemul_add`, `compress_1`, `compress_11`,
     # `decode12` and `to_mont` and two in `inv_ntt`; they are now generated

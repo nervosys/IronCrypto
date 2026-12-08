@@ -72,6 +72,23 @@ pub mod ct_probes {
         unsafe { super::avx2_512::compress(h, w, block) }
     }
 
+    /// The same compression compiled with BMI1 and BMI2, which is the one
+    /// that runs where the CPU has them.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2, BMI1 and BMI2.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2")]
+    pub unsafe fn sha512_avx2_bmi2_compress(
+        h: &mut [u64; 8],
+        w: &mut [u64; 80],
+        block: &[u8; 128],
+    ) {
+        // SAFETY: as the caller guarantees, and `block` is 128 bytes.
+        unsafe { super::avx2_512::compress_bmi2(h, w, block) }
+    }
+
     /// HMAC-SHA256's two key-pad compressions, the outer pad made from the
     /// inner in registers.
     ///
@@ -152,6 +169,26 @@ pub(crate) fn avx2() -> bool {
         2 => false,
         _ => {
             let have = std::is_x86_feature_detected!("avx2");
+            CACHED.store(u8::from(!have) + 1, Ordering::Relaxed);
+            have
+        }
+    }
+}
+
+/// Whether this CPU has AVX2, BMI1 and BMI2, for
+/// [`avx2_512::compress_bmi2`]. Asked once.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+fn avx2_bmi() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    // 0 not yet asked, 1 yes, 2 no.
+    static CACHED: AtomicU8 = AtomicU8::new(0);
+    match CACHED.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let have = std::is_x86_feature_detected!("avx2")
+                && std::is_x86_feature_detected!("bmi1")
+                && std::is_x86_feature_detected!("bmi2");
             CACHED.store(u8::from(!have) + 1, Ordering::Relaxed);
             have
         }
@@ -745,6 +782,22 @@ impl Drop for Core512 {
 /// hardware instruction, changing the algorithm. The remaining gap here is the
 /// vectorised schedule, and even that addresses only the third or so of the
 /// work the schedule represents, since the rounds are inherently serial.
+///
+/// Since then (2026-12-07): the AVX2 kernel is also compiled with BMI1 and
+/// BMI2 (`avx2_512::compress_bmi2`), for `rorx` and `andn`, which took about
+/// a tenth off a block. Two more changes were tried on that build and
+/// measured, in one process, alternating, on a loaded Zen 5 with every core's
+/// sibling busy, and are not in it: unrolling all eighty rounds, which took
+/// the loop's spills from forty to twenty-four and changed nothing measurable;
+/// and reordering the round so that `h + K + W` and `Ch` are summed before
+/// `Sigma1` joins, which shortens the chain from `e` to the next `e` from
+/// seven instructions to four (LLVM puts the constant last, after `Sigma1`)
+/// and also changed nothing measurable. On a core shared with another thread
+/// the rounds are limited by how many instructions they issue, not by that
+/// chain. verified-garbage, about 1.3 times faster per block on the same
+/// machine, issues fewer: OpenSSL's arrangement, the schedule of two blocks at
+/// once in `ymm` registers, `W + K` stored for the rounds, and the second
+/// block's rounds with no vector work at all. That is a different kernel.
 impl Core512 {
     const fn new(iv: [u64; 8]) -> Self {
         Self {
@@ -780,6 +833,13 @@ impl Core512 {
         // The schedule is about a third of the work and is the only part with
         // anything to run in parallel; the rounds are a chain. So the backends
         // differ in how `w` is filled and share everything after it.
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if avx2_bmi() {
+            // SAFETY: `avx2_bmi()` is the feature test this requires, and
+            // `block` is one block by `update`'s chunking.
+            unsafe { avx2_512::compress_bmi2(h, w, block) };
+            return;
+        }
         #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if avx2() {
             // SAFETY: `avx2()` is the feature test this requires, and `block`
@@ -910,33 +970,43 @@ impl Core512 {
         }
     }
 
-    /// The chaining value after all of `data`, padded, from a fresh state:
-    /// the whole blocks straight from `data`, and the padded tail from a
-    /// buffer of its own. (SHA-256's, `x86::digest`, builds its tail in
-    /// registers instead.)
+    /// The chaining value after all of `data`, padded, from the starting
+    /// value in `h`: the whole blocks straight from `data`, and the padded
+    /// tail from a buffer of its own. (SHA-256's, `x86::digest`, builds its
+    /// tail in registers instead.)
     ///
     /// `update` and `finalize` copy a short message into `buf`, build the
     /// padding in a second buffer, copy the block out of `buf` again to
     /// compress it, and wipe `buf` and `h` once in `finalize` and again on
     /// drop. Skipping that took a 64-byte SHA-512 from about 245 ns to about
     /// 220 ns (medians of alternating runs on a loaded machine), around a
-    /// compression of about 155. The tail buffer, which holds the end of the
-    /// message, is a
-    /// [`Scratch`] and is wiped when it drops; the state, `buf` and the
-    /// schedule are wiped by `Core512`'s drop as before.
+    /// compression of about 155.
+    ///
+    /// No `Core512` either: this used to run on one, for its chaining value
+    /// and schedule, and so zeroed its 128-byte block buffer on creation and
+    /// wiped it again on drop although nothing here writes to it. The
+    /// schedule and the padded tail are [`Scratch`] guards, wiped when they
+    /// drop; the caller wipes `h`. The tail is one block, reused for the
+    /// second when the length does not fit after the message.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
-    fn one_shot(&mut self, data: &[u8]) -> [u64; 8] {
+    fn one_shot(h: &mut [u64; 8], data: &[u8]) {
+        let mut w = Scratch::new([0u64; 80]);
         let whole = data.len() - data.len() % 128;
-        self.compress_blocks(&data[..whole]);
+        for block in data[..whole].chunks_exact(128) {
+            Self::compress_hw(h, &mut w, block);
+        }
         let rest = &data[whole..];
-        let mut tail = Scratch::new([0u8; 256]);
+        let mut tail = Scratch::new([0u8; 128]);
         tail[..rest.len()].copy_from_slice(rest);
         tail[rest.len()] = 0x80;
-        let end = if rest.len() < 112 { 128 } else { 256 };
+        if rest.len() >= 112 {
+            // No room for the length: this block, then one of zeros and it.
+            Self::compress_hw(h, &mut w, &tail[..]);
+            tail.fill(0);
+        }
         let bits = (data.len() as u128).wrapping_mul(8);
-        tail[end - 16..end].copy_from_slice(&bits.to_be_bytes());
-        self.compress_blocks(&tail[..end]);
-        self.h
+        tail[112..].copy_from_slice(&bits.to_be_bytes());
+        Self::compress_hw(h, &mut w, &tail[..]);
     }
 }
 
@@ -1059,7 +1129,8 @@ macro_rules! sha2_64 {
             fn digest(data: &[u8]) -> Self::Output {
                 #[cfg(all(target_arch = "x86_64", feature = "std"))]
                 {
-                    let mut h = Self::default().0.one_shot(data);
+                    let mut h = $iv;
+                    Core512::one_shot(&mut h, data);
                     let mut out = [0u8; $out];
                     for (o, w) in out.chunks_mut(8).zip(h) {
                         o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
@@ -1402,9 +1473,9 @@ mod tests {
 
     /// The SHA-512 family's one-shot `digest`, which pads into a buffer of its
     /// own, against the portable schedule and rounds over a message padded by
-    /// hand, at every length to 600 bytes from an unaligned start: both sides
-    /// of the 112-byte boundary where the padding takes a second block, for
-    /// every output length.
+    /// hand, at every length to 1024 bytes from an unaligned start: both
+    /// sides of the 112-byte boundary where the padding takes a second block,
+    /// for every output length, and on this CPU's SHA-512 kernel.
     #[test]
     fn the_sha512_one_shot_digest_matches_the_portable_streaming_one() {
         fn portable<const N: usize>(iv: [u64; 8], msg: &[u8]) -> [u8; N] {
@@ -1426,8 +1497,8 @@ mod tests {
             }
             out
         }
-        let source = pattern(603, 11);
-        for len in 0..=600usize {
+        let source = pattern(1027, 11);
+        for len in 0..=1024usize {
             let msg = &source[3..3 + len];
             assert_eq!(
                 Sha512::digest(msg),
@@ -1621,7 +1692,11 @@ mod tests {
 
         probe::reset();
         let _ = <Sha512 as Digest>::digest(&msg);
-        assert_eq!(probe::snapshot(), (1, 0), "sha-512 one-shot: padded tail");
+        assert_eq!(
+            probe::snapshot(),
+            (2, 0),
+            "sha-512 one-shot: schedule and padded tail"
+        );
 
         probe::reset();
         assert!(hmac_sha256_one_shot(b"key", &msg).is_some());
@@ -1765,8 +1840,15 @@ mod tests {
     #[test]
     fn the_active_sha256_path_is_reported() {
         println!(
-            "sha-256 backend: {}",
-            if sha_ni() { "SHA-NI" } else { "portable" }
+            "sha-256 backend: {}; sha-512 backend: {}",
+            if sha_ni() { "SHA-NI" } else { "portable" },
+            if avx2_bmi() {
+                "AVX2 with BMI2"
+            } else if avx2() {
+                "AVX2"
+            } else {
+                "portable"
+            },
         );
     }
 

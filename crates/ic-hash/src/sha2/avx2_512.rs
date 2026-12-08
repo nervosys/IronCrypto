@@ -170,6 +170,76 @@ pub unsafe fn schedule(block: &[u8], w: &mut [u64; 80]) {
     }
 }
 
+/// The compression of one block, shared by [`compress`] and
+/// [`compress_bmi2`]: the same source, compiled twice with different
+/// instructions allowed. A macro rather than an `#[inline(always)]` function,
+/// so that each copy is compiled under its caller's target features.
+macro_rules! compress_body {
+    ($h:ident, $w:ident, $block:ident) => {{
+        let (h, w, block) = ($h, $w, $block);
+        debug_assert_eq!(block.len(), 128);
+        load_block(w, block);
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
+
+        // One round, on `w[$i]`. The working variables rotate by renaming, which
+        // costs nothing; an explicit eight-fold unroll was measured on the scalar
+        // path and changed nothing in either direction.
+        macro_rules! round {
+            ($i:expr) => {{
+                let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+                let ch = (e & f) ^ ((!e) & g);
+                let t1 = hh
+                    .wrapping_add(s1)
+                    .wrapping_add(ch)
+                    .wrapping_add(K512[$i])
+                    .wrapping_add(w[$i]);
+                let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+                let maj = (a & b) ^ (a & c) ^ (b & c);
+                let t2 = s0.wrapping_add(maj);
+                hh = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(t1);
+                d = c;
+                c = b;
+                b = a;
+                a = t1.wrapping_add(t2);
+            }};
+        }
+
+        // Sixteen groups of four words, spread over eighty rounds five at a time.
+        //
+        // There are sixty-four words to build and eighty rounds to hide them in,
+        // so grouping four words with four rounds leaves the last sixteen rounds
+        // with nothing to overlap and bunches the vector work into the first
+        // sixty-four. Five rounds per group spreads it across the whole block.
+        //
+        // The ordering still works: the group at round `5k` builds `w[16 + 4k ..
+        // 20 + 4k]`, and round `j` reads `w[j]`, which was built at round
+        // `5(j-16)/4 < j` for every `j` below eighty.
+        let mut i = 0;
+        while i < 80 {
+            extend4(w, 16 + (i / 5) * 4);
+            round!(i);
+            round!(i + 1);
+            round!(i + 2);
+            round!(i + 3);
+            round!(i + 4);
+            i += 5;
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }};
+}
+
 /// Compress one block into `h`.
 ///
 /// # Safety
@@ -179,66 +249,26 @@ pub unsafe fn schedule(block: &[u8], w: &mut [u64; 80]) {
 /// wiped once per hash rather than once per block.
 #[target_feature(enable = "avx2")]
 pub unsafe fn compress(h: &mut [u64; 8], w: &mut [u64; 80], block: &[u8]) {
-    debug_assert_eq!(block.len(), 128);
-    load_block(w, block);
+    compress_body!(h, w, block)
+}
 
-    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
-
-    // One round, on `w[$i]`. The working variables rotate by renaming, which
-    // costs nothing; an explicit eight-fold unroll was measured on the scalar
-    // path and changed nothing in either direction.
-    macro_rules! round {
-        ($i:expr) => {{
-            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K512[$i])
-                .wrapping_add(w[$i]);
-            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }};
-    }
-
-    // Sixteen groups of four words, spread over eighty rounds five at a time.
-    //
-    // There are sixty-four words to build and eighty rounds to hide them in,
-    // so grouping four words with four rounds leaves the last sixteen rounds
-    // with nothing to overlap and bunches the vector work into the first
-    // sixty-four. Five rounds per group spreads it across the whole block.
-    //
-    // The ordering still works: the group at round `5k` builds `w[16 + 4k ..
-    // 20 + 4k]`, and round `j` reads `w[j]`, which was built at round
-    // `5(j-16)/4 < j` for every `j` below eighty.
-    let mut i = 0;
-    while i < 80 {
-        extend4(w, 16 + (i / 5) * 4);
-        round!(i);
-        round!(i + 1);
-        round!(i + 2);
-        round!(i + 3);
-        round!(i + 4);
-        i += 5;
-    }
-
-    h[0] = h[0].wrapping_add(a);
-    h[1] = h[1].wrapping_add(b);
-    h[2] = h[2].wrapping_add(c);
-    h[3] = h[3].wrapping_add(d);
-    h[4] = h[4].wrapping_add(e);
-    h[5] = h[5].wrapping_add(f);
-    h[6] = h[6].wrapping_add(g);
-    h[7] = h[7].wrapping_add(hh);
+/// [`compress`], compiled with BMI1 and BMI2 allowed as well.
+///
+/// The source is the same; what changes is the instructions the compiler may
+/// pick for the scalar rounds, which are most of the work. BMI2's `rorx`
+/// rotates into a register of its own choosing, where `ror` overwrites its
+/// operand: the round takes six rotations, each of a value it still needs,
+/// so without `rorx` each was a copy and then a rotate, and the copies also
+/// cost the registers the round is short of. BMI1's `andn` is `!e & g` in
+/// one instruction. Measured on one block, in one process, alternating, on a
+/// loaded Zen 5: about 0.89 of [`compress`]'s time.
+///
+/// # Safety
+///
+/// As [`compress`], and the CPU must also have BMI1 and BMI2.
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+pub unsafe fn compress_bmi2(h: &mut [u64; 8], w: &mut [u64; 80], block: &[u8]) {
+    compress_body!(h, w, block)
 }
 
 #[cfg(test)]
@@ -347,6 +377,57 @@ mod tests {
             super::super::Core512::rounds(&mut h_s, &w_s);
             assert_eq!(h_v, h_s, "case {case}, chained");
         }
+    }
+
+    /// The BMI2 build of the same source against the portable compression,
+    /// as the test above holds the AVX2 one: one block at a time and chained,
+    /// over the same mix of blocks, and through `check_sha512_kernel`'s block
+    /// counts and starting states. Only the instructions differ, but the
+    /// compression on this CPU is this one, so it is checked on its own.
+    #[test]
+    fn the_bmi2_compress_agrees_with_the_portable_one() {
+        if !(std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("bmi1")
+            && std::is_x86_feature_detected!("bmi2"))
+        {
+            println!("no AVX2 with BMI1 and BMI2; compress_bmi2 was not exercised");
+            return;
+        }
+        let mut state = 0x0bad_cafe_1234_5678u64;
+        let mut next = || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        };
+        let mut h_v = [1u64, 2, 3, 4, 5, 6, 7, 8];
+        let mut h_s = h_v;
+        let mut w_v = [0u64; 80];
+        let mut w_s = [0u64; 80];
+        for case in 0..300 {
+            let mut block = [0u8; 128];
+            match case {
+                0 => {}
+                1 => block = [0xff; 128],
+                _ => {
+                    for chunk in block.chunks_exact_mut(8) {
+                        chunk.copy_from_slice(&next().to_le_bytes());
+                    }
+                }
+            }
+            // SAFETY: AVX2, BMI1 and BMI2 detected above; 128 bytes.
+            unsafe { compress_bmi2(&mut h_v, &mut w_v, &block) };
+            super::super::Core512::schedule(&mut w_s, &block);
+            super::super::Core512::rounds(&mut h_s, &w_s);
+            assert_eq!(h_v, h_s, "case {case}, chained");
+        }
+        super::super::tests::check_sha512_kernel(|h, data| {
+            let mut w = [0u64; 80];
+            for block in data.chunks_exact(128) {
+                // SAFETY: as above.
+                unsafe { compress_bmi2(h, &mut w, block) };
+            }
+        });
     }
 
     /// The AVX2 schedule against the portable one, word for word.

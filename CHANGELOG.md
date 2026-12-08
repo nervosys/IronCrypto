@@ -237,6 +237,16 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 
 ### Changed
 
+- **SHA-384 and SHA-512 on x86-64 use BMI2 where the CPU has it.** The
+  AVX2 kernel's source is also compiled with BMI1 and BMI2 (`rorx`, `andn`)
+  and chosen at run time where all three are present, and the one-shot
+  `digest` no longer builds a whole hasher (whose unused block buffer it
+  zeroed and wiped) around its schedule. Every wipe is kept. SHA-512 about
+  1.08 times as fast from 16 KiB to 4 MiB, 1.12 at 1 KiB and 1.22 at 32
+  bytes; HMAC-SHA512 1.08 at 4 MiB (ic-bench vg-hash, alternating builds,
+  under load). A new compiled-code probe, `ct_sha512_avx2_bmi2_compress`;
+  the AVX2 kernel's own code is unchanged.
+
 - **SHA-256's one-shot `digest` builds its padded tail in registers** on
   SHA-NI, rather than padding into a buffer and reading it back: no buffer
   to fill and wipe, and no wait on the padding stores before the last
