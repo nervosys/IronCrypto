@@ -537,6 +537,23 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   alone, HPKE with X-Wing and the DHKEM suites stay outside it. A member of
   this library's CNSA 2.0 profile, not an approval of any kind. `ic profile
   cnsa-2.0` lists the new choice.
+- **The AVX2/AVX-512 ChaCha20 paths now clear the dead stack below them on
+  return in `std` builds.** The eight-block AVX2 kernel left its starting
+  rows (eight copies of each key word), three rows of keystream and round
+  state in its own frame, and under `-C target-cpu=x86-64-v3` with fat LTO
+  LLVM promoted `&[u8; 32]` key parameters to by-value copies in the
+  caller frames. The eight-block loop is now `avx2_groups_unscrubbed`
+  (out of line, keeping `k` as a pointer through `black_box`) wrapped by
+  `avx2_groups`, which overwrites 2 KiB below itself once the loop is done
+  (`EIGHT_SCRUB`), so `chacha20_xor`, the two-pass ChaCha20-Poly1305 and
+  the OpenSSH packet cipher leave none of it across default, `x86-64-v3`
+  and `x86-64-v4` builds. Only where that kernel ran: messages under 512
+  bytes, the AVX-512 backend and the portable one are unchanged. The pair
+  kernels and the AVX-512 groups leave nothing secret, and the stitched
+  AEAD path already scrubbed. Outputs are unchanged; no probe's code
+  changed. New test `the_avx2_keystream_leaves_no_key_in_dead_stack`, also
+  in `scripts/check.sh` (docs/CONSTANT_TIME.md, "The AVX2 ChaCha20
+  keystream").
 - **The prepared ML-KEM keys scrub the stack they used**, in `std` builds,
   as the one-shot functions do: `PreparedDecapsulationKey::decapsulate` and
   `PreparedEncapsulationKey::encapsulate` and `encapsulate_deterministic`

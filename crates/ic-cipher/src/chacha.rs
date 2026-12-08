@@ -314,18 +314,13 @@ fn xor_keystream(
     // Eight at a time on AVX2: the whole message there, the tail here.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     if backend != Backend::Portable && data.len() >= avx2::STRIDE {
-        // The kernel's keystream passes through this array on its way to
-        // the message; it is wiped once, when the message is done, not per
-        // group.
-        let mut words = Scratch::new(avx2::Words::new());
-        let mut groups = data.chunks_exact_mut(avx2::STRIDE);
-        for group in &mut groups {
-            // SAFETY: both wide backends are chosen only where `avx2()`
-            // confirmed AVX2, and the slice is exactly STRIDE bytes.
-            unsafe { avx2::eight_blocks(k, n, counter, group, &mut words) };
-            counter = counter.wrapping_add(avx2::LANES as u32);
-        }
-        data = groups.into_remainder();
+        let whole = data.len() / avx2::STRIDE * avx2::STRIDE;
+        let (head, rest) = data.split_at_mut(whole);
+        // SAFETY: both wide backends are chosen only where `avx2()`
+        // confirmed AVX2, and `head` is a nonzero whole number of groups.
+        unsafe { avx2_groups(k, n, counter, head) };
+        counter = counter.wrapping_add((whole / 64) as u32);
+        data = rest;
     }
 
     // What is left, under eight blocks, two or four at a time on AVX2 -- but
@@ -354,6 +349,74 @@ fn xor_keystream(
     block.zeroize();
     Ok(())
 }
+
+/// The whole groups of [`xor_keystream`] on AVX2, by the eight-block
+/// kernel, and then the scrub of the dead stack below.
+///
+/// The kernel spills its starting rows -- eight copies of each key word --
+/// and rows of keystream and round state to its own frame, which nothing
+/// wipes; under `-C target-cpu=x86-64-v3` with fat LTO, LLVM also promotes
+/// `eight_blocks`' `key: &[u8; 32]` to pass by value, leaving a 32-byte key
+/// copy in the loop's frame. Both frames live inside
+/// [`avx2_groups_unscrubbed`] strictly below this wrapper, and are
+/// overwritten once per message ([`EIGHT_SCRUB`]). The AVX-512 and pair
+/// kernels leave none. Out of line, as [`avx2_tail`] is: with the loop and
+/// the scrub's call written into `xor_keystream`, the AVX-512 backend's
+/// keystream, which runs neither, measured about 20 ns slower at 512 bytes
+/// and 1 KiB.
+///
+/// # Safety
+///
+/// The CPU must support AVX2. `data.len()` must be a multiple of
+/// `avx2::STRIDE`.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[inline(never)]
+unsafe fn avx2_groups(k: &[u8; 32], n: &[u8; 12], counter: u32, data: &mut [u8]) {
+    // SAFETY: AVX2 and `data.len()` a multiple of `avx2::STRIDE`, as the
+    // caller guarantees.
+    unsafe { avx2_groups_unscrubbed(k, n, counter, data) };
+    ic_core::stack_scrub::<EIGHT_SCRUB>();
+}
+
+/// [`avx2_groups`] before its scrub: the eight-block loop and the kernel's
+/// frame both lie below the wrapper's stack pointer, where the scrub reaches.
+///
+/// # Safety
+///
+/// The CPU must support AVX2. `data.len()` must be a multiple of
+/// `avx2::STRIDE`.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[inline(never)]
+unsafe fn avx2_groups_unscrubbed(k: &[u8; 32], n: &[u8; 12], mut counter: u32, data: &mut [u8]) {
+    // Keep `k` a pointer across this call boundary and its wrapper's. Under
+    // `-C target-cpu=x86-64-v3` with fat LTO, LLVM promoted `k: &[u8; 32]` on
+    // internal callers to pass by value (a single 32-byte `ymm` copy), leaving
+    // unscrubbed copies of the key in `xor_keystream`'s and `avx2_groups`'
+    // frames above the scrub.
+    let k = core::hint::black_box(k);
+    // The kernel's keystream passes through this array on its way to
+    // the message; it is wiped once, when the message is done, not per
+    // group.
+    let mut words = Scratch::new(avx2::Words::new());
+    for group in data.chunks_exact_mut(avx2::STRIDE) {
+        // SAFETY: AVX2, as the caller guarantees, and the slice is
+        // exactly STRIDE bytes.
+        unsafe { avx2::eight_blocks(k, n, counter, group, &mut words) };
+        counter = counter.wrapping_add(avx2::LANES as u32);
+    }
+}
+
+/// Bytes of stack below [`avx2_groups`] scrubbed after
+/// [`avx2_groups_unscrubbed`], where the loop's frame and
+/// `avx2::eight_blocks`' frame lay. The loop's frame holds `words` (512 bytes
+/// plus saves and any promoted key copy) and `eight_blocks`' frame holds its
+/// spilled starting rows, keystream and round state (552 bytes on SysV, 840
+/// bytes on Windows x64 with callee-saved `xmm6`..`xmm15`); together roughly
+/// 1.1 to 1.6 KiB below [`avx2_groups`], so 2 KiB covers both with margin.
+/// Scrubbed here rather than from [`chacha20_xor`], whose stack pointer is
+/// `xor_keystream`'s frame higher (requiring 4 KiB).
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+const EIGHT_SCRUB: usize = 2048;
 
 /// The longest tail [`xor_keystream`] leaves to the AVX2 kernels on the
 /// AVX-512 backend; a longer one is computed as a whole sixteen-block group.
@@ -1998,6 +2061,138 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// The eight-block AVX2 keystream leaves none of the key, and none of the
+    /// keystream, in the dead stack below it. The kernel keeps its starting
+    /// rows for the feed-forward, eight copies of each key word among them,
+    /// and spills them and rows of keystream and round state to a frame that
+    /// nothing wipes; without the scrub ([`EIGHT_SCRUB`]) this found all
+    /// eight key words and three rows of keystream there
+    /// (docs/CONSTANT_TIME.md, "The AVX2 ChaCha20 keystream"). Whole groups,
+    /// groups and a pair tail, groups and a one-block tail, on the AVX2
+    /// backend named, so that an AVX-512 machine runs it too, and on the
+    /// backend the dispatch chooses; then the OpenSSH packet cipher, whose
+    /// payload goes through [`chacha20_xor`], on the latter. Optimised builds
+    /// only, as the stitched test.
+    #[cfg(all(target_arch = "x86_64", feature = "std", not(debug_assertions)))]
+    #[test]
+    fn the_avx2_keystream_leaves_no_key_in_dead_stack() {
+        use std::hint::black_box;
+        const REGION: usize = 32 * 1024;
+        #[inline(never)]
+        fn paint() {
+            let mut b = [0xA5u8; REGION + 4096];
+            black_box(&mut b);
+        }
+        #[inline(never)]
+        fn here() -> usize {
+            let m = 0u8;
+            black_box(&m) as *const u8 as usize
+        }
+        #[inline(never)]
+        fn call(f: &mut dyn FnMut()) {
+            f();
+        }
+        /// Paint, call `f`, and read back the `REGION` bytes below.
+        #[inline(never)]
+        fn image(f: &mut dyn FnMut()) -> std::vec::Vec<u8> {
+            let mut out = std::vec![0u8; REGION];
+            let top = here();
+            paint();
+            call(f);
+            for (i, o) in out.iter_mut().enumerate() {
+                // SAFETY: below this frame, inside what `paint` wrote, so
+                // mapped and readable; nothing else writes it meanwhile.
+                *o = unsafe { core::ptr::read_volatile((top - REGION + i) as *const u8) };
+            }
+            out
+        }
+        /// Each key word as a four-byte run, and each eight bytes of the
+        /// keystream of `blocks` blocks from `counter`, at any offset.
+        fn secrets(
+            key: &[u8; 32],
+            nonce: &[u8; 12],
+            counter: u32,
+            blocks: u32,
+            img: &[u8],
+            what: &str,
+            found: &mut std::vec::Vec<std::string::String>,
+        ) {
+            for (i, w) in key.chunks_exact(4).enumerate() {
+                for (at, run) in img.windows(4).enumerate() {
+                    if run == w {
+                        found.push(std::format!(
+                            "{what}: key word {i} at {} below",
+                            REGION - at
+                        ));
+                    }
+                }
+            }
+            let mut block = [0u8; 64];
+            for b in 0..blocks {
+                chacha20_block(key, counter.wrapping_add(b), nonce, &mut block);
+                for (j, w) in block.chunks_exact(8).enumerate() {
+                    for (at, run) in img.windows(8).enumerate() {
+                        if run == w {
+                            found.push(std::format!(
+                                "{what}: keystream block {b} bytes {} at {} below",
+                                8 * j,
+                                REGION - at
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if !avx2() {
+            println!("no AVX2; the eight-block kernel was not exercised");
+            return;
+        }
+        let key = [
+            0x3c, 0x91, 0x7e, 0x02, 0xd4, 0x5b, 0xa8, 0x6f, 0x11, 0xe9, 0x27, 0xc3, 0x8d, 0x40,
+            0xf6, 0x5a, 0x9b, 0x2e, 0x73, 0xbd, 0x08, 0xc5, 0x64, 0x1f, 0xe2, 0x37, 0x99, 0x4a,
+            0xd1, 0x86, 0x0c, 0x7bu8,
+        ];
+        let nonce = [
+            0x91u8, 0x22, 0xb3, 0x44, 0xd5, 0x66, 0xf7, 0x18, 0x29, 0x3a, 0x4b, 0x5c,
+        ];
+        let mut found = std::vec::Vec::new();
+        for backend in [Backend::Avx2, best_backend()] {
+            for len in [512usize, 1000, 1024, 1100, 4096] {
+                let mut buf = std::vec![0x5au8; len];
+                let img = image(&mut || {
+                    black_box(xor_keystream(backend, &key, &nonce, 7, &mut buf)).unwrap();
+                });
+                let blocks = (len as u32).div_ceil(64);
+                let what = std::format!("{backend:?} {len} B");
+                secrets(&key, &nonce, 7, blocks, &img, &what, &mut found);
+            }
+        }
+        let mut both = [0u8; 64];
+        both[..32].copy_from_slice(&key);
+        both[32..].copy_from_slice(&[0x77u8; 32]);
+        let ssh = crate::openssh::ChaCha20Poly1305::new(&both).unwrap();
+        let mut ssh_nonce = [0u8; 12];
+        ssh_nonce[4..].copy_from_slice(&5u64.to_be_bytes());
+        for len in [516usize, 2052] {
+            let mut packet = std::vec![0x5au8; len];
+            let mut tag = [0u8; 16];
+            for open in [false, true] {
+                let img = image(&mut || {
+                    let r = if open {
+                        ssh.open(5, &mut packet, &tag)
+                    } else {
+                        ssh.seal(5, &mut packet, &mut tag)
+                    };
+                    black_box(r).unwrap();
+                });
+                let blocks = (len as u32 - 4).div_ceil(64);
+                let what = std::format!("openssh {} {len} B", if open { "open" } else { "seal" });
+                secrets(&key, &ssh_nonce, 1, blocks, &img, &what, &mut found);
             }
         }
         assert!(found.is_empty(), "{found:?}");
