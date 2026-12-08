@@ -7,7 +7,7 @@
 //! from `AESENCLAST`, so that there was one recurrence to get right. But a
 //! key set up per message (AES-GCM under TLS or HPKE) pays for the expansion
 //! every time, and the portable recurrence and the copy out of it were most
-//! of that: [`Keys::expand_into`] now runs FIPS 197's `KeyExpansion` with
+//! of that: `Keys::expand_into` now runs FIPS 197's `KeyExpansion` with
 //! `AESKEYGENASSIST` (`x86_keyexp.rs`), straight into the keys. It is held to
 //! the portable schedule over many keys of every length, and to FIPS 197
 //! Appendix A word for word. [`Keys::load`] still loads a portable schedule,
