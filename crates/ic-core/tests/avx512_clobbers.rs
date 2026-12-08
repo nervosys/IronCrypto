@@ -53,6 +53,11 @@ const SITES: &[(&str, &str, &str)] = &[
         "test code: puts a pattern in zmm16-31 and k1-k7",
     ),
     (
+        "crates/ic-core/src/vregs.rs",
+        "plant_zmm22",
+        "test code: puts a value in zmm22 alone",
+    ),
+    (
         "crates/ic-hash/src/sha3/zmm.rs",
         "permute_x8",
         "eight-state Keccak on zmm0-30",
@@ -66,6 +71,26 @@ const SITES: &[(&str, &str, &str)] = &[
         "crates/ic-mlkem/src/avx512.rs",
         "rej_uniform",
         "SampleNTT's rejection step, masks in k1-k4",
+    ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "amm4",
+        "the 1536-bit Montgomery kernel, a and the modulus in zmm16-23",
+    ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "amm5",
+        "the 2048-bit Montgomery kernel, a and the modulus in zmm16-25",
+    ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "amm3x2",
+        "the dual 1024-bit Montgomery kernel, both halves' operands in zmm16-27",
+    ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "clear_vregs_upper",
+        "the clear after an IFMA exponentiation, zmm16-27",
     ),
 ];
 

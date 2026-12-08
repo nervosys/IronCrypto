@@ -262,6 +262,9 @@ X86_ONLY = (
     # each of RSA-3072's, through its own kernel, and at 2048 bits, RSA-2048's
     # modulus. Its loops are excused the same way.
     "ct_rsa_ifma_pow_1024", "ct_rsa_ifma_pow_1536", "ct_rsa_ifma_pow_2048",
+    # Both of RSA-2048's CRT exponentiations at once, on the dual kernel,
+    # which advances the two in one loop. Its loops are excused the same way.
+    "ct_rsa_ifma_pow2_1024",
     # AES-GCM's eight-block (AES-NI, PCLMULQDQ), sixteen-block (VAES-256) and
     # 512-bit (AVX-512) loops at AES-256 over a fixed count of groups, sealing
     # and opening, one group alone, and the twist of a power of H. The 512-bit
@@ -591,6 +594,15 @@ X86_EXCUSE_CEILINGS = {
     # into radix 2^52 (39 limbs each), and the masked subtraction at the end
     # (32 words).
     "ct_rsa_ifma_pow_2048": {"counter loop": 12, "constant memset": 1},
+    # Both 1024-bit exponentiations at once (`pow2_fixed::<24>`), twelve
+    # loops, each over a public count: in `pow2_fixed` itself the window
+    # loop, its four squarings, the dual kernel's rows and the columns
+    # carried out of them, in the squarings and in the multiplication, and
+    # each half's exponent mask and wipe of its work area; and in the
+    # out-of-line product and the conversion out, one each, as
+    # `ct_rsa_ifma_pow_1024` has. One `memset` zeroes both halves' work
+    # areas. Read on 2026-12-07, rustc 1.100.0.
+    "ct_rsa_ifma_pow2_1024": {"counter loop": 12, "constant memset": 1},
     # The 512-bit AES-GCM loops at AES-256 (round count 14, see the round-count
     # dispatch rule above): each `cmpq $10`/`cmpq $12` dispatch on the round
     # count, and the loop's back edge, the counter loop. Counted from the
@@ -2371,6 +2383,7 @@ X86_WIPED = (
     "ct_rsa_select_2048", "ct_rsa_select32_2048", "ct_rsa_select32_avx2_1024",
     "ct_rsa_select32_avx2_1536", "ct_rsa_select32_avx2_2048",
     "ct_rsa_ifma_pow_1024", "ct_rsa_ifma_pow_1536", "ct_rsa_ifma_pow_2048",
+    "ct_rsa_ifma_pow2_1024",
     "ct_chacha20_zmm_group", "ct_chacha20_zmm_groups2", "ct_keccak_x8_permute",
     "ct_keccak_x4_permute_avx512vl",
     "ct_blake3_hash8", "ct_blake3_parents8", "ct_poly1305_ifma",

@@ -311,6 +311,31 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   alternating builds, under load). Digests are unchanged; a new test holds
   the path to the portable one at every length to 1024 bytes.
 
+- **RSA private operations are faster on AVX-512 IFMA**: RSA-2048 signing
+  and decryption about 1.5x and 1.8x, RSA-3072 1.3x to 1.6x, RSA-4096
+  about 1.5x (medians of six alternating rounds against the previous tree
+  on a Ryzen 9 9900X under load from other builds, two runs; docs/CONSTANT_TIME.md, "The
+  dual IFMA exponentiation"). Two changes. The 1536- and 2048-bit kernels
+  hold `a` and the modulus in `zmm16` and up for the whole product, where
+  they were memory operands of every multiply-add: on Zen 5 those issue at
+  one a cycle against two from registers, and that, not the kernel's
+  latency chain, was the limit. And the two CRT halves of an RSA-2048
+  private operation now run in one loop (`ifma::pow2_fixed`), each product
+  of one interleaved row by row with the same product of the other, two
+  independent chains where there was one; with the operands still in
+  memory that interleaving measured no faster, so it needed the first
+  change. Results are byte-identical: every existing vector and CAST, and
+  new tests comparing both halves together with each alone, and the
+  private operation with the portable path, on random keys of 2048, 3072
+  and 4096 bits, including blocks that are multiples of a prime. The
+  exponentiations end by clearing `zmm16`-`zmm27` as well, which held a
+  prime. The kernels and that clear write `zmm16` and up undeclared where
+  the build does not enable AVX-512F, so each is `#[inline(never)]` and
+  listed in `ic-core/tests/avx512_clobbers.rs`. A new compiled-code probe, `ct_rsa_ifma_pow2_1024`; the code
+  behind `ct_rsa_ifma_pow_1024`, `_1536`, `_2048` and `ct_rsa_ifma_amm_2048`
+  changed, and each passes at its old ceiling. Other CPUs and paths are
+  unchanged.
+
 - **`ic_hpke::pq::KeyPair` keeps its seed expanded.** Decapsulation no
   longer repeats ML-KEM's key generation and the other half's public key
   on every call: the pair holds the ML-KEM decapsulation key and the P-384
@@ -653,6 +678,11 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
   with its reason (docs/CONSTANT_TIME.md, "Which calls hold the guard").
 
 ### Fixed
+
+- **Vector-residue reports name the register.** The test helper
+  `ic_core::vregs::stray_words` returned `(register, word, value)` tuples,
+  which the tests print with `{:x?}`, register number in hex: `zmm22`
+  read as `16`. It returns `vregs::Stray`, printed `zmm22[3] = 0x...`.
 
 - **The NIST curves' recoding no longer leaves the secret scalar in its
   dead frame.** `gentable::signed_digits_w`, which every windowed
