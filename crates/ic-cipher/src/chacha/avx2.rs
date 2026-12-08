@@ -249,6 +249,198 @@ pub unsafe fn eight_blocks(
     unsafe { xor_transposed(words, data, 1) };
 }
 
+/// [`eight_blocks`] with Poly1305 stitched into its rounds: XOR the keystream
+/// for the `LANES` blocks at `counter` into the [`STRIDE`] bytes at `data`,
+/// and absorb the `STRIDE` bytes at `mac`, thirty-two whole blocks, into
+/// `poly`, Poly1305 in radix 2^64 ([`super::poly64`]).
+///
+/// The eight-block rounds keep the vector units busy and leave the scalar
+/// multiplier idle; a Poly1305 block in radix 2^64 is the reverse, a chain of
+/// `MUL`s and carries on general registers. Written into the same loop --
+/// four blocks in each of the first two double rounds, three in each of the
+/// other eight -- the CPU runs the two side by side, and the AEAD costs
+/// about its keystream rather than the keystream and the MAC added. Sealing
+/// passes the previous group's ciphertext as `mac`; opening passes `data`
+/// itself, whose every byte the MAC reads before the keystream is XORed in
+/// at the end.
+///
+/// The rounds and the transpose are `eight_blocks`' own, written out again
+/// rather than shared, so that the probed kernel's code is untouched.
+/// `words` is the same wiped scratch, and also holds the starting rows
+/// between the start and the feed-forward (see below).
+///
+/// # Safety
+///
+/// The CPU must support AVX2. `data` must be valid for reads and writes of
+/// [`STRIDE`] bytes and `mac` for reads of `STRIDE` bytes; they may be the
+/// same, but no other reference to either may be live.
+#[target_feature(enable = "avx2")]
+pub unsafe fn eight_blocks_mac(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    counter: u32,
+    data: *mut u8,
+    mac: *const u8,
+    words: &mut Words,
+    poly: &mut super::poly64::State,
+) {
+    let k = |i: usize| -> u32 {
+        u32::from_le_bytes([key[i * 4], key[i * 4 + 1], key[i * 4 + 2], key[i * 4 + 3]])
+    };
+    let n = |i: usize| -> u32 {
+        u32::from_le_bytes([
+            nonce[i * 4],
+            nonce[i * 4 + 1],
+            nonce[i * 4 + 2],
+            nonce[i * 4 + 3],
+        ])
+    };
+
+    // As in `eight_blocks`: each splat xored with a zero the compiler cannot
+    // see through, so that the key stays in the integer domain.
+    let zero: __m256i;
+    // SAFETY: `vpxor` of a register with itself touches no memory and no flags
+    // beyond what `preserves_flags` allows; AVX2 is enabled for this function.
+    unsafe {
+        core::arch::asm!(
+            "vpxor {z}, {z}, {z}",
+            z = lateout(ymm_reg) zero,
+            options(pure, nomem, nostack, preserves_flags),
+        )
+    };
+    let splat = |v: u32| _mm256_xor_si256(_mm256_set1_epi32(v as i32), zero);
+    let start: [__m256i; 16] = [
+        splat(0x6170_7865),
+        splat(0x3320_646e),
+        splat(0x7962_2d32),
+        splat(0x6b20_6574),
+        splat(k(0)),
+        splat(k(1)),
+        splat(k(2)),
+        splat(k(3)),
+        splat(k(4)),
+        splat(k(5)),
+        splat(k(6)),
+        splat(k(7)),
+        {
+            _mm256_setr_epi32(
+                counter as i32,
+                counter.wrapping_add(1) as i32,
+                counter.wrapping_add(2) as i32,
+                counter.wrapping_add(3) as i32,
+                counter.wrapping_add(4) as i32,
+                counter.wrapping_add(5) as i32,
+                counter.wrapping_add(6) as i32,
+                counter.wrapping_add(7) as i32,
+            )
+        },
+        splat(n(0)),
+        splat(n(1)),
+        splat(n(2)),
+    ];
+    // The starting rows go into the wiped scratch straight away, each by a
+    // volatile store of the `vpxor` above, and come back from it by volatile
+    // loads for the feed-forward: so the xor happens here, on a register,
+    // and the rows are not live across the rounds to be spilled. Written as
+    // `eight_blocks` does it -- an empty assembly block reading each row --
+    // the compiler moved those blocks past the first rounds here and fed
+    // them from spill slots with `vmovups`, the float-domain move of key
+    // material the blocks exist to prevent.
+    for (row, x) in words.0.iter_mut().zip(start.iter()) {
+        // SAFETY: a row is eight `u32`, 32 bytes, 32-byte aligned
+        // (`repr(align(32))`), valid and uniquely borrowed.
+        unsafe { core::ptr::write_volatile(row.as_mut_ptr().cast::<__m256i>(), *x) };
+    }
+
+    let mut v = start;
+
+    macro_rules! quarter {
+        ($a:expr, $b:expr, $c:expr, $d:expr) => {{
+            v[$a] = _mm256_add_epi32(v[$a], v[$b]);
+            v[$d] = rotl(_mm256_xor_si256(v[$d], v[$a]), 16);
+            v[$c] = _mm256_add_epi32(v[$c], v[$d]);
+            v[$b] = rotl(_mm256_xor_si256(v[$b], v[$c]), 12);
+            v[$a] = _mm256_add_epi32(v[$a], v[$b]);
+            v[$d] = rotl(_mm256_xor_si256(v[$d], v[$a]), 8);
+            v[$c] = _mm256_add_epi32(v[$c], v[$d]);
+            v[$b] = rotl(_mm256_xor_si256(v[$b], v[$c]), 7);
+        }};
+    }
+    // Poly1305 block `i` of the group: two little-endian words.
+    // SAFETY: `i < 32`, so both 8-byte reads are inside the STRIDE bytes the
+    // caller guarantees at `mac`.
+    let word = |i: usize, j: usize| unsafe {
+        u64::from_le(core::ptr::read_unaligned(
+            mac.add(16 * i + 8 * j).cast::<u64>(),
+        ))
+    };
+    let mut b = 0;
+    // One block, between quarter rounds. A block is a chain of dependent
+    // scalar operations; written a few at a time between the vector ones,
+    // rather than all of a double round's together, they never fill the
+    // integer scheduler, so the vector instructions behind them in program
+    // order keep being dispatched.
+    macro_rules! block {
+        () => {{
+            poly.block(word(b, 0), word(b, 1));
+            b += 1;
+        }};
+    }
+
+    // 2 x 4 + 8 x 3 = 32 blocks, the whole group, over the ten double rounds.
+    // The first two double rounds are written out, not looped: as a loop of
+    // two the compiler counted it with a flag rather than a counter.
+    macro_rules! double_round_with_four {
+        () => {{
+            quarter!(0, 4, 8, 12);
+            quarter!(1, 5, 9, 13);
+            block!();
+            quarter!(2, 6, 10, 14);
+            quarter!(3, 7, 11, 15);
+            block!();
+            quarter!(0, 5, 10, 15);
+            quarter!(1, 6, 11, 12);
+            block!();
+            quarter!(2, 7, 8, 13);
+            quarter!(3, 4, 9, 14);
+            block!();
+        }};
+    }
+    double_round_with_four!();
+    double_round_with_four!();
+    for _ in 0..8 {
+        quarter!(0, 4, 8, 12);
+        quarter!(1, 5, 9, 13);
+        block!();
+        quarter!(2, 6, 10, 14);
+        quarter!(3, 7, 11, 15);
+        quarter!(0, 5, 10, 15);
+        block!();
+        quarter!(1, 6, 11, 12);
+        quarter!(2, 7, 8, 13);
+        block!();
+        quarter!(3, 4, 9, 14);
+    }
+    debug_assert_eq!(b, 32);
+
+    let words = &mut words.0;
+    for i in 0..16 {
+        // SAFETY: as above; the row holds starting row `i`.
+        let first = unsafe { core::ptr::read_volatile(words[i].as_ptr().cast::<__m256i>()) };
+        let sum = _mm256_add_epi32(v[i], first);
+        // SAFETY: `words[i]` is eight `u32`, which is the width of the store.
+        unsafe { _mm256_storeu_si256(words[i].as_mut_ptr() as *mut __m256i, sum) };
+    }
+    // SAFETY: the caller guarantees STRIDE bytes at `data`, readable,
+    // writable and otherwise unborrowed; the MAC's reads of `mac`, which may
+    // be the same bytes, are all above.
+    let data = unsafe { &mut *data.cast::<[u8; STRIDE]>() };
+    // SAFETY: `data` is STRIDE bytes.
+    unsafe { xor_transposed(words, data, 0) };
+    // SAFETY: as above.
+    unsafe { xor_transposed(words, data, 1) };
+}
+
 /// XOR words `8 * half` to `8 * half + 7` of each of the eight blocks in
 /// `words` -- bytes `32 * half` to `32 * half + 31` of each block -- into
 /// `data`, which holds the eight blocks in order.

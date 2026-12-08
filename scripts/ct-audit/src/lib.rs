@@ -1508,6 +1508,23 @@ mod x86_chacha {
         unsafe { p::chacha20_avx2_eight_blocks(key, nonce, counter, out, ws) }
     }
 
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_chacha20_avx2_eight_blocks_mac(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        counter: u32,
+        out: &mut [u8; 512],
+        mac: &[u8; 512],
+        ws: &mut p::Ws8,
+        poly: &mut p::Poly64,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { p::chacha20_avx2_eight_blocks_mac(key, nonce, counter, out, mac, ws, poly) }
+    }
+
     #[no_mangle]
     pub fn ct_poly1305_short(key: &[u8; 32], aad: &[u8; 13], ct: &[u8; 64]) -> [u8; 16] {
         p::poly1305_short(key, aad, ct)

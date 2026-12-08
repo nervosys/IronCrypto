@@ -1531,6 +1531,42 @@ mod x86 {
         unsafe { avx2::eight_blocks(key, nonce, counter, out, &mut ws.0) }
     }
 
+    /// The radix-2^64 Poly1305 state, as the stitched kernel takes it: `h`,
+    /// `r` and `s`. The probe takes it from its caller, as it does `Ws8`.
+    pub struct Poly64(poly64::State);
+
+    /// The eight-block kernel with Poly1305 in radix 2^64 stitched into its
+    /// rounds: eight ChaCha20 blocks xored into `out` through `ws`, and the
+    /// thirty-two blocks of `mac` absorbed into `poly`. The AEAD's AVX2 path
+    /// over whole groups.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    pub unsafe fn chacha20_avx2_eight_blocks_mac(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        counter: u32,
+        out: &mut [u8; 512],
+        mac: &[u8; 512],
+        ws: &mut Ws8,
+        poly: &mut Poly64,
+    ) {
+        // SAFETY: as the caller guarantees; `out` and `mac` are each
+        // `avx2::STRIDE` bytes, borrowed by nothing else.
+        unsafe {
+            avx2::eight_blocks_mac(
+                key,
+                nonce,
+                counter,
+                out.as_mut_ptr(),
+                mac.as_ptr(),
+                &mut ws.0,
+                &mut poly.0,
+            )
+        }
+    }
+
     /// The AEAD's tag in radix 2^64, under the one-time key `key`, over
     /// thirteen bytes of associated data and sixty-four of ciphertext -- a
     /// TLS 1.2 record's header and a short record -- so that both the padded

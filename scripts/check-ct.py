@@ -221,12 +221,14 @@ X86_ONLY = (
     "ct_blake3_hash8", "ct_blake3_parents8",
     # Short messages: ChaCha20's two-block AVX2 kernel, two blocks side by
     # side in each register and its rounds written out, once and as two
-    # pairs; ChaCha20's eight-block AVX2 kernel over a 512-byte group; the
-    # AEAD's tag in radix 2^64 over thirteen bytes of associated data and
+    # pairs; ChaCha20's eight-block AVX2 kernel over a 512-byte group, alone
+    # and with the radix-2^64 Poly1305 stitched into its rounds over another;
+    # the AEAD's tag in radix 2^64 over thirteen bytes of associated data and
     # sixty-four of ciphertext; and HMAC-SHA256's SHA-NI key-pad compressions
     # and its last inner and outer compressions.
     "ct_chacha20_avx2_pair", "ct_chacha20_avx2_two_pairs",
-    "ct_chacha20_avx2_eight_blocks", "ct_poly1305_short",
+    "ct_chacha20_avx2_eight_blocks", "ct_chacha20_avx2_eight_blocks_mac",
+    "ct_poly1305_short",
     "ct_hmac_sha256_pads", "ct_hmac_sha256_tail",
     # RSA's Montgomery products at 2048 bits: the MULX/ADCX/ADOX product, the
     # AVX-512 IFMA almost-Montgomery product, and the portable CIOS product.
@@ -722,6 +724,11 @@ X86_EXCUSE_CEILINGS = {
     # %eax`/`decl %eax`/`jne`, ten double rounds over a fixed count, the
     # counter written nowhere else in the loop.
     "ct_chacha20_avx2_eight_blocks": {"counter loop": 1},
+    # The same kernel with Poly1305 stitched in: the loop over the eight
+    # double rounds that carry three Poly1305 blocks each, a fixed count, the
+    # counter written nowhere else in the loop (the two that carry four are
+    # written out before it).
+    "ct_chacha20_avx2_eight_blocks_mac": {"counter loop": 1},
     # Keccak-f[1600] on four states, AVX2: the `addq $16`/`cmpq $192`/`jne`
     # back edge over the twelve passes of two rounds, `%rax` written nowhere
     # else in the loop.

@@ -63,7 +63,11 @@
 use ic_core::Zeroize;
 
 /// The state: `h`, then `r0`, `r1` and `5 r1 / 4`, then `s`. Wiped on drop.
-struct State {
+///
+/// Also the AEAD's state on its stitched AVX2 path
+/// (`ChaCha20Poly1305::stitched`), whose eight-block kernel absorbs with
+/// [`State::block`] between its rounds.
+pub(crate) struct State {
     h: [u64; 3],
     r: [u64; 3],
     s: [u64; 2],
@@ -89,7 +93,7 @@ fn mul(a: u64, b: u64) -> u128 {
 
 impl State {
     #[inline(always)]
-    fn new(key: &[u8; 32]) -> Self {
+    pub(crate) fn new(key: &[u8; 32]) -> Self {
         // RFC 8439 section 2.5: clear the top four bits of bytes 3, 7, 11 and
         // 15 and the bottom two of bytes 4, 8 and 12.
         let r0 = le64(&key[0..8]) & 0x0fff_fffc_0fff_ffff;
@@ -103,7 +107,7 @@ impl State {
 
     /// `h = (h + m + 2^128) r mod p`, partly reduced.
     #[inline(always)]
-    fn block(&mut self, m0: u64, m1: u64) {
+    pub(crate) fn block(&mut self, m0: u64, m1: u64) {
         let [r0, r1, s1] = self.r;
         let [h0, h1, h2] = self.h;
 
@@ -127,7 +131,7 @@ impl State {
 
     /// Absorb `data`, the last block zero-padded to sixteen bytes.
     #[inline(always)]
-    fn padded(&mut self, data: &[u8]) {
+    pub(crate) fn padded(&mut self, data: &[u8]) {
         let mut blocks = data.chunks_exact(16);
         for b in &mut blocks {
             self.block(le64(&b[..8]), le64(&b[8..]));
@@ -142,7 +146,7 @@ impl State {
 
     /// `(h mod p + s) mod 2^128`, little-endian.
     #[inline(always)]
-    fn finish(&self) -> [u8; 16] {
+    pub(crate) fn finish(&self) -> [u8; 16] {
         let [h0, h1, h2] = self.h;
         // g = h + 5 - 2^130; if that did not borrow, h >= p and g is h mod p.
         let t = h0 as u128 + 5;
