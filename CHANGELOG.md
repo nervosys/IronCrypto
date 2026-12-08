@@ -39,6 +39,16 @@ where none is listed; `test-check-ct.py` tests each rule both ways.
 - **`P384_FIELD`** (new) requires four probes, `ct_p384_field_add`, `_sub`,
   `_mul` and `_square`, on the 64-bit targets only. The product and square
   may each have one counter loop, on x86-64 and aarch64.
+- **Vector sign-mask moves** (new, x86-64) are rejected in every probe and
+  everything it calls, with no excuse: `movmskps`, `movmskpd`, `pmovmskb`
+  and their VEX forms. docs/CONSTANT_TIME.md already said no probe had one;
+  `ct_p256_mul_scalar_generic` had two, where LLVM tested the final complete
+  addition's `h` and `r` for zero in SSE2, and the BMI2+ADX build's
+  `ct_p256_mul_scalar`, `ct_p384_mul_scalar` and `ct_p256_ifma_mul_scalar`
+  had six more. The NIST fields' `is_zero` and `zero_mask` now put each
+  word and their OR behind register barriers, so the tests are `or` chains
+  in general registers. Results are unchanged; ECDSA and ECDH timings are at
+  parity.
 
 ### Added
 

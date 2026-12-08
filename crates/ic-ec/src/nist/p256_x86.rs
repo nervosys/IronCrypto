@@ -795,8 +795,8 @@ pub(crate) unsafe fn ladder_add(
 /// barriers rather than `black_box`, LLVM tested the words for zero in SSE2
 /// and moved the verdicts out with `movmskps`, a float-domain instruction
 /// that Intel's data-operand-independent timing list does not name, in
-/// `ct_p256_ladder_add`. Here only: in the generic `Field::zero_mask` the
-/// same barrier cost ECDSA P-384 signing about a sixth of its time.
+/// `ct_p256_ladder_add`. The generic `Field::zero_mask` now has a barrier
+/// too, on each word as well; this one is left as IronProof read it.
 #[inline(always)]
 fn zero_mask(w: &[u64; 4]) -> u64 {
     let acc = ic_core::ct::value_barrier(w[0] | w[1] | w[2] | w[3]);

@@ -1184,12 +1184,22 @@ macro_rules! mont_field {
                 [0u8; $bytes]
             }
 
+            /// Each word, and their OR, behind a register barrier before the
+            /// test, so that it is an `or` chain and a test in general
+            /// registers. Without the barriers, LLVM tested the complete
+            /// addition's `h` and `r` in the vector unit (`pcmpeqd`, then
+            /// `movmskps`, which Intel's data-operand-independent timing
+            /// list does not name), in `ct_p256_mul_scalar_generic`; with
+            /// the barrier on the OR alone it still built the OR there
+            /// (`por`, `pshufd`, `movq`). Called once per complete addition
+            /// or comparison, never in a multiplication's loop.
             #[inline]
             fn is_zero(&self) -> ic_core::ct::Choice {
                 let mut acc = 0u64;
                 for limb in self.0.iter() {
-                    acc |= *limb;
+                    acc |= ic_core::ct::value_barrier(*limb);
                 }
+                let acc = ic_core::ct::value_barrier(acc);
                 ic_core::ct::Choice::from_u8(((acc | acc.wrapping_neg()) >> 63) as u8).not()
             }
 
@@ -1221,12 +1231,21 @@ macro_rules! mont_field {
                 }
             }
 
+            /// Each word and their OR behind register barriers, as in
+            /// `is_zero`, so that the test is an `or` chain in general
+            /// registers. The mask itself still goes behind the caller's
+            /// barrier. Without these, LLVM tested the words in the vector
+            /// unit (`pcmpeqd`, `movmskps`): P-384's accumulator in
+            /// `p384_x86::ladder_add` and P-256's window in the BMI2+ADX
+            /// build, Brainpool P-512's `z` in `Point::add_unequal` in the
+            /// default one.
             #[inline]
             fn zero_mask(&self) -> u64 {
                 let mut acc = 0u64;
                 for limb in self.0.iter() {
-                    acc |= *limb;
+                    acc |= ic_core::ct::value_barrier(*limb);
                 }
+                let acc = ic_core::ct::value_barrier(acc);
                 // 1 if any bit is set, so 0 - 1 for zero and 1 - 1 otherwise.
                 ((acc | acc.wrapping_neg()) >> 63).wrapping_sub(1)
             }

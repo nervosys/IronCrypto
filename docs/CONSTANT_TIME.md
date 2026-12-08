@@ -293,7 +293,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
   below.
 
 Every expected symbol must have a complete, nonempty ELF assembly body.
-Branches and integer division/remainder instructions are rejected. A call or
+Branches and integer division/remainder instructions are rejected, and on
+x86-64 the vector sign-mask moves (`movmskps`, `movmskpd`, `pmovmskb` and
+their VEX forms), with no excuse ("Vector sign-mask moves, rejected"). A call or
 tail call into a function whose body is in the same assembly is followed,
 and that body is held to the same rules, recursively; a finding there is
 reported against the probe. A call to anything else -- a runtime-library
@@ -5021,9 +5023,12 @@ Two changes were needed beyond the swap, both found in the compiled code:
   before. The two functions now test with a local `zero_mask` that puts the
   OR of the words behind a register barrier first: an `or` chain and
   `cmp $1` / `sbb` in general registers, and no `movmskp*` anywhere in the
-  x86-64 probe assembly. The same barrier in the generic `Field::zero_mask`
+  x86-64 probe assembly. (Probes added later brought it back, and nothing
+  checked; `check-ct.py` now rejects it: "Vector sign-mask moves, rejected".)
+  The same barrier in the generic `Field::zero_mask`
   also worked, and cost ECDSA P-384 signing about a sixth of its time (40 to
-  43 microseconds against 45 to 55, alternating), so it is not there. The
+  43 microseconds against 45 to 55, alternating), so it was not put there
+  then; it is now, measured at parity. The
   generic `Point::add_unequal` had `movmskps` before this change (a scratch
   probe) and no longer does: it tests with `or`, `sete`, `neg`.
 
@@ -7509,3 +7514,117 @@ was 1.60-1.91x slower), and 53.8 to 36.2 us under `--cfg ic_no_avx512`
 (1.49x; against verified-garbage 1.34-1.43x slower, parity in three rounds,
 where e57bb13 was 2.03-2.15x). What remains there is `kG`: split again
 without AVX-512, 26.5 of 34.3 us, the nonce 3.4 and the inverse 2.1.
+
+## Vector sign-mask moves, rejected, 2026-12-07
+
+"NIST curves and Ed448: register barriers" said no x86-64 probe had a
+`movmskp*`. Nothing checked it, and IronProof, reading e57bb13's listing,
+found two: `ct_p256_mul_scalar_generic` tested the final complete
+addition's `h` and `r` for zero (`Field::is_zero`) as `por`, `pcmpeqd`,
+`movmskps`, `xor $15`, `sete`. Nothing secret reached a branch or an
+address; `movmskps` is simply not on Intel's list of instructions with
+data-operand-independent timing, and the rule is that probes stay on it.
+
+### The rule
+
+`check-ct.py` rejects `movmskps`, `movmskpd`, `pmovmskb`, `vpmovmskb`,
+`vmovmskps` and `vmovmskpd` in every x86-64 probe and every body it calls,
+in the default build and in the feature builds (`FEATURE_BUILDS`). No loop
+or shape rule excuses one. `test-check-ct.py` tests each form on both
+x86-64 targets, and that the vector compare and moves around one
+(`pcmpeqd`, `por`, `pshufd`, `movq`) and a comment are not it; with
+`mask_move` forced false, sixteen of its subtests fail.
+
+No probe has a legitimate one, on public data or otherwise: with the
+change below, no x86-64 listing has any, so nothing is allowed.
+
+### What it found
+
+Against the tree before the change (b2ff1a9), on `x86_64-unknown-linux-gnu`:
+
+- default build: `ct_p256_mul_scalar_generic`, two (`is_zero` on `h` and
+  `r`);
+- BMI2+ADX build: `ct_p256_mul_scalar` two, `ct_p384_mul_scalar` two, and
+  P-256's complete `Point::add`, called by `ct_p256_mul_scalar` and
+  `ct_p256_ifma_mul_scalar`, two. Those other than `Point::add` were
+  `Field::zero_mask`, whose test LLVM vectorised the same way: in P-384's
+  `ladder_add` on the accumulator's `z`, once per digit, on the base point,
+  and on P-256's window as it is built.
+
+The e57bb13 listing had no feature build, which is why only the first was
+reported.
+
+### The change
+
+`mont_field!`'s `is_zero` and `zero_mask` put each word, and then their OR,
+behind `value_barrier` before the test, as `Field::cmov` does its words. A
+barrier on the OR alone was not enough: LLVM still built the OR in SSE2
+(`por`, `pshufd`, `movq`) and moved it out. With both, each test is `movq`
+loads, `orq` and `testq`/`sete` (or `cmp $1`/`sbb`) in general registers.
+`zero_mask`'s callers still put the mask behind their own barriers.
+
+The same pattern elsewhere, read in a fat-LTO build of `ic-cli` (every
+curve): with the change, no NIST function that touches a secret has a
+`movmsk*`. Before it, besides the probes, ECDSA signing and public-key
+derivation on P-256, secp256k1, Brainpool P-256r1 and P-512r1, ECDH on
+secp256k1 and Brainpool P-256r1, the OPRF's server key and
+`hash_to_curve::map_to_curve` all had `movmskps` from `is_zero`, and
+Brainpool P-512r1's `add_unequal` and generator multiplication had it from
+`zero_mask`. What is left is on public data: `mul_double_vartime` and the
+other `*_vartime` functions, Ed25519's `double_mul`, `from_sec1`, Ed25519's and Ed448's decompression and verification
+(`ic_core::ct::eq` and `is_zero` on encoded bytes, as `pmovmskb`), and the
+self-tests' comparisons with known answers. P-521's `p521_58::select` has a
+`pmovmskb` feeding the overflow check that the workspace's release profile
+keeps on (`overflow-checks = true`); with it off, as in the probes and in a
+consumer's build, it is not there.
+
+### Probes whose code changed
+
+x86-64, default build: `ct_p256_add_unequal`, `ct_p256_add_affine_or_keep`,
+`ct_p256_fp_eq`, `ct_p256_fn_eq`, `ct_p256_mul_scalar_generic`,
+`ct_p384_mul_scalar_generic`, `ct_p384_ladder_add`, `ct_p521_58_mul_scalar`,
+`ct_p521_adx_mul_scalar`. BMI2+ADX build, besides: `ct_p256_mul_scalar`,
+`ct_p384_mul_scalar`, `ct_p256_ifma_mul_scalar`, `ct_p384_ifma_mul_scalar`.
+AArch64 (`aarch64-unknown-linux-gnu`): `ct_p256_add_unequal`,
+`ct_p256_add_affine_or_keep`, `ct_p256_fp_eq`, `ct_p256_fn_eq`,
+`ct_p256_mul_scalar_generic`, `ct_p384_mul_scalar_generic`,
+`ct_p521_58_mul_scalar`. Each probe compared with everything it calls,
+labels aside, against b2ff1a9's listing; in each the change is the
+barriers' empty `asm!` blocks and the test moved into general registers.
+
+### Checks
+
+- `check-ct.py` passes on all nine targets, and on x86-64's two feature
+  builds: x86-64 and x86_64-linux-android 275 probes each, aarch64 92, the
+  32-bit targets 47, BMI2+ADX 4, AVX-512F 1. No ceiling changed.
+- Broken on purpose: with `ic-ec` back at b2ff1a9 and the rule in place,
+  `check-ct.py --target x86_64-unknown-linux-gnu` failed with the ten
+  findings above (two in the default build, eight in BMI2+ADX), and passed
+  again restored.
+- `cargo test -p ic-ec`, with and without `std`, and `-p ironcrypto` and
+  `-p ic-fips` pass: the curves' vectors and Wycheproof go through every
+  changed test, the complete addition's doubling and cancelling cases among
+  them.
+  Mutations, each restored: `is_zero`'s OR forced odd after its barrier,
+  115 of `ic-ec`'s library tests fail; `zero_mask`'s the same, 55.
+
+### Speed
+
+A scratch binary over the public entry points, built from b2ff1a9 and from
+this tree (release, fat LTO, the workspace's profile but for
+overflow-checks), run alternately six times within a few minutes on the
+Zen 5 machine at 100% CPU from other builds; best of seven batches, in
+microseconds, ranges over the six runs:
+
+| Operation | Before | After | Read |
+| --- | --- | --- | --- |
+| ECDSA P-256 sign | 7.52 to 8.22 | 7.64 to 8.24 | parity |
+| ECDSA P-384 sign | 22.6 to 25.4 | 23.4 to 26.6 | parity |
+| ECDH P-256 | 26.3 to 29.4 | 23.3 to 30.5 | parity |
+| ECDH P-384 | 74.3 to 87.9 | 77.9 to 85.1 | parity |
+| ECDH P-521 | 187 to 234 | 198 to 223 | parity |
+| ECDH Brainpool P-512r1 | 721 to 1112 | 683 to 774 | parity |
+
+The sixth of P-384 signing that a barrier in `zero_mask` cost on
+2026-12-05 did not reappear; signing has since moved off the code it was
+measured on.
