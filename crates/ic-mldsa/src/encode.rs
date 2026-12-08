@@ -304,7 +304,10 @@ pub(crate) fn hint_row(hints: &[bool; N]) -> HintRow {
     row
 }
 
-/// The booleans of a hint row, for [`crate::rounding::use_hint_poly`].
+/// The booleans of a hint row, for [`crate::rounding::use_hint_poly`]: the
+/// reference verification is tested against (verification itself visits
+/// only the set bits).
+#[cfg(test)]
 pub(crate) fn hint_bools(row: &HintRow) -> [bool; N] {
     core::array::from_fn(|j| (row[j / 8] >> (j % 8)) & 1 == 1)
 }

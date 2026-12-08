@@ -1,6 +1,7 @@
 //! The NTT, its inverse and pointwise multiplication with AVX2, eight
 //! coefficients to a register: the calls into the generated kernels of
-//! [`crate::avx2_kernels`].
+//! [`crate::avx2_kernels`]. One routine, [`rej_uniform`], sees only public
+//! data and is intrinsics instead, as ML-KEM's is.
 //!
 //! # Bit for bit, not merely equivalent
 //!
@@ -41,7 +42,9 @@
 //! AVX2 ones whose timing does not depend on their operands. The vector
 //! registers they leave behind are cleared by the caller's
 //! `ic_core::vregs::Wipe`, held for each whole key generation and signature
-//! (`crate::scheme::mcdt_and_wipe`), not here.
+//! (`crate::scheme::mcdt_and_wipe`), not here. The exception is
+//! [`rej_uniform`], which indexes a table by which candidates were accepted
+//! and counts them, all a function of the public `rho`.
 
 use crate::avx2_kernels as k;
 use crate::avx2_round as r;
@@ -193,6 +196,90 @@ pub(crate) unsafe fn hint(
             r::hint_88(h.as_mut_ptr(), ct0.as_ptr(), w.as_ptr(), f.0.as_mut_ptr())
         }
     };
+}
+
+/// For each acceptance mask `m` of [`rej_uniform`]'s eight candidates, the
+/// accepted lanes in order, one byte each, then zeros: the lane indices that
+/// move them to the front.
+static COMPACTION: [u64; 256] = compaction_table();
+
+const fn compaction_table() -> [u64; 256] {
+    let mut table = [0u64; 256];
+    let mut m = 0;
+    while m < 256 {
+        let (mut entry, mut kept, mut lane) = (0u64, 0, 0);
+        while lane < 8 {
+            if (m >> lane) & 1 == 1 {
+                entry |= (lane as u64) << (8 * kept);
+                kept += 1;
+            }
+            lane += 1;
+        }
+        table[m] = entry;
+        m += 1;
+    }
+    table
+}
+
+/// Byte pattern that spreads 24 bytes, held as bytes 0..16 in the low half
+/// and 8..24 in the high, into eight 32-bit lanes, candidate `k` in bytes
+/// `3k..3k + 3` of the 24 with its top byte zero.
+const SPREAD: [i8; 32] = [
+    0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1, //
+    4, 5, 6, -1, 7, 8, 9, -1, 10, 11, 12, -1, 13, 14, 15, -1,
+];
+
+/// The rejection step of `RejNTTPoly`, eight candidates at a time:
+/// `crate::sample::rej_uniform_scalar`'s result, from the same bytes.
+///
+/// Each candidate is its three bytes with the top bit cleared
+/// (`CoeffFromThreeBytes`); those below `q` are moved to the front of the
+/// register by a permutation looked up from the comparison's mask, and
+/// stored at the end of what has been accepted so far, which writes up to
+/// seven rejected lanes past the returned count. The lookup is indexed by
+/// which candidates were accepted, which depends only on the public seed
+/// `rho`: this function never sees a secret, and is intrinsics rather than
+/// a generated kernel for that reason, as ML-KEM's `rej_uniform` is.
+/// Whatever is left over -- the last few coefficients, or a tail of the
+/// block shorter than 24 bytes -- goes through the scalar function.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn rej_uniform(out: &mut [i32; N], mut filled: usize, block: &[u8]) -> usize {
+    use core::arch::x86_64::*;
+    let spread = _mm256_loadu_si256(SPREAD.as_ptr().cast());
+    let low23 = _mm256_set1_epi32(0x007f_ffff);
+    let q = _mm256_set1_epi32(crate::poly::Q);
+    let mut pos = 0;
+    // One eight-lane store must fit below `N`.
+    while filled + 8 <= N && pos + 24 <= block.len() {
+        // SAFETY: `pos + 24 <= block.len()`, so both sixteen-byte loads, at
+        // `pos` and `pos + 8`, are in bounds; they are unaligned.
+        let (lo, hi) = unsafe {
+            (
+                _mm_loadu_si128(block.as_ptr().add(pos).cast()),
+                _mm_loadu_si128(block.as_ptr().add(pos + 8).cast()),
+            )
+        };
+        let f = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo), hi);
+        let f = _mm256_and_si256(_mm256_shuffle_epi8(f, spread), low23);
+        let good = _mm256_cmpgt_epi32(q, f);
+        let m = _mm256_movemask_ps(_mm256_castsi256_ps(good)) as usize;
+        let lanes = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(COMPACTION[m & 0xff] as i64));
+        // SAFETY: `filled + 8 <= N`, so the eight-lane store from `filled`
+        // stays inside `out`; it is unaligned.
+        unsafe {
+            _mm256_storeu_si256(
+                out.as_mut_ptr().add(filled).cast(),
+                _mm256_permutevar8x32_epi32(f, lanes),
+            )
+        };
+        filled += m.count_ones() as usize;
+        pos += 24;
+    }
+    crate::sample::rej_uniform_scalar(out, filled, &block[pos..])
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -493,5 +580,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The eight-way rejection step against the scalar one: the same count,
+    /// and the same coefficients below it, over random blocks; blocks of
+    /// candidates at and around `q` and with the discarded top bit set;
+    /// every starting count from `N - 12` to `N` and a sample of lower ones;
+    /// and lengths that leave a tail shorter than 24 bytes, or no full group.
+    #[test]
+    fn rej_uniform_matches_the_scalar_step() {
+        if !crate::poly::avx2() {
+            return;
+        }
+        let mut rng = Rng(0x7265_6a5f_756e_6966);
+        // Little-endian three-byte candidates: q - 1, q, q + 1, 2^23 - 1,
+        // zero, and q - 1 with the discarded bit set.
+        let edges: [[u8; 3]; 6] = [
+            [0x00, 0xe0, 0x7f],
+            [0x01, 0xe0, 0x7f],
+            [0x02, 0xe0, 0x7f],
+            [0xff, 0xff, 0x7f],
+            [0x00, 0x00, 0x00],
+            [0x00, 0xe0, 0xff],
+        ];
+        let mut checked = 0;
+        for round in 0..3000 {
+            let len = match round % 5 {
+                0 => 3 * (rng.next() % 64) as usize,
+                _ => 168,
+            };
+            let block: Vec<u8> = match round % 3 {
+                0 => (0..len).map(|_| rng.next() as u8).collect(),
+                1 => (0..len / 3)
+                    .flat_map(|_| edges[(rng.next() % 6) as usize])
+                    .collect(),
+                _ => (0..len)
+                    .map(|i| {
+                        if i % 3 == 2 {
+                            0x7f | (rng.next() as u8 & 0x80)
+                        } else {
+                            rng.next() as u8
+                        }
+                    })
+                    .collect(),
+            };
+            let start = if round % 2 == 0 {
+                N - (rng.next() % 13) as usize
+            } else {
+                (rng.next() % N as u64) as usize
+            };
+            let seed: [i32; N] = core::array::from_fn(|_| rng.next() as i32);
+            let (mut want, mut got) = (seed, seed);
+            let n_want = crate::sample::rej_uniform_scalar(&mut want, start, &block);
+            // SAFETY: the CPU has AVX2, tested above.
+            let n_got = unsafe { rej_uniform(&mut got, start, &block) };
+            assert_eq!(n_got, n_want, "round {round}");
+            assert_eq!(got[..n_got], want[..n_want], "round {round}");
+            assert_eq!(
+                got[..start],
+                seed[..start],
+                "round {round}: below the start"
+            );
+            checked += n_got - start;
+        }
+        assert!(checked > 20_000, "{checked}");
     }
 }
