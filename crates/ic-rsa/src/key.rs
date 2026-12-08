@@ -2726,7 +2726,19 @@ mod tests {
     /// fails here.
     #[test]
     fn the_blinded_exponents_reach_the_exponentiation() {
-        let key = crate::testkey::test_private_key();
+        blinded_exponents_reach_the_exponentiation(&crate::testkey::test_private_key());
+        // And at 3072 and 4096 bits, whose halves the dual kernels at 1536
+        // and 2048 bits take where the CPU has IFMA.
+        #[cfg(feature = "std")]
+        {
+            let mut rng = ic_drbg::Rng::from_entropy(&[0xb7u8; 32], b"exponents").unwrap();
+            for bits in [3072usize, 4096] {
+                blinded_exponents_reach_the_exponentiation(&generate(bits, &mut rng).unwrap());
+            }
+        }
+    }
+
+    fn blinded_exponents_reach_the_exponentiation(key: &RsaPrivateKey) {
         let crt = key.crt().unwrap();
         let size = key.size();
         let mut block = vec![0x3cu8; size];
@@ -2766,7 +2778,7 @@ mod tests {
                 blind_exponent(m, d, 0, &mut unblinded);
                 assert_ne!(words[..n], unblinded.0[..n], "the exponent was not blinded");
             }
-            println!("portable {portable}: ifma {}", seen[0].0);
+            println!("{} bits, portable {portable}: ifma {}", 8 * size, seen[0].0);
         }
     }
 
@@ -2913,13 +2925,13 @@ mod tests {
     }
 
     /// The private operation on random keys of 2048, 3072 and 4096 bits, on
-    /// the backend this CPU takes -- at 2048 bits with IFMA, both CRT halves
-    /// in one loop -- against the portable path, byte for byte: blocks of
+    /// the backend this CPU takes -- with IFMA, both CRT halves in one loop at
+    /// every size -- against the portable path, byte for byte: blocks of
     /// zero, of `p`, `2p` and `q` (whose halves reduce to zero modulo one
     /// prime and not the other), of `n - 1`, and random. And for each key
-    /// the two halves together ([`blinded_pow2`]) against each alone
-    /// ([`blinded_pow`]) at random factors, for bases of zero, `p - 1` and
-    /// random. The operation also checks its own result against the public
+    /// the two halves together ([`blinded_pow2`], on the dual kernel) against
+    /// each alone ([`blinded_pow`], on the single one) at random factors, for
+    /// bases of zero, `p - 1` and random. The operation also checks its own result against the public
     /// exponent. With `std` only, where the backend can be other than the
     /// portable path it is compared with.
     #[cfg(feature = "std")]

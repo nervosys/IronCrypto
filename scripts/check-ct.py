@@ -265,8 +265,9 @@ X86_ONLY = (
     # modulus. Its loops are excused the same way.
     "ct_rsa_ifma_pow_1024", "ct_rsa_ifma_pow_1536", "ct_rsa_ifma_pow_2048",
     # Both of RSA-2048's CRT exponentiations at once, on the dual kernel,
-    # which advances the two in one loop. Its loops are excused the same way.
-    "ct_rsa_ifma_pow2_1024",
+    # which advances the two in one loop, and the same for RSA-3072's and
+    # RSA-4096's, at 1536 and 2048 bits. Their loops are excused the same way.
+    "ct_rsa_ifma_pow2_1024", "ct_rsa_ifma_pow2_1536", "ct_rsa_ifma_pow2_2048",
     # AES-GCM's eight-block (AES-NI, PCLMULQDQ), sixteen-block (VAES-256) and
     # 512-bit (AVX-512) loops at AES-256 over a fixed count of groups, sealing
     # and opening, one group alone, and the twist of a power of H. The 512-bit
@@ -615,6 +616,16 @@ X86_EXCUSE_CEILINGS = {
     # `ct_rsa_ifma_pow_1024` has. One `memset` zeroes both halves' work
     # areas. Read on 2026-12-07, rustc 1.100.0.
     "ct_rsa_ifma_pow2_1024": {"counter loop": 12, "constant memset": 1},
+    # The same at 1536 bits (`pow2_fixed::<32>`, kernel `amm4x2`), thirteen:
+    # nine in `pow2_fixed` itself (the 1024-bit copy has eight), and one each
+    # in the out-of-line product (`amm4`'s rows), the out-of-line conversion
+    # into radix 2^52, the dual kernel's rows and the conversion out. At 2048
+    # bits (`pow2_fixed::<40>`, `amm5x2`) fourteen: the same, and the masked
+    # subtraction at the end, which stays a loop there as in
+    # `ct_rsa_ifma_pow_2048`. The columns' carry (`take2`) is a call with no
+    # loop. One `memset` each. Read on 2026-12-08, rustc 1.100.0.
+    "ct_rsa_ifma_pow2_1536": {"counter loop": 13, "constant memset": 1},
+    "ct_rsa_ifma_pow2_2048": {"counter loop": 14, "constant memset": 1},
     # The 512-bit AES-GCM loops at AES-256 (round count 14, see the round-count
     # dispatch rule above): each `cmpq $10`/`cmpq $12` dispatch on the round
     # count, and the loop's back edge, the counter loop. Counted from the
@@ -818,6 +829,9 @@ X86_PUBLIC_ARGUMENTS = {
     # max(1, ceil(exp_bits / 4)) times. The private operation passes
     # bits(p) + 64 (docs/CONSTANT_TIME.md, "A public parameter on the stack").
     "ct_rsa_ifma_pow2_1024": ("8(%rsp)",),
+    # The same at 1536 and 2048 bits, RSA-3072's and RSA-4096's halves.
+    "ct_rsa_ifma_pow2_1536": ("8(%rsp)",),
+    "ct_rsa_ifma_pow2_2048": ("8(%rsp)",),
 }
 
 # On aarch64 one rule (A64Body, below) excuses loops over a public count, and
@@ -3409,7 +3423,7 @@ X86_WIPED = (
     "ct_rsa_select_2048", "ct_rsa_select32_2048", "ct_rsa_select32_avx2_1024",
     "ct_rsa_select32_avx2_1536", "ct_rsa_select32_avx2_2048",
     "ct_rsa_ifma_pow_1024", "ct_rsa_ifma_pow_1536", "ct_rsa_ifma_pow_2048",
-    "ct_rsa_ifma_pow2_1024",
+    "ct_rsa_ifma_pow2_1024", "ct_rsa_ifma_pow2_1536", "ct_rsa_ifma_pow2_2048",
     "ct_chacha20_zmm_group", "ct_chacha20_zmm_groups2", "ct_keccak_x8_permute",
     "ct_keccak_x4_permute_avx512vl",
     "ct_blake3_hash8", "ct_blake3_parents8", "ct_poly1305_ifma",

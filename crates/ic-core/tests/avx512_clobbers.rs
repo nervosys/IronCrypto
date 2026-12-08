@@ -92,6 +92,21 @@ const SITES: &[(&str, &str, &str)] = &[
         "clear_vregs_upper",
         "the clear after an IFMA exponentiation, zmm16-27",
     ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "amm4x2",
+        "the dual 1536-bit Montgomery kernel, both halves' operands in zmm16-31",
+    ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "amm5x2",
+        "the dual 2048-bit Montgomery kernel, both halves' operands in zmm12-31, a mask in k1",
+    ),
+    (
+        "crates/ic-rsa/src/uint/ifma.rs",
+        "clear_vregs_dual",
+        "the clear after the dual exponentiation at 1536 and 2048 bits, zmm16-31 and k1",
+    ),
 ];
 
 fn workspace_root() -> PathBuf {

@@ -399,6 +399,70 @@ pub mod x86 {
         }
     }
 
+    /// Both CRT exponentiations of an RSA-3072 private operation together,
+    /// on the dual kernel at 1536 bits (`amm4x2`): two 1536-bit moduli, bases
+    /// and secret exponents of `exp_bits` bits, to both reduced results. Each
+    /// `m` must be 24 words wide.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F, IFMA and BMI2.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn ifma_pow2_1536(
+        m0: &Modulus,
+        m1: &Modulus,
+        base0: &Uint,
+        base1: &Uint,
+        exp0: &Uint,
+        exp1: &Uint,
+        exp_bits: usize,
+        out0: &mut [u64; 32],
+        out1: &mut [u64; 32],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            ifma::pow2_fixed::<32>(
+                [m0, m1],
+                [base0, base1],
+                [exp0, exp1],
+                exp_bits,
+                [out0, out1],
+            )
+        }
+    }
+
+    /// Both CRT exponentiations of an RSA-4096 private operation together,
+    /// on the dual kernel at 2048 bits (`amm5x2`): two 2048-bit moduli, bases
+    /// and secret exponents of `exp_bits` bits, to both reduced results. Each
+    /// `m` must be 32 words wide.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F, IFMA and BMI2.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn ifma_pow2_2048(
+        m0: &Modulus,
+        m1: &Modulus,
+        base0: &Uint,
+        base1: &Uint,
+        exp0: &Uint,
+        exp1: &Uint,
+        exp_bits: usize,
+        out0: &mut [u64; 40],
+        out1: &mut [u64; 40],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe {
+            ifma::pow2_fixed::<40>(
+                [m0, m1],
+                [base0, base1],
+                [exp0, exp1],
+                exp_bits,
+                [out0, out1],
+            )
+        }
+    }
+
     /// The same at 1536 bits, a prime of RSA-3072, through the kernel only
     /// this width uses (`amm4`). `m` must be 24 words wide.
     ///
