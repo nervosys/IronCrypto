@@ -936,6 +936,90 @@ const NO_REQS: [Requirement; 0] = [];
 // The documents.
 // ---------------------------------------------------------------------------
 
+/// RFC 3161's rules for a time-stamp token, as `ic_pkix::tsp` and
+/// `ic_sig::tsp` hold them.
+const RFC3161_REQS: [Requirement; 3] = [
+    Requirement {
+        id: "rfc-3161-tsa-eku",
+        section: "2.3",
+        obligation: Obligation::Shall,
+        statement: "The TSA's certificate carries the extended key usage extension once, \
+                    critical, with id-kp-timeStamping.",
+        rationale: "It is what authorises a key to sign time-stamps; without it any \
+                    certificate the caller trusts for something else could sign one.",
+        applies_to: &["rfc3161-tst"],
+        compliance: Compliance::Met {
+            file: "crates/ironcrypto/tests/tsp.rs",
+            symbol: "the_extended_key_usage_helper_holds_rfc_3161_section_2_3",
+        },
+    },
+    Requirement {
+        id: "rfc-3161-gentime-form",
+        section: "2.4.2",
+        obligation: Obligation::Shall,
+        statement: "genTime has seconds, ends in Z, and writes a fraction only when it is \
+                    not zero, without trailing zeros.",
+        rationale: "One instant has one encoding, so the time a token states is the time \
+                    every reader reads.",
+        applies_to: &["rfc3161-tst"],
+        compliance: Compliance::Met {
+            file: "crates/ic-pkix/src/tsp.rs",
+            symbol: "gen_time_is_held_to_rfc_3161_section_2_4_2",
+        },
+    },
+    Requirement {
+        id: "rfc-3161-tsa-signature-only",
+        section: "2.4.2",
+        obligation: Obligation::ShallNot,
+        statement: "A time-stamp token contains no signature other than the TSA's, over \
+                    id-ct-TSTInfo content.",
+        rationale: "A second SignerInfo is a second statement whose relation to the first \
+                    the verifier would have to guess.",
+        applies_to: &["rfc3161-tst"],
+        compliance: Compliance::Met {
+            file: "crates/ironcrypto/tests/tsp.rs",
+            symbol: "versions_and_structure_are_held_to_rfc_3161_and_rfc_5652",
+        },
+    },
+];
+
+/// RFC 5816's certificate identifier for a TSA.
+const RFC5816_REQS: [Requirement; 1] = [Requirement {
+    id: "rfc-5816-ess-cert-id",
+    section: "2.2.1",
+    obligation: Obligation::Shall,
+    statement: "The token identifies the TSA's certificate by ESSCertID or ESSCertIDv2 in a \
+                signed attribute, and a verifier checks it against the certificate it \
+                verifies with.",
+    rationale: "Without it, a different certificate for the same key -- another name, \
+                another policy -- could be presented as the one that signed.",
+    applies_to: &["rfc3161-tst"],
+    compliance: Compliance::Partial {
+        file: "crates/ironcrypto/tests/tsp.rs",
+        symbol: "the_certificate_identifier_must_match",
+        gap: "ESSCertIDv2 is checked, by hash and by issuer and serial number. RFC 2634's \
+              ESSCertID is a SHA-1 hash, which this library does not implement, so a token \
+              carrying only that is refused as unsupported rather than checked.",
+    },
+}];
+
+/// RFC 5652's signed attributes, for a time-stamp token's SignerInfo.
+const RFC5652_REQS: [Requirement; 1] = [Requirement {
+    id: "rfc-5652-signed-attributes",
+    section: "5.3",
+    obligation: Obligation::Shall,
+    statement: "Signed attributes are DER, are present for content other than id-data, and \
+                include content-type and message-digest, each once with one value; the \
+                signature covers them under the SET OF tag.",
+    rationale: "The attributes bind the signature to the content; one missing, repeated or \
+                encoded two ways leaves that binding to the reader's guess.",
+    applies_to: &["rfc3161-tst"],
+    compliance: Compliance::Met {
+        file: "crates/ironcrypto/tests/tsp.rs",
+        symbol: "content_type_and_message_digest_must_be_present_and_right",
+    },
+}];
+
 /// RFC 9052's rules for COSE headers, as `ic_sig::cose` reads them.
 const RFC9052_REQS: [Requirement; 2] = [
     Requirement {
@@ -1919,6 +2003,61 @@ pub static STANDARDS: &[Standard] = &[
         summary: "Ed25519 and Ed448: deterministic signatures with no per-message randomness \
                   and no nonce to reuse.",
         requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 3161",
+        title: "Internet X.509 Public Key Infrastructure Time-Stamp Protocol (TSP)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2001,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc3161",
+        summary: "The time-stamp token: a CMS SignedData over a TSTInfo stating a hash, a \
+                  time, a policy and a serial number, signed by a TSA whose certificate is \
+                  for id-kp-timeStamping. Updated by RFC 5816.",
+        requirements: &RFC3161_REQS,
+    },
+    Standard {
+        id: "RFC 5816",
+        title: "ESSCertIDv2 Update for RFC 3161",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2010,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc5816",
+        summary: "Lets a time-stamp token identify its TSA's certificate by ESSCertIDv2, \
+                  under a hash other than SHA-1, in place of RFC 3161's ESSCertID.",
+        requirements: &RFC5816_REQS,
+    },
+    Standard {
+        id: "RFC 5035",
+        title: "Enhanced Security Services (ESS) Update: Adding CertID Algorithm Agility",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2007,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc5035",
+        summary: "SigningCertificateV2 and ESSCertIDv2: a signed attribute naming the \
+                  signer's certificate by a hash, SHA-256 by default, and optionally its \
+                  issuer and serial number; the first identifies the signing certificate.",
+        requirements: &NO_REQS,
+    },
+    Standard {
+        id: "RFC 5652",
+        title: "Cryptographic Message Syntax (CMS)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2009,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc5652",
+        summary: "SignedData and SignerInfo, and the signed attributes content-type and \
+                  message-digest that bind a signature to its content; a time-stamp token \
+                  is one.",
+        requirements: &RFC5652_REQS,
     },
     Standard {
         id: "RFC 9052",

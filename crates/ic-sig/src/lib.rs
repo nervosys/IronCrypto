@@ -45,8 +45,15 @@
 //!
 //! [`cose`] signs and verifies COSE_Sign1 messages (RFC 9052) through the
 //! same keys and [`ic_core::sig::Signer`]s, with the certificate chain in
-//! `x5chain`: the structure C2PA manifests are signed in. It is the one part
-//! of this crate that allocates.
+//! `x5chain`: the structure C2PA manifests are signed in. It and [`tsp`] are
+//! the parts of this crate that allocate.
+//!
+//! # Time-stamps
+//!
+//! [`tsp`] verifies RFC 3161 time-stamp tokens, which `ic_pkix::tsp` reads:
+//! the imprint over the caller's data, the signed attributes, the
+//! certificate identifier and the TSA's signature. C2PA attaches one to a
+//! COSE signature as `sigTst2`; [`cose::verify_sig_tst2`] checks those.
 //!
 //! # Encodings
 //!
@@ -117,9 +124,10 @@
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
-// COSE builds its messages and header lists in a `Vec`: `alloc`, not the
-// whole standard library, so it still builds for bare-metal targets that
-// provide a global allocator. Nothing else in the crate allocates.
+// COSE builds its messages and header lists in a `Vec`, and a time-stamp's
+// signed attributes are copied into one: `alloc`, not the whole standard
+// library, so it still builds for bare-metal targets that provide a global
+// allocator. Nothing else in the crate allocates.
 extern crate alloc;
 
 // ML-DSA beside EdDSA. Approved mode does not permit EdDSA, so an approved-only
@@ -127,6 +135,7 @@ extern crate alloc;
 pub mod composite;
 pub mod cose;
 pub mod signer;
+pub mod tsp;
 
 pub use signer::SoftwareSigner;
 

@@ -106,6 +106,47 @@ pub const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
 pub const SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 /// `id-kp-clientAuth`, 1.3.6.1.5.5.7.3.2.
 pub const CLIENT_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02];
+/// `id-kp-timeStamping`, 1.3.6.1.5.5.7.3.8 (RFC 3161 section 2.3).
+pub const TIME_STAMPING: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x08];
+
+/// `id-sha1`, 1.3.14.3.2.26. Recognised so that it can be refused by name.
+pub const SHA1: &[u8] = &[0x2b, 0x0e, 0x03, 0x02, 0x1a];
+/// `id-sha256`, 2.16.840.1.101.3.4.2.1.
+pub const SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+/// `id-sha384`, 2.16.840.1.101.3.4.2.2.
+pub const SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
+/// `id-sha512`, 2.16.840.1.101.3.4.2.3.
+pub const SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+/// `ecdsa-with-SHA512`, 1.2.840.10045.4.3.4.
+pub const ECDSA_WITH_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04];
+/// `sha256WithRSAEncryption`, 1.2.840.113549.1.1.11.
+pub const SHA256_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+/// `sha384WithRSAEncryption`, 1.2.840.113549.1.1.12.
+pub const SHA384_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c];
+/// `sha512WithRSAEncryption`, 1.2.840.113549.1.1.13.
+pub const SHA512_WITH_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d];
+/// `id-mgf1`, 1.2.840.113549.1.1.8 (RFC 8017).
+pub const MGF1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08];
+
+/// `id-signedData`, 1.2.840.113549.1.7.2 (RFC 5652).
+pub const SIGNED_DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+/// `id-contentType`, 1.2.840.113549.1.9.3 (RFC 5652 section 11.1).
+pub const CONTENT_TYPE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x03];
+/// `id-messageDigest`, 1.2.840.113549.1.9.4 (RFC 5652 section 11.2).
+pub const MESSAGE_DIGEST: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
+/// `id-ct-TSTInfo`, 1.2.840.113549.1.9.16.1.4 (RFC 3161 section 2.4.2).
+pub const CT_TST_INFO: &[u8] = &[
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x04,
+];
+/// `id-aa-signingCertificate`, 1.2.840.113549.1.9.16.2.12 (RFC 2634 section
+/// 5.4).
+pub const SIGNING_CERTIFICATE: &[u8] = &[
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x0c,
+];
+/// `id-aa-signingCertificateV2`, 1.2.840.113549.1.9.16.2.47 (RFC 5035).
+pub const SIGNING_CERTIFICATE_V2: &[u8] = &[
+    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x2f,
+];
 
 /// The algorithm an object identifier names, for the key formats this crate
 /// understands.
@@ -394,6 +435,62 @@ mod tests {
                 CLIENT_AUTH,
                 &[1, 3, 6, 1, 5, 5, 7, 3, 2],
                 "id-kp-clientAuth",
+            ),
+            (
+                TIME_STAMPING,
+                &[1, 3, 6, 1, 5, 5, 7, 3, 8],
+                "id-kp-timeStamping",
+            ),
+            (SHA1, &[1, 3, 14, 3, 2, 26], "id-sha1"),
+            (SHA256, &[2, 16, 840, 1, 101, 3, 4, 2, 1], "id-sha256"),
+            (SHA384, &[2, 16, 840, 1, 101, 3, 4, 2, 2], "id-sha384"),
+            (SHA512, &[2, 16, 840, 1, 101, 3, 4, 2, 3], "id-sha512"),
+            (
+                ECDSA_WITH_SHA512,
+                &[1, 2, 840, 10045, 4, 3, 4],
+                "ecdsa-with-SHA512",
+            ),
+            (
+                SHA256_WITH_RSA,
+                &[1, 2, 840, 113549, 1, 1, 11],
+                "sha256WithRSAEncryption",
+            ),
+            (
+                SHA384_WITH_RSA,
+                &[1, 2, 840, 113549, 1, 1, 12],
+                "sha384WithRSAEncryption",
+            ),
+            (
+                SHA512_WITH_RSA,
+                &[1, 2, 840, 113549, 1, 1, 13],
+                "sha512WithRSAEncryption",
+            ),
+            (MGF1, &[1, 2, 840, 113549, 1, 1, 8], "id-mgf1"),
+            (SIGNED_DATA, &[1, 2, 840, 113549, 1, 7, 2], "id-signedData"),
+            (
+                CONTENT_TYPE,
+                &[1, 2, 840, 113549, 1, 9, 3],
+                "id-contentType",
+            ),
+            (
+                MESSAGE_DIGEST,
+                &[1, 2, 840, 113549, 1, 9, 4],
+                "id-messageDigest",
+            ),
+            (
+                CT_TST_INFO,
+                &[1, 2, 840, 113549, 1, 9, 16, 1, 4],
+                "id-ct-TSTInfo",
+            ),
+            (
+                SIGNING_CERTIFICATE,
+                &[1, 2, 840, 113549, 1, 9, 16, 2, 12],
+                "id-aa-signingCertificate",
+            ),
+            (
+                SIGNING_CERTIFICATE_V2,
+                &[1, 2, 840, 113549, 1, 9, 16, 2, 47],
+                "id-aa-signingCertificateV2",
             ),
         ];
         for (constant, arcs, name) in cases {

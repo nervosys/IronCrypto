@@ -26,10 +26,15 @@
 //! - [`csr`]: PKCS#10 certification requests, *written*: the key holder's
 //!   side of asking that CA for a certificate. Checked byte for byte against
 //!   OpenSSL's too.
+//! - [`tsp`]: RFC 3161 time-stamp tokens, *read*: the CMS `SignedData`, its
+//!   `TSTInfo`, and the few fields of the TSA's certificate a token refers
+//!   to. `ic_sig::tsp` verifies them.
 //!
 //! # What it does not do
 //!
-//! - **No certificate parsing.** Reading an X.509 certificate means parsing
+//! - **No certificate parsing**, beyond the serial number, names, key and
+//!   extensions [`tsp::Certificate`] reads for a time-stamp token, with no
+//!   validation. Reading an X.509 certificate means parsing
 //!   names, validity, extensions, and policy — a much larger surface, and one
 //!   where a partial implementation is worse than none. Writing one is not the
 //!   same problem: [`cert`] emits only what it chooses to, so the question is
@@ -92,6 +97,7 @@ pub mod pbes2;
 pub mod pem;
 pub mod private_key;
 pub mod public_key;
+pub mod tsp;
 
 pub use ml_dsa::{MlDsaParameterSet, MlDsaPrivateKey};
 pub use oid::KeyAlgorithm;

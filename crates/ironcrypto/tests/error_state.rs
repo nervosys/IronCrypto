@@ -469,6 +469,19 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     .unwrap();
     sig::cose::verify1(&cose_signed, None, b"", &cose_key).unwrap();
 
+    // An RFC 3161 token OpenSSL issued, which verifies while the module works.
+    let tst_case = ic_vectors::VectorFile::load("rfc3161-tst")
+        .expect("testvectors/rfc3161-tst.json")
+        .cases
+        .into_iter()
+        .find(|c| c["name"] == "es256")
+        .unwrap();
+    let tst_token = ic_vectors::hex_field(&tst_case, "token");
+    let tst_data = ic_vectors::hex_field(&tst_case, "data");
+    let tst_digest = ic_vectors::hex_field(&tst_case, "imprint");
+    let tst_options = sig::tsp::VerifyOptions::default();
+    sig::tsp::verify(&tst_token, &tst_data, &tst_options).unwrap();
+
     // An ic-ratchet session of each suite (CNSA 2.0 by default, and the
     // X25519 fallback), its peer's prekeys and a state key, made while the
     // module worked.
@@ -1701,6 +1714,24 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "cose-sign1",
         "verify1",
         sig::cose::verify1(&cose_signed, None, b"", &cose_key),
+    );
+
+    // A time-stamp token that verified before verifies no longer, by data or
+    // by imprint.
+    seen.refused(
+        "rfc3161-tst",
+        "verify",
+        sig::tsp::verify(&tst_token, &tst_data, &tst_options),
+    );
+    seen.refused(
+        "rfc3161-tst",
+        "verify_imprint",
+        sig::tsp::verify_imprint(
+            &tst_token,
+            sig::tsp::DigestAlgorithm::Sha256,
+            &tst_digest,
+            &tst_options,
+        ),
     );
 
     // HPKE: no key pair, no new context, and an open one seals nothing.

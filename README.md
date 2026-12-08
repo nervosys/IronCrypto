@@ -1036,8 +1036,8 @@ converting ACVP output.
 ## Honest limits
 
 **This is not a CMVP-validated module.** [FIPS.md](docs/FIPS.md) describes what
-is implemented (approved-mode policy, pre-operational self-tests, 154 algorithm
-known-answer tests (95 in an approved-only build), a latching error state, service indicators) and what
+is implemented (approved-mode policy, pre-operational self-tests, 155 algorithm
+known-answer tests (96 in an approved-only build), a latching error state, service indicators) and what
 validation would still require. `ic capabilities` reports
 `fips-validated: false` and will keep reporting it until a certificate exists.
 

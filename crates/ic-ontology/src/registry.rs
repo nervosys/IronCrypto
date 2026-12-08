@@ -4452,6 +4452,81 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 build the ES and PS algorithms remain and EdDSA is refused.",
     },
     Entry {
+        id: "rfc3161-tst",
+        name: "RFC 3161 time-stamp token verification (CMS SignedData over TSTInfo)",
+        aliases: &["tst", "time-stamp-token", "timestamp-token", "rfc3161", "sigtst2"],
+        summary: "A time-stamping authority's signed statement that a hash existed at a \
+                  time: parsed, and verified over the caller's data and the TSA's \
+                  certificate. What C2PA attaches to a COSE signature as sigTst2.",
+        class: Class::SignedMessage,
+        family: "CMS",
+        purposes: &[Purpose::Integrity, Purpose::NonRepudiation],
+        // The TSA's key decides: ECDSA P-256 and Ed25519 128, P-384 192, P-521
+        // 256, RSA 112 at 2048 bits. The floor of what it verifies.
+        strength: Strength::classical_only(112),
+        fips: FipsStatus::Approved,
+        status: ImplStatus::Available,
+        standards: &["RFC 3161", "RFC 5816", "RFC 5035", "RFC 5652"],
+        params: &NO_PARAMS,
+        constraints: &[
+            Constraint {
+                id: "tst-validate-tsa-certificate",
+                requirement: "Validate the TSA certificate verify returns to a trust anchor \
+                              for time-stamping, at genTime, and check its extended key \
+                              usage with check_time_stamping_eku: verify checks the token, \
+                              not the certificate.",
+                consequence: "Anyone can issue themselves a certificate and sign a token \
+                              with any genTime; a verifier that takes the certificate on \
+                              trust accepts it.",
+                severity: Severity::Critical,
+            },
+            Constraint {
+                id: "tst-check-nonce-and-policy",
+                requirement: "Compare the nonce with the one the request carried, and the \
+                              policy with one the caller accepts: verify returns both and \
+                              checks neither.",
+                consequence: "A replayed response, or one issued under a policy the caller \
+                              would not accept, verifies as well as a fresh one.",
+                severity: Severity::Serious,
+            },
+            Constraint {
+                id: "tst-sha1-unsupported",
+                requirement: "Request ESSCertIDv2 and a SHA-2 imprint from the TSA: a token \
+                              that identifies its certificate only by RFC 2634's SHA-1 \
+                              ESSCertID, or whose imprint is SHA-1, is refused as \
+                              unsupported.",
+                consequence: "Tokens from a TSA configured for SHA-1 cannot be verified \
+                              here.",
+                severity: Severity::Advisory,
+            },
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "ecdsa-p256-sha256" },
+            Edge { relation: Relation::BuiltOn, target: "ecdsa-p384-sha384" },
+            Edge { relation: Relation::BuiltOn, target: "ecdsa-p521-sha512" },
+            Edge { relation: Relation::BuiltOn, target: "rsa-pss-sha256" },
+            Edge { relation: Relation::BuiltOn, target: "ed25519" },
+            Edge { relation: Relation::BuiltOn, target: "sha2-256" },
+        ],
+        performance: Performance::Fast,
+        rust_path: "ic_sig::tsp",
+        example: "let verified = ic_sig::tsp::verify(token, data, &ic_sig::tsp::VerifyOptions::default())?;\n\
+                  ic_sig::tsp::check_time_stamping_eku(verified.tsa_cert_der)?;",
+        notes: "ic_pkix::tsp reads the token without allocating, in strict DER: one \
+                SignerInfo, signed attributes in DER order with content-type, \
+                message-digest and a signing-certificate attribute, and a genTime held to \
+                RFC 3161 section 2.4.2. ic_sig::tsp checks the imprint over the data, the \
+                attributes against the content, the certificate against the SignerInfo \
+                and the first ESSCertIDv2 (hash, and issuer and serial where given), and \
+                the signature: ECDSA on P-256, P-384 and P-521, RSA PKCS#1 v1.5 and PSS, \
+                and Ed25519 (RFC 8419). Hashes SHA-256, -384 and -512; SHA-1 is not \
+                implemented, so an ESSCertID-only token is unsupported. The certificate \
+                comes from the token or the caller. ic_sig::cose::verify_sig_tst2 verifies \
+                C2PA 2.2's v2 time-stamps over a COSE_Sign1's countersignature structure. \
+                Checked against tokens OpenSSL 3.5.9 issued (scripts/gen_tst_vectors.py); \
+                RFC 3161 publishes none. The TSA certificate's chain is not validated.",
+    },
+    Entry {
         id: "hash-to-curve-p256",
         name: "Hash to P-256 (P256_XMD:SHA-256_SSWU_RO_)",
         aliases: &["p256-xmd-sha256-sswu-ro", "hash-to-curve"],
