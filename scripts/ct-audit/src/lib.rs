@@ -2203,6 +2203,19 @@ mod x86_avx2_gaps {
         // requires AVX2.
         unsafe { ic_hash::ct_probes::sha512_avx2_compress(h, w, block) }
     }
+
+    /// # Safety
+    /// Requires AVX2, BMI1 and BMI2.
+    #[no_mangle]
+    pub unsafe fn ct_sha512_avx2_bmi2_compress(
+        h: &mut [u64; 8],
+        w: &mut [u64; 80],
+        block: &[u8; 128],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2, BMI1 and BMI2.
+        unsafe { ic_hash::ct_probes::sha512_avx2_bmi2_compress(h, w, block) }
+    }
 }
 
 // x86-64: Argon2's compression function on AVX2, writing and XORing. Compiled

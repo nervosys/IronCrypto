@@ -2,10 +2,11 @@
 //!
 //! # What is and is not reimplemented here
 //!
-//! The block compression function, and three compositions of it that keep the
+//! The block compression function, and four compositions of it that keep the
 //! chaining value in the instructions' register layout from one block to the
-//! next rather than storing and reloading it between calls: a message's
-//! blocks followed by its padding block ([`compress_parts`]), HMAC's two
+//! next rather than storing and reloading it between calls: a whole message,
+//! its padded tail built in registers ([`digest`]); a message's blocks
+//! followed by its padding block ([`compress_parts`]), HMAC's two
 //! key-pad blocks ([`compress_pads`]), and HMAC's last two compressions, the
 //! inner hash's final blocks and then the outer hash's one block, built from
 //! the inner digest in registers ([`hmac_tail`]). Buffering, length counting
@@ -208,6 +209,123 @@ pub unsafe fn compress_parts(state: &mut [u32; 8], first: &[u8], second: &[u8]) 
         }
     }
     store_state!(state0, state1, state);
+}
+
+/// SHA-224 or SHA-256 of all of `data` from the starting value in `state`:
+/// the message's whole blocks read where they are, and its padded tail --
+/// the last bytes, `0x80`, zeros and the length -- built in registers by
+/// [`tail_chunk`] and compressed from there.
+///
+/// [`compress_parts`] does the same from a tail the caller has padded into a
+/// buffer. That costs a short message more than the buffer's fill and wipe:
+/// the tail is written with byte- and word-sized stores and read straight
+/// back with sixteen-byte loads, which no x86 core forwards from more than
+/// one store, so the first loads of the last block wait for those stores to
+/// reach the cache. Built in registers, the tail is never stored, so there is
+/// no buffer holding the end of the message to wipe either.
+///
+/// # Safety
+///
+/// As [`compress`].
+#[target_feature(enable = "sha,sse2,ssse3,sse4.1")]
+pub unsafe fn digest(state: &mut [u32; 8], data: &[u8]) {
+    let shuffle = bswap_mask!();
+    let (mut state0, mut state1) = load_state!(state);
+    let whole = data.len() - data.len() % 64;
+    for b in data[..whole].chunks_exact(64) {
+        block!(state0, state1, load_block!(b.as_ptr(), shuffle));
+    }
+    let rest = &data[whole..];
+    // The length in bits, big-endian, in the last eight bytes of a block.
+    let bits = _mm_set_epi64x((data.len() as u64).wrapping_mul(8).swap_bytes() as i64, 0);
+    // SAFETY: `rest` is shorter than a block, as `tail_chunk` needs, for
+    // all four calls; SSE2 is in every x86-64 CPU.
+    let (c0, c1, c2, c3) = unsafe {
+        (
+            tail_chunk(rest, 0),
+            tail_chunk(rest, 16),
+            tail_chunk(rest, 32),
+            tail_chunk(rest, 48),
+        )
+    };
+    macro_rules! c {
+        ($v:expr) => {
+            _mm_shuffle_epi8($v, shuffle)
+        };
+    }
+    if rest.len() < 56 {
+        // The length fits after the `0x80`: one block.
+        block!(
+            state0,
+            state1,
+            (c!(c0), c!(c1), c!(c2), c!(_mm_or_si128(c3, bits)))
+        );
+    } else {
+        // It does not: the tail's block, then one of zeros and the length.
+        block!(state0, state1, (c!(c0), c!(c1), c!(c2), c!(c3)));
+        let zero = _mm_setzero_si128();
+        block!(state0, state1, (zero, zero, zero, c!(bits)));
+    }
+    store_state!(state0, state1, state);
+}
+
+/// Sixteen bytes of a message's padded tail, from offset `at` in it: the
+/// bytes of `rest` (the message after its last whole block) that fall there,
+/// then the `0x80` that ends the message if it falls there, then zeros. The
+/// length is not included.
+///
+/// Built in registers: whole sixteen-byte runs of `rest` are loaded as they
+/// are, a partial run by at most two loads that stay inside `rest`. It
+/// branches on `rest.len()` and `at`, which are public; the message bytes
+/// are only loaded, shifted and combined.
+///
+/// # Safety
+///
+/// `rest.len()` must be less than 64; `at` is 0, 16, 32 or 48. SSE2, which
+/// every x86-64 CPU has.
+#[inline]
+#[target_feature(enable = "sse2")]
+unsafe fn tail_chunk(rest: &[u8], at: usize) -> __m128i {
+    let n = rest.len();
+    if at + 16 <= n {
+        // SAFETY: `rest[at..at + 16]` is in bounds.
+        return unsafe { _mm_loadu_si128(rest.as_ptr().add(at) as *const __m128i) };
+    }
+    if at > n {
+        return _mm_setzero_si128();
+    }
+    // `n - at` bytes, fewer than sixteen, then the `0x80`.
+    let part = &rest[at..];
+    let k = part.len();
+    let mut v = 0u128;
+    if k >= 8 {
+        // Two eight-byte loads, the second ending at the last byte. Where
+        // they overlap they carry the same bytes, so the overlap ORs away.
+        v |= u128::from(u64::from_le_bytes(word(part, 0)));
+        v |= u128::from(u64::from_le_bytes(word(part, k - 8))) << (8 * (k - 8));
+    } else if k >= 4 {
+        // The same with four-byte loads.
+        let mut a = [0u8; 4];
+        let mut b = [0u8; 4];
+        a.copy_from_slice(&part[..4]);
+        b.copy_from_slice(&part[k - 4..]);
+        v |= u128::from(u32::from_le_bytes(a));
+        v |= u128::from(u32::from_le_bytes(b)) << (8 * (k - 4));
+    } else {
+        for (i, &byte) in part.iter().enumerate() {
+            v |= u128::from(byte) << (8 * i);
+        }
+    }
+    v |= 0x80u128 << (8 * k);
+    _mm_set_epi64x((v >> 64) as u64 as i64, v as u64 as i64)
+}
+
+/// The eight bytes of `bytes` from `at`.
+#[inline(always)]
+fn word(bytes: &[u8], at: usize) -> [u8; 8] {
+    let mut w = [0u8; 8];
+    w.copy_from_slice(&bytes[at..at + 8]);
+    w
 }
 
 /// HMAC's two key-pad blocks, each compressed into its own state: two
