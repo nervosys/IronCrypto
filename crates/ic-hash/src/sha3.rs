@@ -1043,6 +1043,15 @@ macro_rules! shake {
         }
 
         impl $name {
+            /// Finish absorbing and squeeze into `out` in place, leaving the
+            /// sponge where it sits so its `Drop` wipes it without a by-value
+            /// move. Not API; see `ic_core::traits::internal`.
+            #[doc(hidden)]
+            pub fn finalize_xof_in_place(&mut self, out: &mut [u8]) {
+                self.0.finish();
+                self.0.squeeze(out);
+            }
+
             /// Finish absorbing and return a reader for an unbounded stream.
             ///
             /// For callers that cannot size their output in advance; see

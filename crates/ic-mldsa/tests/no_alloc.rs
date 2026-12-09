@@ -190,6 +190,49 @@ macro_rules! suite {
                         );
                     }
                 }
+
+                // PreparedSigningKey: `new_streamed` allocates nothing at
+                // construction or signing; `new` allocates once at
+                // construction (with `std`) and nothing during signing.
+                let (psk_streamed, n) =
+                    allocations(|| PreparedSigningKey::new_streamed(&sk).unwrap());
+                assert_eq!(n, 0, "PreparedSigningKey::new_streamed");
+                let psk_held = PreparedSigningKey::new(&sk).unwrap();
+                for (label, psk) in [("held", &psk_held), ("streamed", &psk_streamed)] {
+                    let mut out = [0u8; SIGNATURE_LEN];
+                    let (res, n) = allocations(|| psk.sign(MSG, CTX, &RND, &mut out));
+                    assert!(res.is_ok());
+                    assert_eq!(out, sig);
+                    assert_eq!(n, 0, "PreparedSigningKey({label})::sign");
+
+                    let (res, n) = allocations(|| psk.sign_deterministic(MSG, CTX, &mut out));
+                    assert!(res.is_ok());
+                    assert_eq!(out, det);
+                    assert_eq!(n, 0, "PreparedSigningKey({label})::sign_deterministic");
+
+                    let (res, n) = allocations(|| psk.sign_mu(&m, &RND, &mut out));
+                    assert!(res.is_ok());
+                    assert_eq!(out, ms);
+                    assert_eq!(n, 0, "PreparedSigningKey({label})::sign_mu");
+
+                    for ph in [PreHash::Sha256, PreHash::Sha384, PreHash::Sha512] {
+                        let mut want = [0u8; SIGNATURE_LEN];
+                        assert!(sign_prehash_streamed(&sk, MSG, CTX, ph, &RND, &mut want));
+                        let (res, n) =
+                            allocations(|| psk.sign_prehash(MSG, CTX, ph, &RND, &mut out));
+                        assert!(res.is_ok());
+                        assert_eq!(out, want);
+                        assert_eq!(n, 0, "PreparedSigningKey({label})::sign_prehash, {ph:?}");
+                    }
+
+                    // Refusals also allocate nothing.
+                    let (res, n) = allocations(|| psk.sign(MSG, &[0u8; 256], &RND, &mut out));
+                    assert!(res.is_err());
+                    assert_eq!(n, 0, "PreparedSigningKey({label})::sign overlong ctx");
+                    let (res, n) = allocations(|| psk.sign_mu(&m, &RND, &mut out[..10]));
+                    assert!(res.is_err());
+                    assert_eq!(n, 0, "PreparedSigningKey({label})::sign_mu short sig");
+                }
             }
 
             /// The counter sees allocations: with `std`, the default entry
@@ -209,6 +252,9 @@ macro_rules! suite {
                 let (ok, n) = allocations(|| verify(&pk, MSG, CTX, &sig));
                 assert!(ok);
                 assert!(n > 0, "verify");
+                let (psk, n) = allocations(|| PreparedSigningKey::new(&sk));
+                assert!(psk.is_ok());
+                assert!(n > 0, "PreparedSigningKey::new");
             }
         }
     };

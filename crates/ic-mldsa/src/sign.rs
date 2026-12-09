@@ -80,11 +80,37 @@ mod tests {
                 assert!(sign_deterministic(&io.sk, b"message", b"", &mut io.sig));
             });
         }
+        extern "sysv64" fn prepared_new_run(_: *mut ()) {
+            IO.with(|io| {
+                let io = io.borrow();
+                let key = PreparedSigningKey::new(&io.sk).unwrap();
+                core::hint::black_box(&key);
+            });
+        }
+        extern "sysv64" fn prepared_new_streamed_run(_: *mut ()) {
+            IO.with(|io| {
+                let io = io.borrow();
+                let key = PreparedSigningKey::new_streamed(&io.sk).unwrap();
+                core::hint::black_box(&key);
+            });
+        }
+        extern "sysv64" fn prepared_sign_run(_: *mut ()) {
+            IO.with(|io| {
+                let io = &mut *io.borrow_mut();
+                let key = PreparedSigningKey::new(&io.sk).unwrap();
+                key.sign_deterministic(b"message", b"", &mut io.sig)
+                    .unwrap();
+            });
+        }
         // Key generation takes two guards, its own and its consistency
-        // probe's signature's; a signature one.
+        // probe's signature's; a signature or key preparation one; preparing
+        // then signing two.
         for (name, run, guards) in [
             ("keygen", keygen_run as extern "sysv64" fn(*mut ()), 2),
             ("sign", sign_run, 1),
+            ("prepared_new", prepared_new_run, 1),
+            ("prepared_new_streamed", prepared_new_streamed_run, 1),
+            ("prepared_sign", prepared_sign_run, 2),
         ] {
             let before = ic_core::mcdt::taken();
             let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
