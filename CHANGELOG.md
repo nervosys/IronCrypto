@@ -16,6 +16,19 @@ all of them.
   `no_std` and zero-allocation builds) caches `tr` and `t1` while streaming `A`
   from `rho`. Exposes `verify`, `verify_prehash`, `verify_mu`, `mu`, and `tr`,
   and agrees with the unprepared functions on every ACVP and Wycheproof case.
+- **`ic_mldsa`: `PreparedSigningKey` for ML-DSA-44, -65, and -87.**
+  `ic_mldsa::{sign44, sign, sign87}::PreparedSigningKey` (re-exported at the
+  top level as `MlDsa44PreparedSigningKey`, `MlDsa65PreparedSigningKey`, and
+  `MlDsa87PreparedSigningKey`, and through `ironcrypto::mldsa`) validates `sk`
+  in constant time and caches `K`, `tr`, `NTT(s1)`, `NTT(s2)`, `NTT(t0)`, and
+  under `std` the pre-expanded NTT matrix `A` (`new`); `new_streamed`
+  allocates nothing and streams `A` from `rho`. Exposes `sign`,
+  `sign_deterministic`, `sign_prehash`, `sign_mu`, and `tr` with zero
+  per-signature heap allocations, redacted `Debug`, no `Clone`/`Copy`,
+  `Zeroize` on `Drop` and error paths, `WipedSlot` construction, MCDT and
+  vector-register guards, and `std` stack scrubbing. Verified byte-for-byte
+  against all NIST ACVP and Wycheproof signing vectors plus `no_std` residue
+  and `Drop`-wipe tests.
 - **`ic-hpke`: `MLKEM768-P256` hybrid KEM (`ic_hpke::mlkem768_p256`)** per
   `draft-irtf-cfrg-concrete-hybrid-kems-04` §4.1 and §3.1.1 (`RandomScalar`
   4-chunk rejection sampling over P-256), with SHA3-256 C2PRI combiner,
@@ -58,6 +71,22 @@ all of them.
   later row waits on `SampleNTT`). `byte_encode(_, 12, _)` now packs eight
   12-bit fields via 64- and 32-bit integer shifts without `u128` temporaries,
   and key generation normalizes owned `t` and `s` polynomials in place.
+- **`ic_hash`, `ic_mac`: lower small-input fixed overhead for SHA-3/SHAKE,
+  SHA-512/384, and HMAC-SHA-512.**
+  - SHA-3 and SHAKE one-shot `digest`/`xof_unchecked` now absorb and pad
+    directly into a `Zeroizing<[u64; 25]>` state with whole-lane XORs and
+    fixed-width 8-byte lane loads, avoiding `Sponge` struct overhead and
+    by-value state moves on finalization; added `finalize_xof_in_place` for
+    zero-move in-place XOF squeezing (used in `ic_mldsa` to eliminate
+    `no_std` SHAKE dead-stack residue).
+  - SHA-512/384 one-shot `digest` on x86-64 AVX2+BMI2 now runs a
+    four-`ymm` register-ring schedule with in-register tail padding (`< 112` B
+    needs zero message-schedule stack buffer; `>= 112` B pairs odd blocks and
+    two-block tails through `two_blocks_ymm!`).
+  - `HmacSha384`, `HmacSha512`, `HmacSha512_256`, and `HmacSha512_224` now
+    route one-shot `mac` and `finalize`/`finalize_into` through AVX2+BMI2
+    paired-block compression with in-register `opad` derivation and outer-block
+    assembly, verified by release `no_std` dead-stack residue tests.
 
 ### Android emulator execution and fixes
 

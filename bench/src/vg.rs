@@ -1305,12 +1305,16 @@ macro_rules! mldsa {
         assert!(m::keygen(&xi, &mut pk, &mut sk));
         let v_sk = <$sk>::from_seed(&xi).unwrap();
         let mut sig = Box::new([0u8; m::SIGNATURE_LEN]);
+        let mut prep_sig = Box::new([0u8; m::SIGNATURE_LEN]);
         let ic_vprep = m::PreparedVerifyingKey::new(&pk).unwrap();
+        let ic_sprep = m::PreparedSigningKey::new(&*sk).unwrap();
         let mut checked = same(concat!($name, " public key"), &pk[..], v_sk.verifying_key().as_bytes());
         for ctx in [&b""[..], b"context"] {
             assert!(m::sign_deterministic(&sk, MSG, ctx, &mut sig));
+            ic_sprep.sign_deterministic(MSG, ctx, &mut *prep_sig).unwrap();
             let v_sig = v_sk.sign_deterministic(MSG, ctx).unwrap();
             checked &= same(concat!($name, " signature"), &sig[..], &v_sig)
+                & same(concat!($name, " prepared signature"), &prep_sig[..], &v_sig)
                 & ok(
                     concat!($name, " verified-garbage verifies ironcrypto's"),
                     v_sk.verifying_key()
@@ -1350,12 +1354,12 @@ macro_rules! mldsa {
                 &mut || assert!(m::verify(&pk, MSG, b"", &v_sig)),
                 &mut || v_vk.verify(MSG, b"", &v_sig).unwrap(),
             );
-            // verified-garbage's prepared signing key; IronCrypto has no prepared signing form.
+            // Prepared signing keys on both sides.
             let v_prep = <$sk>::from_seed(&xi).unwrap().prepare();
             pair(
-                concat!($name, " sign, vg key prepared"),
+                concat!($name, " sign, key prepared"),
                 Unit::PerOp,
-                &mut || assert!(m::sign_deterministic(&sk, MSG, b"", &mut sig)),
+                &mut || ic_sprep.sign_deterministic(MSG, b"", &mut *sig).unwrap(),
                 &mut || {
                     black_box(v_prep.sign_deterministic(MSG, b"").unwrap());
                 },
