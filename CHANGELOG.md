@@ -7,6 +7,27 @@ all of them.
 
 ### Added
 
+- **`ic-core::codec`: constant-time Base64url (`RFC 4648 §5`), padded and
+  unpadded.** Added `base64url_encoded_len`, `base64url_encoded_len_nopad`,
+  `base64url_encode`, `base64url_encode_nopad`, `base64url_decode`,
+  `base64url_decode_nopad`, and the `alloc`/`std` helpers `b64url`,
+  `b64url_nopad`, `unb64url`, and `unb64url_nopad`. Implemented with zero
+  lookup tables and zero secret-dependent branches, enforcing strict RFC 4648
+  §3.5 canonical trailing zero bits and wiping the output buffer on any decode
+  error; audited across all compiled-code CT targets via `ct_base64url_encode`,
+  `ct_base64url_decode`, `ct_base64url_encode_nopad`, and
+  `ct_base64url_decode_nopad` in `scripts/check-ct.py`.
+- **`ic-json`: `ic_core::Zeroize` for `Json` and `parse_strict`.** `Json` now
+  implements `ic_core::Zeroize` (enabling `ic_core::Zeroizing<Json>`) while
+  keeping `#![forbid(unsafe_code)]` and zero third-party dependencies, wiping
+  string values and object keys in place via `ic_core::Zeroize` on their byte
+  buffers. `parse_strict` rejects duplicate object keys at any nesting depth
+  (after JSON string unescaping) and rejects unpaired UTF-16 surrogates while
+  accepting valid surrogate pairs; `parse` remains backwards-compatible and no
+  longer underflows on a high surrogate followed by a non-low `\u` escape.
+- **Docs & citations:** cited RFC 9802 alongside RFC 9708 for HSS/LMS X.509
+  SPKI encoding in `ic-pkix`, `ic-sig`, and `ironcrypto` signature tests, and
+  updated stale `TEST_COUNT` references in `README.md` to `159`.
 - **`ic_mldsa`: `PreparedVerifyingKey` for ML-DSA-44, -65, and -87.**
   `ic_mldsa::{sign44, sign, sign87}::PreparedVerifyingKey` (re-exported at the
   top level as `MlDsa44PreparedVerifyingKey`, `MlDsa65PreparedVerifyingKey`,
