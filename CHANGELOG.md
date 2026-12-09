@@ -7,6 +7,19 @@ all of them.
 
 ### Added
 
+- **`ic_ec`: FIPS 186-5 Appendix A.2.2 EC key generation with pairwise
+  consistency tests on all six NIST prime-curve types.**
+  Added `generate<R: RandomSource + ?Sized>(rng, private_out, public_out)` to
+  `EcdsaP256Sha256`, `EcdsaP384Sha384`, `EcdsaP521Sha512`, `EcdhP256`,
+  `EcdhP384`, and `EcdhP521`. Each method checks `ic_core::module::operational`,
+  rejection-samples a uniform private scalar onto `[1, n - 1]` with a bounded
+  64-attempt cap, masks P-521's seven unused top bits, runs a constant-time
+  range check and wipes rejected candidates on every iteration, executes the
+  FIPS 140-3 §10.3.A.2 pairwise consistency test inside
+  `ic_core::module::conditional_self_test` (deterministic RFC 6979 sign/verify
+  for ECDSA; public-key recomputation and constant-time comparison for ECDH),
+  wipes both output buffers on any failure, and scrubs the stack under `std`
+  while working in `no_std` with zero heap allocation.
 - **`ic_mldsa`: `PreparedVerifyingKey` for ML-DSA-44, -65, and -87.**
   `ic_mldsa::{sign44, sign, sign87}::PreparedVerifyingKey` (re-exported at the
   top level as `MlDsa44PreparedVerifyingKey`, `MlDsa65PreparedVerifyingKey`,
@@ -41,6 +54,27 @@ all of them.
 
 ### Performance
 
+- **`ic_ec`: faster P-521 fixed-base multiplication, Ed448/X448 field
+  inversion and verification, and P-256/P-384 ECDSA verification.**
+  - **P-521 signing and public-key derivation:** added constant-time AVX2/SSE2
+    affine table scans (`P521::scan_affine`), canonical 87-digit 6-bit recoding
+    (`digits6_p521`), and a `P521::table_mul_fast` MULX/ADX path running 86
+    L1I-resident `p521_add_affine` steps with digit-tracked `acc_inf` plus one
+    complete final addition (and a 58-bit portable fallback on non-ADX 64-bit).
+  - **Ed448 and X448:** added constant-time Bernstein-Yang divsteps inversion
+    (`safegcd::invert_448`, 21 batches of 62 divsteps) for 64-bit GF(2^448 -
+    2^224 - 1), compressed-`lhs` verification on 64-bit Ed448 (decoding `R`
+    only on mismatch to preserve error classification), direct MSB-down
+    `is_canonical` checks, and a static `OnceLock` wNAF-9 basepoint table
+    (24 KiB) with wNAF-6 `P` multiples in `ed448::adx::double_mul_vartime`.
+  - **P-256 and P-384 verification:** added public-input decoding
+    (`Field::from_bytes_public` and `Curve::{field,scalar}_from_slice_public`)
+    skipping secret stack scrubs on public keys and signatures, removed
+    redundant Montgomery reductions in `ecdsa::verify_digest` / `r_plus_n` /
+    `is_high_s`, widened static verification generator tables (`G_WIDTH = 10`
+    on P-256, `9` on P-384), and switched `ifma::joint_vartime` to compact
+    non-zero wNAF event lists, uninitialized spill/table buffers, and
+    branchless sign masks.
 - **`ic_cipher`: lighter AES-GCM key setup and drop on x86-64.**
   `Aes128Gcm`, `Aes192Gcm`, and `Aes256Gcm` now expand only the forward
   (encryption) AES-NI round keys (`EncKeys`, skipping `AESIMC` and decryption
