@@ -324,18 +324,91 @@ impl Sponge {
 
 /// Xor `data` into the little-endian byte view of `state`, starting at byte
 /// `start`. The caller keeps `start + data.len()` within the state.
+///
+/// Whole lanes go across as fixed eight-byte loads, with only the partial
+/// lanes at either end handled a byte at a time: copying every lane as a
+/// variable-length slice turns each partial-block absorb into a chain of
+/// `memcpy` calls, which dominates short SHA-3 and SHAKE inputs.
+#[inline]
 fn xor_bytes_into(state: &mut [u64; 25], start: usize, data: &[u8]) {
     let mut pos = start;
-    let mut data = data;
-    while !data.is_empty() {
-        let lane = pos / 8;
-        let offset = pos % 8;
-        let take = (8 - offset).min(data.len());
-        let mut bytes = [0u8; 8];
-        bytes[offset..offset + take].copy_from_slice(&data[..take]);
-        state[lane] ^= u64::from_le_bytes(bytes);
-        pos += take;
-        data = &data[take..];
+    let mut at = 0;
+    while !pos.is_multiple_of(8) && at < data.len() {
+        state[pos / 8] ^= (data[at] as u64) << (8 * (pos % 8));
+        pos += 1;
+        at += 1;
+    }
+    let mut lane = pos / 8;
+    let mut chunks = data[at..].chunks_exact(8);
+    for chunk in &mut chunks {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(chunk);
+        state[lane] ^= u64::from_le_bytes(b);
+        lane += 1;
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = 0u64;
+        for (k, &byte) in rem.iter().enumerate() {
+            tail |= (byte as u64) << (8 * k);
+        }
+        state[lane] ^= tail;
+    }
+}
+
+/// Absorb `data` into a fresh zeroed Keccak state with compile-time `RATE`
+/// (a multiple of 8, at most 200) and domain separator `PAD`, apply `pad10*1`,
+/// and run the final permutation.
+///
+/// Shared by the one-shot `Digest::digest` and `Xof::xof_unchecked` paths so
+/// they pay neither `Sponge` struct bookkeeping nor a by-value move of the
+/// 200-byte state on finalization.
+#[inline]
+fn sponge_absorb_pad<const RATE: usize, const PAD: u8>(state: &mut [u64; 25], data: &[u8]) {
+    const {
+        assert!(RATE.is_multiple_of(8) && RATE > 0 && RATE <= 200);
+    }
+    let rate_lanes = RATE / 8;
+    let mut chunks = data.chunks_exact(RATE);
+    for block in &mut chunks {
+        for (lane, word) in state[..rate_lanes].iter_mut().zip(block.chunks_exact(8)) {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(word);
+            *lane ^= u64::from_le_bytes(b);
+        }
+        keccak_f1600(state);
+    }
+
+    let rem = chunks.remainder();
+    let mut word_chunks = rem.chunks_exact(8);
+    let mut lane = 0usize;
+    for word in &mut word_chunks {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(word);
+        state[lane] ^= u64::from_le_bytes(b);
+        lane += 1;
+    }
+    let tail = word_chunks.remainder();
+    let mut last_word = (PAD as u64) << (8 * tail.len());
+    for (k, &byte) in tail.iter().enumerate() {
+        last_word |= (byte as u64) << (8 * k);
+    }
+    state[lane] ^= last_word;
+    state[rate_lanes - 1] ^= 0x80u64 << 56;
+    keccak_f1600(state);
+}
+
+/// Copy `out.len()` little-endian bytes from the start of `state` (`out.len() <= 200`).
+#[inline(always)]
+fn copy_lanes_from_zero(state: &[u64; 25], out: &mut [u8]) {
+    let mut chunks = out.chunks_exact_mut(8);
+    let mut lane = 0usize;
+    for chunk in &mut chunks {
+        chunk.copy_from_slice(&state[lane].to_le_bytes());
+        lane += 1;
+    }
+    for (k, b) in chunks.into_remainder().iter_mut().enumerate() {
+        *b = (state[lane] >> (8 * k)) as u8;
     }
 }
 
@@ -410,6 +483,14 @@ macro_rules! sha3_hash {
                 let mut out = [0u8; $out];
                 self.0.finish();
                 self.0.squeeze(&mut out);
+                out
+            }
+
+            fn digest(data: &[u8]) -> Self::Output {
+                let mut state = ic_core::Zeroizing::new([0u64; 25]);
+                sponge_absorb_pad::<{ 200 - 2 * $out }, 0x06>(&mut state, data);
+                let mut out = [0u8; $out];
+                copy_lanes_from_zero(&state, &mut out);
                 out
             }
         }
@@ -983,10 +1064,19 @@ macro_rules! shake {
             /// [`Self::xof`] without the refusal. Not API; see
             /// `ic_core::traits::internal`.
             #[doc(hidden)]
-            pub fn xof_unchecked(data: &[u8], out: &mut [u8]) {
-                let mut x = Self::default();
-                <Self as Xof>::update(&mut x, data);
-                x.finalize_xof(out);
+            pub fn xof_unchecked(data: &[u8], mut out: &mut [u8]) {
+                const RATE: usize = 200 - $cap / 4;
+                let mut state = ic_core::Zeroizing::new([0u64; 25]);
+                sponge_absorb_pad::<RATE, 0x1f>(&mut state, data);
+                while !out.is_empty() {
+                    let take = RATE.min(out.len());
+                    let (now, rest) = out.split_at_mut(take);
+                    copy_lanes_from_zero(&state, now);
+                    out = rest;
+                    if !out.is_empty() {
+                        keccak_f1600(&mut state);
+                    }
+                }
             }
         }
 
@@ -1687,5 +1777,57 @@ mod tests {
         let backend = "portable";
         assert_eq!(KeccakX4::is_parallel(), backend != "portable");
         println!("keccak x4 backend: {backend}");
+    }
+
+    /// One-shot `Digest::digest` and `Xof::xof_unchecked` agree with the
+    /// streaming `Sponge` across every SHA-3 and SHAKE variant, at every
+    /// input length up to 400 bytes from unaligned slice starts (crossing
+    /// every 8-byte lane edge and every rate boundary: 71/72/73, 103/104/105,
+    /// 135/136/137, 143/144/145, 167/168/169), plus empty, exact-rate and
+    /// multi-rate XOF output lengths.
+    #[test]
+    fn one_shot_matches_streaming_at_every_boundary() {
+        let src: Vec<u8> = (0..410).map(|i| ((i * 53 + 11) ^ (i >> 2)) as u8).collect();
+        for len in 0..=400usize {
+            let off = len % 7;
+            let msg = &src[off..off + len];
+            macro_rules! check_digest {
+                ($t:ty, $name:literal) => {{
+                    let mut h = <$t>::new();
+                    h.update(&msg[..len / 3]);
+                    h.update(&msg[len / 3..]);
+                    assert_eq!(
+                        <$t>::digest(msg).as_ref(),
+                        h.finalize().as_ref(),
+                        "{}, len {len}",
+                        $name
+                    );
+                }};
+            }
+            check_digest!(Sha3_224, "sha3-224");
+            check_digest!(Sha3_256, "sha3-256");
+            check_digest!(Sha3_384, "sha3-384");
+            check_digest!(Sha3_512, "sha3-512");
+
+            for out_len in [0usize, 1, 7, 32, 64, 136, 168, 340] {
+                let mut want128 = vec![0u8; out_len];
+                let mut got128 = vec![0u8; out_len];
+                let mut x = Shake128::default();
+                <Shake128 as Xof>::update(&mut x, &msg[..len / 2]);
+                <Shake128 as Xof>::update(&mut x, &msg[len / 2..]);
+                x.finalize_xof(&mut want128);
+                Shake128::xof(msg, &mut got128).unwrap();
+                assert_eq!(got128, want128, "shake128 len {len} out {out_len}");
+
+                let mut want256 = vec![0u8; out_len];
+                let mut got256 = vec![0u8; out_len];
+                let mut x = Shake256::default();
+                <Shake256 as Xof>::update(&mut x, &msg[..len / 2]);
+                <Shake256 as Xof>::update(&mut x, &msg[len / 2..]);
+                x.finalize_xof(&mut want256);
+                Shake256::xof(msg, &mut got256).unwrap();
+                assert_eq!(got256, want256, "shake256 len {len} out {out_len}");
+            }
+        }
     }
 }
