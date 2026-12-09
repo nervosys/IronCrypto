@@ -646,6 +646,59 @@ pub(crate) fn invert_384<M: Modulus<7>>(x: &[u64; 6]) -> [u64; 6] {
     s.finish(&M::INFO)
 }
 
+/// Batches of 62 in a 448-bit inversion: enough for Theorem 11.2's
+/// `floor((49d + 80) / 17)` divsteps at `d = 448`, which is 1296.
+#[cfg(not(ic_approved_only))]
+#[allow(dead_code)]
+const BATCHES_448: usize = 21;
+#[cfg(not(ic_approved_only))]
+const _: () = assert!(62 * BATCHES_448 >= (49 * 448 + 80) / 17);
+
+/// One batch of [`invert_448`]: 62 divsteps, then the matrix applied.
+/// Out of line, so that the twenty-one batches are calls and not a loop.
+#[cfg(not(ic_approved_only))]
+#[inline(never)]
+fn batch_448<M: Modulus<8>>(s: &mut State<8>) {
+    let (delta, t) = divsteps_62(s.delta, s.f[0] as u64, s.g[0] as u64);
+    s.apply(delta, &t, &M::INFO);
+}
+
+/// `x^-1 mod m` for `x` in `[0, m)` and `m` an odd modulus below `2^448`,
+/// with `0` for `0`, in constant time: 1302 of the paper's divsteps, at
+/// least the 1296 its Theorem 11.2 requires at this width. Plain integers in
+/// and out, as [`invert`]. Curve448 / Ed448's field GF(2^448 - 2^224 - 1)
+/// uses it.
+#[cfg(not(ic_approved_only))]
+pub(crate) fn invert_448<M: Modulus<8>>(x: &[u64; 7]) -> [u64; 7] {
+    let mut s = State::new(1, to_signed62::<7, 8>(*x), &M::INFO);
+    // Twenty-one batches of 62, written out: `BATCHES_448` of them.
+    const _: () = assert!(BATCHES_448 == 21);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    batch_448::<M>(&mut s);
+    #[cfg(test)]
+    debug_assert!(s.g == [0; 8], "g did not reach zero");
+    s.finish(&M::INFO)
+}
+
 /// Batches of 62 in a 521-bit inversion: enough for Theorem 11.2's
 /// `floor((49d + 80) / 17)` divsteps at `d = 521`, which is 1506.
 // Read only by `const _` assertions, which rustc before 1.89 does not count

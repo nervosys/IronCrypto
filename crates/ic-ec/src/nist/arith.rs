@@ -616,6 +616,13 @@ pub trait Field: Copy + Clone + core::fmt::Debug + PartialEq + Eq + Sized {
 
     /// Decode a canonical encoding, rejecting values at or above the modulus.
     fn from_bytes(bytes: &Self::Bytes) -> Option<Self>;
+    /// Decode a canonical encoding of a **public** value (such as a public-key
+    /// coordinate or an ECDSA signature component), rejecting values at or
+    /// above the modulus. Skips the stack scrub and secret-slot wipe of
+    /// [`Self::from_bytes`]; never call this on a private key or nonce.
+    fn from_bytes_public(bytes: &Self::Bytes) -> Option<Self> {
+        Self::from_bytes(bytes)
+    }
     /// Decode, reducing rather than rejecting.
     fn from_bytes_reduced(bytes: &Self::Bytes) -> Self;
     /// Encode canonically.
@@ -1184,6 +1191,16 @@ macro_rules! mont_field {
                 let value = Self::from_bytes_unscrubbed(bytes);
                 ic_core::stack_scrub::<{ $crate::nist::arith::DECODE_SCRUB }>();
                 value
+            }
+
+            #[inline]
+            fn from_bytes_public(bytes: &Self::Bytes) -> Option<Self> {
+                let limbs = $crate::nist::arith::from_be_bytes::<$limbs>(bytes.as_ref());
+                let (_, borrow) = $crate::nist::arith::sbb(limbs, Self::MODULUS);
+                if borrow == 0 {
+                    return None;
+                }
+                Some(Self::to_mont(limbs))
             }
 
             fn from_bytes_reduced(bytes: &Self::Bytes) -> Self {

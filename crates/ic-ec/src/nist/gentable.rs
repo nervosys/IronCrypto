@@ -629,11 +629,16 @@ pub trait HasGeneratorTable: Curve + Sized + 'static {
     /// `scalar * G` for a public scalar: variable time.
     fn mul_generator_vartime(scalar: &Self::Scalar) -> super::point::Point<Self>;
 
-    /// `G, 3G, .., 127G`, affine, for verification's joint chain
-    /// (`nist::verify`); built on first use, or by
+    /// Width of the non-adjacent form against [`Self::odd_generator_multiples`]
+    /// in verification's joint chain (`nist::verify`).
+    #[cfg(feature = "std")]
+    const VERIFY_G_WIDTH: u32;
+
+    /// `G, 3G, .., (2^(VERIFY_G_WIDTH - 1) - 1) G`, affine, for verification's
+    /// joint chain (`nist::verify`); built on first use, or by
     /// [`Self::prepare_generator_table`]. Public values, read by index.
     #[cfg(feature = "std")]
-    fn odd_generator_multiples() -> &'static [super::point::AffinePoint<Self>; super::verify::G_ODD];
+    fn odd_generator_multiples() -> &'static [super::point::AffinePoint<Self>];
 
     /// Build the table now rather than on first use. Nothing under `no_std`.
     fn prepare_generator_table();
@@ -650,9 +655,13 @@ pub trait HasGeneratorTable: Curve + Sized + 'static {
 }
 
 /// Implement [`HasGeneratorTable`] for a curve, with its own storage, in
-/// windows of `$entries = 2^(W-1)` multiples.
+/// windows of `$entries = 2^(W-1)` multiples, and an optional verification
+/// wNAF width `$g_width` (defaulting to [`super::verify::G_WIDTH`]).
 macro_rules! generator_table_for {
     ($curve:ty, $entries:literal) => {
+        $crate::nist::gentable::generator_table_for!($curve, $entries, 8);
+    };
+    ($curve:ty, $entries:literal, $g_width:literal) => {
         /// This curve's generator table, and whether it has been filled.
         #[cfg(feature = "std")]
         fn generator_table() -> (
@@ -706,14 +715,16 @@ macro_rules! generator_table_for {
             }
 
             #[cfg(feature = "std")]
-            fn odd_generator_multiples(
-            ) -> &'static [$crate::nist::point::AffinePoint<Self>; $crate::nist::verify::G_ODD]
-            {
+            const VERIFY_G_WIDTH: u32 = $g_width;
+
+            #[cfg(feature = "std")]
+            fn odd_generator_multiples() -> &'static [$crate::nist::point::AffinePoint<Self>] {
+                const ODD_LEN: usize = 1usize << ($g_width - 2);
                 static ODD: std::sync::OnceLock<
-                    [$crate::nist::point::AffinePoint<$curve>; $crate::nist::verify::G_ODD],
+                    [$crate::nist::point::AffinePoint<$curve>; ODD_LEN],
                 > = std::sync::OnceLock::new();
                 ODD.get_or_init(|| {
-                    $crate::nist::verify::odd_multiples_affine_vartime(
+                    $crate::nist::verify::odd_multiples_affine_vartime::<$curve, ODD_LEN>(
                         &$crate::nist::point::Point::<Self>::generator(),
                     )
                 })

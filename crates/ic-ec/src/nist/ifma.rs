@@ -866,17 +866,21 @@ pub(crate) fn table_mul<C: LaneCurve, const E: usize>(
 }
 
 /// `a*G + b*p` for ECDSA verification, on the kernels: **variable time,
-/// public inputs only**. The digits, the generator's table and `p` are a
+/// public inputs only**. Takes compact non-zero `(bit_pos, signed_digit)`
+/// wNAF event lists (`g_events` and `q_events`, in strictly ascending
+/// `bit_pos` order). The digits, the generator's table and `p` are a
 /// signature's, a digest's and a public key's, all of which an attacker
-/// already has; the loop skips zero digits, reads the tables by index and
-/// branches on the digits' signs. Nothing secret may come here: its only
-/// caller is `Curve::mul_double_vartime_lanes`, whose only caller is
+/// already has; the loop jumps directly between non-zero events with tight
+/// counted doubling runs, reads the tables by index, and uses uninitialized
+/// spill space (every kernel writes each spill word before reading it) with
+/// no secret zeroization. Nothing secret may come here: its only caller is
+/// `Curve::mul_double_vartime_lanes`, whose only caller is
 /// `nist::verify::mul_double_vartime`.
 ///
 /// The chain is `nist::verify::joint_vartime`'s -- one doubling per
 /// position, one addition per non-zero digit, the first one lifting its
-/// entry -- with `g_naf` against the generator's affine odd multiples in
-/// the `Fp` form (`MADD`), and `q_naf` against `p, 3p, .., 15p`. Those are
+/// entry -- with `g_events` against the generator's affine odd multiples in
+/// the `Fp` form (`MADD`), and `q_events` against `p, 3p, .., 15p`. Those are
 /// built here, in lanes and left Jacobian: one `DOUBLE` and seven `ADD`s,
 /// with no inversion to make them affine, and added with `ADD`, which costs
 /// about what `MADD` does. The `Fp`-form route spends about a tenth of a
@@ -907,86 +911,199 @@ pub(crate) fn joint_vartime<C: LaneCurve>(
     t: Ifma,
     g: &[super::point::AffinePoint<C>],
     p: &Point<C>,
-    g_naf: &[i8],
-    q_naf: &[i8],
+    g_events: &[(u16, i16)],
+    q_events: &[(u16, i16)],
 ) -> Option<Point<C>> {
     use super::verify::Q_ODD;
-    debug_assert_eq!(g_naf.len(), q_naf.len());
-    let mut s = C::S::zero();
+    use core::mem::MaybeUninit;
 
-    // p, 3p, .., 15p: entry k is entry k - 1 plus 2p.
-    let mut q = [C::V::zero(); Q_ODD];
-    q[0] = load(t, p, &mut s);
-    let mut twice = C::V::zero();
-    // SAFETY: one lane vector in, one out, distinct.
+    let mut gi = g_events.len();
+    let mut qi = q_events.len();
+    if gi == 0 && qi == 0 {
+        return Some(Point::identity());
+    }
+
+    // Spill space left uninitialized: `gen_nist_ifma.py`'s register allocator
+    // writes every spill slot before reading it, and nothing here is secret.
+    let mut s = MaybeUninit::<C::S>::uninit();
+    let sp: *mut u64 = s.as_mut_ptr().cast();
+
+    // Load `p` into lanes without secret zeroization.
+    let mut j = C::V::zero();
+    let mut limbs = [0u64; 8];
+    for (lane, x) in [p.x(), p.y(), p.z()].iter().enumerate() {
+        C::to_limbs(x, &mut limbs);
+        j.set(lane, &limbs[..C::LIMBS]);
+    }
+
+    // p, 3p, .., 15p: entry k is entry k - 1 plus 2p. Each entry is written
+    // in full by its kernel before being read.
+    let mut q = [const { MaybeUninit::<C::V>::uninit() }; Q_ODD];
+    // SAFETY: `t` proves AVX-512 IFMA; `j` is one initialized lane vector,
+    // `q[0]` is one writable lane vector, and `sp` is `C::S` spill space.
     unsafe {
-        run::<C>(
-            t,
-            C::DOUBLE,
-            q[0].ptr(),
+        (C::FROM_FP)(
+            j.ptr(),
             core::ptr::null(),
-            &NONE,
-            twice.mut_ptr(),
-            &mut s,
+            NONE.as_ptr(),
+            q[0].as_mut_ptr().cast(),
+            sp,
+        )
+    };
+    let mut twice = MaybeUninit::<C::V>::uninit();
+    // SAFETY: `q[0]` was just written by `FROM_FP`; `twice` is distinct.
+    unsafe {
+        (C::DOUBLE)(
+            q[0].as_ptr().cast(),
+            core::ptr::null(),
+            NONE.as_ptr(),
+            twice.as_mut_ptr().cast(),
+            sp,
         )
     };
     for k in 1..Q_ODD {
         let (done, rest) = q.split_at_mut(k);
-        // SAFETY: lane vectors of the table and `twice`, the output distinct
-        // from both inputs.
+        // SAFETY: `done[k - 1]` and `twice` were written above; `rest[0]` is
+        // distinct and writable.
         unsafe {
-            run::<C>(
-                t,
-                C::ADD,
-                done[k - 1].ptr(),
-                twice.ptr(),
-                &NONE,
-                rest[0].mut_ptr(),
-                &mut s,
+            (C::ADD)(
+                done[k - 1].as_ptr().cast(),
+                twice.as_ptr().cast(),
+                NONE.as_ptr(),
+                rest[0].as_mut_ptr().cast(),
+                sp,
             )
         };
     }
 
-    let mut acc = Pair::<C::V, 1>::new();
+    // Ping-pong accumulator: `acc[0]` starts zeroed so the very first kernel
+    // (which ignores `a` via mask 2 but still reads all lanes) sees valid
+    // zero limbs; `acc[1]` is written before being read.
+    let mut acc = [MaybeUninit::new(C::V::zero()), MaybeUninit::uninit()];
+    let mut cur = 0usize;
     let mut e = C::V::zero();
-    // Public: whether a non-zero digit has been added yet. Until one is, the
-    // accumulator is the identity, which is not doubled, and the first
-    // addition takes its entry (mask 2).
     let mut started = false;
-    for i in (0..g_naf.len()).rev() {
+    let mut cur_pos = 0u16;
+
+    while gi > 0 || qi > 0 {
+        let gp = if gi > 0 {
+            i32::from(g_events[gi - 1].0)
+        } else {
+            -1
+        };
+        let qp = if qi > 0 {
+            i32::from(q_events[qi - 1].0)
+        } else {
+            -1
+        };
+        let next_pos = gp.max(qp) as u16;
         if started {
-            let (a, o) = acc.step();
-            // SAFETY: one lane vector of one set in, one of the other out.
-            unsafe { run::<C>(t, C::DOUBLE, a, core::ptr::null(), &NONE, o, &mut s) };
+            for _ in 0..(cur_pos - next_pos) {
+                let next = cur ^ 1;
+                // SAFETY: `acc[cur]` holds the live accumulator; `acc[next]`
+                // is distinct and writable.
+                unsafe {
+                    (C::DOUBLE)(
+                        acc[cur].as_ptr().cast(),
+                        core::ptr::null(),
+                        NONE.as_ptr(),
+                        acc[next].as_mut_ptr().cast(),
+                        sp,
+                    )
+                };
+                cur = next;
+            }
         }
-        let first = if started { 0 } else { u64::MAX };
-        let digit = g_naf[i];
-        if digit != 0 {
+        cur_pos = next_pos;
+
+        if gp == i32::from(next_pos) {
+            gi -= 1;
+            let digit = g_events[gi].1;
             let entry = &g[(digit.unsigned_abs() >> 1) as usize];
-            operand::<C>(&entry.x, &entry.y, &mut e);
-            let neg = if digit < 0 { u64::MAX } else { 0 };
-            let (a, o) = acc.step();
-            // SAFETY: one lane vector of each set, the operand another, and
-            // the three words of masks the kernel reads.
-            unsafe { run::<C>(t, C::MADD, a, e.ptr(), &[neg, 0, first], o, &mut s) };
+            C::to_limbs(&entry.x, &mut limbs);
+            e.set(0, &limbs[..C::LIMBS]);
+            C::to_limbs(&entry.y, &mut limbs);
+            e.set(1, &limbs[..C::LIMBS]);
+            let neg = (i64::from(digit) >> 63) as u64;
+            let first = if started { 0 } else { u64::MAX };
+            let m = [neg, 0, first];
+            let next = cur ^ 1;
+            // SAFETY: `acc[cur]` and `e` are initialized lane vectors;
+            // `acc[next]` is distinct and writable; `m` has three words.
+            unsafe {
+                (C::MADD)(
+                    acc[cur].as_ptr().cast(),
+                    e.ptr(),
+                    m.as_ptr(),
+                    acc[next].as_mut_ptr().cast(),
+                    sp,
+                )
+            };
+            cur = next;
             started = true;
         }
-        let first = if started { 0 } else { u64::MAX };
-        let digit = q_naf[i];
-        if digit != 0 {
-            let entry = &q[(digit.unsigned_abs() >> 1) as usize];
-            let neg = if digit < 0 { u64::MAX } else { 0 };
-            let (a, o) = acc.step();
-            // SAFETY: one lane vector of each set, the entry a third, and the
-            // three words of masks the kernel reads.
-            unsafe { run::<C>(t, C::ADD, a, entry.ptr(), &[neg, 0, first], o, &mut s) };
+        if qp == i32::from(next_pos) {
+            qi -= 1;
+            let digit = q_events[qi].1;
+            let idx = (digit.unsigned_abs() >> 1) as usize;
+            let neg = (i64::from(digit) >> 63) as u64;
+            let first = if started { 0 } else { u64::MAX };
+            let m = [neg, 0, first];
+            let next = cur ^ 1;
+            // SAFETY: `acc[cur]` and `q[idx]` are initialized lane vectors;
+            // `acc[next]` is distinct and writable; `m` has three words.
+            unsafe {
+                (C::ADD)(
+                    acc[cur].as_ptr().cast(),
+                    q[idx].as_ptr().cast(),
+                    m.as_ptr(),
+                    acc[next].as_mut_ptr().cast(),
+                    sp,
+                )
+            };
+            cur = next;
             started = true;
         }
     }
-    if !started {
-        return Some(Point::identity());
+
+    for _ in 0..cur_pos {
+        let next = cur ^ 1;
+        // SAFETY: `acc[cur]` holds the live accumulator; `acc[next]` is
+        // distinct and writable.
+        unsafe {
+            (C::DOUBLE)(
+                acc[cur].as_ptr().cast(),
+                core::ptr::null(),
+                NONE.as_ptr(),
+                acc[next].as_mut_ptr().cast(),
+                sp,
+            )
+        };
+        cur = next;
     }
-    let r = store(t, &acc.cur()[0], &mut s);
+
+    // Store back to `Fp` without secret zeroization.
+    let _ = t;
+    let mut o = MaybeUninit::<C::V>::uninit();
+    // SAFETY: `acc[cur]` holds the final accumulator; `o` is distinct and
+    // written in full by `TO_FP`.
+    unsafe {
+        (C::TO_FP)(
+            acc[cur].as_ptr().cast(),
+            core::ptr::null(),
+            NONE.as_ptr(),
+            o.as_mut_ptr().cast(),
+            sp,
+        )
+    };
+    // SAFETY: `TO_FP` just wrote all limbs of `o`.
+    let o = unsafe { o.assume_init_ref() };
+    let mut c = [C::Field::ZERO; 3];
+    for (lane, x) in c.iter_mut().enumerate() {
+        o.get(lane, &mut limbs[..C::LIMBS]);
+        *x = C::from_limbs(&limbs[..C::LIMBS]);
+    }
+    let r = Point::from_coordinates(c[0], c[1], c[2]);
     if bool::from(r.is_identity()) {
         None
     } else {

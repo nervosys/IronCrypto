@@ -274,31 +274,12 @@ impl Fe {
     /// `Fp`'s residue `v * 2^576 = v * 2^55` as the value `v`: the 521 bits
     /// rotated right by 55.
     pub(crate) fn from_fp(x: &Fp) -> Fe {
-        let w = &x.0;
-        let mut v = [0u64; 9];
-        for i in 0..8 {
-            v[i] = (w[i] >> 55) | (w[i + 1] << 9);
-        }
-        v[8] = w[8] >> 55;
-        let low = w[0] & ((1 << 55) - 1);
-        // Bits 466 to 520: word 7 from bit 18, then word 8.
-        v[7] |= low << 18;
-        v[8] |= low >> 46;
-        Fe::from_words(&v)
+        Fe::from_words(&fp_to_words(x))
     }
 
     /// Back to `Fp`'s form, canonical: rotated left by 55.
     pub(crate) fn to_fp(self) -> Fp {
-        let v = self.to_words();
-        let mut w = [0u64; 9];
-        w[0] = v[0] << 55;
-        for i in 1..9 {
-            w[i] = (v[i] << 55) | (v[i - 1] >> 9);
-        }
-        w[8] &= 0x1ff;
-        // Bits 466 and up of v come round to the bottom.
-        w[0] |= (v[7] >> 18) | (v[8] << 46);
-        Fp(w)
+        words_to_fp(&self.to_words())
     }
 
     /// All ones when the value is zero modulo p, without a barrier.
@@ -316,6 +297,38 @@ impl Fe {
         }
         Fe(l)
     }
+}
+
+/// `Fp`'s residue `v * 2^576 = v * 2^55` as canonical plain words `v`: the
+/// 521 bits rotated right by 55.
+#[inline(always)]
+pub(super) fn fp_to_words(x: &Fp) -> [u64; 9] {
+    let w = &x.0;
+    let mut v = [0u64; 9];
+    for i in 0..8 {
+        v[i] = (w[i] >> 55) | (w[i + 1] << 9);
+    }
+    v[8] = w[8] >> 55;
+    let low = w[0] & ((1 << 55) - 1);
+    // Bits 466 to 520: word 7 from bit 18, then word 8.
+    v[7] |= low << 18;
+    v[8] |= low >> 46;
+    v
+}
+
+/// Canonical plain words `v` (< p) back to `Fp`'s Montgomery form: rotated
+/// left by 55 within 521 bits.
+#[inline(always)]
+pub(super) fn words_to_fp(v: &[u64; 9]) -> Fp {
+    let mut w = [0u64; 9];
+    w[0] = v[0] << 55;
+    for i in 1..9 {
+        w[i] = (v[i] << 55) | (v[i - 1] >> 9);
+    }
+    w[8] &= 0x1ff;
+    // Bits 466 and up of v come round to the bottom.
+    w[0] |= (v[7] >> 18) | (v[8] << 46);
+    Fp(w)
 }
 
 /// A point in Jacobian coordinates over [`Fe`], every coordinate tight.
@@ -695,14 +708,93 @@ fn mul_scalar_bytes_portable(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> 
     out
 }
 
+/// Recode a canonical 521-bit P-521 scalar (big-endian 66 bytes, below 2^521)
+/// into 87 six-bit signed digits: `digits[0..86]` in `[-32, 31]` and
+/// `digits[86]` in `[0, 32]`. Branch-free in the scalar.
+///
+/// Since every canonical P-521 scalar has its top seven bits zero, bit 516
+/// through 520 is five bits (`0..=31`), so adding the carry from digit 85
+/// stays in `[0, 32]`, which fits window 86's 32-entry table without needing
+/// windows 87 or 88.
+#[cfg(feature = "std")]
+pub(super) fn digits6_p521(bytes: &[u8; 66], digits: &mut [i8; 87]) {
+    let mut limbs = Secret::new([0u64; 10]);
+    for (i, byte) in bytes.iter().rev().enumerate() {
+        limbs[i / 8] |= u64::from(*byte) << (8 * (i % 8));
+    }
+    let mut carry = 0i16;
+    for (i, digit) in digits.iter_mut().take(86).enumerate() {
+        let bit = 6 * i;
+        let (word, shift) = (bit / 64, bit % 64);
+        let lo = limbs[word] >> shift;
+        let hi = (limbs[word + 1] << 1) << (63 - shift);
+        let v = ((lo | hi) & 63) as i16 + carry;
+        carry = (v + 32) >> 6;
+        *digit = (v - (carry << 6)) as i8;
+    }
+    digits[86] = (((limbs[8] >> 4) & 63) as i16 + carry) as i8;
+}
+
+/// `scalar * G` over P-521's 32-entry generator table, constant time: on the
+/// MULX/ADX mixed-addition kernel where the CPU has BMI2 and ADX, else on
+/// the 58-bit unsaturated field.
+#[cfg(feature = "std")]
+pub(crate) fn table_mul<const E: usize>(
+    windows: &super::gentable::Windows<P521, E>,
+    scalar: &Fn,
+) -> Option<Point<P521>> {
+    if E != 32 {
+        return None;
+    }
+    // SAFETY-free length check: `E == 32` is P-521's generator table, so
+    // `windows` has `digit_count(66, 6) == 89 >= 87` slots.
+    if windows.len() < 87 {
+        return None;
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    if let Some(p) = adx::table_mul(windows, scalar) {
+        return Some(p);
+    }
+    Some(table_mul_portable(windows, scalar))
+}
+
+/// [`table_mul`] on the 58-bit unsaturated field (`Fe`), for 64-bit targets
+/// without BMI2 and ADX.
+#[cfg(feature = "std")]
+fn table_mul_portable<const E: usize>(
+    windows: &super::gentable::Windows<P521, E>,
+    scalar: &Fn,
+) -> Point<P521> {
+    let bytes = Secret::new(Encoded(scalar.to_bytes()));
+    let mut digits = Secret::new([0i8; 87]);
+    digits6_p521(&bytes.0, &mut digits);
+    let mut xy = Secret::new(AffinePoint::<P521> {
+        x: Fp::ZERO,
+        y: Fp::ZERO,
+    });
+    let mut acc = Jac::identity();
+    for (i, &digit) in digits.iter().enumerate().take(86) {
+        super::gentable::window(windows, i).select_into(digit, &mut xy);
+        let zero = (u64::from(digit as u8).wrapping_sub(1) >> 63).wrapping_neg();
+        let x = Fe::from_fp(&xy.x);
+        let y = Fe::from_fp(&xy.y);
+        acc.add_affine_or_keep(&x, &y, zero);
+    }
+    let acc = acc.to_point();
+    super::gentable::window(windows, 86).add_to(&acc, digits[86], true, &mut xy)
+}
+
 /// `verify::joint_vartime` on this field. **Variable time**: it branches
 /// on the digits and on the points, so it is for verification's public
 /// values only.
 pub(crate) fn mul_double_vartime(
     g: &[AffinePoint<P521>],
     q: &[AffinePoint<P521>],
-    g_naf: &[i8],
-    q_naf: &[i8],
+    g_naf: &[i16],
+    q_naf: &[i16],
 ) -> Option<Point<P521>> {
     if g.len() > 64 || q.len() > 64 || g_naf.len() != q_naf.len() {
         return None;
@@ -730,7 +822,7 @@ pub(crate) fn mul_double_vartime(
 
 /// [`mul_double_vartime`]'s chain on the portable field, over the converted
 /// tables. **Variable time**, as that.
-fn joint_portable(gt: &[(Fe, Fe)], qt: &[(Fe, Fe)], g_naf: &[i8], q_naf: &[i8]) -> Point<P521> {
+fn joint_portable(gt: &[(Fe, Fe)], qt: &[(Fe, Fe)], g_naf: &[i16], q_naf: &[i16]) -> Point<P521> {
     let mut acc = Jac::identity();
     let mut started = false;
     for i in (0..g_naf.len()).rev() {
@@ -1017,5 +1109,49 @@ mod tests {
         // The identity as a base.
         let id = Point::<P521>::identity();
         assert!(mul_scalar(&id, &scalars()[9]).to_affine().is_none());
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn table_mul_agrees_with_generic_table() {
+        use crate::nist::gentable::HasGeneratorTable;
+        let mut ks = scalars();
+        // Boundary scalars around bit 516 and bit 520 (where digit 86 reaches
+        // 32 and carry propagates out of digit 85).
+        for bit in [0usize, 5, 6, 515, 516, 519, 520] {
+            let mut p = Fn::ONE;
+            for _ in 0..bit {
+                p = p.add(&p);
+            }
+            ks.push(p);
+            ks.push(p.sub(&Fn::ONE));
+            ks.push(p.neg());
+        }
+        // Specific scalar with digit 86 == 32: bits 516..520 all 1s (31) +
+        // carry 1 from digit 85 (bit 515 == 1).
+        let mut max_top = [0u8; 66];
+        max_top[0] = 0x01;
+        max_top[1] = 0xf8; // bits 515..520 all 1 (0x01f8 = 0b1_1111_1000)
+        if let Some(k) = P521::scalar_from_slice(&max_top) {
+            ks.push(k);
+        }
+        for k in &ks {
+            let b = k.to_bytes();
+            let mut d = [0i8; 87];
+            digits6_p521(&b, &mut d);
+            for (i, &di) in d.iter().enumerate() {
+                if i < 86 {
+                    assert!((-32..=31).contains(&di), "digit {i} = {di}");
+                } else {
+                    assert!((0..=32).contains(&di), "top digit = {di}");
+                }
+            }
+            let want = P521::table_mul_generic_for_tests(k);
+            let got = Point::<P521>::mul_generator(k);
+            assert!(
+                bool::from(got.ct_eq(&want)),
+                "P521 table_mul disagrees with generic for k={k:?}"
+            );
+        }
     }
 }

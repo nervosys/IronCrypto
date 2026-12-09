@@ -565,12 +565,12 @@ fn verify_digest<C: EcdsaCurve>(public_key: &[u8], digest: &[u8], signature: &[u
 
     // r and s must both be canonical and non-zero. A non-canonical encoding is
     // rejected rather than reduced, so a signature has exactly one valid byte
-    // representation.
-    let r = C::scalar_from_slice(&signature[..n]).ok_or(ic_core::err!(
+    // representation. Everything in verification is public.
+    let r = C::scalar_from_slice_public(&signature[..n]).ok_or(ic_core::err!(
         MalformedEncoding,
         "ecdsa r is not less than n"
     ))?;
-    let s = C::scalar_from_slice(&signature[n..]).ok_or(ic_core::err!(
+    let s = C::scalar_from_slice_public(&signature[n..]).ok_or(ic_core::err!(
         MalformedEncoding,
         "ecdsa s is not less than n"
     ))?;
@@ -591,15 +591,16 @@ fn verify_digest<C: EcdsaCurve>(public_key: &[u8], digest: &[u8], signature: &[u
     // The signature is valid when x(point) mod n = r, x in [0, p). Every
     // curve here has n < p < 2n, so that is x = r, or x = r + n where r + n
     // is below p; both are checked against the Jacobian X as x * Z^2 = X,
-    // which saves the inversion to affine. Everything here is public.
-    let r_bytes = r.to_bytes();
+    // which saves the inversion to affine. `&signature[..n]` is already the
+    // canonical encoding of `r`. Everything here is public.
+    let r_bytes = &signature[..n];
     let mut xs = [C::Field::ZERO; 2];
     let mut count = 0;
-    if let Some(x) = C::field_from_slice(r_bytes.as_ref()) {
+    if let Some(x) = C::field_from_slice_public(r_bytes) {
         xs[count] = x;
         count += 1;
     }
-    if let Some(x) = r_plus_n::<C>(r_bytes.as_ref()).and_then(|b| C::field_from_slice(&b[..n])) {
+    if let Some(x) = r_plus_n::<C>(r_bytes).and_then(|b| C::field_from_slice_public(&b[..n])) {
         xs[count] = x;
         count += 1;
     }
@@ -611,16 +612,15 @@ fn verify_digest<C: EcdsaCurve>(public_key: &[u8], digest: &[u8], signature: &[u
 }
 
 /// `r + n` as big-endian bytes of the scalar width, or `None` if it does not
-/// fit. `n` is `-1 + 1` in the scalar ring's encoding, added back by hand.
+/// fit.
 fn r_plus_n<C: Curve>(r: &[u8]) -> Option<[u8; MAX_SCALAR]> {
     let len = r.len();
-    let n_minus_1 = C::Scalar::ZERO.sub(&C::Scalar::ONE).to_bytes();
-    let n_minus_1 = n_minus_1.as_ref();
+    let n_bytes = C::Scalar::MODULUS_BYTES;
+    let n_bytes = n_bytes.as_ref();
     let mut out = [0u8; MAX_SCALAR];
-    // r + (n - 1) + 1, least significant byte first.
-    let mut carry = 1u16;
+    let mut carry = 0u16;
     for i in (0..len).rev() {
-        let s = r[i] as u16 + n_minus_1[i] as u16 + carry;
+        let s = r[i] as u16 + n_bytes[i] as u16 + carry;
         out[i] = s as u8;
         carry = s >> 8;
     }
@@ -632,11 +632,9 @@ fn is_high_s<C: Curve>(s: &C::Scalar) -> bool {
     let bytes = s.to_bytes();
     let bytes = bytes.as_ref();
 
-    // n/2, by shifting the modulus encoding right one bit.
-    let n_bytes = C::Scalar::ZERO.sub(&C::Scalar::ONE).to_bytes();
+    // floor(n / 2), by shifting the odd modulus encoding right one bit.
+    let n_bytes = C::Scalar::MODULUS_BYTES;
     let n_bytes = n_bytes.as_ref();
-    // `n - 1` encoded; adding one back gives n, but the top bit of n/2 is what
-    // matters and n is odd, so (n-1)/2 == n/2 rounded down.
     let mut half = [0u8; MAX_SCALAR];
     let len = n_bytes.len();
     let mut carry = 0u8;
@@ -897,9 +895,9 @@ mod tests {
                 black_box(Point::<C>::mul_double(&black_box(u1), &q, &black_box(u2)));
             });
             {
-                use super::super::point::wnaf_vartime;
+                use super::super::point::{wnaf_events_vartime, wnaf_vartime};
                 use super::super::verify::{
-                    joint_vartime, odd_multiples_affine_vartime, G_WIDTH, Q_ODD, Q_WIDTH,
+                    joint_vartime, odd_multiples_affine_vartime, Q_ODD, Q_WIDTH,
                 };
                 ns("  Q's odd multiples, affine", 3000, || {
                     black_box(odd_multiples_affine_vartime::<C, Q_ODD>(&black_box(q)));
@@ -908,17 +906,18 @@ mod tests {
                 let gt = C::odd_generator_multiples();
                 let (ab, bb) = (u1.to_bytes(), u2.to_bytes());
                 ns("  both non-adjacent forms", 3000, || {
-                    black_box(wnaf_vartime(black_box(ab.as_ref()), G_WIDTH));
-                    black_box(wnaf_vartime(black_box(bb.as_ref()), Q_WIDTH));
+                    black_box(wnaf_events_vartime(
+                        black_box(ab.as_ref()),
+                        C::VERIFY_G_WIDTH,
+                    ));
+                    black_box(wnaf_events_vartime(black_box(bb.as_ref()), Q_WIDTH));
                 });
-                let (gn, gl) = wnaf_vartime(ab.as_ref(), G_WIDTH);
+                let (gn, gl) = wnaf_vartime(ab.as_ref(), C::VERIFY_G_WIDTH);
                 let (qn, ql) = wnaf_vartime(bb.as_ref(), Q_WIDTH);
+                let (ge, gcnt) = wnaf_events_vartime(ab.as_ref(), C::VERIFY_G_WIDTH);
+                let (qe, qcnt) = wnaf_events_vartime(bb.as_ref(), Q_WIDTH);
                 let len = gl.max(ql);
-                let adds = gn[..len]
-                    .iter()
-                    .chain(&qn[..len])
-                    .filter(|d| **d != 0)
-                    .count();
+                let adds = gcnt + qcnt;
                 std::println!("  {len} doublings, {adds} additions");
                 ns("  the chain, fast where there is one", 300, || {
                     black_box(
@@ -928,7 +927,7 @@ mod tests {
                 });
                 ns("  the chain from Q itself, where there is one", 300, || {
                     black_box(
-                        C::mul_double_vartime_lanes(gt, &q, &gn[..len], &qn[..len])
+                        C::mul_double_vartime_lanes(gt, &q, &ge[..gcnt], &qe[..qcnt])
                             .unwrap_or_else(Point::identity),
                     );
                 });

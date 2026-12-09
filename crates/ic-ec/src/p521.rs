@@ -272,6 +272,12 @@ impl Curve for P521 {
         Fp::from_bytes(&b)
     }
 
+    #[inline]
+    fn field_from_slice_public(bytes: &[u8]) -> Option<Fp> {
+        let b: &[u8; 66] = bytes.try_into().ok()?;
+        Fp::from_bytes_public(b)
+    }
+
     fn scalar_from_slice(bytes: &[u8]) -> Option<Fn> {
         let mut b = [0u8; 66];
         if bytes.len() != 66 {
@@ -284,6 +290,12 @@ impl Curve for P521 {
         k
     }
 
+    #[inline]
+    fn scalar_from_slice_public(bytes: &[u8]) -> Option<Fn> {
+        let b: &[u8; 66] = bytes.try_into().ok()?;
+        Fn::from_bytes_public(b)
+    }
+
     fn scalar_reduce_slice(bytes: &[u8]) -> Fn {
         let mut b = [0u8; 66];
         let n = core::cmp::min(66, bytes.len());
@@ -293,6 +305,32 @@ impl Curve for P521 {
         // by "the integer represented by those bits".
         b[66 - n..].copy_from_slice(&bytes[..n]);
         Fn::from_bytes_reduced(&b)
+    }
+
+    /// Constant-time masked table scan on x86-64 (AVX2/SSE2).
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    #[inline(always)]
+    fn scan_affine(
+        entries: &[crate::nist::point::AffinePoint<Self>],
+        masks: &[u64],
+        out: &mut crate::nist::point::AffinePoint<Self>,
+    ) -> bool {
+        crate::nist::p521_58::adx::scan_affine(entries, masks, out);
+        true
+    }
+
+    /// `scalar * G` over the generator table on the MULX/ADX kernel (or the
+    /// 58-bit field where BMI2 and ADX are absent).
+    #[cfg(all(feature = "std", target_pointer_width = "64", not(ic_limb32)))]
+    #[inline(always)]
+    fn table_mul_fast<const E: usize>(
+        windows: &crate::nist::gentable::Windows<Self, E>,
+        scalar: &Fn,
+    ) -> Option<crate::nist::point::Point<Self>> {
+        crate::nist::p521_58::table_mul(windows, scalar)
     }
 
     /// The generic loop on the 58-bit form of the field
@@ -313,8 +351,8 @@ impl Curve for P521 {
     fn mul_double_vartime_fast(
         g: &[crate::nist::point::AffinePoint<Self>],
         q: &[crate::nist::point::AffinePoint<Self>],
-        g_naf: &[i8],
-        q_naf: &[i8],
+        g_naf: &[i16],
+        q_naf: &[i16],
     ) -> Option<crate::nist::point::Point<Self>> {
         crate::nist::p521_58::mul_double_vartime(g, q, g_naf, q_naf)
     }
