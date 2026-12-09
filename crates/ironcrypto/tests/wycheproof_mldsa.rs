@@ -81,6 +81,14 @@ type VerifyMuFn = fn(&[u8], &[u8], &[u8]) -> bool;
 /// `mu(pk, msg, ctx, out)`.
 type MuFn = fn(&[u8], &[u8], &[u8], &mut [u8; 64]) -> bool;
 
+/// Prepared verifying key object-safe adapter so every Wycheproof group
+/// prepares one key and runs every case through it.
+trait PreparedVk {
+    fn verify(&self, msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool;
+    fn verify_mu(&self, mu: &[u8], sig: &[u8]) -> bool;
+    fn mu(&self, msg: &[u8], ctx: &[u8], out: &mut [u8; 64]) -> bool;
+}
+
 /// One parameter set's functions, so each file is read by one loop.
 struct Set {
     name: &'static str,
@@ -93,7 +101,28 @@ struct Set {
     sign_mu: SignMuFn,
     verify_mu: VerifyMuFn,
     mu: MuFn,
+    prepare: fn(&[u8]) -> Box<dyn PreparedVk>,
+    prepare_streamed: fn(&[u8]) -> Box<dyn PreparedVk>,
 }
+
+macro_rules! impl_prepared_vk {
+    ($m:ident) => {
+        impl PreparedVk for $m::PreparedVerifyingKey {
+            fn verify(&self, msg: &[u8], ctx: &[u8], sig: &[u8]) -> bool {
+                self.verify(msg, ctx, sig.try_into().unwrap())
+            }
+            fn verify_mu(&self, mu: &[u8], sig: &[u8]) -> bool {
+                self.verify_mu(mu.try_into().unwrap(), sig.try_into().unwrap())
+            }
+            fn mu(&self, msg: &[u8], ctx: &[u8], out: &mut [u8; 64]) -> bool {
+                self.mu(msg, ctx, out)
+            }
+        }
+    };
+}
+impl_prepared_vk!(sign44);
+impl_prepared_vk!(sign);
+impl_prepared_vk!(sign87);
 
 macro_rules! set {
     ($name:literal, $m:ident) => {
@@ -140,6 +169,10 @@ macro_rules! set {
                 )
             },
             mu: |pk, msg, ctx, out| $m::mu(pk.try_into().unwrap(), msg, ctx, out),
+            prepare: |pk| Box::new($m::PreparedVerifyingKey::new(pk.try_into().unwrap()).unwrap()),
+            prepare_streamed: |pk| {
+                Box::new($m::PreparedVerifyingKey::new_streamed(pk.try_into().unwrap()).unwrap())
+            },
         }
     };
 }
@@ -196,6 +229,8 @@ fn verify_files(sets: &[Set; 3]) {
         let f = file(&format!("mldsa_{}_verify_test.json", set.name));
         for g in groups(&f) {
             let pk = unhex(str_field(g, "publicKey").unwrap());
+            let prepared =
+                (pk.len() == set.pk_len).then(|| ((set.prepare)(&pk), (set.prepare_streamed)(&pk)));
             for case in tests(g) {
                 let id = case.get("tcId").and_then(|x| x.as_i64()).unwrap();
                 let at = format!("ML-DSA-{} verify tc {id}", set.name);
@@ -212,7 +247,15 @@ fn verify_files(sets: &[Set; 3]) {
                     count(&mut tally, "wrong length: refused by type");
                     continue;
                 }
-                assert_eq!((set.verify)(&pk, &msg, &ctx, &sig), valid, "{at}");
+                let got = (set.verify)(&pk, &msg, &ctx, &sig);
+                assert_eq!(got, valid, "{at}");
+                let (pvk, pvk_s) = prepared.as_ref().unwrap();
+                assert_eq!(pvk.verify(&msg, &ctx, &sig), got, "{at}: prepared");
+                assert_eq!(
+                    pvk_s.verify(&msg, &ctx, &sig),
+                    got,
+                    "{at}: prepared streamed"
+                );
                 count(
                     &mut tally,
                     if valid {
@@ -280,6 +323,8 @@ fn sign_files(sets: &[Set; 3]) -> Tally {
                 } else {
                     None
                 };
+                let prepared = (pk.len() == set.pk_len)
+                    .then(|| ((set.prepare)(&pk), (set.prepare_streamed)(&pk)));
                 for case in tests(g) {
                     let id = case.get("tcId").and_then(|x| x.as_i64()).unwrap();
                     let at = format!("ML-DSA-{} sign_{kind} tc {id}", set.name);
@@ -302,6 +347,13 @@ fn sign_files(sets: &[Set; 3]) -> Tally {
                         assert!((set.sign_mu)(sk, &mu, &rnd, &mut sig), "{at}: not signed");
                         assert_eq!(hex(&sig), str_field(case, "sig").unwrap(), "{at}");
                         assert!((set.verify_mu)(&pk, &mu, &sig), "{at}: does not verify");
+                        if let Some((pvk, pvk_s)) = &prepared {
+                            assert!(pvk.verify_mu(&mu, &sig), "{at}: prepared verify_mu");
+                            assert!(
+                                pvk_s.verify_mu(&mu, &sig),
+                                "{at}: prepared streamed verify_mu"
+                            );
+                        }
                         count(&mut tally, "mu only: signature reproduced through sign_mu");
                         continue;
                     };
@@ -329,6 +381,21 @@ fn sign_files(sets: &[Set; 3]) -> Tally {
                     assert!((set.mu)(&pk, &msg, &ctx, &mut mu), "{at}: no mu");
                     assert_eq!(hex(&mu), str_field(case, "mu").unwrap(), "{at}: mu");
                     assert!((set.verify_mu)(&pk, &mu, &sig), "{at}: verify_mu");
+                    if let Some((pvk, pvk_s)) = &prepared {
+                        assert!(pvk.verify(&msg, &ctx, &sig), "{at}: prepared verify");
+                        assert!(
+                            pvk_s.verify(&msg, &ctx, &sig),
+                            "{at}: prepared streamed verify"
+                        );
+                        let mut pmu = [0u8; 64];
+                        assert!(pvk.mu(&msg, &ctx, &mut pmu), "{at}: prepared mu");
+                        assert_eq!(pmu, mu, "{at}: prepared mu bytes");
+                        assert!(pvk.verify_mu(&mu, &sig), "{at}: prepared verify_mu");
+                        assert!(
+                            pvk_s.verify_mu(&mu, &sig),
+                            "{at}: prepared streamed verify_mu"
+                        );
+                    }
                     count(&mut tally, format!("{kind}: signature reproduced"));
                 }
             }

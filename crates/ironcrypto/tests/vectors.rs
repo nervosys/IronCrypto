@@ -543,6 +543,8 @@ fn ml_dsa_internal_interface_and_external_mu_vectors() {
         macro_rules! run {
             ($m:ident) => {{
                 let pk: &[u8; mldsa::$m::PUBLIC_KEY_LEN] = pk[..].try_into().unwrap();
+                let prepared = mldsa::$m::PreparedVerifyingKey::new(pk).unwrap();
+                let prepared_streamed = mldsa::$m::PreparedVerifyingKey::new_streamed(pk).unwrap();
                 if kind.starts_with("sign") {
                     let sk = hex_field(case, "sk");
                     let rnd = optional_hex_field(case, "rnd").unwrap_or_else(|| vec![0u8; 32]);
@@ -558,6 +560,14 @@ fn ml_dsa_internal_interface_and_external_mu_vectors() {
                     );
                     assert_eq!(hex(&sig), hex(&signature), "{at}");
                     assert!(mldsa::$m::verify_mu(pk, &mu, &sig), "{at}: does not verify");
+                    assert!(
+                        prepared.verify_mu(&mu, &sig),
+                        "{at}: prepared does not verify"
+                    );
+                    assert!(
+                        prepared_streamed.verify_mu(&mu, &sig),
+                        "{at}: prepared streamed does not verify"
+                    );
                     let mut sig = [0u8; mldsa::$m::SIGNATURE_LEN];
                     assert!(
                         mldsa::$m::sign_mu_streamed(
@@ -583,6 +593,12 @@ fn ml_dsa_internal_interface_and_external_mu_vectors() {
                         mldsa::$m::verify_mu_streamed(pk, &mu, signature),
                         got,
                         "{at}: streamed"
+                    );
+                    assert_eq!(prepared.verify_mu(&mu, signature), got, "{at}: prepared");
+                    assert_eq!(
+                        prepared_streamed.verify_mu(&mu, signature),
+                        got,
+                        "{at}: prepared streamed"
                     );
                     got
                 }

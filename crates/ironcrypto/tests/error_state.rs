@@ -315,7 +315,20 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             assert!(m::verify_mu(&pk, &mu, &signature));
             let mut mu_signature = Box::new([0u8; m::SIGNATURE_LEN]);
             assert!(m::sign_mu(&sk, &mu, &[0u8; 32], &mut mu_signature));
-            (pk, sk, signature, mu)
+            let prepared_vk = Box::new(m::PreparedVerifyingKey::new(&pk).unwrap());
+            assert!(prepared_vk.verify(message, b"", &signature));
+            assert!(prepared_vk.verify_mu(&mu, &signature));
+            let mut ph_sig = Box::new([0u8; m::SIGNATURE_LEN]);
+            assert!(m::sign_prehash(
+                &sk,
+                message,
+                b"",
+                m::PreHash::Sha256,
+                &[0u8; 32],
+                &mut ph_sig
+            ));
+            assert!(prepared_vk.verify_prehash(message, b"", m::PreHash::Sha256, &ph_sig));
+            (pk, sk, signature, mu, prepared_vk, ph_sig)
         }};
     }
     let dsa44 = ml_dsa!(sign44);
@@ -1554,7 +1567,7 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
     macro_rules! ml_dsa_refuses {
         ($id:literal, $set:ident, $made:expr) => {{
             use mldsa::$set as m;
-            let (pk, sk, signature, mu) = &$made;
+            let (pk, sk, signature, mu, prepared_vk, ph_sig) = &$made;
             let mut new_pk = Box::new([0u8; m::PUBLIC_KEY_LEN]);
             let mut new_sk = Box::new([0u8; m::SECRET_KEY_LEN]);
             seen.refused_bool(
@@ -1585,6 +1598,41 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
                 $id
             );
             seen.refused_bool($id, "verify_mu", m::verify_mu(pk, mu, signature));
+            seen.refused(
+                $id,
+                "PreparedVerifyingKey::new",
+                m::PreparedVerifyingKey::new(pk),
+            );
+            seen.refused(
+                $id,
+                "PreparedVerifyingKey::new_streamed",
+                m::PreparedVerifyingKey::new_streamed(pk),
+            );
+            seen.refused_bool(
+                $id,
+                "prepared verify",
+                prepared_vk.verify(message, b"", signature),
+            );
+            seen.refused_bool(
+                $id,
+                "prepared verify_prehash",
+                prepared_vk.verify_prehash(message, b"", m::PreHash::Sha256, ph_sig),
+            );
+            seen.refused_bool(
+                $id,
+                "prepared verify_mu",
+                prepared_vk.verify_mu(mu, signature),
+            );
+            seen.refused_bool(
+                $id,
+                "prepared mu",
+                prepared_vk.mu(message, b"", &mut new_mu),
+            );
+            assert!(
+                new_mu.iter().all(|b| *b == 0),
+                "{}: prepared mu wrote nothing",
+                $id
+            );
         }};
     }
     ml_dsa_refuses!("ml-dsa-44", sign44, dsa44);

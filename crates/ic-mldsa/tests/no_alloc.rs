@@ -152,6 +152,44 @@ macro_rules! suite {
                 let (ok, n) = allocations(|| verify_mu_streamed(&pk, &m, &ms));
                 assert!(ok);
                 assert_eq!(n, 0, "verify_mu_streamed");
+
+                // PreparedVerifyingKey: `new_streamed` allocates nothing at
+                // construction or verification; `new` allocates once at
+                // construction (with `std`) and nothing during verification.
+                let (pvk_streamed, n) =
+                    allocations(|| PreparedVerifyingKey::new_streamed(&pk).unwrap());
+                assert_eq!(n, 0, "PreparedVerifyingKey::new_streamed");
+                let pvk_held = PreparedVerifyingKey::new(&pk).unwrap();
+                for (label, pvk) in [("held", &pvk_held), ("streamed", &pvk_streamed)] {
+                    let (ok, n) = allocations(|| pvk.verify(MSG, CTX, &sig));
+                    assert!(ok);
+                    assert_eq!(n, 0, "PreparedVerifyingKey({label})::verify");
+
+                    let (ok, n) = allocations(|| pvk.verify(MSG, CTX, &bad));
+                    assert!(!ok);
+                    assert_eq!(n, 0, "PreparedVerifyingKey({label})::verify, refusing");
+
+                    let mut pm = [0u8; MU_LEN];
+                    let (ok, n) = allocations(|| pvk.mu(MSG, CTX, &mut pm));
+                    assert!(ok);
+                    assert_eq!(pm, m);
+                    assert_eq!(n, 0, "PreparedVerifyingKey({label})::mu");
+
+                    let (ok, n) = allocations(|| pvk.verify_mu(&m, &ms));
+                    assert!(ok);
+                    assert_eq!(n, 0, "PreparedVerifyingKey({label})::verify_mu");
+
+                    for ph in [PreHash::Sha256, PreHash::Sha384, PreHash::Sha512] {
+                        let mut hp = [0u8; SIGNATURE_LEN];
+                        assert!(sign_prehash_streamed(&sk, MSG, CTX, ph, &RND, &mut hp));
+                        let (ok, n) = allocations(|| pvk.verify_prehash(MSG, CTX, ph, &hp));
+                        assert!(ok);
+                        assert_eq!(
+                            n, 0,
+                            "PreparedVerifyingKey({label})::verify_prehash, {ph:?}"
+                        );
+                    }
+                }
             }
 
             /// The counter sees allocations: with `std`, the default entry

@@ -1305,6 +1305,7 @@ macro_rules! mldsa {
         assert!(m::keygen(&xi, &mut pk, &mut sk));
         let v_sk = <$sk>::from_seed(&xi).unwrap();
         let mut sig = Box::new([0u8; m::SIGNATURE_LEN]);
+        let ic_vprep = m::PreparedVerifyingKey::new(&pk).unwrap();
         let mut checked = same(concat!($name, " public key"), &pk[..], v_sk.verifying_key().as_bytes());
         for ctx in [&b""[..], b"context"] {
             assert!(m::sign_deterministic(&sk, MSG, ctx, &mut sig));
@@ -1316,7 +1317,11 @@ macro_rules! mldsa {
                         .verify(MSG, ctx, &flipped(concat!($name, " signature"), &sig[..]).try_into().unwrap())
                         .is_ok(),
                 )
-                & ok(concat!($name, " ironcrypto verifies verified-garbage's"), m::verify(&pk, MSG, ctx, &v_sig));
+                & ok(concat!($name, " ironcrypto verifies verified-garbage's"), m::verify(&pk, MSG, ctx, &v_sig))
+                & ok(
+                    concat!($name, " ironcrypto prepared verifies verified-garbage's"),
+                    ic_vprep.verify(MSG, ctx, &v_sig),
+                );
         }
         if checked {
             let v_sig = v_sk.sign_deterministic(MSG, b"").unwrap();
@@ -1345,7 +1350,7 @@ macro_rules! mldsa {
                 &mut || assert!(m::verify(&pk, MSG, b"", &v_sig)),
                 &mut || v_vk.verify(MSG, b"", &v_sig).unwrap(),
             );
-            // verified-garbage's prepared keys; IronCrypto has no prepared form.
+            // verified-garbage's prepared signing key; IronCrypto has no prepared signing form.
             let v_prep = <$sk>::from_seed(&xi).unwrap().prepare();
             pair(
                 concat!($name, " sign, vg key prepared"),
@@ -1355,11 +1360,12 @@ macro_rules! mldsa {
                     black_box(v_prep.sign_deterministic(MSG, b"").unwrap());
                 },
             );
+            // Prepared verifying keys on both sides.
             let v_vprep = v_vk.prepare();
             pair(
-                concat!($name, " verify, vg key prepared"),
+                concat!($name, " verify, key prepared"),
                 Unit::PerOp,
-                &mut || assert!(m::verify(&pk, MSG, b"", &v_sig)),
+                &mut || assert!(ic_vprep.verify(MSG, b"", &v_sig)),
                 &mut || v_vprep.verify(MSG, b"", &v_sig).unwrap(),
             );
         }

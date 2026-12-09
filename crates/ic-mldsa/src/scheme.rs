@@ -694,9 +694,13 @@ macro_rules! ml_dsa {
                             }
                             hinted += h2.iter().flatten().map(|b| b.count_ones()).sum::<u32>();
                             let want = w1_reference(&pk, &c2, &z2, &h2);
-                            let (mut za, mut zb) = (z2, z2);
+                            let (mut za, mut zb, mut zc, mut zd) = (z2, z2, z2, z2);
+                            let pvk_held = PreparedVerifyingKey::new(&pk).unwrap();
+                            let pvk_streamed = PreparedVerifyingKey::new_streamed(&pk).unwrap();
                             assert_eq!(w1_encoded::<false>(&pk, &c2, &mut za, &h2), want, "held, variant {variant}");
                             assert_eq!(w1_encoded::<true>(&pk, &c2, &mut zb, &h2), want, "streamed, variant {variant}");
+                            assert_eq!(pvk_held.w1_encoded(&c2, &mut zc, &h2), want, "prepared held, variant {variant}");
+                            assert_eq!(pvk_streamed.w1_encoded(&c2, &mut zd, &h2), want, "prepared streamed, variant {variant}");
                             compared += 1;
                         }
 
@@ -1190,6 +1194,7 @@ macro_rules! ml_dsa {
         /// `r * l + s`: four or eight streams at a time where the CPU runs
         /// them as one.
         #[cfg(any(test, feature = "std"))]
+        #[derive(Clone)]
         struct HeldMatrix(std::vec::Vec<Poly>);
 
         #[cfg(any(test, feature = "std"))]
@@ -2293,12 +2298,258 @@ macro_rules! ml_dsa {
             true
         }
 
+        /// Owned matrix backing a [`PreparedVerifyingKey`]: pre-expanded on
+        /// the heap with `std` (via [`PreparedVerifyingKey::new`]), or `rho`
+        /// streamed entry by entry without allocating.
+        #[derive(Clone)]
+        enum PreparedMatrix {
+            #[cfg(feature = "std")]
+            Held(HeldMatrix),
+            Streamed([u8; 32]),
+        }
+
+        impl MatrixSource for PreparedMatrix {
+            fn mul_acc(&self, acc: &mut Poly, r: usize, s: usize, v: &Poly) {
+                match self {
+                    #[cfg(feature = "std")]
+                    PreparedMatrix::Held(m) => m.mul_acc(acc, r, s, v),
+                    PreparedMatrix::Streamed(rho) => StreamedMatrix(rho).mul_acc(acc, r, s, v),
+                }
+            }
+
+            fn row_sum(&self, r: usize, v_hat: &[Poly]) -> Poly {
+                match self {
+                    #[cfg(feature = "std")]
+                    PreparedMatrix::Held(m) => m.row_sum(r, v_hat),
+                    PreparedMatrix::Streamed(rho) => StreamedMatrix(rho).row_sum(r, v_hat),
+                }
+            }
+        }
+
+        /// A verification key decoded and expanded once, for verifying many
+        /// signatures under the same public key.
+        ///
+        /// [`verify`] takes the key as bytes, so every call repeats the work
+        /// that depends only on the key: computing `tr = H(pk, 64)`, unpacking
+        /// and transforming `t1 * 2^d`, and expanding the public matrix `A`
+        /// from `rho`. This type performs that work once in [`Self::new`] and
+        /// caches the result, so [`Self::verify`], [`Self::verify_prehash`],
+        /// [`Self::verify_mu`] and [`Self::mu`] perform only the per-signature
+        /// work and allocate nothing.
+        ///
+        /// With `std`, [`Self::new`] pre-expands `A` in NTT form on the heap;
+        /// without `std`, or through [`Self::new_streamed`], it stores `rho`
+        /// alongside `tr` and `NTT(t1 * 2^d)` and streams `A` without
+        /// allocating. Every verdict is identical to the unprepared functions.
+        #[derive(Clone)]
+        pub struct PreparedVerifyingKey {
+            /// `H(pk, 64)`.
+            tr: [u8; 64],
+            /// `NTT(t1 * 2^d)` for each row `0..K`.
+            t1_hat: [Poly; K],
+            /// Expanded `A` (with `std`, via [`Self::new`]) or `rho` (streamed).
+            a: PreparedMatrix,
+        }
+
+        impl core::fmt::Debug for PreparedVerifyingKey {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct("PreparedVerifyingKey")
+                    .finish_non_exhaustive()
+            }
+        }
+
+        impl PreparedVerifyingKey {
+            /// Decode and expand `pk` once for repeated verification.
+            ///
+            /// With `std`, pre-expands the public matrix `A` in NTT form on
+            /// the heap alongside `tr = H(pk, 64)` and `NTT(t1 * 2^d)`.
+            /// Without `std`, caches `tr` and `NTT(t1 * 2^d)` and streams `A`
+            /// without allocating. Refuses with `ModuleErrorState` once the
+            /// module has failed.
+            pub fn new(pk: &[u8; PUBLIC_KEY_LEN]) -> ic_core::Result<Self> {
+                ic_core::module::operational()?;
+                Ok(Self::build::<false>(pk))
+            }
+
+            /// [`Self::new`], allocating nothing in every build.
+            ///
+            /// Caches `tr = H(pk, 64)` and `NTT(t1 * 2^d)` and streams `A`
+            /// from `rho` on each verification, matching the `no_std` layout.
+            /// Refuses with `ModuleErrorState` once the module has failed.
+            pub fn new_streamed(pk: &[u8; PUBLIC_KEY_LEN]) -> ic_core::Result<Self> {
+                ic_core::module::operational()?;
+                Ok(Self::build::<true>(pk))
+            }
+
+            fn build<const STREAMED: bool>(pk: &[u8; PUBLIC_KEY_LEN]) -> Self {
+                let mut tr = [0u8; 64];
+                h(&[&pk[..]], &mut tr);
+                let mut rho = [0u8; 32];
+                rho.copy_from_slice(&pk[..32]);
+                let mut t1_hat = [Poly::ZERO; K];
+                for (r, p) in t1_hat.iter_mut().enumerate() {
+                    simple_bit_unpack(&pk[32 + r * T1_LEN..][..T1_LEN], T1_BITS, p);
+                    for coeff in p.c.iter_mut() {
+                        *coeff <<= D;
+                    }
+                    p.ntt();
+                }
+                #[cfg(feature = "std")]
+                let a = if !STREAMED {
+                    PreparedMatrix::Held(HeldMatrix::new(&rho))
+                } else {
+                    PreparedMatrix::Streamed(rho)
+                };
+                #[cfg(not(feature = "std"))]
+                let a = {
+                    let _ = STREAMED;
+                    PreparedMatrix::Streamed(rho)
+                };
+                Self { tr, t1_hat, a }
+            }
+
+            /// The cached public-key hash `tr = H(pk, 64)`.
+            #[inline]
+            pub fn tr(&self) -> &[u8; 64] {
+                &self.tr
+            }
+
+            /// Verify `sig` over `message` under this prepared key.
+            ///
+            /// Allocates nothing and returns the same verdict as [`verify`].
+            #[must_use = "this is the result of a cryptographic verification; discarding it accepts everything"]
+            pub fn verify(
+                &self,
+                message: &[u8],
+                ctx: &[u8],
+                sig: &[u8; SIGNATURE_LEN],
+            ) -> bool {
+                self.verify_framed(DOMAIN_PURE, &[message], ctx, sig)
+            }
+
+            /// Verify a HashML-DSA signature under this prepared key.
+            ///
+            /// Allocates nothing and returns the same verdict as
+            /// [`verify_prehash`].
+            #[must_use = "this is the result of a cryptographic verification; discarding it accepts everything"]
+            pub fn verify_prehash(
+                &self,
+                message: &[u8],
+                ctx: &[u8],
+                ph: PreHash,
+                sig: &[u8; SIGNATURE_LEN],
+            ) -> bool {
+                let (digest, len) = ph.digest(message);
+                self.verify_framed(
+                    DOMAIN_PREHASH,
+                    &[ph.oid_der(), &digest[..len]],
+                    ctx,
+                    sig,
+                )
+            }
+
+            /// Verify `sig` over a precomputed message representative `mu`
+            /// (external mu) under this prepared key.
+            ///
+            /// Allocates nothing and returns the same verdict as
+            /// [`verify_mu`].
+            #[must_use = "this is the result of a cryptographic verification; discarding it accepts everything"]
+            pub fn verify_mu(&self, mu: &[u8; MU_LEN], sig: &[u8; SIGNATURE_LEN]) -> bool {
+                if ic_core::module::in_error_state() {
+                    return false;
+                }
+                verify_mu_with(mu, sig, |c, z, hints| {
+                    w1_encoded_rows(&self.a, c, z, hints, |c_hat, r| {
+                        c_hat.pointwise(&self.t1_hat[r])
+                    })
+                })
+            }
+
+            /// Compute the pure-signature message representative `mu` using
+            /// the cached `tr = H(pk, 64)`.
+            ///
+            /// Allocates nothing and produces the same bytes as [`mu`].
+            /// Returns `false`, with `out` untouched, if the module is in its
+            /// error state or `ctx` is longer than 255 bytes.
+            #[must_use = "a false return means no mu was computed"]
+            pub fn mu(&self, message: &[u8], ctx: &[u8], out: &mut [u8; MU_LEN]) -> bool {
+                if ic_core::module::in_error_state() {
+                    return false;
+                }
+                let (prefix, ok) = message_prefix(DOMAIN_PURE, ctx);
+                if !ok {
+                    return false;
+                }
+                let framed = Framed::new(&self.tr, &prefix, ctx, &[message]);
+                h(framed.as_slice(), out);
+                true
+            }
+
+            #[cfg(test)]
+            fn w1_encoded(
+                &self,
+                c_tilde: &[u8; C_TILDE_LEN],
+                z: &mut [Poly; L],
+                hints: &[HintRow; K],
+            ) -> [u8; K * W1_LEN] {
+                let mut c = sample_in_ball(c_tilde, TAU);
+                c.ntt();
+                w1_encoded_rows(&self.a, &c, z, hints, |c_hat, r| {
+                    c_hat.pointwise(&self.t1_hat[r])
+                })
+            }
+
+            fn verify_framed(
+                &self,
+                domain: u8,
+                parts: &[&[u8]],
+                ctx: &[u8],
+                sig: &[u8; SIGNATURE_LEN],
+            ) -> bool {
+                if ic_core::module::in_error_state() {
+                    return false;
+                }
+                let (prefix, ok) = message_prefix(domain, ctx);
+                if !ok {
+                    return false;
+                }
+                let mut mu = [0u8; MU_LEN];
+                let framed = Framed::new(&self.tr, &prefix, ctx, parts);
+                h(framed.as_slice(), &mut mu);
+                self.verify_mu(&mu, sig)
+            }
+        }
+
         /// Algorithm 8 from line 1 with `mu` given: the framed verifiers and
         /// [`verify_mu`] share it. `STREAMED` as in "Where `A` is held".
         fn verify_mu_core<const STREAMED: bool>(
             pk: &[u8; PUBLIC_KEY_LEN],
             mu: &[u8; MU_LEN],
             sig: &[u8; SIGNATURE_LEN],
+        ) -> bool {
+            verify_mu_with(mu, sig, |c, z, hints| {
+                let mut rho = [0u8; 32];
+                rho.copy_from_slice(&pk[..32]);
+                let a = matrix::<STREAMED>(&rho);
+                w1_encoded_rows(&a, c, z, hints, |c_hat, r| {
+                    let mut t1 = Poly::ZERO;
+                    simple_bit_unpack(&pk[32 + r * T1_LEN..][..T1_LEN], T1_BITS, &mut t1);
+                    for coeff in t1.c.iter_mut() {
+                        *coeff <<= D;
+                    }
+                    t1.ntt();
+                    c_hat.pointwise(&t1)
+                })
+            })
+        }
+
+        /// Shared Algorithm 8 signature decoding, bound check, `w1Encode`
+        /// delegation, and constant-time challenge comparison for both the
+        /// unprepared entry points and [`PreparedVerifyingKey`].
+        fn verify_mu_with(
+            mu: &[u8; MU_LEN],
+            sig: &[u8; SIGNATURE_LEN],
+            encode_w1: impl FnOnce(&Poly, &mut [Poly; L], &[HintRow; K]) -> [u8; K * W1_LEN],
         ) -> bool {
             // sigDecode, with every rejection the encoding allows.
             let mut c_tilde = [0u8; C_TILDE_LEN];
@@ -2320,7 +2571,9 @@ macro_rules! ml_dsa {
                 return false;
             }
 
-            let w1_packed = w1_encoded::<STREAMED>(pk, &c_tilde, &mut z, &hints);
+            let mut c = sample_in_ball(&c_tilde, TAU);
+            c.ntt();
+            let w1_packed = encode_w1(&c, &mut z, &hints);
 
             let mut expected = [0u8; C_TILDE_LEN];
             h(&[mu, &w1_packed], &mut expected);
@@ -2346,20 +2599,7 @@ macro_rules! ml_dsa {
             z.iter().all(|p| !p.exceeds(GAMMA1 - BETA))
         }
 
-        /// Algorithm 8 lines 9 and 10, then `w1Encode`, for a decoded
-        /// signature whose `z` passed its bound: `UseHint(h, A*z - c*t1*2^d)`,
-        /// packed. `z` is left transformed.
-        ///
-        /// A row at a time: row r needs only row r of `A`, `t1[r]` and
-        /// `h[r]`, so each is decoded, used and encoded before the next.
-        /// `c * t1` is subtracted in the transform domain, where both terms
-        /// carry the same Montgomery factor, so each row takes one inverse
-        /// transform rather than one for each term. `UseHint` is `HighBits`
-        /// wherever the hint is clear, so the row's high bits come from
-        /// [`normalize_high`], signing's kernel, and only the set hints, at
-        /// most `omega` over all rows, go through [`use_hint`] one at a
-        /// time. Everything here is public: the key, the signature and what
-        /// they give.
+        #[cfg(test)]
         fn w1_encoded<const STREAMED: bool>(
             pk: &[u8; PUBLIC_KEY_LEN],
             c_tilde: &[u8; C_TILDE_LEN],
@@ -2371,22 +2611,47 @@ macro_rules! ml_dsa {
             let mut c = sample_in_ball(c_tilde, TAU);
             c.ntt();
             let a = matrix::<STREAMED>(&rho);
-            for p in z.iter_mut() {
-                p.ntt();
-            }
-            let mut w1_packed = [0u8; K * W1_LEN];
-            for (r, (hint, chunk)) in hints.iter().zip(w1_packed.chunks_mut(W1_LEN)).enumerate() {
+            w1_encoded_rows(&a, &c, z, hints, |c_hat, r| {
                 let mut t1 = Poly::ZERO;
                 simple_bit_unpack(&pk[32 + r * T1_LEN..][..T1_LEN], T1_BITS, &mut t1);
                 for coeff in t1.c.iter_mut() {
                     *coeff <<= D;
                 }
                 t1.ntt();
+                c_hat.pointwise(&t1)
+            })
+        }
+
+        /// Algorithm 8 lines 9 and 10, then `w1Encode`, for a decoded
+        /// signature whose `z` passed its bound: `UseHint(h, A*z - c*t1*2^d)`,
+        /// packed. `z` is left transformed.
+        ///
+        /// A row at a time: row r needs only row r of `A`, `c * NTT(t1[r] * 2^d)`
+        /// (supplied by `ct1`), and `h[r]`. `c * t1` is subtracted in the
+        /// transform domain, where both terms carry the same Montgomery factor,
+        /// so each row takes one inverse transform rather than one for each
+        /// term. `UseHint` is `HighBits` wherever the hint is clear, so the
+        /// row's high bits come from [`normalize_high`], signing's kernel, and
+        /// only the set hints, at most `omega` over all rows, go through
+        /// [`use_hint`] one at a time. Everything here is public: the key, the
+        /// signature and what they give.
+        fn w1_encoded_rows(
+            a: &impl MatrixSource,
+            c: &Poly,
+            z: &mut [Poly; L],
+            hints: &[HintRow; K],
+            mut ct1: impl FnMut(&Poly, usize) -> Poly,
+        ) -> [u8; K * W1_LEN] {
+            for p in z.iter_mut() {
+                p.ntt();
+            }
+            let mut w1_packed = [0u8; K * W1_LEN];
+            for (r, (hint, chunk)) in hints.iter().zip(w1_packed.chunks_mut(W1_LEN)).enumerate() {
                 // The reduced sum is below q in magnitude and the product
                 // too, so the difference is well inside what `reduce_sum`
                 // takes, and its output is what the inverse takes.
                 let mut w = a.row_sum(r, &z[..]);
-                w.sub_assign(&c.pointwise(&t1));
+                w.sub_assign(&ct1(c, r));
                 reduce_sum(&mut w);
                 w.inv_ntt();
                 let mut w1 = Poly::ZERO;

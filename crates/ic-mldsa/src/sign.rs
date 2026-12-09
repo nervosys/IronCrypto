@@ -516,5 +516,83 @@ mod tests {
         let mut sig = [0u8; SIGNATURE_LEN];
         assert!(!sign_deterministic(&sk, b"m", &ctx, &mut sig));
         assert!(!verify(&pk, b"m", &ctx, &sig));
+        let pvk = PreparedVerifyingKey::new(&pk).unwrap();
+        assert!(!pvk.verify(b"m", &ctx, &sig));
+        let mut mu_out = [0xaa; MU_LEN];
+        assert!(!pvk.mu(b"m", &ctx, &mut mu_out));
+        assert_eq!(mu_out, [0xaa; MU_LEN], "overlong ctx left out untouched");
+    }
+
+    /// `PreparedVerifyingKey` (both held and streamed) agrees with the
+    /// unprepared verification functions across all three parameter sets:
+    /// pure, pre-hash (all three digests + wrong digest refused), external
+    /// `mu`, tampered signatures/messages/contexts, and `Clone`/`Debug`.
+    #[test]
+    fn prepared_verifying_key_matches_unprepared_across_sets() {
+        macro_rules! check_set {
+            ($m:ident, $seed:literal) => {{
+                use crate::$m as m;
+                let mut pk = [0u8; m::PUBLIC_KEY_LEN];
+                let mut sk = [0u8; m::SECRET_KEY_LEN];
+                assert!(m::keygen(&[$seed; 32], &mut pk, &mut sk));
+                let mut other_pk = [0u8; m::PUBLIC_KEY_LEN];
+                let mut other_sk = [0u8; m::SECRET_KEY_LEN];
+                assert!(m::keygen(&[$seed ^ 0x55; 32], &mut other_pk, &mut other_sk));
+
+                let held = m::PreparedVerifyingKey::new(&pk).unwrap();
+                let streamed = m::PreparedVerifyingKey::new_streamed(&pk).unwrap();
+                let cloned = held.clone();
+                let other = m::PreparedVerifyingKey::new(&other_pk).unwrap();
+                assert_eq!(held.tr(), streamed.tr());
+                assert_ne!(held.tr(), other.tr());
+                assert!(std::format!("{held:?}").contains("PreparedVerifyingKey"));
+
+                let msg = b"prepared verifying key test message";
+                let ctx = b"ctx";
+                let mut sig = [0u8; m::SIGNATURE_LEN];
+                assert!(m::sign_deterministic(&sk, msg, ctx, &mut sig));
+                let mut want_mu = [0u8; m::MU_LEN];
+                assert!(m::mu(&pk, msg, ctx, &mut want_mu));
+
+                for vk in [&held, &streamed, &cloned] {
+                    let mut got_mu = [0u8; m::MU_LEN];
+                    assert!(vk.mu(msg, ctx, &mut got_mu));
+                    assert_eq!(got_mu, want_mu);
+                    assert!(vk.verify(msg, ctx, &sig));
+                    assert!(vk.verify_mu(&want_mu, &sig));
+                    assert!(!vk.verify(b"wrong", ctx, &sig));
+                    assert!(!vk.verify(msg, b"other", &sig));
+                    assert!(!vk.verify(msg, &[0u8; 256], &sig));
+                    let mut bad_sig = sig;
+                    bad_sig[m::SIGNATURE_LEN / 2] ^= 1;
+                    assert!(!vk.verify(msg, ctx, &bad_sig));
+                    assert!(!vk.verify_mu(&want_mu, &bad_sig));
+                    let mut bad_mu = want_mu;
+                    bad_mu[0] ^= 1;
+                    assert!(!vk.verify_mu(&bad_mu, &sig));
+                }
+                assert!(!other.verify(msg, ctx, &sig));
+                assert!(!other.verify_mu(&want_mu, &sig));
+
+                for ph in [m::PreHash::Sha256, m::PreHash::Sha384, m::PreHash::Sha512] {
+                    let mut psig = [0u8; m::SIGNATURE_LEN];
+                    assert!(m::sign_prehash(&sk, msg, ctx, ph, &[0u8; 32], &mut psig));
+                    assert!(held.verify_prehash(msg, ctx, ph, &psig));
+                    assert!(streamed.verify_prehash(msg, ctx, ph, &psig));
+                    // Wrong PreHash and pure verify must both reject.
+                    let wrong_ph = match ph {
+                        m::PreHash::Sha256 => m::PreHash::Sha384,
+                        m::PreHash::Sha384 => m::PreHash::Sha512,
+                        m::PreHash::Sha512 => m::PreHash::Sha256,
+                    };
+                    assert!(!held.verify_prehash(msg, ctx, wrong_ph, &psig));
+                    assert!(!held.verify(msg, ctx, &psig));
+                    assert!(!other.verify_prehash(msg, ctx, ph, &psig));
+                }
+            }};
+        }
+        check_set!(sign44, 0x21);
+        check_set!(sign, 0x22);
+        check_set!(sign87, 0x23);
     }
 }

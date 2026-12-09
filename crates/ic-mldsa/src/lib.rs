@@ -319,3 +319,13 @@ mod scheme;
 pub mod sign;
 pub mod sign44;
 pub mod sign87;
+
+/// [`sign44::PreparedVerifyingKey`]: an ML-DSA-44 verification key decoded
+/// and expanded once, for verifying many signatures under it.
+pub type MlDsa44PreparedVerifyingKey = sign44::PreparedVerifyingKey;
+/// [`sign::PreparedVerifyingKey`]: an ML-DSA-65 verification key decoded and
+/// expanded once, for verifying many signatures under it.
+pub type MlDsa65PreparedVerifyingKey = sign::PreparedVerifyingKey;
+/// [`sign87::PreparedVerifyingKey`]: an ML-DSA-87 verification key decoded
+/// and expanded once, for verifying many signatures under it.
+pub type MlDsa87PreparedVerifyingKey = sign87::PreparedVerifyingKey;
