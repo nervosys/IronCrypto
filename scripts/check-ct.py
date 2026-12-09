@@ -45,6 +45,8 @@ SYMBOLS = (
     "ct_compress_11", "ct_cbd2", "ct_cbd3", "ct_reduce_12", "ct_unpack8_12",
     "ct_pack8_12", "ct_barrett_reduce", "ct_montgomery_reduce", "ct_select_u32", "ct_select_u64", "ct_hex_encode",
     "ct_base64_encode",
+    "ct_base64url_encode", "ct_base64url_decode",
+    "ct_base64url_encode_nopad", "ct_base64url_decode_nopad",
     "ct_select_u8", "ct_eq_4", "ct_zero_4", "ct_lt_be_4", "ct_cmov_4", "ct_cswap_4",
     # FrodoKEM-1344: the sampler, the decoding of M, and decapsulation's
     # comparison and selection.
