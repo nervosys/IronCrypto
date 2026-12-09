@@ -24,10 +24,15 @@ impl<M: Mac> Hkdf<M> {
         } else {
             salt
         };
-        let mut tag = M::mac(salt, ikm)?;
-        prk.copy_from_slice(tag.as_ref());
-        // The PRK: this frame's copy is wiped, the caller's kept.
-        tag.as_mut().zeroize();
+        // Keyed and finished in place, writing the PRK straight into `prk`
+        // rather than returning `M::Tag` through `Result` in `M::mac`, whose
+        // move left a copy of the PRK in `extract`'s dead frame (exposed once
+        // `[u8]::zeroize` stopped overwriting that depth in unoptimised
+        // builds).
+        let mut slot = None;
+        let mac = M::new_in(&mut slot, salt)?;
+        mac.update(ikm);
+        mac.finalize_into(prk);
         Ok(())
     }
 
