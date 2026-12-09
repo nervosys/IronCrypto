@@ -211,6 +211,9 @@ pub(crate) fn ccm_seal<C: BlockCipher>(
     in_out: &mut [u8],
     tag: &mut [u8],
 ) -> Result<()> {
+    // `finish_tag` masks the CBC-MAC output with `S_0` after the last block
+    // encryption's clear; cleared on every way out (`ic_core::vregs`).
+    let _wipe = ic_core::vregs::Wipe::new();
     let q = parameters(nonce.len(), tag.len(), in_out.len())?;
     // The MAC covers the plaintext, so it is taken before the payload is
     // encrypted.
@@ -231,6 +234,10 @@ fn ccm_open<C: BlockCipher>(
     in_out: &mut [u8],
     tag: &[u8],
 ) -> Result<()> {
+    // `finish_tag` masks the CBC-MAC output with `S_0` and verifies the tag
+    // after the last block encryption's clear; cleared on every way out
+    // (`ic_core::vregs`).
+    let _wipe = ic_core::vregs::Wipe::new();
     let q = parameters(nonce.len(), tag.len(), in_out.len())?;
     // CCM must decrypt before it can check: the MAC is over the plaintext.
     // The buffer is wiped below if the tag does not verify, so the plaintext

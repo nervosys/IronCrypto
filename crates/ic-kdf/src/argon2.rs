@@ -1159,9 +1159,6 @@ mod tests {
         if !have_avx2() {
             return;
         }
-        std::thread_local! {
-            static OUT: core::cell::Cell<[u8; 32]> = const { core::cell::Cell::new([0; 32]) };
-        }
         fn hash() -> [u8; 32] {
             let params = Argon2Params {
                 memory_kib: 64,
@@ -1179,14 +1176,17 @@ mod tests {
             .unwrap();
             out
         }
-        extern "sysv64" fn run(_: *mut ()) {
+        #[allow(unsafe_code)]
+        extern "sysv64" fn run(ctx: *mut ()) {
             let out = hash();
-            OUT.with(|o| o.set(out));
+            // SAFETY: `ctx` points to the live, uniquely-borrowed `out` below.
+            unsafe { *ctx.cast::<[u8; 32]>() = out };
         }
-        let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+        let mut out = [0u8; 32];
+        let Some(regs) = ic_core::vregs::residue_after(run, (&mut out as *mut [u8; 32]).cast())
+        else {
             return;
         };
-        let out = OUT.with(|o| o.get());
         let stray = ic_core::vregs::stray_words(&regs, &[&out]);
         assert!(stray.is_empty(), "left in vector registers: {stray:x?}");
         if cfg!(debug_assertions) {

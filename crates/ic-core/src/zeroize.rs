@@ -24,16 +24,27 @@ impl Zeroize for [u8] {
     /// alignment of `u8`, so the pointer cast needs nothing a byte slice
     /// does not already guarantee, and no temporary larger than eight bytes
     /// is involved -- which a single store of the whole array would need.
+    ///
+    /// Indexed rather than `chunks_exact_mut(8)`: in unoptimised builds,
+    /// `ChunksExactMut::into_remainder` moves the 40-byte iterator by value
+    /// through `memcpy`, and Android bionic's 40-byte `memcpy` loads its
+    /// overlapping tail (ending in `chunk_size = 8`) into `xmm2`, dirtying
+    /// `xmm2` when a byte-slice wipe runs on drop after `vregs::Wipe`.
     fn zeroize(&mut self) {
-        let mut chunks = self.chunks_exact_mut(8);
-        for chunk in &mut chunks {
-            // SAFETY: `chunk` is exactly eight valid, uniquely-borrowed bytes,
+        let len = self.len();
+        let p = self.as_mut_ptr();
+        let mut i = 0;
+        while i + 8 <= len {
+            // SAFETY: `i + 8 <= len`, so these eight bytes lie inside `self`,
             // and `[u8; 8]` has alignment 1.
-            unsafe { core::ptr::write_volatile(chunk.as_mut_ptr() as *mut [u8; 8], [0u8; 8]) };
+            unsafe { core::ptr::write_volatile(p.add(i).cast::<[u8; 8]>(), [0u8; 8]) };
+            i += 8;
         }
-        for byte in chunks.into_remainder() {
-            // SAFETY: `byte` is a valid, aligned, uniquely-borrowed `u8`.
-            unsafe { core::ptr::write_volatile(byte, 0) };
+        while i < len {
+            // SAFETY: `i < len`, so `p.add(i)` is a valid, uniquely-borrowed
+            // byte inside `self`.
+            unsafe { core::ptr::write_volatile(p.add(i), 0) };
+            i += 1;
         }
         compiler_fence(Ordering::SeqCst);
     }

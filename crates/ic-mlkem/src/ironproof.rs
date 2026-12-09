@@ -285,7 +285,10 @@ mod reference {
     }
 
     fn read_file() -> ic_json::Json {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE);
+        let path = match std::env::var_os("IC_TEST_VECTORS") {
+            Some(dir) => std::path::PathBuf::from(dir).join("mlkem-ntt-reference.json"),
+            None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FILE),
+        };
         let text =
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         ic_json::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))

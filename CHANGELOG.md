@@ -3,6 +3,62 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Android emulator execution and fixes
+
+- Executed IronCrypto's test suite on an Android 16 QPR2 (API 36.1) x86_64
+  emulator (`sdk_gphone64_x86_64`, kernel `6.12.38-android16`, host
+  `AMD Ryzen 9 9900X`, NDK r27c linking at API 21), both natively for
+  `x86_64-linux-android` and translated via `libndk_translation.so` for
+  `aarch64-linux-android` (`docs/PLATFORMS.md`):
+  - `x86_64-linux-android` (native): `ic selftest` 155/155 + integrity check
+    passed, `ic capabilities` reported `hardware-accelerated`,
+    `ic_core::entropy::tests::android_uses_the_system_call` passed
+    (`getrandom(2)` through `syscall(2)`), and all 117 test binaries across
+    all 26 crates passed (2,199 passed, 0 failed, 49 ignored, 26 host
+    source-tree tests skipped; `cold_tables` exited 0; 0 unexercised
+    backends).
+  - `aarch64-linux-android` (translated via `libndk_translation.so`,
+    function evidence only): with default features, `ic selftest` 155/155 +
+    integrity check passed, `ic capabilities` reported
+    `portable-constant-time`, `android_uses_the_system_call` passed, and all
+    117 test binaries passed (2,035 passed, 0 failed, 37 ignored, 26 host
+    source-tree tests skipped; `cold_tables` exited 0). With
+    `--features ic-cipher/aarch64-crypto,ic-hash/aarch64-crypto` on
+    `ic-core`, `ic-cipher`, `ic-hash`, and `ic-fips`, `ic capabilities`
+    reported `hardware-accelerated` and all 10 test binaries passed (302
+    passed, 0 failed, 3 ignored, 1 skipped): `libndk_translation.so`
+    advertised `AT_HWCAP = 0x19b` (`AES`, `PMULL`), so ARMv8 AES and PMULL
+    GHASH executed and passed, whereas `FEAT_SHA2`, `FEAT_SHA512`, and
+    `FEAT_DIT` were not advertised (ARMv8 SHA-2 fell back to portable and
+    `PSTATE.DIT` was inert).
+  - No physical phone was tested, no timing was measured on a phone, and
+    iOS targets remain build-and-gate-only.
+- `ic-core`: rewrote `<[u8] as Zeroize>::zeroize` with an indexed loop over
+  8-byte volatile stores instead of `chunks_exact_mut(8)`. In unoptimised
+  builds, `ChunksExactMut::into_remainder` moved the 40-byte iterator via
+  `memcpy`, and Android bionic's 40-byte `memcpy` loaded `chunk_size = 8`
+  into `xmm2[1]` when a wipe ran on drop after `vregs::Wipe`.
+- `ic-cipher`: added outer `ic_core::vregs::Wipe` guards to `ccm_seal`,
+  `ccm_open`, `Ocb::seal`, and `Ocb::open` so post-block-cipher tag masking
+  and verification leave no vector register residue (matching `gcm`,
+  `gcm_siv`, and `siv`).
+- `ic-ec`, `ic-kdf`: updated the Ed25519, X25519, and Argon2
+  `vregs::residue_after` tests to return their outputs via the `ctx`
+  pointer rather than writing `std::thread_local!` after the crypto call,
+  avoiding Android API 21 emulated-TLS (`pthread_getspecific`) residue in
+  `xmm2[1]`.
+- `ic-kdf`, `ic-mldsa`, `ic-mlkem`: made the bundled SSH (`ssh.rsp`) and
+  IronProof NTT reference vector tests honour `IC_TEST_VECTORS` so they
+  execute on Android rather than requiring `CARGO_MANIFEST_DIR`.
+- `scripts/android-test.sh`: fixed Windows Git Bash path conversion for
+  `adb`, Python CRLF handling on Windows, `adb shell` stdin consumption that
+  cut off the test binary loop after the first binary, unique per-binary log
+  filenames, API `sdk_full` reporting, `--show-output` so unexercised
+  backend notices are counted, and populated the 26 empirically observed
+  host source-tree skips.
+
 ## 0.8.0
 
 ### For reviewers: constant-time audit rule changes
