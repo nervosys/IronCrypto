@@ -160,45 +160,22 @@ unsafe fn put(wk: *mut __m256i, k: usize, x: __m256i) {
     _mm256_storeu_si256(wk.add(k), _mm256_add_epi64(x, k_pair(k)));
 }
 
-/// Two blocks' compression, block `p[0..128]` and then block `p[128..256]`,
-/// using `wk` as the `W + K` area. Shared by [`compress2_bmi2`] and the
-/// probe's single pair. A macro, as `avx2_512`'s `compress_body`, so that the
-/// copy is compiled under its caller's target features.
-macro_rules! two_blocks {
-    ($h:ident, $wk:ident, $p:expr) => {{
-        let p: *const u8 = $p;
+/// Core two-block compression given eight already byte-swapped `__m256i`
+/// registers (`x0..x7`), where lane 0..127 is block 0's pair `[W_{2k}, W_{2k+1}]`
+/// and lane 128..255 is block 1's pair. Shared by [`two_blocks!`] and
+/// [`two_blocks_regs!`].
+macro_rules! two_blocks_body {
+    ($h:ident, $wk:ident, $x0:ident, $x1:ident, $x2:ident, $x3:ident, $x4:ident, $x5:ident, $x6:ident, $x7:ident) => {{
         let wk: *mut __m256i = $wk;
         let wk64 = wk as *const u64;
-
-        let bswap = _mm256_set_epi8(
-            8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0,
-            1, 2, 3, 4, 5, 6, 7,
-        );
-        // Pair `k` of both blocks: the first block's sixteen bytes in the low
-        // lane, the second's in the high.
-        macro_rules! load {
-            ($k:expr) => {{
-                let lo = _mm_loadu_si128(p.add(16 * $k) as *const __m128i);
-                let hi = _mm_loadu_si128(p.add(128 + 16 * $k) as *const __m128i);
-                _mm256_shuffle_epi8(_mm256_set_m128i(hi, lo), bswap)
-            }};
-        }
-        let mut x0 = load!(0);
-        let mut x1 = load!(1);
-        let mut x2 = load!(2);
-        let mut x3 = load!(3);
-        let mut x4 = load!(4);
-        let mut x5 = load!(5);
-        let mut x6 = load!(6);
-        let mut x7 = load!(7);
-        put(wk, 0, x0);
-        put(wk, 1, x1);
-        put(wk, 2, x2);
-        put(wk, 3, x3);
-        put(wk, 4, x4);
-        put(wk, 5, x5);
-        put(wk, 6, x6);
-        put(wk, 7, x7);
+        put(wk, 0, $x0);
+        put(wk, 1, $x1);
+        put(wk, 2, $x2);
+        put(wk, 3, $x3);
+        put(wk, 4, $x4);
+        put(wk, 5, $x5);
+        put(wk, 6, $x6);
+        put(wk, 7, $x7);
 
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *$h;
         let mut bc = b ^ c;
@@ -235,18 +212,18 @@ macro_rules! two_blocks {
         // Two steps of both schedules: slots `$k` and `$k + 1`.
         macro_rules! steps {
             ($k:expr) => {{
-                let n0 = next_pair(x0, x1, x4, x5, x7);
+                let n0 = next_pair($x0, $x1, $x4, $x5, $x7);
                 put(wk, $k, n0);
-                let n1 = next_pair(x1, x2, x5, x6, n0);
+                let n1 = next_pair($x1, $x2, $x5, $x6, n0);
                 put(wk, $k + 1, n1);
-                x0 = x2;
-                x1 = x3;
-                x2 = x4;
-                x3 = x5;
-                x4 = x6;
-                x5 = x7;
-                x6 = n0;
-                x7 = n1;
+                $x0 = $x2;
+                $x1 = $x3;
+                $x2 = $x4;
+                $x3 = $x5;
+                $x4 = $x6;
+                $x5 = $x7;
+                $x6 = n0;
+                $x7 = n1;
             }};
         }
 
@@ -275,7 +252,7 @@ macro_rules! two_blocks {
             round!(base, 9, 0);
             i += 1;
         }
-        let _ = (x0, x1, x2, x3, x4, x5, x6, x7);
+        let _ = ($x0, $x1, $x2, $x3, $x4, $x5, $x6, $x7);
 
         $h[0] = $h[0].wrapping_add(a);
         $h[1] = $h[1].wrapping_add(b);
@@ -325,6 +302,60 @@ macro_rules! two_blocks {
     }};
 }
 
+/// Two blocks' compression from two `(__m256i, __m256i, __m256i, __m256i)`
+/// blocks already in native-endian words, using `wk` as the `W + K` area.
+///
+/// `_mm256_permute2x128_si256::<0x20>` pairs the low 128-bit lanes (words
+/// 0..2) of both blocks and `<0x31>` pairs the high 128-bit lanes (words
+/// 2..4), keeping all block words in registers without materialising an array.
+macro_rules! two_blocks_ymm {
+    ($h:ident, $wk:ident, $b0:expr, $b1:expr) => {{
+        let (a0, a1, a2, a3): (__m256i, __m256i, __m256i, __m256i) = $b0;
+        let (b0, b1, b2, b3): (__m256i, __m256i, __m256i, __m256i) = $b1;
+        let mut x0 = _mm256_permute2x128_si256::<0x20>(a0, b0);
+        let mut x1 = _mm256_permute2x128_si256::<0x31>(a0, b0);
+        let mut x2 = _mm256_permute2x128_si256::<0x20>(a1, b1);
+        let mut x3 = _mm256_permute2x128_si256::<0x31>(a1, b1);
+        let mut x4 = _mm256_permute2x128_si256::<0x20>(a2, b2);
+        let mut x5 = _mm256_permute2x128_si256::<0x31>(a2, b2);
+        let mut x6 = _mm256_permute2x128_si256::<0x20>(a3, b3);
+        let mut x7 = _mm256_permute2x128_si256::<0x31>(a3, b3);
+        two_blocks_body!($h, $wk, x0, x1, x2, x3, x4, x5, x6, x7);
+    }};
+}
+
+/// Two blocks' compression, block `p[0..128]` and then block `p[128..256]`,
+/// using `wk` as the `W + K` area. Shared by [`compress2_bmi2`] and the
+/// probe's single pair. A macro, as `avx2_512`'s `compress_body`, so that the
+/// copy is compiled under its caller's target features.
+macro_rules! two_blocks {
+    ($h:ident, $wk:ident, $p:expr) => {{
+        let p: *const u8 = $p;
+        let bswap = _mm256_set_epi8(
+            8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0,
+            1, 2, 3, 4, 5, 6, 7,
+        );
+        // Pair `k` of both blocks: the first block's sixteen bytes in the low
+        // lane, the second's in the high.
+        macro_rules! load {
+            ($k:expr) => {{
+                let lo = _mm_loadu_si128(p.add(16 * $k) as *const __m128i);
+                let hi = _mm_loadu_si128(p.add(128 + 16 * $k) as *const __m128i);
+                _mm256_shuffle_epi8(_mm256_set_m128i(hi, lo), bswap)
+            }};
+        }
+        let mut x0 = load!(0);
+        let mut x1 = load!(1);
+        let mut x2 = load!(2);
+        let mut x3 = load!(3);
+        let mut x4 = load!(4);
+        let mut x5 = load!(5);
+        let mut x6 = load!(6);
+        let mut x7 = load!(7);
+        two_blocks_body!($h, $wk, x0, x1, x2, x3, x4, x5, x6, x7);
+    }};
+}
+
 /// Zero the `W + K` area with stores the compiler may not drop.
 ///
 /// # Safety
@@ -359,6 +390,254 @@ pub unsafe fn compress2_bmi2(h: &mut [u64; 8], data: &[u8]) {
     wipe(wk);
     #[cfg(test)]
     tests::record_area(wk, data.len());
+}
+
+/// One-shot SHA-384 / SHA-512 / SHA-512-t compression of `data`, padded, into
+/// `h`, using AVX2, BMI1 and BMI2.
+///
+/// Messages shorter than 112 bytes fit in a single block built in registers
+/// and run through [`super::avx2_512::compress_regs_bmi2`] with no stack
+/// buffer and no `W + K` spill area at all. Longer messages pair every two
+/// blocks (including pairing an odd whole block with the first padded tail
+/// block, or two padded tail blocks together) through `two_blocks_regs!`,
+/// wiping the single `W + K` area once on exit.
+///
+/// # Safety
+///
+/// The CPU must have AVX2, BMI1 and BMI2.
+/// Single-block SHA-384 / SHA-512 one-shot compression for messages shorter
+/// than 112 bytes. Kept in its own function so its register allocation is not
+/// constrained by the two-block `Wk` path, keeping the padded tail and
+/// sixteen-word schedule ring completely in `ymm` registers with no stack
+/// spills.
+///
+/// # Safety
+///
+/// The CPU must have AVX2, BMI1 and BMI2, and `data.len() < 112`.
+#[inline(never)]
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+unsafe fn digest_short_bmi2(h: &mut [u64; 8], data: &[u8]) {
+    use super::avx2_512::{bswap256_mask, compress_regs_body, tail_block_ymm};
+
+    let bswap = bswap256_mask!();
+    let bits = (data.len() as u128).wrapping_mul(8);
+    let (mut y0, mut y1, mut y2, mut y3) = tail_block_ymm!(data, bits, bswap);
+    compress_regs_body!(h, y0, y1, y2, y3);
+}
+
+/// Multi-block SHA-384 / SHA-512 one-shot compression for messages of at
+/// least 112 bytes, pairing every two blocks through `two_blocks!` /
+/// `two_blocks_ymm!` and wiping the shared `W + K` area once on exit.
+///
+/// # Safety
+///
+/// The CPU must have AVX2, BMI1 and BMI2, and `data.len() >= 112`.
+#[inline(never)]
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+unsafe fn digest_long_bmi2(h: &mut [u64; 8], data: &[u8]) {
+    use super::avx2_512::{
+        bswap256_mask, compress_regs_body, length_block_ymm, load_block_ymm, tail_block_ymm,
+    };
+
+    let bswap = bswap256_mask!();
+    let bits = (data.len() as u128).wrapping_mul(8);
+
+    let mut area = core::mem::MaybeUninit::<Wk>::uninit();
+    let wk = area.as_mut_ptr() as *mut __m256i;
+
+    let whole = data.len() - data.len() % 128;
+    let pairs = whole - whole % 256;
+    for pair in data[..pairs].chunks_exact(256) {
+        two_blocks!(h, wk, pair.as_ptr());
+    }
+    let odd = &data[pairs..whole];
+    let rest = &data[whole..];
+    // Build the padded tail only after the pair loop so none of its words are
+    // live across the loop.
+    let tail1 = tail_block_ymm!(rest, bits, bswap);
+    let two_tails = rest.len() >= 112;
+
+    if odd.len() == 128 {
+        let odd_b = load_block_ymm!(odd.as_ptr(), bswap);
+        two_blocks_ymm!(h, wk, odd_b, tail1);
+        if two_tails {
+            let (mut l0, mut l1, mut l2, mut l3) = length_block_ymm!(bits);
+            compress_regs_body!(h, l0, l1, l2, l3);
+        }
+    } else if two_tails {
+        two_blocks_ymm!(h, wk, tail1, length_block_ymm!(bits));
+    } else {
+        let (mut t0, mut t1, mut t2, mut t3) = tail1;
+        compress_regs_body!(h, t0, t1, t2, t3);
+    }
+
+    wipe(wk);
+    #[cfg(test)]
+    tests::record_area(wk, 256);
+}
+
+/// One-shot SHA-512 compression of an entire message (blocks plus FIPS 180-4
+/// padding) using AVX2, BMI1 and BMI2.
+///
+/// # Safety
+///
+/// Requires AVX2, BMI1 and BMI2.
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+pub unsafe fn digest_bmi2(h: &mut [u64; 8], data: &[u8]) {
+    if data.len() < 112 {
+        // SAFETY: `avx2,bmi1,bmi2` enabled on this function and `data.len() < 112`.
+        unsafe { digest_short_bmi2(h, data) };
+    } else {
+        // SAFETY: `avx2,bmi1,bmi2` enabled on this function and `data.len() >= 112`.
+        unsafe { digest_long_bmi2(h, data) };
+    }
+}
+
+/// Outer compression of [`hmac_one_shot_bmi2`], kept out of line so the
+/// compiler cannot CSE the `ipad` load from the inner phase into the outer
+/// phase and spill byte-swapped `ipad` words across the inner loop.
+///
+/// # Safety
+///
+/// The CPU must have AVX2, BMI1 and BMI2, and `wk` must point to 32-byte
+/// aligned storage for 80 `__m256i` entries (2560 bytes).
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+#[inline(never)]
+unsafe fn hmac_outer_bmi2<const OUT: usize>(
+    outer_h: &mut [u64; 8],
+    inner_h: &[u64; 8],
+    ipad: &[u8; 128],
+    wk: *mut __m256i,
+) {
+    use super::avx2_512::{bswap256_mask, hmac_outer_block_ymm, load_block_ymm};
+
+    let bswap = bswap256_mask!();
+    let flip = _mm256_set1_epi8(0x36 ^ 0x5c);
+    let outer1 = hmac_outer_block_ymm!(OUT, inner_h);
+    let (i0, i1, i2, i3) = load_block_ymm!(ipad.as_ptr(), bswap);
+    let opad_b = (
+        _mm256_xor_si256(i0, flip),
+        _mm256_xor_si256(i1, flip),
+        _mm256_xor_si256(i2, flip),
+        _mm256_xor_si256(i3, flip),
+    );
+    two_blocks_ymm!(outer_h, wk, opad_b, outer1);
+}
+
+/// One-shot HMAC over a 64-bit SHA-2 digest (`OUT` in `{28, 32, 48, 64}`)
+/// using AVX2, BMI1 and BMI2.
+///
+/// `ipad` holds the zero-padded key XOR `0x36` (owned inside a wiping guard
+/// by the caller). Pairs `(ipad, data[0..128])` (or `(ipad, tail1)` for short
+/// messages) and `(opad, outer_block_1)` through `two_blocks_ymm!`, where
+/// `opad` is formed in registers from `ipad` XOR `0x36 ^ 0x5c` and
+/// `outer_block_1` is formed directly from `inner_h` without byte-swapping or
+/// a stack copy of the inner digest. One `W + K` area is reused across all
+/// pairs and wiped once before returning.
+///
+/// # Safety
+///
+/// The CPU must have AVX2, BMI1 and BMI2.
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+pub unsafe fn hmac_one_shot_bmi2<const OUT: usize>(
+    inner_h: &mut [u64; 8],
+    outer_h: &mut [u64; 8],
+    ipad: &[u8; 128],
+    data: &[u8],
+) {
+    use super::avx2_512::{
+        bswap256_mask, compress_regs_body, length_block_ymm, load_block_ymm, tail_block_ymm,
+    };
+
+    let bswap = bswap256_mask!();
+    let mut area = core::mem::MaybeUninit::<Wk>::uninit();
+    let wk = area.as_mut_ptr() as *mut __m256i;
+
+    let whole = data.len() - data.len() % 128;
+    let rest = &data[whole..];
+    let inner_bits = (128u128 + data.len() as u128).wrapping_mul(8);
+    let two_tails = rest.len() >= 112;
+
+    if whole == 0 {
+        // Build `tail1` before loading `ipad` so `ipad`'s four `ymm` vectors
+        // are not held live across `tail_block_ymm!`'s branches and spilled.
+        let tail1 = tail_block_ymm!(rest, inner_bits, bswap);
+        let ipad_b = load_block_ymm!(ipad.as_ptr(), bswap);
+        two_blocks_ymm!(inner_h, wk, ipad_b, tail1);
+        if two_tails {
+            let (mut l0, mut l1, mut l2, mut l3) = length_block_ymm!(inner_bits);
+            compress_regs_body!(inner_h, l0, l1, l2, l3);
+        }
+    } else {
+        let ipad_b = load_block_ymm!(ipad.as_ptr(), bswap);
+        let first = load_block_ymm!(data.as_ptr(), bswap);
+        two_blocks_ymm!(inner_h, wk, ipad_b, first);
+
+        let rem = &data[128..whole];
+        let rem_pairs = rem.len() - rem.len() % 256;
+        for pair in rem[..rem_pairs].chunks_exact(256) {
+            two_blocks!(inner_h, wk, pair.as_ptr());
+        }
+        let odd = &rem[rem_pairs..];
+        let tail1 = tail_block_ymm!(rest, inner_bits, bswap);
+        if odd.len() == 128 {
+            let odd_b = load_block_ymm!(odd.as_ptr(), bswap);
+            two_blocks_ymm!(inner_h, wk, odd_b, tail1);
+            if two_tails {
+                let (mut l0, mut l1, mut l2, mut l3) = length_block_ymm!(inner_bits);
+                compress_regs_body!(inner_h, l0, l1, l2, l3);
+            }
+        } else if two_tails {
+            two_blocks_ymm!(inner_h, wk, tail1, length_block_ymm!(inner_bits));
+        } else {
+            let (mut t0, mut t1, mut t2, mut t3) = tail1;
+            compress_regs_body!(inner_h, t0, t1, t2, t3);
+        }
+    }
+
+    // SAFETY: `avx2,bmi1,bmi2` enabled here and `wk` points to `Wk`.
+    unsafe { hmac_outer_bmi2::<OUT>(outer_h, inner_h, ipad, wk) };
+
+    wipe(wk);
+    #[cfg(test)]
+    tests::record_area(wk, 256);
+}
+
+/// Finish an incremental HMAC over a 64-bit SHA-2 digest (`OUT` in
+/// `{28, 32, 48, 64}`), where `inner_h` has absorbed all whole blocks and
+/// `tail` (`tail.len() < 128`) is the buffered remainder, and `outer_h` has
+/// already absorbed the outer pad block.
+///
+/// # Safety
+///
+/// The CPU must have AVX2, BMI1 and BMI2, and `tail.len() < 128`.
+#[target_feature(enable = "avx2,bmi1,bmi2")]
+pub unsafe fn hmac_finish_bmi2<const OUT: usize>(
+    inner_h: &mut [u64; 8],
+    tail: &[u8],
+    total_len: u128,
+    outer_h: &mut [u64; 8],
+) {
+    use super::avx2_512::{
+        bswap256_mask, compress_regs_body, hmac_outer_block_ymm, length_block_ymm, tail_block_ymm,
+    };
+
+    let bswap = bswap256_mask!();
+    let bits = total_len.wrapping_mul(8);
+    let tail1 = tail_block_ymm!(tail, bits, bswap);
+    if tail.len() < 112 {
+        let (mut t0, mut t1, mut t2, mut t3) = tail1;
+        compress_regs_body!(inner_h, t0, t1, t2, t3);
+    } else {
+        let mut area = core::mem::MaybeUninit::<Wk>::uninit();
+        let wk = area.as_mut_ptr() as *mut __m256i;
+        two_blocks_ymm!(inner_h, wk, tail1, length_block_ymm!(bits));
+        wipe(wk);
+        #[cfg(test)]
+        tests::record_area(wk, 256);
+    }
+    let (mut o0, mut o1, mut o2, mut o3) = hmac_outer_block_ymm!(OUT, inner_h);
+    compress_regs_body!(outer_h, o0, o1, o2, o3);
 }
 
 /// One pair, for the probe: [`compress2_bmi2`]'s body over exactly two
