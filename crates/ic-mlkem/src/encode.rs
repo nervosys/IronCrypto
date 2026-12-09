@@ -91,8 +91,31 @@ pub fn byte_encode(p: &Poly, d: u32, out: &mut [u8]) {
         5 => encode_groups::<5>(p, out),
         10 => encode_groups::<10>(p, out),
         11 => encode_groups::<11>(p, out),
-        12 => encode_groups::<12>(p, out),
+        12 => encode_twelve(p, out),
         _ => encode_bits(p, d, out),
+    }
+}
+
+/// `ByteEncode_12`: pack 256 twelve-bit fields into 384 bytes, eight
+/// coefficients (twelve bytes) at a time using 64- and 32-bit shifts.
+///
+/// Packs the same low twelve bits per coefficient as `encode_groups::<12>`,
+/// without `u128` shifts or an intermediate 16-byte buffer (which also keeps
+/// the compiler on integer instructions rather than SSE loads).
+fn encode_twelve(p: &Poly, out: &mut [u8]) {
+    for (group, bytes) in p.c.chunks_exact(8).zip(out.chunks_exact_mut(12)) {
+        let t0 = u64::from((group[0] as u16) & 0x0fff);
+        let t1 = u64::from((group[1] as u16) & 0x0fff);
+        let t2 = u64::from((group[2] as u16) & 0x0fff);
+        let t3 = u64::from((group[3] as u16) & 0x0fff);
+        let t4 = u64::from((group[4] as u16) & 0x0fff);
+        let t5 = u64::from((group[5] as u16) & 0x0fff);
+        let t6 = u64::from((group[6] as u16) & 0x0fff);
+        let t7 = u64::from((group[7] as u16) & 0x0fff);
+        let lo = t0 | (t1 << 12) | (t2 << 24) | (t3 << 36) | (t4 << 48) | (t5 << 60);
+        let hi = ((t5 >> 4) | (t6 << 8) | (t7 << 20)) as u32;
+        bytes[..8].copy_from_slice(&lo.to_le_bytes());
+        bytes[8..].copy_from_slice(&hi.to_le_bytes());
     }
 }
 
@@ -704,6 +727,37 @@ mod tests {
             if near_zero {
                 assert_eq!(bit, 0, "{x} should compress to 0");
             }
+        }
+    }
+
+    #[test]
+    fn encode_twelve_matches_pack8_and_bit_encoder() {
+        let mut rng = Rng(0x1212_3434_5656_7878);
+        let edge = [0i16, 1, Q - 1, Q, 4095, -1, i16::MIN, i16::MAX];
+        for round in 0..32usize {
+            let p = Poly {
+                c: core::array::from_fn(|i| {
+                    if round == 0 {
+                        edge[i % edge.len()]
+                    } else {
+                        rng.next() as i16
+                    }
+                }),
+            };
+            let mut got = [0u8; 384];
+            let mut want_groups = [0u8; 384];
+            let mut want_bits = [0u8; 384];
+            encode_twelve(&p, &mut got);
+            encode_groups::<12>(&p, &mut want_groups);
+            encode_bits(&p, 12, &mut want_bits);
+            assert_eq!(
+                got, want_groups,
+                "encode_twelve vs encode_groups, round {round}"
+            );
+            assert_eq!(
+                got, want_bits,
+                "encode_twelve vs encode_bits, round {round}"
+            );
         }
     }
 

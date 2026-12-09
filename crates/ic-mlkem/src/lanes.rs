@@ -51,6 +51,7 @@
 //! of bytes whatever their value, and the secret bytes they read pass
 //! through a per-lane buffer that is cleared before the schedule returns.
 
+use crate::encode::byte_encode;
 use crate::poly::{Poly, N};
 use crate::sample::{rej_uniform, sample_poly_cbd};
 use ic_core::Zeroize;
@@ -341,6 +342,375 @@ fn schedule<X: Sponges, const W: usize>(
             break;
         }
         x.permute();
+    }
+    for p in prf.iter_mut() {
+        p.zeroize();
+    }
+}
+
+/// One sampling task in [`keygen_with_hash`].
+#[derive(Clone, Copy)]
+enum KeygenWork {
+    /// `A[row][col] = SampleNTT(rho || col || row)`.
+    Matrix { row: usize, col: usize },
+    /// `s[idx] = SamplePolyCBD_eta1(PRF(sigma, idx))`.
+    Secret { idx: usize },
+    /// `e[row] = SamplePolyCBD_eta1(PRF(sigma, K + row))`.
+    Error { row: usize },
+}
+
+/// What a lane is currently executing inside [`keygen_schedule`].
+#[derive(Clone, Copy)]
+enum KeygenLane {
+    Free,
+    Matrix {
+        row: usize,
+        col: usize,
+        filled: usize,
+    },
+    Secret {
+        idx: usize,
+        got: usize,
+    },
+    Error {
+        row: usize,
+        got: usize,
+    },
+    Hash,
+}
+
+/// Progress of the overlapped `H(ek) = SHA3-256(ek)` lane inside
+/// [`keygen_schedule`].
+#[derive(Clone, Copy)]
+enum HashState {
+    /// Waiting for the first 136-byte block of `ek` to be encoded.
+    Pending,
+    /// Running in `lane`, having absorbed `absorbed` blocks so far.
+    Running { lane: usize, absorbed: usize },
+    /// Temporarily parked in `saved_hash` while waiting for the next row of
+    /// `ek` to finish encoding; the lane is free for matrix work meanwhile.
+    Paused { absorbed: usize },
+    /// Digest written to `hash_out`.
+    Done,
+}
+
+/// Task `idx` of key generation, ordered so row 0 of `A`, all of `s`, and
+/// `e[0]` finish on the earliest possible permutation and unlock `H(ek)`
+/// before the remaining rows of `A` are sampled.
+///
+/// Order: `A[0][0..K]`, `s[0..K]`, `e[0]`, then for each `r` in `1..K`:
+/// `e[r]` followed by `A[r][0..K]`.
+#[inline]
+fn keygen_work<const K: usize>(idx: usize) -> Option<KeygenWork> {
+    if idx < K {
+        Some(KeygenWork::Matrix { row: 0, col: idx })
+    } else if idx < 2 * K {
+        Some(KeygenWork::Secret { idx: idx - K })
+    } else if idx == 2 * K {
+        Some(KeygenWork::Error { row: 0 })
+    } else {
+        let rem = idx - (2 * K + 1);
+        let row = 1 + rem / (K + 1);
+        if row >= K {
+            return None;
+        }
+        let off = rem % (K + 1);
+        if off == 0 {
+            Some(KeygenWork::Error { row })
+        } else {
+            Some(KeygenWork::Matrix { row, col: off - 1 })
+        }
+    }
+}
+
+/// Xor block `block` of `ek` (with SHA3-256 `0x06`/`0x80` padding on the final
+/// block) into `lane`.
+#[inline]
+fn absorb_hash_block(
+    x: &mut impl Sponges,
+    lane: usize,
+    ek: &[u8],
+    block: usize,
+    total_blocks: usize,
+) {
+    let start = block * RATE_256;
+    let end = (start + RATE_256).min(ek.len());
+    if start < end {
+        x.xor_lane(lane, 0, &ek[start..end]);
+    }
+    if block + 1 == total_blocks {
+        x.xor_lane(lane, ek.len() - start, &[0x06]);
+        x.xor_lane(lane, RATE_256 - 1, &[0x80]);
+    }
+}
+
+/// Key generation's Keccak schedule with `H(ek)` overlapped against matrix and
+/// noise sampling.
+///
+/// As soon as `s` and row `r` of `(A, e)` finish, row `r` of `t = A o s + e`
+/// is computed and encoded into `ek[r * 384..(r + 1) * 384]`, feeding a
+/// SHA3-256 lane for `H(ek)` while later rows of `A` are still squeezing.
+///
+/// Every branch depends only on `K`, `eta1`, and the public `SampleNTT`
+/// rejection counts from `rho`, never on `sigma`, `s`, or `e`. Writes
+/// `ByteEncode_12(t) || rho` to `ek`, `ByteEncode_12(s)` to `dk_pke`, and
+/// `H(ek)` to `hash_out`, and clears all secret temporaries before returning.
+pub(crate) fn keygen_with_hash<const K: usize>(
+    rho: &[u8; 32],
+    sigma: &[u8; 32],
+    eta1: usize,
+    a: &mut [Poly],
+    ek: &mut [u8],
+    dk_pke: &mut [u8],
+    hash_out: &mut [u8; 32],
+) {
+    debug_assert_eq!(a.len(), K * K);
+    debug_assert_eq!(ek.len(), 384 * K + 32);
+    debug_assert_eq!(dk_pke.len(), 384 * K);
+    #[cfg(test)]
+    if WIDTH_FOUR.with(|w| w.get()) {
+        keygen_schedule::<_, 4, K>(
+            KeccakX4::zeroed(),
+            rho,
+            sigma,
+            eta1,
+            a,
+            ek,
+            dk_pke,
+            hash_out,
+        );
+        return;
+    }
+    if KeccakX8::is_available() {
+        keygen_schedule::<_, 8, K>(
+            KeccakX8::zeroed(),
+            rho,
+            sigma,
+            eta1,
+            a,
+            ek,
+            dk_pke,
+            hash_out,
+        );
+    } else {
+        keygen_schedule::<_, 4, K>(
+            KeccakX4::zeroed(),
+            rho,
+            sigma,
+            eta1,
+            a,
+            ek,
+            dk_pke,
+            hash_out,
+        );
+    }
+}
+
+/// [`keygen_with_hash`] over `x`, at lane width `W` and module rank `K`.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn keygen_schedule<X: Sponges, const W: usize, const K: usize>(
+    mut x: X,
+    rho: &[u8; 32],
+    sigma: &[u8; 32],
+    eta1: usize,
+    a: &mut [Poly],
+    ek: &mut [u8],
+    dk_pke: &mut [u8],
+    hash_out: &mut [u8; 32],
+) {
+    let eta = eta1.clamp(2, 3);
+    let need = 64 * eta;
+    let hash_blocks = ek.len() / RATE_256 + 1;
+
+    let mut lanes = [KeygenLane::Free; W];
+    let mut prf = [[0u8; 192]; W];
+    let mut s_vec = [Poly::ZERO; K];
+    let mut e_vec = [Poly::ZERO; K];
+    let mut s_done = 0usize;
+    let mut row_e_done = [false; K];
+    let mut row_a_done = [0usize; K];
+    let mut next_row = 0usize;
+    let mut ek_ready = 0usize;
+    let mut next_work = 0usize;
+    let mut hash_state = HashState::Pending;
+    let mut saved_hash = [0u8; 200];
+
+    loop {
+        // 1. Collect output from the permutation that just completed.
+        for (lane, slot) in lanes.iter_mut().enumerate() {
+            match *slot {
+                KeygenLane::Free => {}
+                KeygenLane::Matrix {
+                    row,
+                    col,
+                    mut filled,
+                } => {
+                    let mut block = [0u8; RATE_128];
+                    x.read_lane(lane, 0, &mut block);
+                    filled = rej_uniform(&mut a[row * K + col], filled, &block);
+                    if filled >= N {
+                        row_a_done[row] += 1;
+                        *slot = KeygenLane::Free;
+                    } else {
+                        *slot = KeygenLane::Matrix { row, col, filled };
+                    }
+                }
+                KeygenLane::Secret { idx, mut got } => {
+                    let take = (need - got).min(RATE_256);
+                    x.read_lane(lane, 0, &mut prf[lane][got..got + take]);
+                    got += take;
+                    if got >= need {
+                        sample_poly_cbd(eta, &prf[lane][..need], &mut s_vec[idx]);
+                        s_vec[idx].ntt();
+                        s_done += 1;
+                        *slot = KeygenLane::Free;
+                    } else {
+                        *slot = KeygenLane::Secret { idx, got };
+                    }
+                }
+                KeygenLane::Error { row, mut got } => {
+                    let take = (need - got).min(RATE_256);
+                    x.read_lane(lane, 0, &mut prf[lane][got..got + take]);
+                    got += take;
+                    if got >= need {
+                        sample_poly_cbd(eta, &prf[lane][..need], &mut e_vec[row]);
+                        e_vec[row].ntt();
+                        row_e_done[row] = true;
+                        *slot = KeygenLane::Free;
+                    } else {
+                        *slot = KeygenLane::Error { row, got };
+                    }
+                }
+                KeygenLane::Hash => {
+                    if let HashState::Running { absorbed, .. } = hash_state {
+                        if absorbed == hash_blocks {
+                            x.read_lane(lane, 0, hash_out);
+                            hash_state = HashState::Done;
+                            *slot = KeygenLane::Free;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Encode any newly completed rows of `t = A o s + e` into `ek`.
+        if s_done == K {
+            while next_row < K && row_e_done[next_row] && row_a_done[next_row] == K {
+                let r = next_row;
+                let mut t = Poly::ZERO;
+                for (jj, sj) in s_vec.iter().enumerate() {
+                    t.basemul_add(&a[r * K + jj], sj);
+                }
+                t.reduce();
+                t.to_mont();
+                t.add_assign(&e_vec[r]);
+                t.reduce();
+                t.normalize();
+                byte_encode(&t, 12, &mut ek[r * 384..(r + 1) * 384]);
+                ek_ready = (r + 1) * 384;
+                next_row += 1;
+                if next_row == K {
+                    ek[384 * K..].copy_from_slice(rho);
+                    ek_ready = ek.len();
+                }
+            }
+        }
+
+        // 3. Advance, park, or start the `H(ek)` lane.
+        match hash_state {
+            HashState::Running { lane, absorbed } => {
+                let block_end = ((absorbed + 1) * RATE_256).min(ek.len());
+                if ek_ready >= block_end {
+                    absorb_hash_block(&mut x, lane, ek, absorbed, hash_blocks);
+                    hash_state = HashState::Running {
+                        lane,
+                        absorbed: absorbed + 1,
+                    };
+                } else {
+                    x.read_lane(lane, 0, &mut saved_hash);
+                    lanes[lane] = KeygenLane::Free;
+                    hash_state = HashState::Paused { absorbed };
+                }
+            }
+            HashState::Pending => {
+                let block_end = RATE_256.min(ek.len());
+                if ek_ready >= block_end {
+                    if let Some(lane) = lanes.iter().position(|l| matches!(l, KeygenLane::Free)) {
+                        x.reset_lane(lane);
+                        absorb_hash_block(&mut x, lane, ek, 0, hash_blocks);
+                        lanes[lane] = KeygenLane::Hash;
+                        hash_state = HashState::Running { lane, absorbed: 1 };
+                    }
+                }
+            }
+            HashState::Paused { absorbed } => {
+                let block_end = ((absorbed + 1) * RATE_256).min(ek.len());
+                if ek_ready >= block_end {
+                    if let Some(lane) = lanes.iter().position(|l| matches!(l, KeygenLane::Free)) {
+                        x.reset_lane(lane);
+                        x.xor_lane(lane, 0, &saved_hash);
+                        absorb_hash_block(&mut x, lane, ek, absorbed, hash_blocks);
+                        lanes[lane] = KeygenLane::Hash;
+                        hash_state = HashState::Running {
+                            lane,
+                            absorbed: absorbed + 1,
+                        };
+                    }
+                }
+            }
+            HashState::Done => {}
+        }
+
+        // 4. Fill remaining free lanes with the next sampling tasks.
+        for (lane, slot) in lanes.iter_mut().enumerate() {
+            if !matches!(slot, KeygenLane::Free) {
+                continue;
+            }
+            let Some(work) = keygen_work::<K>(next_work) else {
+                break;
+            };
+            next_work += 1;
+            x.reset_lane(lane);
+            match work {
+                KeygenWork::Matrix { row, col } => {
+                    x.xor_lane(lane, 0, rho);
+                    x.xor_lane(lane, 32, &[col as u8, row as u8, 0x1f]);
+                    x.xor_lane(lane, RATE_128 - 1, &[0x80]);
+                    *slot = KeygenLane::Matrix {
+                        row,
+                        col,
+                        filled: 0,
+                    };
+                }
+                KeygenWork::Secret { idx } => {
+                    x.xor_lane(lane, 0, sigma);
+                    x.xor_lane(lane, 32, &[idx as u8, 0x1f]);
+                    x.xor_lane(lane, RATE_256 - 1, &[0x80]);
+                    *slot = KeygenLane::Secret { idx, got: 0 };
+                }
+                KeygenWork::Error { row } => {
+                    x.xor_lane(lane, 0, sigma);
+                    x.xor_lane(lane, 32, &[(K + row) as u8, 0x1f]);
+                    x.xor_lane(lane, RATE_256 - 1, &[0x80]);
+                    *slot = KeygenLane::Error { row, got: 0 };
+                }
+            }
+        }
+
+        if lanes.iter().all(|l| matches!(l, KeygenLane::Free)) {
+            break;
+        }
+        x.permute();
+    }
+
+    for (i, p) in s_vec.iter_mut().enumerate() {
+        p.normalize();
+        byte_encode(p, 12, &mut dk_pke[i * 384..(i + 1) * 384]);
+        p.zeroize();
+    }
+    for p in e_vec.iter_mut() {
+        p.zeroize();
     }
     for p in prf.iter_mut() {
         p.zeroize();

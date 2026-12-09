@@ -222,6 +222,43 @@ macro_rules! set {
             },
             $failures,
         );
+        let ds = [[0x11u8; 32], [0x5au8; 32]];
+        let zs = [[0x22u8; 32], [0x77u8; 32]];
+        let mut ek_out = [0u8; m::ENCAPS_KEY_LEN];
+        let mut dk_out = [0u8; m::DECAPS_KEY_LEN];
+        check(
+            concat!($name, " keygen_deterministic"),
+            SCRUB_CONSTRUCT,
+            &mut |w| {
+                mark();
+                m::$kem::keygen_deterministic(
+                    black_box(&ds[w]),
+                    black_box(&zs[w]),
+                    &mut ek_out,
+                    &mut dk_out,
+                )
+                .unwrap();
+                black_box(&dk_out);
+            },
+            $failures,
+        );
+        #[cfg(not(debug_assertions))]
+        check(
+            concat!($name, " keygen_deterministic (deep release window)"),
+            64 * 1024,
+            &mut |w| {
+                mark();
+                m::$kem::keygen_deterministic(
+                    black_box(&ds[w]),
+                    black_box(&zs[w]),
+                    &mut ek_out,
+                    &mut dk_out,
+                )
+                .unwrap();
+                black_box(&dk_out);
+            },
+            $failures,
+        );
     }};
 }
 

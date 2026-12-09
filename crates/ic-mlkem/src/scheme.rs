@@ -244,6 +244,7 @@ macro_rules! ml_kem {
         }
 
         /// `ByteEncode12` of one element, normalized first.
+        #[cfg(test)]
         fn encode_poly(p: &Poly, out: &mut [u8]) {
             let mut normalized = *p;
             normalized.normalize();
@@ -275,13 +276,15 @@ macro_rules! ml_kem {
                 t.to_mont();
                 t.add_assign(&e);
                 t.reduce();
-                encode_poly(&t, &mut ek[i * 384..(i + 1) * 384]);
+                t.normalize();
+                byte_encode(&t, 12, &mut ek[i * 384..(i + 1) * 384]);
                 e.zeroize();
             }
             ek[384 * K..].copy_from_slice(&rho);
 
             for (i, p) in s.iter_mut().enumerate() {
-                encode_poly(p, &mut dk[i * 384..(i + 1) * 384]);
+                p.normalize();
+                byte_encode(p, 12, &mut dk[i * 384..(i + 1) * 384]);
                 p.zeroize();
             }
             sigma.zeroize();
@@ -616,21 +619,38 @@ macro_rules! ml_kem {
                 for p in se.iter_mut() {
                     p.ntt();
                 }
-                let (s, e) = se.split_at(K);
+                let (s, e) = se.split_at_mut(K);
                 for (i, ei) in e.iter().enumerate() {
                     let mut t = row(a, i, s);
                     t.to_mont();
                     t.add_assign(ei);
                     t.reduce();
-                    encode_poly(&t, &mut ek[i * 384..(i + 1) * 384]);
+                    t.normalize();
+                    byte_encode(&t, 12, &mut ek[i * 384..(i + 1) * 384]);
                 }
                 ek[384 * K..].copy_from_slice(&rho);
-                for (i, p) in s.iter().enumerate() {
-                    encode_poly(p, &mut dk[i * 384..(i + 1) * 384]);
-                }
-                for p in se.iter_mut() {
+                for (i, p) in s.iter_mut().enumerate() {
+                    p.normalize();
+                    byte_encode(p, 12, &mut dk[i * 384..(i + 1) * 384]);
                     p.zeroize();
                 }
+                for p in e.iter_mut() {
+                    p.zeroize();
+                }
+            }
+
+            /// K-PKE key generation with `H(ek)` overlapped into the same
+            /// Keccak schedule as `A`, `s`, and `e`.
+            pub(super) fn pke_keygen_with_hash(
+                d: &[u8; 32],
+                ek: &mut [u8],
+                dk: &mut [u8],
+                hash_out: &mut [u8; 32],
+            ) {
+                let (rho, mut sigma) = $crate::scheme::g(&[d, &[K as u8]]);
+                let mut a = [Poly::ZERO; KK];
+                $crate::lanes::keygen_with_hash::<K>(&rho, &sigma, ETA1, &mut a, ek, dk, hash_out);
+                sigma.zeroize();
             }
 
             // These write into storage the caller holds, rather than
@@ -1174,6 +1194,19 @@ macro_rules! ml_kem {
                     super::fast::pke_keygen(&d, &mut ek_lanes, &mut dk_lanes);
                     assert_eq!(ek, ek_lanes, "encapsulation key, seed {seed}");
                     assert_eq!(dk, dk_lanes, "decryption key, seed {seed}");
+
+                    let want_h = $crate::scheme::h(&ek);
+                    for four in [false, true] {
+                        $crate::lanes::WIDTH_FOUR.with(|w| w.set(four));
+                        let mut ek_ov = [0u8; ENCAPS_KEY_LEN];
+                        let mut dk_ov = [0u8; 384 * K];
+                        let mut h_ov = [0u8; 32];
+                        super::fast::pke_keygen_with_hash(&d, &mut ek_ov, &mut dk_ov, &mut h_ov);
+                        $crate::lanes::WIDTH_FOUR.with(|w| w.set(false));
+                        assert_eq!(ek_ov, ek, "overlapped ek, four={four}, seed {seed}");
+                        assert_eq!(dk_ov, dk, "overlapped dk, four={four}, seed {seed}");
+                        assert_eq!(h_ov, want_h, "overlapped H(ek), four={four}, seed {seed}");
+                    }
 
                     let z: [u8; 32] = bytes(seed.wrapping_add(30));
                     let mut full_ek = [0u8; ENCAPS_KEY_LEN];
@@ -1737,6 +1770,15 @@ macro_rules! ml_kem {
                 let _guards = $crate::scheme::mcdt_and_wipe();
                 #[cfg(feature = "std")]
                 if parallel() {
+                    if with_hash {
+                        let mut hash = [0u8; 32];
+                        fast::pke_keygen_with_hash(d, ek, &mut dk[..384 * K], &mut hash);
+                        dk[384 * K..384 * K + ENCAPS_KEY_LEN].copy_from_slice(ek);
+                        dk[384 * K + ENCAPS_KEY_LEN..384 * K + ENCAPS_KEY_LEN + 32]
+                            .copy_from_slice(&hash);
+                        dk[384 * K + ENCAPS_KEY_LEN + 32..].copy_from_slice(z);
+                        return;
+                    }
                     fast::pke_keygen(d, ek, &mut dk[..384 * K]);
                 } else {
                     pke_keygen(d, ek, &mut dk[..384 * K]);
