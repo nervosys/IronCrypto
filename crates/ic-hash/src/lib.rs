@@ -54,10 +54,15 @@ pub use blake2::{blake2b_long, Blake2b, Blake2s};
 #[cfg(not(ic_approved_only))]
 pub use blake3::{Blake3, Blake3Reader};
 pub use sha2::{Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256};
-// HMAC-SHA256 in one pass on SHA-NI, for `ic_mac`. Not API.
+// HMAC fast paths on SHA-NI (SHA-256) and AVX2+BMI2 (64-bit SHA-2), for
+// `ic_mac`. Not API.
 #[doc(hidden)]
 pub use sha2::{
-    hmac_sha256_finish, hmac_sha256_finish_into, hmac_sha256_one_shot, pbkdf2_hmac_sha256_iterate,
+    hmac_sha256_finish, hmac_sha256_finish_into, hmac_sha256_one_shot, hmac_sha384_finish,
+    hmac_sha384_finish_into, hmac_sha384_one_shot, hmac_sha512_224_finish,
+    hmac_sha512_224_finish_into, hmac_sha512_224_one_shot, hmac_sha512_256_finish,
+    hmac_sha512_256_finish_into, hmac_sha512_256_one_shot, hmac_sha512_finish,
+    hmac_sha512_finish_into, hmac_sha512_one_shot, pbkdf2_hmac_sha256_iterate,
 };
 pub use sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake128, Shake256, XofReader};
 // Four SHAKE or SHA3-256 streams in step, for ML-KEM. Not API: hidden, and free

@@ -1035,6 +1035,11 @@ impl Core512 {
     /// second when the length does not fit after the message.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     fn one_shot(h: &mut [u64; 8], data: &[u8]) {
+        if avx2_bmi() {
+            // SAFETY: `avx2_bmi()` is the feature test this requires.
+            unsafe { avx2_512x2::digest_bmi2(h, data) };
+            return;
+        }
         let mut w = Scratch::new([0u64; 80]);
         let whole = data.len() - data.len() % 128;
         for block in Self::compress_pairs(h, &data[..whole]).chunks_exact(128) {
@@ -1053,6 +1058,105 @@ impl Core512 {
         tail[112..].copy_from_slice(&bits.to_be_bytes());
         Self::compress_hw(h, &mut w, &tail[..]);
     }
+}
+
+/// One-shot HMAC (FIPS 198-1) over a 64-bit SHA-2 digest (`OUT` in
+/// `{28, 32, 48, 64}`), using AVX2, BMI1 and BMI2; or `None` where the CPU
+/// lacks them or `key` exceeds the 128-byte block.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+fn hmac_64_one_shot<const OUT: usize>(iv: [u64; 8], key: &[u8], data: &[u8]) -> Option<[u8; OUT]> {
+    if key.len() <= 128 && avx2_bmi() {
+        let mut ipad = Scratch::new([0x36u8; 128]);
+        for (p, k) in ipad.iter_mut().zip(key) {
+            *p ^= k;
+        }
+        let mut inner = Scratch::new(iv);
+        let mut outer = Scratch::new(iv);
+        // SAFETY: `avx2_bmi()` is the feature test this requires.
+        unsafe { avx2_512x2::hmac_one_shot_bmi2::<OUT>(&mut inner, &mut outer, &ipad, data) };
+        let mut tag = [0u8; OUT];
+        for (o, w) in tag.chunks_mut(8).zip(outer.iter()) {
+            o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
+        }
+        // `ipad`, `inner` and `outer` are wiped as they drop here.
+        return Some(tag);
+    }
+    None
+}
+
+/// Finish an incremental HMAC over a 64-bit SHA-2 digest (`OUT` in
+/// `{28, 32, 48, 64}`) straight into `out` (`OUT` bytes), using AVX2, BMI1
+/// and BMI2; returns `false` (writing nothing) where the CPU lacks them,
+/// `out` has another length, or `outer` has not absorbed exactly one pad block.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+fn hmac_64_finish_into<const OUT: usize>(inner: &Core512, outer: &Core512, out: &mut [u8]) -> bool {
+    if out.len() == OUT && outer.buffered == 0 && outer.len == 128 && avx2_bmi() {
+        let mut inner_h = Scratch::new(inner.h);
+        let mut outer_h = Scratch::new(outer.h);
+        // SAFETY: `avx2_bmi()` is the feature test this requires, and
+        // `inner.buffered < 128` is a `Core512` invariant.
+        unsafe {
+            avx2_512x2::hmac_finish_bmi2::<OUT>(
+                &mut inner_h,
+                &inner.buf[..inner.buffered],
+                inner.len,
+                &mut outer_h,
+            )
+        };
+        for (o, w) in out.chunks_mut(8).zip(outer_h.iter()) {
+            o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
+        }
+        // `inner_h` and `outer_h` are wiped as they drop here.
+        return true;
+    }
+    false
+}
+
+macro_rules! hmac_sha2_64_fast {
+    ($digest:ty, $out:literal, $iv:expr, $one_shot:ident, $finish:ident, $finish_into:ident) => {
+        /// One-shot HMAC over this 64-bit SHA-2 digest on AVX2+BMI2, or `None`
+        /// to fall back to the generic path. Not API: `ic_mac` calls it.
+        #[doc(hidden)]
+        pub fn $one_shot(key: &[u8], data: &[u8]) -> Option<[u8; $out]> {
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            {
+                hmac_64_one_shot::<$out>($iv, key, data)
+            }
+            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+            {
+                let _ = (key, data);
+                None
+            }
+        }
+
+        /// Finish a keyed HMAC over this 64-bit SHA-2 digest on AVX2+BMI2, or
+        /// `None` to fall back to the generic path. Not API: `ic_mac` calls it.
+        #[doc(hidden)]
+        pub fn $finish(inner: &$digest, outer: &$digest) -> Option<[u8; $out]> {
+            let mut tag = [0u8; $out];
+            if $finish_into(inner, outer, &mut tag) {
+                let out = Some(tag);
+                tag.zeroize();
+                return out;
+            }
+            None
+        }
+
+        /// Finish a keyed HMAC over this 64-bit SHA-2 digest straight into
+        /// `out` on AVX2+BMI2. Not API: `ic_mac` calls it.
+        #[doc(hidden)]
+        pub fn $finish_into(inner: &$digest, outer: &$digest, out: &mut [u8]) -> bool {
+            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            {
+                hmac_64_finish_into::<$out>(&inner.0, &outer.0, out)
+            }
+            #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
+            {
+                let _ = (inner, outer, out);
+                false
+            }
+        }
+    };
 }
 
 macro_rules! sha2_32 {
@@ -1294,6 +1398,78 @@ sha2_64!(
         0x0eb72ddc81c52ca2
     ],
     "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+);
+
+hmac_sha2_64_fast!(
+    Sha384,
+    48,
+    [
+        0xcbbb9d5dc1059ed8,
+        0x629a292a367cd507,
+        0x9159015a3070dd17,
+        0x152fecd8f70e5939,
+        0x67332667ffc00b31,
+        0x8eb44a8768581511,
+        0xdb0c2e0d64f98fa7,
+        0x47b5481dbefa4fa4
+    ],
+    hmac_sha384_one_shot,
+    hmac_sha384_finish,
+    hmac_sha384_finish_into
+);
+
+hmac_sha2_64_fast!(
+    Sha512,
+    64,
+    [
+        0x6a09e667f3bcc908,
+        0xbb67ae8584caa73b,
+        0x3c6ef372fe94f82b,
+        0xa54ff53a5f1d36f1,
+        0x510e527fade682d1,
+        0x9b05688c2b3e6c1f,
+        0x1f83d9abfb41bd6b,
+        0x5be0cd19137e2179
+    ],
+    hmac_sha512_one_shot,
+    hmac_sha512_finish,
+    hmac_sha512_finish_into
+);
+
+hmac_sha2_64_fast!(
+    Sha512_224,
+    28,
+    [
+        0x8c3d37c819544da2,
+        0x73e1996689dcd4d6,
+        0x1dfab7ae32ff9c82,
+        0x679dd514582f9fcf,
+        0x0f6d2b697bd44da8,
+        0x77e36f7304c48942,
+        0x3f9d85a86a1d36c8,
+        0x1112e6ad91d692a1
+    ],
+    hmac_sha512_224_one_shot,
+    hmac_sha512_224_finish,
+    hmac_sha512_224_finish_into
+);
+
+hmac_sha2_64_fast!(
+    Sha512_256,
+    32,
+    [
+        0x22312194fc2bf72c,
+        0x9f555fa3c84c64c2,
+        0x2393b86b6f53b151,
+        0x963877195940eabd,
+        0x96283ee2a88effe3,
+        0xbe5e1e2553863992,
+        0x2b0199fc2c85b8aa,
+        0x0eb72ddc81c52ca2
+    ],
+    hmac_sha512_256_one_shot,
+    hmac_sha512_256_finish,
+    hmac_sha512_256_finish_into
 );
 
 #[cfg(test)]
@@ -1818,11 +1994,31 @@ mod tests {
 
         probe::reset();
         let _ = <Sha512 as Digest>::digest(&msg);
+        // On AVX2+BMI2, SHA-512 builds its padded tail and single-block
+        // schedule in registers (`avx2_512x2::digest_bmi2`) and stores none
+        // of it; without them, the fallback keeps schedule and tail in Scratch.
+        let want_sha512 = if avx2_bmi() { (0, 0) } else { (2, 0) };
         assert_eq!(
             probe::snapshot(),
-            (2, 0),
+            want_sha512,
             "sha-512 one-shot: schedule and padded tail"
         );
+
+        if avx2_bmi() {
+            probe::reset();
+            assert!(hmac_sha512_one_shot(b"key", &msg).is_some());
+            // ipad, inner state and outer state.
+            assert_eq!(probe::snapshot(), (3, 0), "one-pass HMAC-SHA-512");
+
+            probe::reset();
+            let mut inner512 = Sha512::default();
+            inner512.update(&msg[..70]);
+            let mut outer512 = Sha512::default();
+            outer512.update(&[0x5c; 128]);
+            assert!(hmac_sha512_finish(&inner512, &outer512).is_some());
+            // Copies of the inner and outer chaining states.
+            assert_eq!(probe::snapshot(), (2, 0), "HMAC-SHA-512 finish");
+        }
 
         probe::reset();
         assert!(hmac_sha256_one_shot(b"key", &msg).is_some());
@@ -1837,6 +2033,149 @@ mod tests {
         assert!(hmac_sha256_finish(&inner, &outer).is_some());
         // The padded tail and a copy of the outer state.
         assert_eq!(probe::snapshot(), (2, 0), "HMAC finish");
+    }
+
+    /// HMAC over every 64-bit SHA-2 variant (`Sha384`, `Sha512`, `Sha512/224`,
+    /// `Sha512/256`) on the AVX2+BMI2 one-shot and finish paths, against
+    /// hand-rolled portable FIPS 198-1 at every message length up to 600 bytes
+    /// (covering 0, 1, 2, 3, 4+ whole blocks and both sides of the 112-byte
+    /// padding edge) and keys up to 128 bytes from unaligned starts, plus
+    /// `None` / `false` refusals for oversized keys, wrong output lengths, and
+    /// non-pad outer states.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_one_pass_hmac512_matches_hmac_by_hand() {
+        if !avx2_bmi() {
+            println!("no AVX2+BMI2 on this CPU; the one-pass HMAC-SHA-512 was not exercised");
+            return;
+        }
+        fn hash<const N: usize>(iv: [u64; 8], msg: &[u8]) -> [u8; N] {
+            let mut padded = msg.to_vec();
+            padded.push(0x80);
+            while padded.len() % 128 != 112 {
+                padded.push(0);
+            }
+            padded.extend_from_slice(&((msg.len() as u128) * 8).to_be_bytes());
+            let mut h = iv;
+            let mut w = [0u64; 80];
+            for block in padded.chunks_exact(128) {
+                Core512::schedule(&mut w, block);
+                Core512::rounds(&mut h, &w);
+            }
+            let mut out = [0u8; N];
+            for (o, v) in out.chunks_mut(8).zip(h) {
+                o.copy_from_slice(&v.to_be_bytes()[..o.len()]);
+            }
+            out
+        }
+        fn by_hand<const N: usize>(iv: [u64; 8], key: &[u8], msg: &[u8]) -> [u8; N] {
+            let mut k = key.to_vec();
+            k.resize(128, 0);
+            let mut inner: std::vec::Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+            inner.extend_from_slice(msg);
+            let mut outer: std::vec::Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+            outer.extend_from_slice(&hash::<N>(iv, &inner));
+            hash::<N>(iv, &outer)
+        }
+        let source = pattern(700, 17);
+        macro_rules! check_variant {
+            ($name:literal, $d:ty, $n:literal, $one:ident, $fin:ident, $fin_into:ident) => {{
+                let iv = <$d>::default().0.h;
+                let mut checked = 0usize;
+                for key_len in [0usize, 1, 7, 20, 32, 64, 111, 112, 127, 128] {
+                    let key = &source[1..1 + key_len];
+                    let lengths: std::vec::Vec<usize> = if key_len == 32 || key_len == 128 {
+                        (0..=600).collect()
+                    } else {
+                        [
+                            0, 1, 31, 32, 64, 111, 112, 127, 128, 129, 200, 239, 240, 255, 256,
+                            367, 368, 384, 495, 496, 512, 600,
+                        ]
+                        .into_iter()
+                        .collect()
+                    };
+                    for len in lengths {
+                        let msg = &source[5..5 + len];
+                        let want = by_hand::<$n>(iv, key, msg);
+                        assert_eq!(
+                            $one(key, msg),
+                            Some(want),
+                            "{} one_shot key {key_len} msg {len}",
+                            $name
+                        );
+
+                        let mut k = key.to_vec();
+                        k.resize(128, 0);
+                        let ipad: std::vec::Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+                        let opad: std::vec::Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+                        let mut inner = <$d>::default();
+                        inner.update(&ipad);
+                        let (a, b) = msg.split_at(len / 3);
+                        inner.update(a);
+                        inner.update(b);
+                        let mut outer = <$d>::default();
+                        outer.update(&opad);
+                        assert_eq!(
+                            $fin(&inner, &outer),
+                            Some(want),
+                            "{} finish key {key_len} msg {len}",
+                            $name
+                        );
+                        let mut got = [0u8; $n + 1];
+                        assert!($fin_into(&inner, &outer, &mut got[..$n]));
+                        assert_eq!(
+                            got[..$n],
+                            want,
+                            "{} finish_into key {key_len} msg {len}",
+                            $name
+                        );
+                        assert!(!$fin_into(&inner, &outer, &mut got[..$n - 1]));
+                        assert!(!$fin_into(&inner, &outer, &mut got));
+                        checked += 1;
+                    }
+                }
+                assert!(checked > 1000, "{} comparison did not run", $name);
+                assert_eq!($one(&source[..129], b"m"), None);
+                let mut bad_outer = <$d>::default();
+                bad_outer.update(&source[..129]);
+                assert_eq!($fin(&<$d>::default(), &bad_outer), None);
+                let mut bad_outer = <$d>::default();
+                bad_outer.update(&source[..256]);
+                assert_eq!($fin(&<$d>::default(), &bad_outer), None);
+            }};
+        }
+        check_variant!(
+            "hmac-sha384",
+            Sha384,
+            48,
+            hmac_sha384_one_shot,
+            hmac_sha384_finish,
+            hmac_sha384_finish_into
+        );
+        check_variant!(
+            "hmac-sha512",
+            Sha512,
+            64,
+            hmac_sha512_one_shot,
+            hmac_sha512_finish,
+            hmac_sha512_finish_into
+        );
+        check_variant!(
+            "hmac-sha512/224",
+            Sha512_224,
+            28,
+            hmac_sha512_224_one_shot,
+            hmac_sha512_224_finish,
+            hmac_sha512_224_finish_into
+        );
+        check_variant!(
+            "hmac-sha512/256",
+            Sha512_256,
+            32,
+            hmac_sha512_256_one_shot,
+            hmac_sha512_256_finish,
+            hmac_sha512_256_finish_into
+        );
     }
 
     /// The ARMv8 SHA-256 backend against the portable compression.

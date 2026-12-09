@@ -49,13 +49,26 @@ pub(crate) const MAX_ATTEMPTS: usize = 1000;
 #[cfg(feature = "std")]
 pub(crate) const STACK_SCRUB: usize = 65536;
 
+/// Scrubs `BYTES` of stack below the caller when dropped, for constructors
+/// that return a key by value and cannot run `ic_core::stack_scrub` after
+/// writing the return slot in any other way.
+#[cfg(feature = "std")]
+pub(crate) struct ScrubOnDrop<const BYTES: usize>;
+
+#[cfg(feature = "std")]
+impl<const BYTES: usize> Drop for ScrubOnDrop<BYTES> {
+    fn drop(&mut self) {
+        ic_core::stack_scrub::<BYTES>();
+    }
+}
+
 /// `H`: SHAKE-256 over the concatenation of `parts`.
 pub(crate) fn h(parts: &[&[u8]], out: &mut [u8]) {
     let mut x = Shake256::default();
     for part in parts {
         <Shake256 as Xof>::update(&mut x, part);
     }
-    x.finalize_xof(out);
+    x.finalize_xof_in_place(out);
 }
 
 /// `M'` for the pure variant: a domain byte, the context length, the context,
@@ -422,6 +435,226 @@ macro_rules! ml_dsa {
                         );
                     }
                 }
+            }
+        }
+
+        #[cfg(test)]
+        mod prepared_signing {
+            use super::*;
+            use ic_core::ErrorKind;
+
+            /// `PreparedSigningKey::new` and `new_streamed` match every
+            /// unprepared signing entry point byte for byte across keys,
+            /// messages, contexts (up to the 255-byte ceiling), hedging values,
+            /// pre-hash choices, and external-mu inputs.
+            #[test]
+            fn prepared_signing_matches_unprepared_byte_for_byte() {
+                let mut checked = 0usize;
+                for key_seed in 0..4u8 {
+                    let xi = [key_seed.wrapping_mul(37) ^ 0x51; 32];
+                    let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                    assert!(keygen(&xi, &mut pk, &mut sk));
+
+                    let held = PreparedSigningKey::new(&sk).unwrap();
+                    let streamed = PreparedSigningKey::new_streamed(&sk).unwrap();
+                    let pvk = PreparedVerifyingKey::new(&pk).unwrap();
+
+                    assert_eq!(held.tr(), &sk[64..128], "held tr");
+                    assert_eq!(streamed.tr(), &sk[64..128], "streamed tr");
+                    assert_eq!(held.tr(), pvk.tr(), "tr matches PreparedVerifyingKey");
+
+                    // Redacted Debug: must name the type and reveal no secret bytes.
+                    let dbg = std::format!("{held:?}");
+                    assert!(dbg.contains("PreparedSigningKey"), "Debug: {dbg}");
+                    let mut k_hex_buf = [0u8; 16];
+                    ic_core::codec::hex_encode(&sk[32..40], &mut k_hex_buf).unwrap();
+                    let k_hex = core::str::from_utf8(&k_hex_buf).unwrap();
+                    assert!(!dbg.contains(&k_hex), "Debug leaked key material: {dbg}");
+                    assert!(!dbg.contains("s1_hat"), "Debug mentioned s1_hat: {dbg}");
+
+                    let long_ctx = [0x55u8; 255];
+                    for (mi, (msg, ctx)) in [
+                        (&b""[..], &b""[..]),
+                        (&b"hello prepared signing"[..], &b"ctx"[..]),
+                        (&[0xa3u8; 513][..], &long_ctx[..]),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let rnd = [((mi as u8).wrapping_mul(19)) ^ key_seed ^ 0x9c; 32];
+                        let mut want = [0u8; SIGNATURE_LEN];
+                        let mut got_h = [0u8; SIGNATURE_LEN];
+                        let mut got_s = [0u8; SIGNATURE_LEN];
+
+                        // Hedged sign.
+                        assert!(sign(&sk, msg, ctx, &rnd, &mut want));
+                        held.sign(msg, ctx, &rnd, &mut got_h).unwrap();
+                        streamed.sign(msg, ctx, &rnd, &mut got_s).unwrap();
+                        assert_eq!(got_h, want, "sign held, key {key_seed}, msg {mi}");
+                        assert_eq!(got_s, want, "sign streamed, key {key_seed}, msg {mi}");
+                        assert!(pvk.verify(msg, ctx, &got_h));
+
+                        // Deterministic sign.
+                        assert!(sign_deterministic(&sk, msg, ctx, &mut want));
+                        held.sign_deterministic(msg, ctx, &mut got_h).unwrap();
+                        streamed.sign_deterministic(msg, ctx, &mut got_s).unwrap();
+                        assert_eq!(got_h, want, "det held, key {key_seed}, msg {mi}");
+                        assert_eq!(got_s, want, "det streamed, key {key_seed}, msg {mi}");
+                        assert!(pvk.verify(msg, ctx, &got_h));
+
+                        // Pre-hash (all three hashes).
+                        for ph in [PreHash::Sha256, PreHash::Sha384, PreHash::Sha512] {
+                            assert!(sign_prehash(&sk, msg, ctx, ph, &rnd, &mut want));
+                            held.sign_prehash(msg, ctx, ph, &rnd, &mut got_h).unwrap();
+                            streamed.sign_prehash(msg, ctx, ph, &rnd, &mut got_s).unwrap();
+                            assert_eq!(got_h, want, "prehash {ph:?} held");
+                            assert_eq!(got_s, want, "prehash {ph:?} streamed");
+                            assert!(pvk.verify_prehash(msg, ctx, ph, &got_h));
+                        }
+
+                        // External mu.
+                        let mut m = [0u8; MU_LEN];
+                        assert!(pvk.mu(msg, ctx, &mut m));
+                        assert!(sign_mu(&sk, &m, &rnd, &mut want));
+                        held.sign_mu(&m, &rnd, &mut got_h).unwrap();
+                        streamed.sign_mu(&m, &rnd, &mut got_s).unwrap();
+                        assert_eq!(got_h, want, "sign_mu held");
+                        assert_eq!(got_s, want, "sign_mu streamed");
+                        assert!(pvk.verify_mu(&m, &got_h));
+
+                        checked += 1;
+                    }
+                }
+                assert_eq!(checked, 12, "the comparison did not run");
+            }
+
+            /// Hostile and malformed inputs to `PreparedSigningKey`: wrong key
+            /// lengths, out-of-range `s1`/`s2` coefficients at the exact
+            /// boundary, oversized context, and wrong output buffer lengths.
+            #[test]
+            fn prepared_signing_refuses_invalid_inputs() {
+                let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                assert!(keygen(&[0x73; 32], &mut pk, &mut sk));
+
+                // Wrong secret key lengths.
+                let long_sk = std::vec![0u8; SECRET_KEY_LEN + 1];
+                for bad_sk in [&[][..], &sk[..SECRET_KEY_LEN - 1], &long_sk[..]] {
+                    assert_eq!(
+                        PreparedSigningKey::new(bad_sk).unwrap_err().kind(),
+                        ErrorKind::InvalidLength,
+                        "new len {}",
+                        bad_sk.len()
+                    );
+                    assert_eq!(
+                        PreparedSigningKey::new_streamed(bad_sk).unwrap_err().kind(),
+                        ErrorKind::InvalidLength,
+                        "new_streamed len {}",
+                        bad_sk.len()
+                    );
+                }
+
+                // Secret coefficient range boundary on `s1` and `s2`.
+                let mask = ((1u16 << ETA_BITS) - 1) as u8;
+                let last = (SK_T0_AT - 1, 8 - ETA_BITS);
+                for (at, shift) in [(SK_S1_AT, 0), (SK_S2_AT, 0), last] {
+                    let mut ok_sk = sk;
+                    ok_sk[at] = (ok_sk[at] & !(mask << shift)) | (((2 * ETA) as u8) << shift);
+                    assert!(
+                        PreparedSigningKey::new(&ok_sk).is_ok(),
+                        "new at {at} boundary 2*ETA"
+                    );
+                    assert!(
+                        PreparedSigningKey::new_streamed(&ok_sk).is_ok(),
+                        "new_streamed at {at} boundary 2*ETA"
+                    );
+
+                    let mut bad_sk = sk;
+                    bad_sk[at] = (bad_sk[at] & !(mask << shift)) | (((2 * ETA + 1) as u8) << shift);
+                    assert_eq!(
+                        PreparedSigningKey::new(&bad_sk).unwrap_err().kind(),
+                        ErrorKind::MalformedEncoding,
+                        "new at {at} boundary 2*ETA+1"
+                    );
+                    assert_eq!(
+                        PreparedSigningKey::new_streamed(&bad_sk).unwrap_err().kind(),
+                        ErrorKind::MalformedEncoding,
+                        "new_streamed at {at} boundary 2*ETA+1"
+                    );
+                }
+
+                let held = PreparedSigningKey::new(&sk).unwrap();
+                let streamed = PreparedSigningKey::new_streamed(&sk).unwrap();
+                let m = [0x11u8; MU_LEN];
+                let rnd = [0x22u8; 32];
+
+                for psk in [&held, &streamed] {
+                    // Oversized context (256 bytes).
+                    let mut sig = [0u8; SIGNATURE_LEN];
+                    let overlong = [0u8; 256];
+                    assert_eq!(
+                        psk.sign(b"m", &overlong, &rnd, &mut sig).unwrap_err().kind(),
+                        ErrorKind::InvalidParameter
+                    );
+                    assert_eq!(
+                        psk.sign_deterministic(b"m", &overlong, &mut sig)
+                            .unwrap_err()
+                            .kind(),
+                        ErrorKind::InvalidParameter
+                    );
+                    assert_eq!(
+                        psk.sign_prehash(b"m", &overlong, PreHash::Sha256, &rnd, &mut sig)
+                            .unwrap_err()
+                            .kind(),
+                        ErrorKind::InvalidParameter
+                    );
+
+                    // Wrong output buffer lengths.
+                    for bad_len in [0usize, SIGNATURE_LEN - 1, SIGNATURE_LEN + 1] {
+                        let mut bad_sig = std::vec![0u8; bad_len];
+                        assert_eq!(
+                            psk.sign(b"m", b"", &rnd, &mut bad_sig).unwrap_err().kind(),
+                            ErrorKind::InvalidLength
+                        );
+                        assert_eq!(
+                            psk.sign_deterministic(b"m", b"", &mut bad_sig)
+                                .unwrap_err()
+                                .kind(),
+                            ErrorKind::InvalidLength
+                        );
+                        assert_eq!(
+                            psk.sign_prehash(b"m", b"", PreHash::Sha256, &rnd, &mut bad_sig)
+                                .unwrap_err()
+                                .kind(),
+                            ErrorKind::InvalidLength
+                        );
+                        assert_eq!(
+                            psk.sign_mu(&m, &rnd, &mut bad_sig).unwrap_err().kind(),
+                            ErrorKind::InvalidLength
+                        );
+                    }
+                }
+            }
+
+            /// `PreparedSigningKey::wipe` clears every secret field while
+            /// leaving the public matrix `a` intact.
+            #[test]
+            fn prepared_signing_wipe_clears_all_secret_fields() {
+                let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                assert!(keygen(&[0x4b; 32], &mut pk, &mut sk));
+                let mut psk = PreparedSigningKey::new(&sk).unwrap();
+                assert!(psk.key.iter().any(|&b| b != 0));
+                assert!(psk.tr.iter().any(|&b| b != 0));
+                assert!(psk.s1_hat.iter().all(|p| *p != Poly::ZERO));
+                assert!(psk.s2_hat.iter().all(|p| *p != Poly::ZERO));
+                assert!(psk.t0_hat.iter().all(|p| *p != Poly::ZERO));
+
+                psk.wipe();
+
+                assert_eq!(psk.key, [0u8; 32], "key survived wipe");
+                assert_eq!(psk.tr, [0u8; 64], "tr survived wipe");
+                assert!(psk.s1_hat.iter().all(|p| *p == Poly::ZERO), "s1_hat survived wipe");
+                assert!(psk.s2_hat.iter().all(|p| *p == Poly::ZERO), "s2_hat survived wipe");
+                assert!(psk.t0_hat.iter().all(|p| *p == Poly::ZERO), "t0_hat survived wipe");
             }
         }
 
@@ -843,10 +1076,10 @@ macro_rules! ml_dsa {
                 let mut heap = SignHeap::new(&rho, &sk).expect("a generated key is in range");
                 let mut sig = [0u8; SIGNATURE_LEN];
                 {
-                    let (a, secrets, z, w) = heap.parts();
+                    let (a, secrets, z, w) = heap.parts(&sk);
                     // Signing wipes `z` and `w` itself; refill them so the
                     // heap's own wipe is what is tested.
-                    assert!(sign_attempts(&a, &secrets, &mut HeldMask(z), w, &sk, &[1; MU_LEN], &[2; 64], &mut sig));
+                    assert!(sign_attempts(&a, &secrets, &mut HeldMask(z), w, &[1; MU_LEN], &[2; 64], &mut sig));
                 }
                 for p in heap.0.iter_mut().skip(HEAP_Z) {
                     p.c[0] = 1;
@@ -883,11 +1116,11 @@ macro_rules! ml_dsa {
                         let (mut a, mut b, mut c) =
                             ([0u8; SIGNATURE_LEN], [0u8; SIGNATURE_LEN], [0u8; SIGNATURE_LEN]);
                         {
-                            let (ha, hs, z, w) = heap.parts();
-                            assert!(sign_attempts(&ha, &hs, &mut HeldMask(z), w, &sk, &mu, &rho_prime, &mut a));
+                            let (ha, hs, z, w) = heap.parts(&sk);
+                            assert!(sign_attempts(&ha, &hs, &mut HeldMask(z), w, &mu, &rho_prime, &mut a));
                             // Held A and secrets, streamed y: the y forms alone.
                             let mut w2 = [Poly::ZERO; K];
-                            assert!(sign_attempts(&ha, &hs, &mut StreamedMask, &mut w2, &sk, &mu, &rho_prime, &mut c));
+                            assert!(sign_attempts(&ha, &hs, &mut StreamedMask, &mut w2, &mu, &rho_prime, &mut c));
                         }
                         let mut w = [Poly::ZERO; K];
                         assert!(sign_attempts(
@@ -895,7 +1128,6 @@ macro_rules! ml_dsa {
                             &streamed.1,
                             &mut StreamedMask,
                             &mut w,
-                            &sk,
                             &mu,
                             &rho_prime,
                             &mut b
@@ -1181,13 +1413,16 @@ macro_rules! ml_dsa {
             }
         }
 
-        /// Where signing reads `s1` and `s2` from: [`HeldSecrets`] with
-        /// `std`, [`StreamedSecrets`] without.
+        /// Where signing reads `s1`, `s2` and `t0` from: [`HeldSecrets`] with
+        /// `std`, [`StreamedSecrets`] without, or [`PreparedSigningKey`] when
+        /// all three are already cached in NTT form.
         trait SecretSource {
             /// `c * s1[i]`, with `c` in the transform domain.
             fn c_s1(&self, c_hat: &Poly, i: usize) -> Poly;
             /// `c * s2[i]`, with `c` in the transform domain.
             fn c_s2(&self, c_hat: &Poly, i: usize) -> Poly;
+            /// `c * t0[i]`, with `c` in the transform domain.
+            fn c_t0(&self, c_hat: &Poly, i: usize) -> Poly;
         }
 
         /// `A`, sampled once and held on the heap, entry `[r][s]` at
@@ -1380,11 +1615,14 @@ macro_rules! ml_dsa {
             }
 
             /// `A`, the secrets, `y`/`z` and `w`, borrowed apart.
-            fn parts(&mut self) -> (HeldRows<'_>, HeldSecrets<'_>, &mut [Poly], &mut [Poly]) {
+            fn parts<'a>(
+                &'a mut self,
+                sk: &'a [u8; SECRET_KEY_LEN],
+            ) -> (HeldRows<'a>, HeldSecrets<'a>, &'a mut [Poly], &'a mut [Poly]) {
                 let (a, rest) = self.0.split_at_mut(HEAP_S);
                 let (secrets, rest) = rest.split_at_mut(HEAP_Z - HEAP_S);
                 let (z, w) = rest.split_at_mut(HEAP_W - HEAP_Z);
-                (HeldRows(a), HeldSecrets(secrets), z, w)
+                (HeldRows(a), HeldSecrets(secrets, sk), z, w)
             }
         }
 
@@ -1418,9 +1656,10 @@ macro_rules! ml_dsa {
             }
         }
 
-        /// `NTT(s1)` then `NTT(s2)`, held in a [`SignHeap`].
+        /// `NTT(s1)` then `NTT(s2)` held in a [`SignHeap`], with `t0` decoded
+        /// on demand from `sk` only on the accepted attempt.
         #[cfg(any(test, feature = "std"))]
-        struct HeldSecrets<'a>(&'a [Poly]);
+        struct HeldSecrets<'a>(&'a [Poly], &'a [u8; SECRET_KEY_LEN]);
 
         #[cfg(any(test, feature = "std"))]
         impl SecretSource for HeldSecrets<'_> {
@@ -1429,6 +1668,9 @@ macro_rules! ml_dsa {
             }
             fn c_s2(&self, c_hat: &Poly, i: usize) -> Poly {
                 scale(c_hat, &self.0[L + i])
+            }
+            fn c_t0(&self, c_hat: &Poly, i: usize) -> Poly {
+                scale_secret(c_hat, t0_hat(self.1, i))
             }
         }
 
@@ -1513,6 +1755,9 @@ macro_rules! ml_dsa {
             }
             fn c_s2(&self, c_hat: &Poly, i: usize) -> Poly {
                 scale_secret(c_hat, s2_hat(self.0, i))
+            }
+            fn c_t0(&self, c_hat: &Poly, i: usize) -> Poly {
+                scale_secret(c_hat, t0_hat(self.0, i))
             }
         }
 
@@ -1888,8 +2133,8 @@ macro_rules! ml_dsa {
                 if held {
                     break 'signed match SignHeap::new(&k.rho, sk) {
                         Some(mut heap) => {
-                            let (a, secrets, z, w) = heap.parts();
-                            sign_attempts(&a, &secrets, &mut HeldMask(z), w, sk, mu, &rho_prime, sig)
+                            let (a, secrets, z, w) = heap.parts(sk);
+                            sign_attempts(&a, &secrets, &mut HeldMask(z), w, mu, &rho_prime, sig)
                         }
                         None => false,
                     };
@@ -1900,7 +2145,6 @@ macro_rules! ml_dsa {
                     &StreamedSecrets(sk),
                     &mut StreamedMask,
                     &mut w,
-                    sk,
                     mu,
                     &rho_prime,
                     sig,
@@ -1911,7 +2155,7 @@ macro_rules! ml_dsa {
         }
 
         /// The rejection loop of Algorithm 7, lines 10 to 32, over `A`, `s1`,
-        /// `s2` and `y` from wherever the build keeps them. `w` is `k`
+        /// `s2`, `t0` and `y` from wherever the build keeps them. `w` is `k`
         /// polynomials of the caller's: `w`, and from the rejection check on,
         /// `w - c*s2` in its place. It and `mask` are wiped on return.
         #[allow(clippy::too_many_arguments)]
@@ -1920,7 +2164,6 @@ macro_rules! ml_dsa {
             secrets: &impl SecretSource,
             mask: &mut impl Mask,
             w: &mut [Poly],
-            sk: &[u8; SECRET_KEY_LEN],
             mu: &[u8; MU_LEN],
             rho_prime: &[u8; 64],
             sig: &mut [u8; SIGNATURE_LEN],
@@ -1991,7 +2234,7 @@ macro_rules! ml_dsa {
                 let mut weight = 0usize;
                 let mut ct0_flags = Flags::CLEAR;
                 for (r, (row, base)) in hints.iter_mut().zip(w.iter()).enumerate() {
-                    let mut shift = scale_secret(&c, t0_hat(sk, r));
+                    let mut shift = secrets.c_t0(&c, r);
                     let (bits, w) = hint_bits(&shift, base, GAMMA2, &mut ct0_flags);
                     *row = bits;
                     weight += w;
@@ -2517,6 +2760,424 @@ macro_rules! ml_dsa {
                 let framed = Framed::new(&self.tr, &prefix, ctx, parts);
                 h(framed.as_slice(), &mut mu);
                 self.verify_mu(&mu, sig)
+            }
+        }
+
+        /// A signing key decoded and expanded once, for producing many
+        /// signatures under the same secret key.
+        ///
+        /// [`sign`] takes the key as bytes, so every call repeats the work
+        /// that depends only on the key: validating and unpacking `s1`, `s2`
+        /// and `t0`, transforming them into the NTT domain, and expanding the
+        /// public matrix `A` from `rho`. This type performs that work once in
+        /// [`Self::new`] and caches the result, so [`Self::sign`],
+        /// [`Self::sign_deterministic`], [`Self::sign_prehash`] and
+        /// [`Self::sign_mu`] perform only the per-signature work and allocate
+        /// nothing.
+        ///
+        /// With `std`, [`Self::new`] pre-expands `A` in NTT form on the heap;
+        /// without `std`, or through [`Self::new_streamed`], it stores `rho`
+        /// alongside `K`, `tr`, `NTT(s1)`, `NTT(s2)` and `NTT(t0)` and streams
+        /// `A` without allocating. Every signature is identical, byte for byte,
+        /// to the unprepared functions.
+        ///
+        /// # Secret material
+        ///
+        /// Holds `K`, `tr`, `NTT(s1)`, `NTT(s2)` and `NTT(t0)`, and wipes all
+        /// of them on drop and on every error path. Implements neither `Clone`
+        /// nor `Copy`, and its `Debug` output is redacted. With `std`,
+        /// [`Self::new`], [`Self::new_streamed`] and every signing method
+        /// scrub the stack below the caller on return (`ic_core::stack_scrub`).
+        pub struct PreparedSigningKey {
+            /// Secret PRF seed `K` (32 bytes). Secret.
+            key: [u8; 32],
+            /// Public-key hash `tr = H(pk, 64)`, wiped on drop alongside `K`.
+            tr: [u8; 64],
+            /// `NTT(s1)` for each column `0..L`. Secret.
+            s1_hat: [Poly; L],
+            /// `NTT(s2)` for each row `0..K`. Secret.
+            s2_hat: [Poly; K],
+            /// `NTT(t0)` for each row `0..K`. Secret.
+            t0_hat: [Poly; K],
+            /// Expanded `A` (with `std`, via [`Self::new`]) or `rho` (streamed). Public.
+            a: PreparedMatrix,
+        }
+
+        impl PreparedSigningKey {
+            /// Wipes every secret field held by this prepared key.
+            ///
+            /// `a` is derived solely from the public seed `rho` and is left
+            /// untouched, matching [`SigningKey::drop`] and [`SignHeap::wipe`].
+            fn wipe(&mut self) {
+                self.key.zeroize();
+                self.tr.zeroize();
+                for p in self.s1_hat.iter_mut() {
+                    p.zeroize();
+                }
+                for p in self.s2_hat.iter_mut() {
+                    p.zeroize();
+                }
+                for p in self.t0_hat.iter_mut() {
+                    p.zeroize();
+                }
+            }
+        }
+
+        impl Drop for PreparedSigningKey {
+            fn drop(&mut self) {
+                self.wipe();
+            }
+        }
+
+        impl core::fmt::Debug for PreparedSigningKey {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct("PreparedSigningKey")
+                    .finish_non_exhaustive()
+            }
+        }
+
+        impl SecretSource for PreparedSigningKey {
+            fn c_s1(&self, c_hat: &Poly, i: usize) -> Poly {
+                scale(c_hat, &self.s1_hat[i])
+            }
+            fn c_s2(&self, c_hat: &Poly, i: usize) -> Poly {
+                scale(c_hat, &self.s2_hat[i])
+            }
+            fn c_t0(&self, c_hat: &Poly, i: usize) -> Poly {
+                scale(c_hat, &self.t0_hat[i])
+            }
+        }
+
+        impl PreparedSigningKey {
+            /// Validate, decode and expand `sk` once for repeated signing.
+            ///
+            /// With `std`, pre-expands the public matrix `A` in NTT form on
+            /// the heap alongside `K`, `tr`, `NTT(s1)`, `NTT(s2)` and
+            /// `NTT(t0)`. Without `std`, caches `K`, `tr`, `NTT(s1)`,
+            /// `NTT(s2)` and `NTT(t0)` and streams `A` without allocating.
+            ///
+            /// Refuses with:
+            /// - `ModuleErrorState` once the module has failed;
+            /// - `InvalidLength` if `sk.len() != SECRET_KEY_LEN`;
+            /// - `MalformedEncoding` if any coefficient of `s1` or `s2` lies
+            ///   outside `[-ETA, ETA]` (checked in constant time; any
+            ///   partially decoded secrets are wiped before returning).
+            pub fn new(sk: &[u8]) -> ic_core::Result<Self> {
+                ic_core::module::operational()?;
+                let sk: &[u8; SECRET_KEY_LEN] = sk
+                    .try_into()
+                    .map_err(|_| ic_core::err!(InvalidLength, "ML-DSA signing key length"))?;
+                // Scrub below this frame after the key has been written into
+                // the caller's return slot, matching ML-KEM's
+                // `PreparedDecapsulationKey::new`.
+                #[cfg(feature = "std")]
+                let _scrub = $crate::scheme::ScrubOnDrop::<{ $crate::scheme::STACK_SCRUB }>;
+                Self::build_inner::<false>(sk)
+            }
+
+            /// [`Self::new`], allocating nothing in every build.
+            ///
+            /// Caches `K`, `tr`, `NTT(s1)`, `NTT(s2)` and `NTT(t0)` and
+            /// streams `A` from `rho` on each signature, matching the `no_std`
+            /// layout. Applies the same module-state, length and coefficient
+            /// range checks as [`Self::new`].
+            pub fn new_streamed(sk: &[u8]) -> ic_core::Result<Self> {
+                ic_core::module::operational()?;
+                let sk: &[u8; SECRET_KEY_LEN] = sk
+                    .try_into()
+                    .map_err(|_| ic_core::err!(InvalidLength, "ML-DSA signing key length"))?;
+                #[cfg(feature = "std")]
+                let _scrub = $crate::scheme::ScrubOnDrop::<{ $crate::scheme::STACK_SCRUB }>;
+                Self::build_inner::<true>(sk)
+            }
+
+            /// [`Self::new`] and [`Self::new_streamed`] after the module-state
+            /// and length checks. `inline(never)` so the scrub guard in the
+            /// outer constructor reaches this frame.
+            #[inline(never)]
+            fn build_inner<const STREAMED: bool>(
+                sk: &[u8; SECRET_KEY_LEN],
+            ) -> ic_core::Result<Self> {
+                let _guards = $crate::scheme::mcdt_and_wipe();
+                let mut slot = ic_core::WipedSlot::<Self>::new();
+                let mut rho = [0u8; 32];
+                rho.copy_from_slice(&sk[..32]);
+                let key = slot.slot().insert(Self {
+                    key: [0u8; 32],
+                    tr: [0u8; 64],
+                    s1_hat: [Poly::ZERO; L],
+                    s2_hat: [Poly::ZERO; K],
+                    t0_hat: [Poly::ZERO; K],
+                    a: PreparedMatrix::Streamed(rho),
+                });
+
+                // Decode `s1` and `s2` and check every coefficient lies in
+                // [-ETA, ETA] in constant time before transforming `t0` or
+                // allocating `A`. A field `x` decodes to `ETA - x`, so
+                // `x > 2 * ETA` gives `c + ETA < 0`; on refusal `slot` drops
+                // and wipes every decoded polynomial.
+                let mut over = 0i32;
+                for (p, chunk) in key
+                    .s1_hat
+                    .iter_mut()
+                    .zip(sk[SK_S1_AT..SK_S2_AT].chunks(S_LEN))
+                {
+                    bit_unpack(chunk, ETA, ETA_BITS, p);
+                    for &c in p.c.iter() {
+                        over |= c + ETA;
+                    }
+                    p.ntt();
+                }
+                for (p, chunk) in key
+                    .s2_hat
+                    .iter_mut()
+                    .zip(sk[SK_S2_AT..SK_T0_AT].chunks(S_LEN))
+                {
+                    bit_unpack(chunk, ETA, ETA_BITS, p);
+                    for &c in p.c.iter() {
+                        over |= c + ETA;
+                    }
+                    p.ntt();
+                }
+                if over < 0 {
+                    return Err(ic_core::err!(
+                        MalformedEncoding,
+                        "ML-DSA signing key secret coefficient out of range"
+                    ));
+                }
+
+                for (p, chunk) in key
+                    .t0_hat
+                    .iter_mut()
+                    .zip(sk[SK_T0_AT..].chunks(T0_LEN))
+                {
+                    bit_unpack(chunk, 1 << (D - 1), T0_BITS, p);
+                    p.ntt();
+                }
+                key.key.copy_from_slice(&sk[32..64]);
+                key.tr.copy_from_slice(&sk[64..128]);
+
+                #[cfg(feature = "std")]
+                if !STREAMED {
+                    key.a = PreparedMatrix::Held(HeldMatrix::new(&rho));
+                }
+                #[cfg(not(feature = "std"))]
+                let _ = STREAMED;
+
+                match slot.take() {
+                    Some(prepared) => Ok(prepared),
+                    None => Err(ic_core::err!(Internal, "prepared signing key slot")),
+                }
+            }
+
+            /// The cached public-key hash `tr = H(pk, 64)`.
+            #[inline]
+            pub fn tr(&self) -> &[u8; 64] {
+                &self.tr
+            }
+
+            /// Sign `message` under this prepared key with hedging randomness
+            /// `rnd`, writing the `SIGNATURE_LEN`-byte signature into `sig`.
+            ///
+            /// Allocates nothing and produces the exact same bytes as
+            /// [`sign`]. Pass zeros for `rnd` for deterministic signing (or
+            /// call [`Self::sign_deterministic`]).
+            pub fn sign(
+                &self,
+                message: &[u8],
+                ctx: &[u8],
+                rnd: &[u8; 32],
+                sig: &mut [u8],
+            ) -> ic_core::Result<()> {
+                self.sign_framed(DOMAIN_PURE, &[message], ctx, rnd, sig)
+            }
+
+            /// Deterministic signing under this prepared key: [`Self::sign`]
+            /// with zero hedging randomness.
+            ///
+            /// Allocates nothing and produces the exact same bytes as
+            /// [`sign_deterministic`].
+            pub fn sign_deterministic(
+                &self,
+                message: &[u8],
+                ctx: &[u8],
+                sig: &mut [u8],
+            ) -> ic_core::Result<()> {
+                self.sign(message, ctx, &[0u8; 32], sig)
+            }
+
+            /// Sign under HashML-DSA using this prepared key.
+            ///
+            /// Allocates nothing and produces the exact same bytes as
+            /// [`sign_prehash`].
+            pub fn sign_prehash(
+                &self,
+                message: &[u8],
+                ctx: &[u8],
+                ph: PreHash,
+                rnd: &[u8; 32],
+                sig: &mut [u8],
+            ) -> ic_core::Result<()> {
+                ic_core::module::operational()?;
+                let sig: &mut [u8; SIGNATURE_LEN] = sig
+                    .try_into()
+                    .map_err(|_| ic_core::err!(InvalidLength, "ML-DSA signature length"))?;
+                if ctx.len() > 255 {
+                    return Err(ic_core::err!(
+                        InvalidParameter,
+                        "ML-DSA context exceeds 255 bytes"
+                    ));
+                }
+                let (digest, len) = ph.digest(message);
+                self.sign_framed_checked(
+                    DOMAIN_PREHASH,
+                    &[ph.oid_der(), &digest[..len]],
+                    ctx,
+                    rnd,
+                    sig,
+                )
+            }
+
+            /// Sign a precomputed message representative `mu` (external mu)
+            /// under this prepared key.
+            ///
+            /// Allocates nothing and produces the exact same bytes as
+            /// [`sign_mu`].
+            pub fn sign_mu(
+                &self,
+                mu: &[u8; MU_LEN],
+                rnd: &[u8; 32],
+                sig: &mut [u8],
+            ) -> ic_core::Result<()> {
+                ic_core::module::operational()?;
+                let sig: &mut [u8; SIGNATURE_LEN] = sig
+                    .try_into()
+                    .map_err(|_| ic_core::err!(InvalidLength, "ML-DSA signature length"))?;
+                let ok = self.sign_mu_inner(mu, rnd, sig);
+                #[cfg(feature = "std")]
+                ic_core::stack_scrub::<{ $crate::scheme::STACK_SCRUB }>();
+                if ok {
+                    Ok(())
+                } else {
+                    Err(ic_core::err!(Internal, "ML-DSA signing retry limit reached"))
+                }
+            }
+
+            fn sign_framed(
+                &self,
+                domain: u8,
+                parts: &[&[u8]],
+                ctx: &[u8],
+                rnd: &[u8; 32],
+                sig: &mut [u8],
+            ) -> ic_core::Result<()> {
+                ic_core::module::operational()?;
+                let sig: &mut [u8; SIGNATURE_LEN] = sig
+                    .try_into()
+                    .map_err(|_| ic_core::err!(InvalidLength, "ML-DSA signature length"))?;
+                if ctx.len() > 255 {
+                    return Err(ic_core::err!(
+                        InvalidParameter,
+                        "ML-DSA context exceeds 255 bytes"
+                    ));
+                }
+                self.sign_framed_checked(domain, parts, ctx, rnd, sig)
+            }
+
+            fn sign_framed_checked(
+                &self,
+                domain: u8,
+                parts: &[&[u8]],
+                ctx: &[u8],
+                rnd: &[u8; 32],
+                sig: &mut [u8; SIGNATURE_LEN],
+            ) -> ic_core::Result<()> {
+                let ok = self.sign_framed_inner(domain, parts, ctx, rnd, sig);
+                #[cfg(feature = "std")]
+                ic_core::stack_scrub::<{ $crate::scheme::STACK_SCRUB }>();
+                if ok {
+                    Ok(())
+                } else {
+                    Err(ic_core::err!(Internal, "ML-DSA signing retry limit reached"))
+                }
+            }
+
+            #[inline(never)]
+            fn sign_framed_inner(
+                &self,
+                domain: u8,
+                parts: &[&[u8]],
+                ctx: &[u8],
+                rnd: &[u8; 32],
+                sig: &mut [u8; SIGNATURE_LEN],
+            ) -> bool {
+                let (prefix, ok) = message_prefix(domain, ctx);
+                if !ok {
+                    return false;
+                }
+                let mut mu = [0u8; MU_LEN];
+                let framed = Framed::new(&self.tr, &prefix, ctx, parts);
+                h(framed.as_slice(), &mut mu);
+                self.sign_mu_core(&mu, rnd, sig)
+            }
+
+            #[inline(never)]
+            fn sign_mu_inner(
+                &self,
+                mu: &[u8; MU_LEN],
+                rnd: &[u8; 32],
+                sig: &mut [u8; SIGNATURE_LEN],
+            ) -> bool {
+                self.sign_mu_core(mu, rnd, sig)
+            }
+
+            fn sign_mu_core(
+                &self,
+                mu: &[u8; MU_LEN],
+                rnd: &[u8; 32],
+                sig: &mut [u8; SIGNATURE_LEN],
+            ) -> bool {
+                let _guards = $crate::scheme::mcdt_and_wipe();
+                let mut rho_prime = [0u8; 64];
+                h(&[&self.key, rnd, mu], &mut rho_prime);
+                let mut w = [Poly::ZERO; K];
+                #[cfg(feature = "std")]
+                let signed = {
+                    // With `std`, holding `z: [Poly; L]` alongside `w: [Poly; K]`
+                    // on the stack uses 8-15 KiB (well inside `STACK_SCRUB`),
+                    // enables 4/8-way SIMD `expand_mask`, and makes zero heap
+                    // allocations per signature. `sign_attempts` wipes both `w`
+                    // and `z` before returning.
+                    let mut z = [Poly::ZERO; L];
+                    match &self.a {
+                        PreparedMatrix::Held(a) => {
+                            sign_attempts(a, self, &mut HeldMask(&mut z), &mut w, mu, &rho_prime, sig)
+                        }
+                        PreparedMatrix::Streamed(rho) => sign_attempts(
+                            &StreamedMatrix(rho),
+                            self,
+                            &mut HeldMask(&mut z),
+                            &mut w,
+                            mu,
+                            &rho_prime,
+                            sig,
+                        ),
+                    }
+                };
+                #[cfg(not(feature = "std"))]
+                let signed = match &self.a {
+                    PreparedMatrix::Streamed(rho) => sign_attempts(
+                        &StreamedMatrix(rho),
+                        self,
+                        &mut StreamedMask,
+                        &mut w,
+                        mu,
+                        &rho_prime,
+                        sig,
+                    ),
+                };
+                rho_prime.zeroize();
+                signed
             }
         }
 

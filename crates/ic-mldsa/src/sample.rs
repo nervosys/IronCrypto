@@ -279,10 +279,11 @@ pub fn expand_mask_poly(rho: &[u8; 64], index: u16, gamma1: i32) -> Poly {
     let mut x = Shake256::default();
     <Shake256 as Xof>::update(&mut x, rho);
     <Shake256 as Xof>::update(&mut x, &index.to_le_bytes());
-    x.finalize_xof(&mut buf[..len]);
+    x.finalize_xof_in_place(&mut buf[..len]);
 
     let mut out = Poly::ZERO;
     bit_unpack(&buf[..len], gamma1, bits, &mut out);
+    buf.zeroize();
     out
 }
 

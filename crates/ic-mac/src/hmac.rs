@@ -493,7 +493,10 @@ hmac_alias!(
     48,
     KAT_KEY,
     b"Hi There",
-    "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6"
+    "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6",
+    one_shot = ic_hash::hmac_sha384_one_shot,
+    finish = ic_hash::hmac_sha384_finish,
+    finish_into = ic_hash::hmac_sha384_finish_into
 );
 hmac_alias!(
     HmacSha512,
@@ -503,7 +506,10 @@ hmac_alias!(
     64,
     KAT_KEY,
     b"Hi There",
-    "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+    "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854",
+    one_shot = ic_hash::hmac_sha512_one_shot,
+    finish = ic_hash::hmac_sha512_finish,
+    finish_into = ic_hash::hmac_sha512_finish_into
 );
 hmac_alias!(
     HmacSha512_224,
@@ -513,7 +519,10 @@ hmac_alias!(
     28,
     "2297d78cc45faf9b885b36ac80205cc08e1b730f264f23f4edbbb406",
     &[0x32, 0x9f],
-    "ed41089eb265e7b3c265c13426cefd0b934dfd05b3a8b0cd6962539e"
+    "ed41089eb265e7b3c265c13426cefd0b934dfd05b3a8b0cd6962539e",
+    one_shot = ic_hash::hmac_sha512_224_one_shot,
+    finish = ic_hash::hmac_sha512_224_finish,
+    finish_into = ic_hash::hmac_sha512_224_finish_into
 );
 hmac_alias!(
     HmacSha512_256,
@@ -523,7 +532,10 @@ hmac_alias!(
     32,
     KAT_KEY,
     b"Hi There",
-    "9f9126c3d9c3c330d760425ca8a217e31feae31bfe70196ff81642b868402eab"
+    "9f9126c3d9c3c330d760425ca8a217e31feae31bfe70196ff81642b868402eab",
+    one_shot = ic_hash::hmac_sha512_256_one_shot,
+    finish = ic_hash::hmac_sha512_256_finish,
+    finish_into = ic_hash::hmac_sha512_256_finish_into
 );
 hmac_alias!(
     HmacSha3_256,

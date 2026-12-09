@@ -79,7 +79,7 @@ unsafe fn ror128<const R: i32, const L: i32>(x: __m128i) -> __m128i {
 /// kernels below, which `sha2::avx2()` gates before every call.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn sigma0(x: __m256i) -> __m256i {
+pub(super) unsafe fn sigma0(x: __m256i) -> __m256i {
     _mm256_xor_si256(
         _mm256_xor_si256(ror256::<1, 63>(x), ror256::<8, 56>(x)),
         _mm256_srli_epi64::<7>(x),
@@ -94,7 +94,7 @@ unsafe fn sigma0(x: __m256i) -> __m256i {
 /// kernels below, which `sha2::avx2()` gates before every call.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn sigma1_128(x: __m128i) -> __m128i {
+pub(super) unsafe fn sigma1_128(x: __m128i) -> __m128i {
     _mm_xor_si128(
         _mm_xor_si128(ror128::<19, 45>(x), ror128::<61, 3>(x)),
         _mm_srli_epi64::<6>(x),
@@ -251,6 +251,320 @@ macro_rules! compress_body {
 pub unsafe fn compress(h: &mut [u64; 8], w: &mut [u64; 80], block: &[u8]) {
     compress_body!(h, w, block)
 }
+
+/// Compress one block into `$h`, holding the sixteen-word schedule window
+/// purely in four `ymm` registers (`$x0..$x3`) rather than in an eighty-word
+/// stack array.
+///
+/// Written as a macro (like `compress_body!` and `avx2_512x2::two_blocks!`)
+/// so that the four `__m256i` registers never cross a function-call ABI
+/// boundary (on Windows x64, `__m256i` parameters are passed through hidden
+/// stack slots, which would leave the reversed message words in dead stack).
+macro_rules! compress_regs_body {
+    ($h:ident, $x0:ident, $x1:ident, $x2:ident, $x3:ident) => {{
+        macro_rules! next4 {
+            ($a0:expr, $a1:expr, $a2:expr, $a3:expr) => {{
+                let t01 = _mm256_permute2x128_si256::<0x21>($a0, $a1);
+                let w15 = _mm256_alignr_epi8::<8>(t01, $a0);
+                let t23 = _mm256_permute2x128_si256::<0x21>($a2, $a3);
+                let w7 = _mm256_alignr_epi8::<8>(t23, $a2);
+                let t = _mm256_add_epi64(
+                    _mm256_add_epi64($a0, $crate::sha2::avx2_512::sigma0(w15)),
+                    w7,
+                );
+
+                let lo = _mm256_castsi256_si128(t);
+                let w2 = _mm256_extracti128_si256::<1>($a3);
+                let res_lo = _mm_add_epi64(lo, $crate::sha2::avx2_512::sigma1_128(w2));
+
+                let hi = _mm256_extracti128_si256::<1>(t);
+                let res_hi = _mm_add_epi64(hi, $crate::sha2::avx2_512::sigma1_128(res_lo));
+                _mm256_set_m128i(res_hi, res_lo)
+            }};
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *$h;
+        let mut bc = b ^ c;
+
+        macro_rules! round {
+            ($wkt:expr) => {{
+                let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+                let ch = (e & f) ^ ((!e) & g);
+                let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add($wkt);
+                let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+                let ab = a ^ b;
+                let maj = (ab & bc) ^ b;
+                bc = ab;
+                let t2 = s0.wrapping_add(maj);
+                hh = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(t1);
+                d = c;
+                c = b;
+                b = a;
+                a = t1.wrapping_add(t2);
+            }};
+        }
+
+        macro_rules! rounds4 {
+            ($x:expr, $off:expr) => {{
+                // SAFETY: `$off + 4 <= 80`, so `K512[$off..$off + 4]` is in bounds.
+                let k = unsafe {
+                    _mm256_loadu_si256($crate::sha2::K512.as_ptr().add($off) as *const __m256i)
+                };
+                let wk = _mm256_add_epi64($x, k);
+                let lo = _mm256_castsi256_si128(wk);
+                let hi = _mm256_extracti128_si256::<1>(wk);
+                round!(_mm_cvtsi128_si64(lo) as u64);
+                round!(_mm_extract_epi64::<1>(lo) as u64);
+                round!(_mm_cvtsi128_si64(hi) as u64);
+                round!(_mm_extract_epi64::<1>(hi) as u64);
+            }};
+        }
+
+        let mut i = 0usize;
+        while i < 64 {
+            let n0 = next4!($x0, $x1, $x2, $x3);
+            rounds4!($x0, i);
+            $x0 = n0;
+
+            let n1 = next4!($x1, $x2, $x3, $x0);
+            rounds4!($x1, i + 4);
+            $x1 = n1;
+
+            let n2 = next4!($x2, $x3, $x0, $x1);
+            rounds4!($x2, i + 8);
+            $x2 = n2;
+
+            let n3 = next4!($x3, $x0, $x1, $x2);
+            rounds4!($x3, i + 12);
+            $x3 = n3;
+
+            i += 16;
+        }
+        rounds4!($x0, 64);
+        rounds4!($x1, 68);
+        rounds4!($x2, 72);
+        rounds4!($x3, 76);
+        let _ = bc;
+
+        $h[0] = $h[0].wrapping_add(a);
+        $h[1] = $h[1].wrapping_add(b);
+        $h[2] = $h[2].wrapping_add(c);
+        $h[3] = $h[3].wrapping_add(d);
+        $h[4] = $h[4].wrapping_add(e);
+        $h[5] = $h[5].wrapping_add(f);
+        $h[6] = $h[6].wrapping_add(g);
+        $h[7] = $h[7].wrapping_add(hh);
+    }};
+}
+pub(super) use compress_regs_body;
+
+/// The byte-swap mask reversing each 64-bit lane inside a 256-bit register.
+macro_rules! bswap256_mask {
+    () => {
+        _mm256_set_epi8(
+            8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0,
+            1, 2, 3, 4, 5, 6, 7,
+        )
+    };
+}
+pub(super) use bswap256_mask;
+
+/// Load a 128-byte block from `$p` into four native-endian `ymm` registers.
+macro_rules! load_block_ymm {
+    ($p:expr, $bswap:expr) => {{
+        let p: *const u8 = $p;
+        // SAFETY: `$p` points to 128 readable bytes by the caller's precondition.
+        unsafe {
+            (
+                _mm256_shuffle_epi8(_mm256_loadu_si256(p as *const __m256i), $bswap),
+                _mm256_shuffle_epi8(_mm256_loadu_si256(p.add(32) as *const __m256i), $bswap),
+                _mm256_shuffle_epi8(_mm256_loadu_si256(p.add(64) as *const __m256i), $bswap),
+                _mm256_shuffle_epi8(_mm256_loadu_si256(p.add(96) as *const __m256i), $bswap),
+            )
+        }
+    }};
+}
+pub(super) use load_block_ymm;
+
+/// Sixteen bytes of a SHA-512 padded tail from offset `$at` in it: the bytes
+/// of `$rest` (length `< 128`) falling there, then `0x80` if it falls there,
+/// then zeros. Written as a macro so the vector never crosses an ABI boundary.
+macro_rules! tail_chunk16 {
+    ($rest:expr, $at:expr) => {{
+        let rest: &[u8] = $rest;
+        let at: usize = $at;
+        let n = rest.len();
+        if at + 16 <= n {
+            // SAFETY: `rest[at..at + 16]` is in bounds.
+            unsafe { _mm_loadu_si128(rest.as_ptr().add(at) as *const __m128i) }
+        } else if at > n {
+            _mm_setzero_si128()
+        } else {
+            let part = &rest[at..];
+            let k = part.len();
+            let mut v = 0u128;
+            if k >= 8 {
+                let mut a = [0u8; 8];
+                let mut b = [0u8; 8];
+                a.copy_from_slice(&part[..8]);
+                b.copy_from_slice(&part[k - 8..]);
+                v |= u128::from(u64::from_le_bytes(a));
+                v |= u128::from(u64::from_le_bytes(b)) << (8 * (k - 8));
+            } else if k >= 4 {
+                let mut a = [0u8; 4];
+                let mut b = [0u8; 4];
+                a.copy_from_slice(&part[..4]);
+                b.copy_from_slice(&part[k - 4..]);
+                v |= u128::from(u32::from_le_bytes(a));
+                v |= u128::from(u32::from_le_bytes(b)) << (8 * (k - 4));
+            } else {
+                for (i, &byte) in part.iter().enumerate() {
+                    v |= u128::from(byte) << (8 * i);
+                }
+            }
+            v |= 0x80u128 << (8 * k);
+            _mm_set_epi64x((v >> 64) as u64 as i64, v as u64 as i64)
+        }
+    }};
+}
+pub(super) use tail_chunk16;
+
+/// Thirty-two bytes of a SHA-512 padded tail from offset `$at`, byte-swapped
+/// into four native-endian `u64` lanes.
+macro_rules! tail_chunk32 {
+    ($rest:expr, $at:expr, $bswap:expr) => {{
+        let rest: &[u8] = $rest;
+        let at: usize = $at;
+        if at + 32 <= rest.len() {
+            // SAFETY: `rest[at..at + 32]` is in bounds.
+            let raw = unsafe { _mm256_loadu_si256(rest.as_ptr().add(at) as *const __m256i) };
+            _mm256_shuffle_epi8(raw, $bswap)
+        } else if at > rest.len() {
+            _mm256_setzero_si256()
+        } else {
+            let lo = $crate::sha2::avx2_512::tail_chunk16!(rest, at);
+            let hi = $crate::sha2::avx2_512::tail_chunk16!(rest, at + 16);
+            _mm256_shuffle_epi8(_mm256_set_m128i(hi, lo), $bswap)
+        }
+    }};
+}
+pub(super) use tail_chunk32;
+
+/// Build the first padded tail block of `$rest` (`$rest.len() < 128`) in four
+/// native-endian `ymm` registers, including the 128-bit bit length `$bits`
+/// when `$rest.len() < 112`.
+macro_rules! tail_block_ymm {
+    ($rest:expr, $bits:expr, $bswap:expr) => {{
+        let rest: &[u8] = $rest;
+        let bits: u128 = $bits;
+        let bswap: __m256i = $bswap;
+        let y0 = $crate::sha2::avx2_512::tail_chunk32!(rest, 0, bswap);
+        let y1 = $crate::sha2::avx2_512::tail_chunk32!(rest, 32, bswap);
+        let y2 = $crate::sha2::avx2_512::tail_chunk32!(rest, 64, bswap);
+        let mut y3 = $crate::sha2::avx2_512::tail_chunk32!(rest, 96, bswap);
+        if rest.len() < 112 {
+            let len_vec = _mm256_set_epi64x(bits as u64 as i64, (bits >> 64) as u64 as i64, 0, 0);
+            y3 = _mm256_or_si256(y3, len_vec);
+        }
+        (y0, y1, y2, y3)
+    }};
+}
+pub(super) use tail_block_ymm;
+
+/// Build the second padded tail block (all zeros plus the 128-bit bit length
+/// in `W[14..16]`), for messages whose remainder is at least 112 bytes.
+macro_rules! length_block_ymm {
+    ($bits:expr) => {{
+        let bits: u128 = $bits;
+        let z = _mm256_setzero_si256();
+        (
+            z,
+            z,
+            z,
+            _mm256_set_epi64x(bits as u64 as i64, (bits >> 64) as u64 as i64, 0, 0),
+        )
+    }};
+}
+pub(super) use length_block_ymm;
+
+/// Build the outer HMAC block `inner_digest ($out bytes) || 0x80 || zeros ||
+/// ((128 + $out) * 8)` straight from `$inner_h` in four native-endian `ymm`
+/// registers.
+macro_rules! hmac_outer_block_ymm {
+    ($out:expr, $inner_h:expr) => {{
+        const {
+            assert!($out == 28 || $out == 32 || $out == 48 || $out == 64);
+        }
+        let inner_h: &[u64; 8] = $inner_h;
+        let z = _mm256_setzero_si256();
+        let len = _mm256_set_epi64x(((128 + $out) * 8) as i64, 0, 0, 0);
+        let pad_lo = _mm256_set_epi64x(0, 0, 0, 0x8000_0000_0000_0000u64 as i64);
+        match $out {
+            64 => (
+                _mm256_set_epi64x(
+                    inner_h[3] as i64,
+                    inner_h[2] as i64,
+                    inner_h[1] as i64,
+                    inner_h[0] as i64,
+                ),
+                _mm256_set_epi64x(
+                    inner_h[7] as i64,
+                    inner_h[6] as i64,
+                    inner_h[5] as i64,
+                    inner_h[4] as i64,
+                ),
+                pad_lo,
+                len,
+            ),
+            48 => (
+                _mm256_set_epi64x(
+                    inner_h[3] as i64,
+                    inner_h[2] as i64,
+                    inner_h[1] as i64,
+                    inner_h[0] as i64,
+                ),
+                _mm256_set_epi64x(
+                    0,
+                    0x8000_0000_0000_0000u64 as i64,
+                    inner_h[5] as i64,
+                    inner_h[4] as i64,
+                ),
+                z,
+                len,
+            ),
+            32 => (
+                _mm256_set_epi64x(
+                    inner_h[3] as i64,
+                    inner_h[2] as i64,
+                    inner_h[1] as i64,
+                    inner_h[0] as i64,
+                ),
+                pad_lo,
+                z,
+                len,
+            ),
+            28 => {
+                let h3_pad = (inner_h[3] & 0xffff_ffff_0000_0000) | 0x0000_0000_8000_0000;
+                (
+                    _mm256_set_epi64x(
+                        h3_pad as i64,
+                        inner_h[2] as i64,
+                        inner_h[1] as i64,
+                        inner_h[0] as i64,
+                    ),
+                    z,
+                    z,
+                    len,
+                )
+            }
+            _ => unreachable!(),
+        }
+    }};
+}
+pub(super) use hmac_outer_block_ymm;
 
 /// [`compress`], compiled with BMI1 and BMI2 allowed as well.
 ///
@@ -427,6 +741,21 @@ mod tests {
                 // SAFETY: as above.
                 unsafe { compress_bmi2(h, &mut w, block) };
             }
+        });
+        super::super::tests::check_sha512_kernel(|h, data| {
+            /// # Safety
+            ///
+            /// Requires AVX2, BMI1 and BMI2.
+            #[target_feature(enable = "avx2,bmi1,bmi2")]
+            unsafe fn run(h: &mut [u64; 8], data: &[u8]) {
+                let bswap = bswap256_mask!();
+                for block in data.chunks_exact(128) {
+                    let (mut y0, mut y1, mut y2, mut y3) = load_block_ymm!(block.as_ptr(), bswap);
+                    compress_regs_body!(h, y0, y1, y2, y3);
+                }
+            }
+            // SAFETY: AVX2, BMI1 and BMI2 detected above; 128-byte chunks.
+            unsafe { run(h, data) };
         });
     }
 

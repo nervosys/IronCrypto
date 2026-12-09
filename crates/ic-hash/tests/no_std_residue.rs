@@ -130,6 +130,31 @@ fn digest_leaves_no_run_of_the_message() {
             check::<ic_hash::Sha224>("SHA-224", 64, &mut failures);
             check::<ic_hash::Sha512>("SHA-512", 128, &mut failures);
             check::<ic_hash::Sha384>("SHA-384", 128, &mut failures);
+            check::<ic_hash::Sha3_256>("SHA3-256", 136, &mut failures);
+            check::<ic_hash::Sha3_512>("SHA3-512", 72, &mut failures);
+            for (name, rate, run) in [
+                (
+                    "SHAKE128",
+                    168usize,
+                    ic_hash::Shake128::xof as fn(&[u8], &mut [u8]) -> ic_core::Result<()>,
+                ),
+                ("SHAKE256", 136usize, ic_hash::Shake256::xof),
+            ] {
+                for len in [rate - 24, rate + rate / 2, 2 * rate - 8] {
+                    for fill in [0x3cu8, 0xd2] {
+                        let msg = secret(len, fill);
+                        let img = image(&mut || {
+                            let mut out = [0u8; 64];
+                            run(black_box(&msg), &mut out).unwrap();
+                            black_box(&out);
+                        });
+                        let hits = found(&img, &msg);
+                        if !hits.is_empty() {
+                            failures.push(format!("{name}, {len} bytes, {fill:#x}: {hits:?}"));
+                        }
+                    }
+                }
+            }
             failures
         })
         .unwrap()

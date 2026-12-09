@@ -329,3 +329,13 @@ pub type MlDsa65PreparedVerifyingKey = sign::PreparedVerifyingKey;
 /// [`sign87::PreparedVerifyingKey`]: an ML-DSA-87 verification key decoded
 /// and expanded once, for verifying many signatures under it.
 pub type MlDsa87PreparedVerifyingKey = sign87::PreparedVerifyingKey;
+
+/// [`sign44::PreparedSigningKey`]: an ML-DSA-44 signing key decoded and
+/// expanded once, for signing many messages under it.
+pub type MlDsa44PreparedSigningKey = sign44::PreparedSigningKey;
+/// [`sign::PreparedSigningKey`]: an ML-DSA-65 signing key decoded and
+/// expanded once, for signing many messages under it.
+pub type MlDsa65PreparedSigningKey = sign::PreparedSigningKey;
+/// [`sign87::PreparedSigningKey`]: an ML-DSA-87 signing key decoded and
+/// expanded once, for signing many messages under it.
+pub type MlDsa87PreparedSigningKey = sign87::PreparedSigningKey;
