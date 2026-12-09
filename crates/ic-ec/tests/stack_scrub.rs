@@ -29,8 +29,17 @@
 
 #![cfg(all(feature = "std", not(miri)))]
 
-use ic_core::traits::{KeyAgreement, SignatureScheme};
+use ic_core::traits::{KeyAgreement, RandomSource, SignatureScheme};
 use std::hint::black_box;
+
+struct FixedRng([u8; 66]);
+
+impl RandomSource for FixedRng {
+    fn fill(&mut self, out: &mut [u8]) -> ic_core::Result<()> {
+        out.copy_from_slice(&self.0[..out.len()]);
+        Ok(())
+    }
+}
 
 /// Bytes painted and read back below the probe: more than the largest
 /// scrub checked.
@@ -236,6 +245,46 @@ fn prime_curves(failures: &mut Vec<String>) {
     signature::<EcdsaP256Sha256>("ECDSA P-256", SCRUB_256, SCRUB_256, failures);
     signature::<EcdsaP384Sha384>("ECDSA P-384", SCRUB_WIDE, SCRUB_SIGN_WIDE, failures);
     signature::<p521::EcdsaP521Sha512>("ECDSA P-521", SCRUB_WIDE, SCRUB_SIGN_WIDE, failures);
+
+    // Key generation (rejection sampling + public key + PCT) on all six NIST
+    // structs.
+    let mut seeds = [[0x11u8; 66], [0x5au8; 66]];
+    seeds[0][0] = 0;
+    seeds[1][0] = 0;
+    macro_rules! check_gen {
+        ($name:literal, $ty:ty, $sk:literal, $pk:literal, $scrub:expr) => {{
+            let mut sk = [0u8; $sk];
+            let mut pk = [0u8; $pk];
+            check(
+                $name,
+                $scrub,
+                &mut |w| {
+                    let mut rng = FixedRng(black_box(seeds[w]));
+                    <$ty>::generate(&mut rng, &mut sk, &mut pk).unwrap();
+                    black_box((&sk, &pk));
+                },
+                failures,
+            );
+        }};
+    }
+    check_gen!("ECDH P-256 generate", EcdhP256, 32, 65, SCRUB_256);
+    check_gen!("ECDH P-384 generate", EcdhP384, 48, 97, SCRUB_WIDE);
+    check_gen!("ECDH P-521 generate", p521::EcdhP521, 66, 133, SCRUB_WIDE);
+    check_gen!("ECDSA P-256 generate", EcdsaP256Sha256, 32, 65, SCRUB_256);
+    check_gen!(
+        "ECDSA P-384 generate",
+        EcdsaP384Sha384,
+        48,
+        97,
+        SCRUB_SIGN_WIDE
+    );
+    check_gen!(
+        "ECDSA P-521 generate",
+        p521::EcdsaP521Sha512,
+        66,
+        133,
+        SCRUB_SIGN_WIDE
+    );
 }
 
 /// X448, Ed25519 and Ed448, which FIPS approved-only builds leave out.

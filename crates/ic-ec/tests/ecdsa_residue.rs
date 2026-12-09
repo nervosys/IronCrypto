@@ -25,7 +25,7 @@
 
 #![cfg(all(not(miri), not(debug_assertions)))]
 
-use ic_core::traits::{Digest, KeyAgreement, Mac, SignatureScheme};
+use ic_core::traits::{Digest, KeyAgreement, Mac, RandomSource, SignatureScheme};
 use std::collections::HashSet;
 use std::hint::black_box;
 
@@ -295,6 +295,157 @@ fn signing_leaves_no_key_nonce_or_rfc6979_state() {
             check::<P521>(&mut failures);
             #[cfg(not(ic_approved_only))]
             check::<Bp384>(&mut failures);
+            failures
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failures.is_empty(), "left in dead stack: {failures:?}");
+}
+
+struct TwoDrawRng<'a> {
+    rejected: &'a [u8],
+    accepted: &'a [u8],
+    step: usize,
+}
+
+impl RandomSource for TwoDrawRng<'_> {
+    fn fill(&mut self, out: &mut [u8]) -> ic_core::Result<()> {
+        let src = if self.step == 0 {
+            self.rejected
+        } else {
+            self.accepted
+        };
+        self.step += 1;
+        out.copy_from_slice(src);
+        Ok(())
+    }
+}
+
+/// Build an out-of-range (`>= n`) candidate with distinct bytes so an 8-byte
+/// residue check can tell if a rejected candidate survived on the stack.
+fn rejected_candidate(len: usize, fill: u8) -> Vec<u8> {
+    let mut c: Vec<u8> = (0..len)
+        .map(|i| fill ^ (i as u8).wrapping_mul(37))
+        .collect();
+    // P-256 order starts with 0xffff_ffff_0000_0000..., P-384 starts with
+    // 24 bytes of 0xff, P-521 starts with 0x01 followed by 32 bytes of 0xff
+    // and then 0xfa; setting bytes `0..len/2 + 2` to 0xff exceeds n on all
+    // three curves (even after P-521 masks byte 0 to 0x01), while the lower
+    // half keeps distinct non-repeating bytes.
+    let top = (len / 2 + 2).min(len);
+    for b in &mut c[..top] {
+        *b = 0xff;
+    }
+    c
+}
+
+fn check_generate(
+    name: &str,
+    sk_len: usize,
+    pk_len: usize,
+    qlen: usize,
+    mut gen_fn: impl FnMut(&mut dyn RandomSource, &mut [u8], &mut [u8]),
+    failures: &mut Vec<String>,
+) {
+    for fill in [0x3c, 0xd2] {
+        let mut accepted: Vec<u8> = (0..sk_len)
+            .map(|i| fill ^ (i as u8).wrapping_mul(29))
+            .collect();
+        accepted[0] &= 0x7f;
+        if qlen % 8 != 0 {
+            accepted[0] &= 0x01;
+        }
+        let rejected = rejected_candidate(sk_len, fill ^ 0x55);
+        let mut sk = vec![0u8; sk_len];
+        let mut pk = vec![0u8; pk_len];
+
+        // Warm any generator table first.
+        {
+            let mut rng = TwoDrawRng {
+                rejected: &rejected,
+                accepted: &accepted,
+                step: 0,
+            };
+            gen_fn(&mut rng, &mut sk, &mut pk);
+            assert_eq!(rng.step, 2, "{name}: rejected draw must be rejected");
+            assert_eq!(sk, accepted, "{name}: accepted draw mismatch");
+        }
+
+        let img = image(&mut || {
+            let mut rng = TwoDrawRng {
+                rejected: black_box(&rejected),
+                accepted: black_box(&accepted),
+                step: 0,
+            };
+            gen_fn(&mut rng, &mut sk, &mut pk);
+            black_box((&sk, &pk));
+        });
+        let secrets = vec![
+            ("accepted_d".to_string(), accepted),
+            ("rejected_cand".to_string(), rejected),
+        ];
+        let hits = found(&img, &secrets);
+        if !hits.is_empty() {
+            failures.push(format!("{name}, fill {fill:#x}: {hits:?}"));
+        }
+    }
+}
+
+#[test]
+fn generate_leaves_no_key_or_rejected_candidate() {
+    let failures = std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            let mut failures = Vec::new();
+            check_generate(
+                "EcdhP256::generate",
+                32,
+                65,
+                256,
+                |rng, sk, pk| ic_ec::EcdhP256::generate(rng, sk, pk).unwrap(),
+                &mut failures,
+            );
+            check_generate(
+                "EcdhP384::generate",
+                48,
+                97,
+                384,
+                |rng, sk, pk| ic_ec::EcdhP384::generate(rng, sk, pk).unwrap(),
+                &mut failures,
+            );
+            check_generate(
+                "EcdhP521::generate",
+                66,
+                133,
+                521,
+                |rng, sk, pk| ic_ec::p521::EcdhP521::generate(rng, sk, pk).unwrap(),
+                &mut failures,
+            );
+            check_generate(
+                "EcdsaP256Sha256::generate",
+                32,
+                65,
+                256,
+                |rng, sk, pk| ic_ec::EcdsaP256Sha256::generate(rng, sk, pk).unwrap(),
+                &mut failures,
+            );
+            check_generate(
+                "EcdsaP384Sha384::generate",
+                48,
+                97,
+                384,
+                |rng, sk, pk| ic_ec::EcdsaP384Sha384::generate(rng, sk, pk).unwrap(),
+                &mut failures,
+            );
+            check_generate(
+                "EcdsaP521Sha512::generate",
+                66,
+                133,
+                521,
+                |rng, sk, pk| ic_ec::p521::EcdsaP521Sha512::generate(rng, sk, pk).unwrap(),
+                &mut failures,
+            );
             failures
         })
         .unwrap()

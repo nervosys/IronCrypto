@@ -37,13 +37,13 @@
 
 use super::arith::Field;
 use super::gentable::HasGeneratorTable;
-use super::point::{wnaf_vartime, AffinePoint, Curve, Point};
+use super::point::{wnaf_events_vartime, wnaf_vartime, AffinePoint, Curve, Point};
 
-/// The width of `u1`'s non-adjacent form against the generator's table.
+/// The default width of `u1`'s non-adjacent form against the generator's
+/// table; curves may choose wider static tables via
+/// [`HasGeneratorTable::VERIFY_G_WIDTH`].
+#[cfg(test)]
 pub(crate) const G_WIDTH: u32 = 8;
-
-/// Odd multiples of `G` kept: `1, 3, .., 2^(G_WIDTH-1) - 1` times `G`.
-pub const G_ODD: usize = 1 << (G_WIDTH - 2);
 
 /// The width of `u2`'s non-adjacent form against the public key's table.
 pub(crate) const Q_WIDTH: u32 = 5;
@@ -108,13 +108,17 @@ pub(crate) fn mul_double_vartime<C: HasGeneratorTable>(
     }
     let g = C::odd_generator_multiples();
     let (a_bytes, b_bytes) = (a.to_bytes(), b.to_bytes());
-    let (g_naf, g_len) = wnaf_vartime(a_bytes.as_ref(), G_WIDTH);
+    if C::has_mul_double_vartime_lanes() {
+        let (g_ev, g_cnt) = wnaf_events_vartime(a_bytes.as_ref(), C::VERIFY_G_WIDTH);
+        let (q_ev, q_cnt) = wnaf_events_vartime(b_bytes.as_ref(), Q_WIDTH);
+        if let Some(r) = C::mul_double_vartime_lanes(g, p, &g_ev[..g_cnt], &q_ev[..q_cnt]) {
+            return r;
+        }
+    }
+    let (g_naf, g_len) = wnaf_vartime(a_bytes.as_ref(), C::VERIFY_G_WIDTH);
     let (q_naf, q_len) = wnaf_vartime(b_bytes.as_ref(), Q_WIDTH);
     let len = g_len.max(q_len);
     let (g_naf, q_naf) = (&g_naf[..len], &q_naf[..len]);
-    if let Some(r) = C::mul_double_vartime_lanes(g, p, g_naf, q_naf) {
-        return r;
-    }
     let q: [AffinePoint<C>; Q_ODD] = odd_multiples_affine_vartime(p);
     if let Some(r) = C::mul_double_vartime_fast(g, &q, g_naf, q_naf) {
         return r;
@@ -130,8 +134,8 @@ pub(crate) fn mul_double_vartime<C: HasGeneratorTable>(
 pub(crate) fn joint_vartime<C: Curve>(
     g: &[AffinePoint<C>],
     q: &[AffinePoint<C>],
-    g_naf: &[i8],
-    q_naf: &[i8],
+    g_naf: &[i16],
+    q_naf: &[i16],
 ) -> Point<C> {
     debug_assert_eq!(g_naf.len(), q_naf.len());
     let mut acc = Point::identity();
@@ -236,7 +240,7 @@ mod tests {
                     let gt = C::odd_generator_multiples();
                     let qt: [AffinePoint<C>; Q_ODD] = odd_multiples_affine_vartime(q);
                     let (ab, bb) = (a.to_bytes(), b.to_bytes());
-                    let (gn, gl) = wnaf_vartime(ab.as_ref(), G_WIDTH);
+                    let (gn, gl) = wnaf_vartime(ab.as_ref(), C::VERIFY_G_WIDTH);
                     let (qn, ql) = wnaf_vartime(bb.as_ref(), Q_WIDTH);
                     let len = gl.max(ql);
                     let generic = joint_vartime(gt, &qt, &gn[..len], &qn[..len]);
@@ -271,7 +275,8 @@ mod tests {
     #[test]
     fn the_fast_chains_agree_and_the_ifma_chain_declines_its_exceptions() {
         /// A joint chain from the affine tables of `G` and `Q`.
-        type Chain<C> = fn(&[AffinePoint<C>], &[AffinePoint<C>], &[i8], &[i8]) -> Option<Point<C>>;
+        type Chain<C> =
+            fn(&[AffinePoint<C>], &[AffinePoint<C>], &[i16], &[i16]) -> Option<Point<C>>;
         fn check<C: HasGeneratorTable + crate::nist::ifma::LaneCurve>(count: usize, adx: Chain<C>) {
             let ks = scalars::<C>(count);
             let g = Point::<C>::generator();
@@ -280,12 +285,14 @@ mod tests {
             let chains = |a: &C::Scalar, q: &Point<C>, b: &C::Scalar| {
                 let qt: [AffinePoint<C>; Q_ODD] = odd_multiples_affine_vartime(q);
                 let (ab, bb) = (a.to_bytes(), b.to_bytes());
-                let (gn, gl) = wnaf_vartime(ab.as_ref(), G_WIDTH);
+                let (gn, gl) = wnaf_vartime(ab.as_ref(), C::VERIFY_G_WIDTH);
                 let (qn, ql) = wnaf_vartime(bb.as_ref(), Q_WIDTH);
                 let len = gl.max(ql);
+                let (ge, gcnt) = wnaf_events_vartime(ab.as_ref(), C::VERIFY_G_WIDTH);
+                let (qe, qcnt) = wnaf_events_vartime(bb.as_ref(), Q_WIDTH);
                 let generic = joint_vartime(gt, &qt, &gn[..len], &qn[..len]);
                 let fast = ifma
-                    .map(|t| crate::nist::ifma::joint_vartime(t, gt, q, &gn[..len], &qn[..len]));
+                    .map(|t| crate::nist::ifma::joint_vartime(t, gt, q, &ge[..gcnt], &qe[..qcnt]));
                 let adx = adx(gt, &qt, &gn[..len], &qn[..len]);
                 (generic, fast, adx)
             };
@@ -389,10 +396,10 @@ mod tests {
     /// digit odd and in range and `w - 1` zeros after each non-zero one.
     #[test]
     fn the_non_adjacent_forms_sum_to_the_scalar() {
-        fn check<C: Curve>() {
+        fn check<C: HasGeneratorTable>() {
             for k in scalars::<C>(64) {
                 let bytes = k.to_bytes();
-                for w in [Q_WIDTH, G_WIDTH] {
+                for w in [Q_WIDTH, G_WIDTH, C::VERIFY_G_WIDTH] {
                     let (naf, len) = wnaf_vartime(bytes.as_ref(), w);
                     let bound = (1i16 << (w - 1)) - 1;
                     let mut last: Option<usize> = None;
@@ -400,7 +407,7 @@ mod tests {
                     let mut sum = C::Scalar::ZERO;
                     for i in (0..len).rev() {
                         sum = sum.add(&sum);
-                        let d = naf[i] as i16;
+                        let d = naf[i];
                         if d != 0 {
                             assert!(d % 2 != 0 && -bound <= d && d <= bound, "digit {d}");
                             if let Some(j) = last {

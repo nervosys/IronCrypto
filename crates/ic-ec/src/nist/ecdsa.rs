@@ -25,6 +25,7 @@ use super::arith::{Field, Wiped};
 use super::point::{AffinePoint, Curve, Point};
 use ic_core::traits::internal::Digest;
 use ic_core::traits::internal::Mac;
+use ic_core::traits::RandomSource;
 use ic_core::{ensure, Result, Zeroize};
 
 /// A curve paired with the hash and MAC its signatures use.
@@ -297,6 +298,73 @@ fn load_private_key<C: Curve>(bytes: &[u8]) -> Result<C::Scalar> {
     Ok(d)
 }
 
+/// The pairwise consistency test for a generated signing key pair
+/// (FIPS 140-3 §10.3.A.2): sign a fixed probe message with deterministic
+/// RFC 6979 ECDSA and verify the signature against `public_key`.
+///
+/// Does not enter the module error state itself so unit tests can exercise
+/// mismatch rejection; [`generate`] wraps it in
+/// [`ic_core::module::conditional_self_test`].
+#[inline(never)]
+fn pairwise_consistency<C: EcdsaCurve>(private_key: &[u8], public_key: &[u8]) -> Result<()> {
+    const PROBE: &[u8] = b"ic-ec/ecdsa-pairwise-consistency";
+    let sig_len = 2 * C::SCALAR_BYTES;
+    let mut sig = [0u8; 2 * MAX_SCALAR];
+    let ok = sign_unscrubbed::<C>(private_key, PROBE, &mut sig[..sig_len]).and_then(|()| {
+        let digest = C::Digest::digest(PROBE);
+        verify_digest::<C>(public_key, digest.as_ref(), &sig[..sig_len])
+    });
+    sig.zeroize();
+    ok.map_err(|_| {
+        ic_core::err!(
+            SelfTestFailed,
+            "ecdsa key pair failed its pairwise consistency test; the key is withheld"
+        )
+    })
+}
+
+/// Generate an ECDSA key pair by rejection sampling onto `[1, n - 1]`
+/// (FIPS 186-5 Appendix A.2.2).
+///
+/// Writes the big-endian private scalar into `private_out` and the SEC1
+/// uncompressed public key into `public_out`. Runs the FIPS 140-3 §10.3.A.2
+/// pairwise consistency test (deterministic sign + verify) before returning;
+/// a consistency failure enters the module error state (`SelfTestFailed`). On
+/// any error after length checks, both output buffers are wiped.
+pub fn generate<C: EcdsaCurve, R: RandomSource + ?Sized>(
+    rng: &mut R,
+    private_out: &mut [u8],
+    public_out: &mut [u8],
+) -> Result<()> {
+    ic_core::module::operational()?;
+    ensure!(
+        private_out.len() == C::SCALAR_BYTES,
+        InvalidLength,
+        "ecdsa private key buffer"
+    );
+    ensure!(
+        public_out.len() == 1 + 2 * C::FIELD_BYTES,
+        InvalidLength,
+        "ecdsa public key buffer"
+    );
+    let sampled = super::ecdh::sample_private_key::<C, R>(rng, private_out);
+    ic_core::stack_scrub::<{ super::arith::DECODE_SCRUB }>();
+    let outcome = sampled
+        .and_then(|()| public_key_unscrubbed::<C>(private_out, public_out))
+        .and_then(|()| {
+            ic_core::module::conditional_self_test(pairwise_consistency::<C>(
+                private_out,
+                public_out,
+            ))
+        });
+    if outcome.is_err() {
+        private_out.zeroize();
+        public_out.zeroize();
+    }
+    scrub_sign_stack::<C>();
+    outcome
+}
+
 /// Compute the public key, SEC1 uncompressed.
 pub fn public_key<C: EcdsaCurve>(private_key: &[u8], out: &mut [u8]) -> Result<()> {
     ic_core::module::operational()?;
@@ -497,12 +565,12 @@ fn verify_digest<C: EcdsaCurve>(public_key: &[u8], digest: &[u8], signature: &[u
 
     // r and s must both be canonical and non-zero. A non-canonical encoding is
     // rejected rather than reduced, so a signature has exactly one valid byte
-    // representation.
-    let r = C::scalar_from_slice(&signature[..n]).ok_or(ic_core::err!(
+    // representation. Everything in verification is public.
+    let r = C::scalar_from_slice_public(&signature[..n]).ok_or(ic_core::err!(
         MalformedEncoding,
         "ecdsa r is not less than n"
     ))?;
-    let s = C::scalar_from_slice(&signature[n..]).ok_or(ic_core::err!(
+    let s = C::scalar_from_slice_public(&signature[n..]).ok_or(ic_core::err!(
         MalformedEncoding,
         "ecdsa s is not less than n"
     ))?;
@@ -523,15 +591,16 @@ fn verify_digest<C: EcdsaCurve>(public_key: &[u8], digest: &[u8], signature: &[u
     // The signature is valid when x(point) mod n = r, x in [0, p). Every
     // curve here has n < p < 2n, so that is x = r, or x = r + n where r + n
     // is below p; both are checked against the Jacobian X as x * Z^2 = X,
-    // which saves the inversion to affine. Everything here is public.
-    let r_bytes = r.to_bytes();
+    // which saves the inversion to affine. `&signature[..n]` is already the
+    // canonical encoding of `r`. Everything here is public.
+    let r_bytes = &signature[..n];
     let mut xs = [C::Field::ZERO; 2];
     let mut count = 0;
-    if let Some(x) = C::field_from_slice(r_bytes.as_ref()) {
+    if let Some(x) = C::field_from_slice_public(r_bytes) {
         xs[count] = x;
         count += 1;
     }
-    if let Some(x) = r_plus_n::<C>(r_bytes.as_ref()).and_then(|b| C::field_from_slice(&b[..n])) {
+    if let Some(x) = r_plus_n::<C>(r_bytes).and_then(|b| C::field_from_slice_public(&b[..n])) {
         xs[count] = x;
         count += 1;
     }
@@ -543,16 +612,15 @@ fn verify_digest<C: EcdsaCurve>(public_key: &[u8], digest: &[u8], signature: &[u
 }
 
 /// `r + n` as big-endian bytes of the scalar width, or `None` if it does not
-/// fit. `n` is `-1 + 1` in the scalar ring's encoding, added back by hand.
+/// fit.
 fn r_plus_n<C: Curve>(r: &[u8]) -> Option<[u8; MAX_SCALAR]> {
     let len = r.len();
-    let n_minus_1 = C::Scalar::ZERO.sub(&C::Scalar::ONE).to_bytes();
-    let n_minus_1 = n_minus_1.as_ref();
+    let n_bytes = C::Scalar::MODULUS_BYTES;
+    let n_bytes = n_bytes.as_ref();
     let mut out = [0u8; MAX_SCALAR];
-    // r + (n - 1) + 1, least significant byte first.
-    let mut carry = 1u16;
+    let mut carry = 0u16;
     for i in (0..len).rev() {
-        let s = r[i] as u16 + n_minus_1[i] as u16 + carry;
+        let s = r[i] as u16 + n_bytes[i] as u16 + carry;
         out[i] = s as u8;
         carry = s >> 8;
     }
@@ -564,11 +632,9 @@ fn is_high_s<C: Curve>(s: &C::Scalar) -> bool {
     let bytes = s.to_bytes();
     let bytes = bytes.as_ref();
 
-    // n/2, by shifting the modulus encoding right one bit.
-    let n_bytes = C::Scalar::ZERO.sub(&C::Scalar::ONE).to_bytes();
+    // floor(n / 2), by shifting the odd modulus encoding right one bit.
+    let n_bytes = C::Scalar::MODULUS_BYTES;
     let n_bytes = n_bytes.as_ref();
-    // `n - 1` encoded; adding one back gives n, but the top bit of n/2 is what
-    // matters and n is odd, so (n-1)/2 == n/2 rounded down.
     let mut half = [0u8; MAX_SCALAR];
     let len = n_bytes.len();
     let mut carry = 0u8;
@@ -829,9 +895,9 @@ mod tests {
                 black_box(Point::<C>::mul_double(&black_box(u1), &q, &black_box(u2)));
             });
             {
-                use super::super::point::wnaf_vartime;
+                use super::super::point::{wnaf_events_vartime, wnaf_vartime};
                 use super::super::verify::{
-                    joint_vartime, odd_multiples_affine_vartime, G_WIDTH, Q_ODD, Q_WIDTH,
+                    joint_vartime, odd_multiples_affine_vartime, Q_ODD, Q_WIDTH,
                 };
                 ns("  Q's odd multiples, affine", 3000, || {
                     black_box(odd_multiples_affine_vartime::<C, Q_ODD>(&black_box(q)));
@@ -840,17 +906,18 @@ mod tests {
                 let gt = C::odd_generator_multiples();
                 let (ab, bb) = (u1.to_bytes(), u2.to_bytes());
                 ns("  both non-adjacent forms", 3000, || {
-                    black_box(wnaf_vartime(black_box(ab.as_ref()), G_WIDTH));
-                    black_box(wnaf_vartime(black_box(bb.as_ref()), Q_WIDTH));
+                    black_box(wnaf_events_vartime(
+                        black_box(ab.as_ref()),
+                        C::VERIFY_G_WIDTH,
+                    ));
+                    black_box(wnaf_events_vartime(black_box(bb.as_ref()), Q_WIDTH));
                 });
-                let (gn, gl) = wnaf_vartime(ab.as_ref(), G_WIDTH);
+                let (gn, gl) = wnaf_vartime(ab.as_ref(), C::VERIFY_G_WIDTH);
                 let (qn, ql) = wnaf_vartime(bb.as_ref(), Q_WIDTH);
+                let (ge, gcnt) = wnaf_events_vartime(ab.as_ref(), C::VERIFY_G_WIDTH);
+                let (qe, qcnt) = wnaf_events_vartime(bb.as_ref(), Q_WIDTH);
                 let len = gl.max(ql);
-                let adds = gn[..len]
-                    .iter()
-                    .chain(&qn[..len])
-                    .filter(|d| **d != 0)
-                    .count();
+                let adds = gcnt + qcnt;
                 std::println!("  {len} doublings, {adds} additions");
                 ns("  the chain, fast where there is one", 300, || {
                     black_box(
@@ -860,7 +927,7 @@ mod tests {
                 });
                 ns("  the chain from Q itself, where there is one", 300, || {
                     black_box(
-                        C::mul_double_vartime_lanes(gt, &q, &gn[..len], &qn[..len])
+                        C::mul_double_vartime_lanes(gt, &q, &ge[..gcnt], &qe[..qcnt])
                             .unwrap_or_else(Point::identity),
                     );
                 });
@@ -981,5 +1048,241 @@ mod tests {
             nonces_agree::<BrainpoolP384r1>();
             nonces_agree::<BrainpoolP512r1>();
         }
+    }
+
+    struct ScriptRng {
+        draws: std::vec::Vec<std::vec::Vec<u8>>,
+        pos: usize,
+        fallback: Option<u8>,
+        fail_after: Option<usize>,
+        calls: usize,
+    }
+
+    impl ScriptRng {
+        fn sequence(draws: std::vec::Vec<std::vec::Vec<u8>>) -> Self {
+            Self {
+                draws,
+                pos: 0,
+                fallback: None,
+                fail_after: None,
+                calls: 0,
+            }
+        }
+
+        fn constant(byte: u8) -> Self {
+            Self {
+                draws: std::vec::Vec::new(),
+                pos: 0,
+                fallback: Some(byte),
+                fail_after: None,
+                calls: 0,
+            }
+        }
+
+        fn failing(fail_after: usize) -> Self {
+            Self {
+                draws: std::vec::Vec::new(),
+                pos: 0,
+                fallback: Some(0x42),
+                fail_after: Some(fail_after),
+                calls: 0,
+            }
+        }
+    }
+
+    impl RandomSource for ScriptRng {
+        fn fill(&mut self, out: &mut [u8]) -> Result<()> {
+            if self.fail_after == Some(self.calls) {
+                return Err(ic_core::err!(EntropyFailure, "mock rng failure"));
+            }
+            self.calls += 1;
+            if self.pos < self.draws.len() {
+                out.copy_from_slice(&self.draws[self.pos]);
+                self.pos += 1;
+                Ok(())
+            } else if let Some(b) = self.fallback {
+                out.fill(b);
+                Ok(())
+            } else {
+                Err(ic_core::err!(EntropyFailure, "mock rng exhausted"))
+            }
+        }
+    }
+
+    fn add_one_be(bytes: &[u8]) -> std::vec::Vec<u8> {
+        let mut out = bytes.to_vec();
+        let mut carry = 1u16;
+        for b in out.iter_mut().rev() {
+            let s = *b as u16 + carry;
+            *b = s as u8;
+            carry = s >> 8;
+        }
+        assert_eq!(carry, 0);
+        out
+    }
+
+    fn sub_one_be(bytes: &[u8]) -> std::vec::Vec<u8> {
+        let mut out = bytes.to_vec();
+        let mut borrow = 1u16;
+        for b in out.iter_mut().rev() {
+            let d = (*b as u16).wrapping_sub(borrow);
+            *b = d as u8;
+            borrow = (d >> 8) & 1;
+        }
+        assert_eq!(borrow, 0);
+        out
+    }
+
+    fn test_ecdsa_generate_for<C: EcdsaCurve>() {
+        let sk_len = C::SCALAR_BYTES;
+        let pk_len = 1 + 2 * C::FIELD_BYTES;
+        let sig_len = 2 * C::SCALAR_BYTES;
+        let order = C::Scalar::MODULUS_BYTES;
+        let order = order.as_ref();
+
+        let zero = std::vec![0u8; sk_len];
+        let mut one = std::vec![0u8; sk_len];
+        one[sk_len - 1] = 1;
+        let n_minus_1 = sub_one_be(order);
+        let n_exact = order.to_vec();
+        let n_plus_1 = add_one_be(order);
+        let all_ff = std::vec![0xffu8; sk_len];
+
+        // Reject 0, n, n+1, 0xff..ff, then accept 1.
+        let mut rng = ScriptRng::sequence(std::vec![
+            zero,
+            n_exact.clone(),
+            n_plus_1,
+            all_ff,
+            one.clone(),
+        ]);
+        let mut sk = std::vec![0xaau8; sk_len];
+        let mut pk = std::vec![0xbbu8; pk_len];
+        generate::<C, _>(&mut rng, &mut sk, &mut pk).unwrap();
+        assert_eq!(rng.calls, 5, "{}", C::NAME);
+        assert_eq!(sk, one, "{}", C::NAME);
+
+        // Sign/verify round-trip with generated key pair.
+        let mut sig = std::vec![0u8; sig_len];
+        sign::<C>(&sk, b"generated ecdsa key", &mut sig).unwrap();
+        verify::<C>(&pk, b"generated ecdsa key", &sig).unwrap();
+        sig[0] ^= 1;
+        assert!(verify::<C>(&pk, b"generated ecdsa key", &sig).is_err());
+
+        // Reject n, then accept n - 1, and round-trip sign/verify.
+        let mut rng = ScriptRng::sequence(std::vec![n_exact, n_minus_1.clone()]);
+        generate::<C, _>(&mut rng, &mut sk, &mut pk).unwrap();
+        assert_eq!(rng.calls, 2, "{}", C::NAME);
+        assert_eq!(sk, n_minus_1, "{}", C::NAME);
+        sign::<C>(&sk, b"n-1 key", &mut sig).unwrap();
+        verify::<C>(&pk, b"n-1 key", &sig).unwrap();
+
+        // Retry exhaustion wipes both outputs and does not trip error state.
+        let mut stuck = ScriptRng::constant(0);
+        sk.fill(0xcc);
+        pk.fill(0xdd);
+        let err = generate::<C, _>(&mut stuck, &mut sk, &mut pk).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ic_core::ErrorKind::EntropyFailure,
+            "{}",
+            C::NAME
+        );
+        assert_eq!(stuck.calls, 64, "{}", C::NAME);
+        assert!(sk.iter().all(|&b| b == 0));
+        assert!(pk.iter().all(|&b| b == 0));
+        assert!(!ic_core::module::in_error_state());
+
+        // RNG error wipes outputs.
+        let mut failing = ScriptRng::failing(0);
+        sk.fill(0xee);
+        pk.fill(0xff);
+        let err = generate::<C, _>(&mut failing, &mut sk, &mut pk).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ic_core::ErrorKind::EntropyFailure,
+            "{}",
+            C::NAME
+        );
+        assert!(sk.iter().all(|&b| b == 0));
+        assert!(pk.iter().all(|&b| b == 0));
+
+        // Bad lengths return InvalidLength without touching RNG.
+        let mut untouched = ScriptRng::constant(1);
+        for (slen, plen) in [
+            (sk_len - 1, pk_len),
+            (sk_len + 1, pk_len),
+            (sk_len, pk_len - 1),
+            (sk_len, pk_len + 1),
+        ] {
+            let mut s = std::vec![0u8; slen];
+            let mut p = std::vec![0u8; plen];
+            let err = generate::<C, _>(&mut untouched, &mut s, &mut p).unwrap_err();
+            assert_eq!(err.kind(), ic_core::ErrorKind::InvalidLength);
+        }
+        assert_eq!(untouched.calls, 0);
+
+        // Pairwise consistency test accepts matching pairs and rejects
+        // crossed or bit-flipped pairs.
+        let mut sk_a = std::vec![0u8; sk_len];
+        let mut pk_a = std::vec![0u8; pk_len];
+        let mut sk_b = std::vec![0u8; sk_len];
+        let mut pk_b = std::vec![0u8; pk_len];
+        let mut two = std::vec![0u8; sk_len];
+        two[sk_len - 1] = 2;
+        generate::<C, _>(
+            &mut ScriptRng::sequence(std::vec![one]),
+            &mut sk_a,
+            &mut pk_a,
+        )
+        .unwrap();
+        generate::<C, _>(
+            &mut ScriptRng::sequence(std::vec![two]),
+            &mut sk_b,
+            &mut pk_b,
+        )
+        .unwrap();
+        pairwise_consistency::<C>(&sk_a, &pk_a).unwrap();
+        pairwise_consistency::<C>(&sk_b, &pk_b).unwrap();
+        assert_eq!(
+            pairwise_consistency::<C>(&sk_a, &pk_b).unwrap_err().kind(),
+            ic_core::ErrorKind::SelfTestFailed
+        );
+        let mut flipped = pk_a.clone();
+        flipped[1] ^= 1;
+        assert_eq!(
+            pairwise_consistency::<C>(&sk_a, &flipped)
+                .unwrap_err()
+                .kind(),
+            ic_core::ErrorKind::SelfTestFailed
+        );
+    }
+
+    #[test]
+    fn ecdsa_generate_rejection_sampling_and_pct() {
+        test_ecdsa_generate_for::<P256>();
+        test_ecdsa_generate_for::<P384>();
+        test_ecdsa_generate_for::<crate::p521::P521>();
+    }
+
+    #[test]
+    fn p521_ecdsa_generate_masks_top_seven_unused_bits() {
+        let mut draw_fe = std::vec![0x55u8; 66];
+        draw_fe[0] = 0xfe;
+        let mut rng = ScriptRng::sequence(std::vec![draw_fe.clone()]);
+        let mut sk = [0u8; 66];
+        let mut pk = [0u8; 133];
+        crate::p521::EcdsaP521Sha512::generate(&mut rng, &mut sk, &mut pk).unwrap();
+        assert_eq!(rng.calls, 1);
+        assert_eq!(sk[0], 0x00);
+        assert_eq!(&sk[1..], &draw_fe[1..]);
+
+        let mut draw_ff = std::vec![0x11u8; 66];
+        draw_ff[0] = 0xff;
+        let mut rng = ScriptRng::sequence(std::vec![draw_ff.clone()]);
+        crate::p521::EcdsaP521Sha512::generate(&mut rng, &mut sk, &mut pk).unwrap();
+        assert_eq!(rng.calls, 1);
+        assert_eq!(sk[0], 0x01);
+        assert_eq!(&sk[1..], &draw_ff[1..]);
     }
 }

@@ -550,6 +550,23 @@ pub(crate) fn to_be_bytes<const N: usize>(limbs: &[u64; N], out: &mut [u8]) {
     }
 }
 
+/// Encode `limbs` (little-endian 64-bit words) into `B` big-endian bytes at
+/// compile time, for exposing a ring's modulus in canonical byte order.
+pub(crate) const fn modulus_to_be_bytes<const N: usize, const B: usize>(
+    limbs: [u64; N],
+) -> [u8; B] {
+    let mut out = [0u8; B];
+    let mut i = 0;
+    while i < B {
+        let byte_from_lsb = B - 1 - i;
+        let limb = byte_from_lsb / 8;
+        let shift = (byte_from_lsb % 8) * 8;
+        out[i] = (limbs[limb] >> shift) as u8;
+        i += 1;
+    }
+    out
+}
+
 /// `-m^-1 mod 2^64`, by Newton iteration.
 ///
 /// `x_{k+1} = x_k * (2 - m * x_k)` doubles the number of correct bits each
@@ -577,6 +594,8 @@ pub trait Field: Copy + Clone + core::fmt::Debug + PartialEq + Eq + Sized {
     const ZERO: Self;
     /// The multiplicative identity.
     const ONE: Self;
+    /// The ring modulus in canonical big-endian bytes.
+    const MODULUS_BYTES: Self::Bytes;
 
     /// Ring addition.
     fn add(&self, rhs: &Self) -> Self;
@@ -597,6 +616,13 @@ pub trait Field: Copy + Clone + core::fmt::Debug + PartialEq + Eq + Sized {
 
     /// Decode a canonical encoding, rejecting values at or above the modulus.
     fn from_bytes(bytes: &Self::Bytes) -> Option<Self>;
+    /// Decode a canonical encoding of a **public** value (such as a public-key
+    /// coordinate or an ECDSA signature component), rejecting values at or
+    /// above the modulus. Skips the stack scrub and secret-slot wipe of
+    /// [`Self::from_bytes`]; never call this on a private key or nonce.
+    fn from_bytes_public(bytes: &Self::Bytes) -> Option<Self> {
+        Self::from_bytes(bytes)
+    }
     /// Decode, reducing rather than rejecting.
     fn from_bytes_reduced(bytes: &Self::Bytes) -> Self;
     /// Encode canonically.
@@ -1110,6 +1136,8 @@ macro_rules! mont_field {
                 },
                 Self::R2,
             ));
+            const MODULUS_BYTES: Self::Bytes =
+                $crate::nist::arith::modulus_to_be_bytes::<$limbs, $bytes>(Self::MODULUS);
 
             #[inline]
             fn add(&self, other: &Self) -> Self {
@@ -1163,6 +1191,16 @@ macro_rules! mont_field {
                 let value = Self::from_bytes_unscrubbed(bytes);
                 ic_core::stack_scrub::<{ $crate::nist::arith::DECODE_SCRUB }>();
                 value
+            }
+
+            #[inline]
+            fn from_bytes_public(bytes: &Self::Bytes) -> Option<Self> {
+                let limbs = $crate::nist::arith::from_be_bytes::<$limbs>(bytes.as_ref());
+                let (_, borrow) = $crate::nist::arith::sbb(limbs, Self::MODULUS);
+                if borrow == 0 {
+                    return None;
+                }
+                Some(Self::to_mont(limbs))
             }
 
             fn from_bytes_reduced(bytes: &Self::Bytes) -> Self {

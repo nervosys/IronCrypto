@@ -104,6 +104,12 @@ macro_rules! weierstrass_curve {
                 Fp::from_bytes(&b)
             }
 
+            #[inline]
+            fn field_from_slice_public(bytes: &[u8]) -> Option<Fp> {
+                let b: &[u8; $bytes] = bytes.try_into().ok()?;
+                Fp::from_bytes_public(b)
+            }
+
             fn scalar_from_slice(bytes: &[u8]) -> Option<Fn> {
                 let mut b = [0u8; $bytes];
                 if bytes.len() != $bytes {
@@ -114,6 +120,12 @@ macro_rules! weierstrass_curve {
                 // A private key's copy, wiped: without `std` nothing else clears it.
                 ic_core::Zeroize::zeroize(&mut b);
                 k
+            }
+
+            #[inline]
+            fn scalar_from_slice_public(bytes: &[u8]) -> Option<Fn> {
+                let b: &[u8; $bytes] = bytes.try_into().ok()?;
+                Fn::from_bytes_public(b)
             }
 
             fn scalar_reduce_slice(bytes: &[u8]) -> Fn {

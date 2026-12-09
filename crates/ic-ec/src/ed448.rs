@@ -49,6 +49,28 @@ const MASK: u64 = (1 << 56) - 1;
 // The constants below were read from RFC 8032 Table 2 by script, which also
 // checked that the basepoint is on the curve and that d is a non-square.
 
+/// p = 2^448 - 2^224 - 1, in seven little-endian 64-bit words, for divsteps
+/// inversion and ADX negation.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+pub(super) const P_WORDS: [u64; 7] = [
+    u64::MAX,
+    u64::MAX,
+    u64::MAX,
+    0xffff_fffe_ffff_ffff,
+    u64::MAX,
+    u64::MAX,
+    u64::MAX,
+];
+
+/// The Ed448 prime for `nist::safegcd::invert_448`.
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+struct Fp448Modulus;
+
+#[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+impl crate::nist::safegcd::Modulus<8> for Fp448Modulus {
+    const INFO: crate::nist::safegcd::ModInfo<8> = crate::nist::safegcd::ModInfo::new(P_WORDS);
+}
+
 /// p = 2^448 - 2^224 - 1, in limbs.
 const P: [u64; 8] = [MASK, MASK, MASK, MASK, MASK - 1, MASK, MASK, MASK];
 
@@ -331,19 +353,38 @@ impl Fe {
         x223.square_n(223).mul(&x222)
     }
 
-    /// `self^(p - 2)`: the inverse, and zero for zero.
-    /// p - 2 = 4 * ((p - 3) / 4) + 1.
+    /// `self^-1` in GF(p), with zero for zero: Bernstein-Yang divsteps on
+    /// 64-bit targets (`nist::safegcd::invert_448`), Fermat exponentiation
+    /// elsewhere.
     pub(crate) fn invert(&self) -> Fe {
+        #[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+        {
+            let w = self.to_words();
+            Fe::from_words(&crate::nist::safegcd::invert_448::<Fp448Modulus>(&w))
+        }
+        #[cfg(not(all(target_pointer_width = "64", not(ic_limb32))))]
+        {
+            self.invert_fermat()
+        }
+    }
+
+    /// `self^(p - 2)`: the inverse by Fermat (`p - 2 = 4 * ((p - 3) / 4) + 1`),
+    /// fallback on 32-bit targets and the tests' reference for divsteps.
+    #[cfg(any(test, not(all(target_pointer_width = "64", not(ic_limb32)))))]
+    pub(crate) fn invert_fermat(&self) -> Fe {
         self.pow_p34().square_n(2).mul(self)
     }
 
     /// Seven words, any 448-bit value, as limbs: the form of the MULX/ADX
-    /// kernels (`crate::x448`'s, and verification's here) to this one's.
-    /// Each limb is below 2^56.
+    /// kernels (`crate::x448`'s, and verification's here) and divsteps to
+    /// this one's. Each limb is below 2^56.
     #[cfg_attr(
-        not(all(
-            target_arch = "x86_64",
-            not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+        not(any(
+            all(target_pointer_width = "64", not(ic_limb32)),
+            all(
+                target_arch = "x86_64",
+                not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+            )
         )),
         allow(dead_code)
     )]
@@ -361,11 +402,15 @@ impl Fe {
         Fe(l)
     }
 
-    /// The canonical value as seven words, for the MULX/ADX kernels.
+    /// The canonical value as seven words, for the MULX/ADX kernels and
+    /// divsteps inversion.
     #[cfg_attr(
-        not(all(
-            target_arch = "x86_64",
-            not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+        not(any(
+            all(target_pointer_width = "64", not(ic_limb32)),
+            all(
+                target_arch = "x86_64",
+                not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+            )
         )),
         allow(dead_code)
     )]
@@ -686,6 +731,7 @@ impl Point {
     }
 
     /// Whether the two represent the same point.
+    #[cfg(any(test, not(all(target_pointer_width = "64", not(ic_limb32)))))]
     fn eq(&self, o: &Point) -> bool {
         bool::from(
             self.x
@@ -720,33 +766,41 @@ fn mul_basepoint(k: &[u8; LEN]) -> Point {
     }
 }
 
-/// Fill the basepoint table now; see [`crate::prepare`].
+/// Fill the basepoint table (and verification's basepoint table on x86-64)
+/// now; see [`crate::prepare`].
 #[cfg(feature = "std")]
 pub(crate) fn prepare_table() {
     basepoint_table::prepare();
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    adx::prepare_verify_table();
 }
 
-/// The width-5 NAF of a little-endian scalar below 2^456: odd digits in
-/// -15..=15, least significant first, with at least four zeros after each
-/// non-zero one. Variable time, and so for public scalars only.
-///
-/// A negative digit adds to the remainder, which can then reach 2^456 but
-/// not pass it, so 457 digits always suffice; the eight limbs hold 512 bits.
-fn wnaf5(k: &[u8; LEN]) -> [i8; 8 * LEN + 1] {
+/// Width-`W` non-adjacent form of a little-endian scalar below `2^456`: odd
+/// digits in `-(2^(W-1)-1)..=(2^(W-1)-1)`, least significant first, with at
+/// least `W - 1` zeros after each non-zero digit. Variable time, for public
+/// scalars only.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn wnaf<const W: u32>(k: &[u8; LEN]) -> [i16; 8 * LEN + 1] {
+    const { assert!(W >= 2 && W <= 10) };
+    let mask = (1u64 << W) - 1;
+    let half = 1i64 << (W - 1);
+    let modulus = 1i64 << W;
     let mut x = [0u64; 8];
     for (i, b) in k.iter().enumerate() {
         x[i / 8] |= u64::from(*b) << (8 * (i % 8));
     }
-    let mut naf = [0i8; 8 * LEN + 1];
+    let mut naf = [0i16; 8 * LEN + 1];
     let mut i = 0;
     while x.iter().any(|w| *w != 0) {
         if x[0] & 1 == 1 {
-            let mut d = (x[0] & 31) as i64;
-            if d >= 16 {
-                d -= 32;
+            let mut d = (x[0] & mask) as i64;
+            if d >= half {
+                d -= modulus;
             }
-            naf[i] = d as i8;
-            // x -= d, which leaves the low five bits zero.
+            naf[i] = d as i16;
             let (v, mut carry) = if d > 0 {
                 (d as u64, false)
             } else {
@@ -780,6 +834,13 @@ fn wnaf5(k: &[u8; LEN]) -> [i8; 8 * LEN + 1] {
         i += 1;
     }
     naf
+}
+
+/// The width-5 NAF of a little-endian scalar below 2^456: odd digits in
+/// -15..=15, least significant first, with at least four zeros after each
+/// non-zero one. Variable time, and so for public scalars only.
+fn wnaf5(k: &[u8; LEN]) -> [i8; 8 * LEN + 1] {
+    wnaf::<5>(k).map(|d| d as i8)
 }
 
 /// `[1]P, [3]P .. [15]P`.
@@ -1094,8 +1155,14 @@ fn mul_add(k: &[u8; LEN], s: &[u8; LEN], r: &[u8; LEN]) -> [u8; LEN] {
 }
 
 /// Whether a signature's S is below L, as RFC 8032 section 5.2.7 requires.
+/// Public input (verification only).
 fn is_canonical(s: &[u8; LEN]) -> bool {
-    reduce(s) == *s
+    for i in (0..LEN).rev() {
+        if s[i] != L_BYTES[i] {
+            return s[i] < L_BYTES[i];
+        }
+    }
+    false
 }
 
 /// `SHAKE256(dom4(0, context) || parts..., 114)`, reduced mod L.
@@ -1420,20 +1487,53 @@ impl Ed448VerifyKey {
             MalformedEncoding,
             "ed448 signature S is not reduced"
         );
-        let r = Point::decompress(&big_r).ok_or(ic_core::err!(
-            MalformedEncoding,
-            "ed448 signature R is not on the curve or not canonical"
-        ))?;
-        ensure!(
-            !r.has_small_order(),
-            MalformedEncoding,
-            "ed448 signature R has small order"
-        );
 
         let k = hash_to_scalar(context, &[&big_r, &self.compressed, message]);
-        let lhs = double_mul_vartime(&self.neg_a, &k, &s);
-        ensure!(lhs.eq(&r), AuthenticationFailed, "ed448");
-        Ok(())
+
+        // On 64-bit targets `Fe::invert` uses divsteps (~2 us), well below
+        // `Point::decompress`'s square-root exponentiation (~7 us). As in
+        // Ed25519's `verdict`, compress `lhs = [S]B + [k](-A)` and compare
+        // its canonical encoding against `big_r`; decode `big_r` only on a
+        // mismatch to preserve the exact `MalformedEncoding` vs
+        // `AuthenticationFailed` classification.
+        #[cfg(all(target_pointer_width = "64", not(ic_limb32)))]
+        {
+            let lhs = double_mul_vartime(&self.neg_a, &k, &s);
+            if lhs.compress() == big_r {
+                ensure!(
+                    !lhs.has_small_order(),
+                    MalformedEncoding,
+                    "ed448 signature R has small order"
+                );
+                return Ok(());
+            }
+            let r = Point::decompress(&big_r).ok_or(ic_core::err!(
+                MalformedEncoding,
+                "ed448 signature R is not on the curve or not canonical"
+            ))?;
+            ensure!(
+                !r.has_small_order(),
+                MalformedEncoding,
+                "ed448 signature R has small order"
+            );
+            Err(ic_core::err!(AuthenticationFailed, "ed448"))
+        }
+
+        #[cfg(not(all(target_pointer_width = "64", not(ic_limb32))))]
+        {
+            let r = Point::decompress(&big_r).ok_or(ic_core::err!(
+                MalformedEncoding,
+                "ed448 signature R is not on the curve or not canonical"
+            ))?;
+            ensure!(
+                !r.has_small_order(),
+                MalformedEncoding,
+                "ed448 signature R has small order"
+            );
+            let lhs = double_mul_vartime(&self.neg_a, &k, &s);
+            ensure!(lhs.eq(&r), AuthenticationFailed, "ed448");
+            Ok(())
+        }
     }
 }
 
@@ -2219,5 +2319,60 @@ mod tests {
         let mut enc = b.compress();
         enc[56] ^= 0x80;
         assert!(Point::decompress(&enc).unwrap().eq(&b.negate()));
+    }
+
+    #[test]
+    fn divsteps_inversion_matches_fermat() {
+        let mut cases = std::vec![
+            Fe::ZERO,
+            Fe::ONE,
+            Fe::ONE.neg(),
+            Fe::ONE.add(&Fe::ONE),
+            Fe(BASE_X),
+            Fe(BASE_Y),
+            Fe(D),
+        ];
+        // Powers of 2 across all 8 limbs.
+        let mut pow = Fe::ONE;
+        for _ in 0..32 {
+            pow = pow.add(&pow);
+            cases.push(pow);
+            cases.push(pow.neg());
+        }
+        let mut st = 0x0448_1234_5678_9abcu64;
+        for _ in 0..32 {
+            let mut l = [0u64; 8];
+            for x in &mut l {
+                st ^= st << 13;
+                st ^= st >> 7;
+                st ^= st << 17;
+                *x = st & MASK;
+            }
+            cases.push(Fe(l));
+        }
+        for x in cases {
+            assert_eq!(x.invert().to_bytes(), x.invert_fermat().to_bytes());
+        }
+    }
+
+    #[test]
+    fn is_canonical_matches_reduce() {
+        let mut l_minus_1 = L_BYTES;
+        l_minus_1[0] -= 1;
+        let mut l_plus_1 = L_BYTES;
+        l_plus_1[0] += 1;
+        let mut high_byte = [0u8; LEN];
+        high_byte[LEN - 1] = 1;
+        for s in [
+            [0u8; LEN],
+            [1u8; LEN],
+            l_minus_1,
+            L_BYTES,
+            l_plus_1,
+            high_byte,
+            [0xffu8; LEN],
+        ] {
+            assert_eq!(is_canonical(&s), reduce(&s) == s);
+        }
     }
 }

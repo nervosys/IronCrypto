@@ -13,7 +13,7 @@ use crate::mont_field;
 use crate::nist::arith::{sqrt_p3mod4, Field};
 use crate::nist::point::Curve;
 use crate::nist::{ecdh, ecdsa};
-use ic_core::traits::{Algorithm, KeyAgreement, SelfTest, SignatureScheme};
+use ic_core::traits::{Algorithm, KeyAgreement, RandomSource, SelfTest, SignatureScheme};
 use ic_core::{ensure, Result};
 
 /// The prime `p`, little-endian.
@@ -259,7 +259,7 @@ pub struct P384;
 
 // Its own generator table, with its own storage; see the macro, which
 // emits the table under `std` and the windowed multiplication without it.
-crate::nist::gentable::generator_table_for!(P384, 16);
+crate::nist::gentable::generator_table_for!(P384, 16, 9);
 
 impl Curve for P384 {
     type Field = Fp;
@@ -313,6 +313,12 @@ impl Curve for P384 {
         Fp::from_bytes(&b)
     }
 
+    #[inline]
+    fn field_from_slice_public(bytes: &[u8]) -> Option<Fp> {
+        let b: &[u8; 48] = bytes.try_into().ok()?;
+        Fp::from_bytes_public(b)
+    }
+
     fn scalar_from_slice(bytes: &[u8]) -> Option<Fn> {
         let mut b = [0u8; 48];
         if bytes.len() != 48 {
@@ -323,6 +329,12 @@ impl Curve for P384 {
         // A private key's copy, wiped: without `std` nothing else clears it.
         ic_core::Zeroize::zeroize(&mut b);
         k
+    }
+
+    #[inline]
+    fn scalar_from_slice_public(bytes: &[u8]) -> Option<Fn> {
+        let b: &[u8; 48] = bytes.try_into().ok()?;
+        Fn::from_bytes_public(b)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -403,10 +415,16 @@ impl Curve for P384 {
     fn mul_double_vartime_fast(
         g: &[crate::nist::point::AffinePoint<P384>],
         q: &[crate::nist::point::AffinePoint<P384>],
-        g_naf: &[i8],
-        q_naf: &[i8],
+        g_naf: &[i16],
+        q_naf: &[i16],
     ) -> Option<Point> {
         crate::nist::verify_x86::p384(g, q, g_naf, q_naf)
+    }
+
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline(always)]
+    fn has_mul_double_vartime_lanes() -> bool {
+        crate::nist::ifma::Ifma::get().is_some()
     }
 
     /// The same chain on AVX-512 IFMA, with `p`'s multiples built in lanes:
@@ -417,11 +435,11 @@ impl Curve for P384 {
     fn mul_double_vartime_lanes(
         g: &[crate::nist::point::AffinePoint<P384>],
         p: &Point,
-        g_naf: &[i8],
-        q_naf: &[i8],
+        g_events: &[(u16, i16)],
+        q_events: &[(u16, i16)],
     ) -> Option<Point> {
         crate::nist::ifma::Ifma::get()
-            .and_then(|t| crate::nist::ifma::joint_vartime(t, g, p, g_naf, q_naf))
+            .and_then(|t| crate::nist::ifma::joint_vartime(t, g, p, g_events, q_events))
     }
 
     fn scalar_reduce_slice(bytes: &[u8]) -> Fn {
@@ -477,6 +495,23 @@ impl SignatureScheme for EcdsaP384Sha384 {
 }
 
 impl EcdsaP384Sha384 {
+    /// Generate a P-384 signing key pair by rejection sampling onto
+    /// `[1, n - 1]` (FIPS 186-5 Appendix A.2.2).
+    ///
+    /// Writes the 48-byte big-endian private scalar into `private_out` and
+    /// the 97-byte SEC1 uncompressed public key into `public_out`. Runs the
+    /// FIPS 140-3 §10.3.A.2 pairwise consistency test (deterministic sign and
+    /// verify) before returning; a consistency failure enters the module error
+    /// state and returns `SelfTestFailed`. On any error after length checks,
+    /// both output buffers are wiped.
+    pub fn generate<R: RandomSource + ?Sized>(
+        rng: &mut R,
+        private_out: &mut [u8],
+        public_out: &mut [u8],
+    ) -> Result<()> {
+        ecdsa::generate::<P384, R>(rng, private_out, public_out)
+    }
+
     /// Verify a signature over a digest the caller computed, for signatures
     /// made with a hash other than SHA-384.
     ///
@@ -566,6 +601,23 @@ impl KeyAgreement for EcdhP384 {
 }
 
 impl EcdhP384 {
+    /// Generate a P-384 key-agreement pair by rejection sampling onto
+    /// `[1, n - 1]` (FIPS 186-5 Appendix A.2.2 / SP 800-56A §5.6.1.2.2).
+    ///
+    /// Writes the 48-byte big-endian private scalar into `private_out` and
+    /// the 97-byte SEC1 uncompressed public key into `public_out`. Runs the
+    /// FIPS 140-3 §10.3.A.2 pairwise consistency test before returning; a
+    /// consistency failure enters the module error state and returns
+    /// `SelfTestFailed`. On any error after length checks, both output
+    /// buffers are wiped.
+    pub fn generate<R: RandomSource + ?Sized>(
+        rng: &mut R,
+        private_out: &mut [u8],
+        public_out: &mut [u8],
+    ) -> Result<()> {
+        ecdh::generate::<P384, R>(rng, private_out, public_out)
+    }
+
     /// Compute the public key in SEC1 compressed form (49 bytes).
     pub fn public_key_compressed(private_key: &[u8], out: &mut [u8]) -> Result<()> {
         ecdh::public_key_compressed::<P384>(private_key, out)

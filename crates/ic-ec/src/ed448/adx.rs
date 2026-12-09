@@ -16,13 +16,73 @@
 
 mod kernels;
 
-use super::{odd_multiples, wnaf5, Fe, Point, LEN};
+use super::{wnaf, Fe, Point, LEN, P_WORDS};
 use kernels::{ED448_WS, X, Y, Z};
 
 /// Whether this CPU runs the kernels: BMI2 and ADX.
 #[inline]
 pub(super) fn available() -> bool {
     ic_core::cpu::has_bmi2_adx()
+}
+
+/// Width of `s`'s NAF against the precomputed basepoint table under `std`:
+/// 9 bits (`[1]B, [3]B, .., [255]B`, 128 entries, 24 KiB static).
+#[cfg(feature = "std")]
+const B_WIDTH: u32 = 9;
+#[cfg(feature = "std")]
+const B_ODD: usize = 1 << (B_WIDTH - 2);
+
+/// Width of `k`'s NAF against `P`'s multiples built per verification:
+/// 6 bits (`[1]P, [3]P, .., [31]P`, 16 entries).
+const P_WIDTH: u32 = 6;
+const P_ODD: usize = 1 << (P_WIDTH - 2);
+
+/// Reduce seven words below `2^448` to `[0, p)` (one subtraction when `>= p`).
+/// Variable time, public verification values only.
+#[inline(always)]
+fn canonical_p(w: &mut [u64; 7]) {
+    let mut t = [0u64; 7];
+    let mut borrow = 0u64;
+    for i in 0..7 {
+        let (d, b1) = w[i].overflowing_sub(P_WORDS[i]);
+        let (d, b2) = d.overflowing_sub(borrow);
+        t[i] = d;
+        borrow = u64::from(b1 | b2);
+    }
+    if borrow == 0 {
+        *w = t;
+    }
+}
+
+/// Negate a point's `X` coordinate in place: `(-X : Y : Z)`, where `X < p`.
+/// `P_WORDS - X` never borrows and is in `[1, p]` (congruent to `-X mod p`,
+/// valid 448-bit input to `ed448_add`).
+#[inline(always)]
+fn negated(entry: &[u64; 24]) -> [u64; 24] {
+    let mut out = *entry;
+    let mut borrow = 0u64;
+    for i in 0..7 {
+        let (d, b1) = P_WORDS[i].overflowing_sub(entry[i]);
+        let (d, b2) = d.overflowing_sub(borrow);
+        out[i] = d;
+        borrow = u64::from(b1 | b2);
+    }
+    debug_assert_eq!(borrow, 0);
+    out
+}
+
+/// Extract `(X, Y, Z)` from the workspace into a 24-word entry with canonical
+/// `X < p` so [`negated`] never borrows.
+#[inline(always)]
+fn ws_to_entry(ws: &[u64; ED448_WS]) -> [u64; 24] {
+    let mut e = [0u64; 24];
+    let mut x = [0u64; 7];
+    x.copy_from_slice(&ws[X..X + 7]);
+    canonical_p(&mut x);
+    e[0..7].copy_from_slice(&x);
+    e[8..15].copy_from_slice(&ws[Y..Y + 7]);
+    e[16..23].copy_from_slice(&ws[Z..Z + 7]);
+    e
 }
 
 /// A point's coordinates at words 0, 8 and 16, canonical.
@@ -34,45 +94,134 @@ fn point_words(p: &Point) -> [u64; 24] {
     w
 }
 
+/// Build `[1]base, [3]base, .., [2K - 1]base` directly on the ADX kernels,
+/// with canonical `X < p` in every entry.
+///
+/// # Safety
+///
+/// The CPU must support BMI2 and ADX.
+unsafe fn odd_multiples_adx<const K: usize>(base: &Point) -> [[u64; 24]; K] {
+    let mut table = [[0u64; 24]; K];
+    let p1 = point_words(base);
+    table[0] = p1;
+
+    // 2 * base into `twice`.
+    let mut ws = [0u64; ED448_WS];
+    ws[X..X + 7].copy_from_slice(&p1[0..7]);
+    ws[Y..Y + 7].copy_from_slice(&p1[8..15]);
+    ws[Z..Z + 7].copy_from_slice(&p1[16..23]);
+    // SAFETY: the caller guarantees BMI2 and ADX.
+    unsafe { kernels::ed448_double(&mut ws) };
+    let twice = ws_to_entry(&ws);
+
+    // Accumulate odd multiples starting from `p1`.
+    ws[X..X + 7].copy_from_slice(&p1[0..7]);
+    ws[Y..Y + 7].copy_from_slice(&p1[8..15]);
+    ws[Z..Z + 7].copy_from_slice(&p1[16..23]);
+    for entry in table.iter_mut().skip(1) {
+        // SAFETY: the caller guarantees BMI2 and ADX.
+        unsafe { kernels::ed448_add(&mut ws, &twice) };
+        *entry = ws_to_entry(&ws);
+    }
+    table
+}
+
+/// Precomputed `[1]B, [3]B, .., [255]B` for verification, built once into a
+/// static with zero heap allocation.
+#[cfg(feature = "std")]
+fn base_odd_table() -> &'static [[u64; 24]; B_ODD] {
+    static TABLE: std::sync::OnceLock<[[u64; 24]; B_ODD]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        if available() {
+            // SAFETY: `available()` confirmed BMI2 and ADX.
+            unsafe { odd_multiples_adx::<B_ODD>(&Point::basepoint()) }
+        } else {
+            let base = Point::basepoint();
+            let twice = base.double();
+            let mut cur = base;
+            let mut table = [[0u64; 24]; B_ODD];
+            table[0] = point_words(&cur);
+            for slot in table.iter_mut().skip(1) {
+                cur = cur.add(&twice);
+                *slot = point_words(&cur);
+            }
+            table
+        }
+    })
+}
+
+/// Build verification's basepoint table now rather than on first use.
+#[cfg(feature = "std")]
+pub(super) fn prepare_verify_table() {
+    if available() {
+        let _ = base_odd_table();
+    }
+}
+
 /// `[s]B + [k]P`, as `super::double_mul_vartime_portable`, or `None` when
 /// this CPU lacks BMI2 or ADX. Variable time: every input is public.
 pub(super) fn double_mul_vartime(p: &Point, k: &[u8; LEN], s: &[u8; LEN]) -> Option<Point> {
     if !available() {
         return None;
     }
-    let (odd_p, odd_b) = (odd_multiples(p), odd_multiples(&Point::basepoint()));
-    // The multiples and their negations, so that a digit's sign picks a
-    // table instead of negating in the loop.
-    let mut tables = [[[0u64; 24]; 8]; 4];
-    for i in 0..8 {
-        tables[0][i] = point_words(&odd_p[i]);
-        tables[1][i] = point_words(&odd_p[i].negate());
-        tables[2][i] = point_words(&odd_b[i]);
-        tables[3][i] = point_words(&odd_b[i].negate());
-    }
-    let (naf_k, naf_s) = (wnaf5(k), wnaf5(s));
+    // SAFETY: `available()` confirmed BMI2 and ADX.
+    let odd_p = unsafe { odd_multiples_adx::<P_ODD>(p) };
+    let naf_k = wnaf::<P_WIDTH>(k);
+    #[cfg(feature = "std")]
+    let (odd_b, naf_s): (&[[u64; 24]], [i16; 8 * LEN + 1]) = (base_odd_table(), wnaf::<B_WIDTH>(s));
+    #[cfg(not(feature = "std"))]
+    let odd_b_arr = {
+        // SAFETY: `available()` confirmed BMI2 and ADX.
+        unsafe { odd_multiples_adx::<P_ODD>(&Point::basepoint()) }
+    };
+    #[cfg(not(feature = "std"))]
+    let (odd_b, naf_s): (&[[u64; 24]], [i16; 8 * LEN + 1]) = (&odd_b_arr, wnaf::<P_WIDTH>(s));
+
     let top = (0..naf_k.len())
         .rev()
-        .find(|i| naf_k[*i] != 0 || naf_s[*i] != 0)
-        .unwrap_or(0);
-    // The identity, (0 : 1 : 1).
-    let mut ws = [0u64; ED448_WS];
-    ws[Y] = 1;
-    ws[Z] = 1;
-    let entry = |digit: i8, table: usize| {
-        let t = if digit > 0 { table } else { table + 1 };
-        &tables[t][usize::from(digit.unsigned_abs() / 2)]
+        .find(|i| naf_k[*i] != 0 || naf_s[*i] != 0);
+    let Some(top) = top else {
+        return Some(Point::IDENTITY);
     };
+
+    let mut ws = [0u64; ED448_WS];
+    let mut started = false;
+    let apply = |ws: &mut [u64; ED448_WS], started: &mut bool, table: &[[u64; 24]], digit: i16| {
+        let entry = &table[usize::from(digit.unsigned_abs() / 2)];
+        if !*started {
+            if digit > 0 {
+                ws[X..X + 7].copy_from_slice(&entry[0..7]);
+                ws[Y..Y + 7].copy_from_slice(&entry[8..15]);
+                ws[Z..Z + 7].copy_from_slice(&entry[16..23]);
+            } else {
+                let neg = negated(entry);
+                ws[X..X + 7].copy_from_slice(&neg[0..7]);
+                ws[Y..Y + 7].copy_from_slice(&neg[8..15]);
+                ws[Z..Z + 7].copy_from_slice(&neg[16..23]);
+            }
+            *started = true;
+            return;
+        }
+        if digit > 0 {
+            // SAFETY: `available()` confirmed BMI2 and ADX.
+            unsafe { kernels::ed448_add(ws, entry) };
+        } else {
+            let neg = negated(entry);
+            // SAFETY: `available()` confirmed BMI2 and ADX.
+            unsafe { kernels::ed448_add(ws, &neg) };
+        }
+    };
+
     for i in (0..=top).rev() {
-        // SAFETY: available() said the instructions exist.
-        unsafe { kernels::ed448_double(&mut ws) };
+        if started {
+            // SAFETY: `available()` confirmed BMI2 and ADX.
+            unsafe { kernels::ed448_double(&mut ws) };
+        }
         if naf_k[i] != 0 {
-            // SAFETY: as above.
-            unsafe { kernels::ed448_add(&mut ws, entry(naf_k[i], 0)) };
+            apply(&mut ws, &mut started, &odd_p, naf_k[i]);
         }
         if naf_s[i] != 0 {
-            // SAFETY: as above.
-            unsafe { kernels::ed448_add(&mut ws, entry(naf_s[i], 2)) };
+            apply(&mut ws, &mut started, odd_b, naf_s[i]);
         }
     }
     let coord = |at: usize| {
@@ -175,8 +324,10 @@ mod tests {
         }
     }
 
-    /// The whole chain against the portable one, projective coordinates
-    /// equal after conversion, on random scalars and points.
+    /// The whole chain against the portable one, agreeing on the resulting
+    /// curve point (the two chains use different wNAF widths, so projective
+    /// representatives differ by a non-zero Z factor), on random scalars and
+    /// points.
     #[test]
     fn the_chains_agree() {
         if !available() {
@@ -198,9 +349,8 @@ mod tests {
             let (k, sc) = (scalar(n % 2 == 0), scalar(n % 3 == 0));
             let a = double_mul_vartime(&p, &k, &sc).unwrap();
             let b = super::super::double_mul_vartime_portable(&p, &k, &sc);
-            assert_eq!(a.x.to_bytes(), b.x.to_bytes());
-            assert_eq!(a.y.to_bytes(), b.y.to_bytes());
-            assert_eq!(a.z.to_bytes(), b.z.to_bytes());
+            assert!(a.eq(&b));
+            assert_eq!(a.compress(), b.compress());
         }
         // Zero scalars: the identity, (0 : 1 : 1) as it starts.
         let p = super::super::mul_basepoint(&scalar(true));

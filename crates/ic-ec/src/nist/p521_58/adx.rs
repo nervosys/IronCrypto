@@ -38,9 +38,134 @@
 mod kernels;
 
 use super::{digits5, select, window, Fe, Jac, Point, P521, WIDTH};
+#[cfg(feature = "std")]
+use super::{fp_to_words, words_to_fp};
 use crate::nist::arith::Secret;
+#[cfg(feature = "std")]
+use crate::nist::arith::{Encoded, Field};
+use crate::nist::point::AffinePoint;
+#[cfg(feature = "std")]
+use crate::p521::Fp;
 use ic_core::Zeroize;
 use kernels::{H, P521_WS, QX, QY, R, SX, SY, SZ, X, Y, Z};
+
+/// Whether this CPU has AVX2, asked once.
+#[cfg(target_feature = "sse2")]
+#[inline]
+fn has_avx2() -> bool {
+    #[cfg(feature = "std")]
+    {
+        use core::sync::atomic::{AtomicU8, Ordering};
+        static CACHED: AtomicU8 = AtomicU8::new(0);
+        match CACHED.load(Ordering::Relaxed) {
+            1 => true,
+            2 => false,
+            _ => {
+                let have = std::is_x86_feature_detected!("avx2");
+                CACHED.store(u8::from(!have) + 1, Ordering::Relaxed);
+                have
+            }
+        }
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        cfg!(target_feature = "avx2")
+    }
+}
+
+/// Constant-time masked scan over 18-word (`AffinePoint<P521>`) entries using
+/// AVX2 (`vpand`/`vpor`/`vmovdqu` on four 256-bit lanes and one 128-bit tail
+/// so every instruction is on Intel's DOIT list).
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[cfg(target_feature = "sse2")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_avx2_18(out: &mut [u64; 18], entries: &[[u64; 18]], masks: &[u64]) {
+    use core::arch::asm;
+    use core::arch::x86_64::*;
+    let mut y = [_mm256_setzero_si256(); 4];
+    let mut tail = _mm_setzero_si128();
+    for (entry, &mask) in entries.iter().zip(masks) {
+        let my = _mm256_set1_epi64x(mask as i64);
+        let mx = _mm256_castsi256_si128(my);
+        for (j, lane) in y.iter_mut().enumerate() {
+            // SAFETY: `entry` has 18 words and `4 * j + 3 < 16 < 18`.
+            unsafe {
+                asm!(
+                    "vpand {t}, {m}, ymmword ptr [{e}]",
+                    "vpor {l}, {l}, {t}",
+                    l = inout(ymm_reg) *lane,
+                    m = in(ymm_reg) my,
+                    e = in(reg) entry.as_ptr().add(4 * j),
+                    t = out(ymm_reg) _,
+                    options(pure, readonly, nostack, preserves_flags),
+                );
+            }
+        }
+        // SAFETY: words 16 and 17 lie inside the 18-word `entry`.
+        unsafe {
+            asm!(
+                "vpand {t}, {m}, xmmword ptr [{e}]",
+                "vpor {l}, {l}, {t}",
+                l = inout(xmm_reg) tail,
+                m = in(xmm_reg) mx,
+                e = in(reg) entry.as_ptr().add(16),
+                t = out(xmm_reg) _,
+                options(pure, readonly, nostack, preserves_flags),
+            );
+        }
+    }
+    for (j, lane) in y.iter().enumerate() {
+        // SAFETY: `out` has 18 words and `4 * j + 3 < 16`.
+        unsafe {
+            asm!(
+                "vmovdqu ymmword ptr [{a}], {l}",
+                a = in(reg) out.as_mut_ptr().add(4 * j),
+                l = in(ymm_reg) *lane,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+    // SAFETY: words 16 and 17 lie inside the 18-word `out`.
+    unsafe {
+        asm!(
+            "vmovdqu xmmword ptr [{a}], {l}",
+            a = in(reg) out.as_mut_ptr().add(16),
+            l = in(xmm_reg) tail,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// Constant-time masked table scan over affine P-521 points (18 words each):
+/// AVX2 where available, else SSE2 via `p256_x86::scan_into::<18>`.
+#[inline]
+pub(crate) fn scan_affine(
+    entries: &[AffinePoint<P521>],
+    masks: &[u64],
+    out: &mut AffinePoint<P521>,
+) {
+    const _: () = assert!(core::mem::size_of::<AffinePoint<P521>>() == 144);
+    let n = entries.len().min(masks.len());
+    // SAFETY: `AffinePoint<P521>` is `repr(C)` over two `Fp`, each a
+    // `repr(transparent)` `[u64; 9]` (144 bytes total, verified above); both
+    // `entries` and `out` are live with matching alignment and lifetime.
+    let (words, out_words): (&[[u64; 18]], &mut [u64; 18]) = unsafe {
+        (
+            core::slice::from_raw_parts(entries.as_ptr().cast(), n),
+            &mut *(out as *mut AffinePoint<P521>).cast::<[u64; 18]>(),
+        )
+    };
+    #[cfg(target_feature = "sse2")]
+    if has_avx2() {
+        // SAFETY: `has_avx2()` confirmed AVX2 support on this CPU.
+        unsafe { scan_avx2_18(out_words, words, &masks[..n]) };
+        return;
+    }
+    crate::nist::p256_x86::scan_into::<18>(out_words, words, &masks[..n]);
+}
 
 /// Whether this CPU runs the kernels: BMI2 and ADX. It depends only on the
 /// CPU, never on data.
@@ -193,6 +318,73 @@ unsafe fn step(ws: &mut [u64; P521_WS], xs: &[Fe; 16], ys: &[Fe; 16], digit: i8)
     unsafe { add_digit(ws, xs, ys, digit) };
 }
 
+/// Mixed addition on the workspace when the caller already tracks `self_inf`
+/// from the digits (`acc_inf`), avoiding `zero_mask(&slot(ws, Z))` per step.
+///
+/// # Safety
+///
+/// The CPU must support BMI2 and ADX.
+#[cfg(feature = "std")]
+#[inline(always)]
+unsafe fn add_affine_known_inf(ws: &mut [u64; P521_WS], keep: u64, self_inf: u64) {
+    // SAFETY: the caller guarantees BMI2 and ADX; QX..QX+9 and QY..QY+9 are
+    // populated by the caller before entry.
+    unsafe { kernels::p521_add_affine(ws) };
+    let [self_inf, keep] = crate::nist::arith::barrier2([self_inf, keep]);
+    for i in 0..9 {
+        let one = u64::from(i == 0);
+        let x = (ws[QX + i] & self_inf) | (ws[SX + i] & !self_inf);
+        let y = (ws[QY + i] & self_inf) | (ws[SY + i] & !self_inf);
+        let z = (one & self_inf) | (ws[SZ + i] & !self_inf);
+        ws[X + i] = (ws[X + i] & keep) | (x & !keep);
+        ws[Y + i] = (ws[Y + i] & keep) | (y & !keep);
+        ws[Z + i] = (ws[Z + i] & keep) | (z & !keep);
+    }
+}
+
+/// `scalar * G` over P-521's 32-entry generator table on MULX/ADX, or `None`
+/// without BMI2 and ADX. Constant time in the scalar.
+///
+/// Runs 86 incomplete mixed additions (`p521_add_affine`, fitting inside L1I
+/// with zero doublings) tracking `acc_inf` from the digits, then finishes the
+/// top digit (`digits[86]` in `[0, 32]`) with the complete addition on `Fp`.
+#[cfg(feature = "std")]
+pub(super) fn table_mul<const E: usize>(
+    windows: &crate::nist::gentable::Windows<P521, E>,
+    scalar: &crate::p521::Fn,
+) -> Option<Point<P521>> {
+    if !available() {
+        return None;
+    }
+    let bytes = Secret::new(Encoded(scalar.to_bytes()));
+    let mut digits = Secret::new([0i8; 87]);
+    super::digits6_p521(&bytes.0, &mut digits);
+    let mut ws = [0u64; P521_WS];
+    ws[X] = 1;
+    ws[Y] = 1;
+    let mut acc_inf = u64::MAX;
+    let mut xy = Secret::new(AffinePoint::<P521> {
+        x: Fp::ZERO,
+        y: Fp::ZERO,
+    });
+    for (i, &digit) in digits.iter().enumerate().take(86) {
+        crate::nist::gentable::window(windows, i).select_into(digit, &mut xy);
+        let zero = (u64::from(digit as u8).wrapping_sub(1) >> 63).wrapping_neg();
+        ws[QX..QX + 9].copy_from_slice(&fp_to_words(&xy.x));
+        ws[QY..QY + 9].copy_from_slice(&fp_to_words(&xy.y));
+        // SAFETY: `available()` confirmed BMI2 and ADX.
+        unsafe { add_affine_known_inf(&mut ws, zero, acc_inf) };
+        acc_inf &= zero;
+    }
+    let acc = Point::from_coordinates(
+        words_to_fp(&canonical(&slot(&ws, X))),
+        words_to_fp(&canonical(&slot(&ws, Y))),
+        words_to_fp(&canonical(&slot(&ws, Z))),
+    );
+    ws.zeroize();
+    Some(crate::nist::gentable::window(windows, 86).add_to(&acc, digits[86], true, &mut xy))
+}
+
 /// `super::mul_scalar_bytes_portable`, or `None` when this CPU lacks BMI2
 /// or ADX. Constant time.
 pub(super) fn mul_scalar_bytes(p: &Point<P521>, scalar: &[u8; 66]) -> Option<Point<P521>> {
@@ -259,8 +451,8 @@ fn negate(y: &[u64; 9]) -> [u64; 9] {
 pub(super) fn joint(
     gt: &[(Fe, Fe)],
     qt: &[(Fe, Fe)],
-    g_naf: &[i8],
-    q_naf: &[i8],
+    g_naf: &[i16],
+    q_naf: &[i16],
 ) -> Option<Point<P521>> {
     if !available() {
         return None;
@@ -669,12 +861,12 @@ mod tests {
                 .add(&Fn::ONE),
         );
         let qt = table(&q, 8);
-        let mut naf = |len: usize, max: i8, density: u64| {
-            let mut v = std::vec![0i8; len];
+        let mut naf = |len: usize, max: i16, density: u64| {
+            let mut v = std::vec![0i16; len];
             for d in v.iter_mut() {
                 let r = next(&mut s);
                 if r.is_multiple_of(density) {
-                    let m = ((r >> 8) % (max as u64)) as i8 | 1;
+                    let m = ((r >> 8) % (max as u64)) as i16 | 1;
                     *d = if (r >> 20) & 1 == 1 { -m } else { m };
                 }
             }
@@ -687,7 +879,7 @@ mod tests {
             assert_eq!(a.map(|p| (p.x, p.y)), b.map(|p| (p.x, p.y)));
         }
         // The same point twice: P + P on the first addition, which doubles.
-        let mut d = std::vec![0i8; 20];
+        let mut d = std::vec![0i16; 20];
         d[7] = 1;
         let a = joint(&gt, &gt, &d, &d).unwrap().to_affine();
         let b = super::super::joint_portable(&gt, &gt, &d, &d).to_affine();
@@ -706,10 +898,10 @@ mod tests {
                 .map(|p| (p.x, p.y))
         );
         // A point and its negation: the identity, then built on again.
-        let mut e = std::vec![0i8; 20];
+        let mut e = std::vec![0i16; 20];
         e[7] = -1;
         e[2] = 3;
-        let mut f = std::vec![0i8; 20];
+        let mut f = std::vec![0i16; 20];
         f[7] = 1;
         let a = joint(&gt, &gt, &e, &f).unwrap().to_affine();
         let b = super::super::joint_portable(&gt, &gt, &e, &f).to_affine();

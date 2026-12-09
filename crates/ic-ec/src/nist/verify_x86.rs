@@ -38,8 +38,8 @@ macro_rules! joint {
         pub(crate) fn $name(
             g: &[AffinePoint<$curve>],
             q: &[AffinePoint<$curve>],
-            g_naf: &[i8],
-            q_naf: &[i8],
+            g_naf: &[i16],
+            q_naf: &[i16],
         ) -> Option<Point<$curve>> {
             if !has_adx() {
                 return None;

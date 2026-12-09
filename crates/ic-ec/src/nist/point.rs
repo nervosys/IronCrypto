@@ -90,9 +90,23 @@ pub trait Curve: Sized {
     /// Decode a field element from exactly [`Self::FIELD_BYTES`] bytes.
     fn field_from_slice(bytes: &[u8]) -> Option<Self::Field>;
 
+    /// Decode a **public** field element (e.g. a public key coordinate or
+    /// ECDSA signature `r`), skipping secret stack scrubbing.
+    #[inline]
+    fn field_from_slice_public(bytes: &[u8]) -> Option<Self::Field> {
+        Self::field_from_slice(bytes)
+    }
+
     /// Decode a scalar from exactly [`Self::SCALAR_BYTES`] bytes, rejecting a
     /// non-canonical encoding.
     fn scalar_from_slice(bytes: &[u8]) -> Option<Self::Scalar>;
+
+    /// Decode a **public** scalar (e.g. ECDSA signature `r` or `s`), skipping
+    /// secret stack scrubbing.
+    #[inline]
+    fn scalar_from_slice_public(bytes: &[u8]) -> Option<Self::Scalar> {
+        Self::scalar_from_slice(bytes)
+    }
 
     /// Decode a scalar, reducing rather than rejecting.
     ///
@@ -199,14 +213,23 @@ pub trait Curve: Sized {
     fn mul_double_vartime_fast(
         _g: &[AffinePoint<Self>],
         _q: &[AffinePoint<Self>],
-        _g_naf: &[i8],
-        _q_naf: &[i8],
+        _g_naf: &[i16],
+        _q_naf: &[i16],
     ) -> Option<Point<Self>> {
         None
     }
 
+    /// Whether [`Self::mul_double_vartime_lanes`] is active on this CPU, so
+    /// [`super::verify::mul_double_vartime`] only builds compact wNAF event
+    /// lists when the lanes backend will consume them.
+    #[inline(always)]
+    fn has_mul_double_vartime_lanes() -> bool {
+        false
+    }
+
     /// The same chain from the point `p` itself rather than its affine
-    /// odd multiples, which the curve builds its own way; tried before
+    /// odd multiples, which the curve builds its own way, taking compact
+    /// non-zero `(bit_pos, signed_digit)` wNAF events; tried before
     /// those are built, and `None` to build them and go on. P-256 and P-384
     /// on x86-64 with AVX-512 IFMA have one (`nist::ifma::joint_vartime`),
     /// which may also decline an input. **Variable time**: for
@@ -215,8 +238,8 @@ pub trait Curve: Sized {
     fn mul_double_vartime_lanes(
         _g: &[AffinePoint<Self>],
         _p: &Point<Self>,
-        _g_naf: &[i8],
-        _q_naf: &[i8],
+        _g_events: &[(u16, i16)],
+        _q_events: &[(u16, i16)],
     ) -> Option<Point<Self>> {
         None
     }
@@ -927,8 +950,13 @@ impl<C: Curve> Point<C> {
 const WNAF_LIMBS: usize = 10;
 
 /// Digits for the widest scalar: `8 * 66`, with room for the carry out of
-/// the top, which lands up to `w <= 8` places above the last digit.
-pub(crate) const WNAF_DIGITS: usize = 8 * 66 + 8;
+/// the top, which lands up to `w <= 12` places above the last digit.
+pub(crate) const WNAF_DIGITS: usize = 8 * 66 + 12;
+
+/// Maximum non-zero digits in [`wnaf_events_vartime`] for `w >= 5` on scalars
+/// up to 66 bytes (`ceil(528 / 5) + 1 = 107`).
+#[cfg(feature = "std")]
+pub(crate) const WNAF_EVENTS: usize = 112;
 
 /// Width-5 non-adjacent form, and how many digits of it are used.
 ///
@@ -937,11 +965,11 @@ pub(crate) const WNAF_DIGITS: usize = 8 * 66 + 8;
 ///
 /// Variable time by construction: the loop length and digit pattern depend on
 /// the scalar. See [`Point::mul_scalar_vartime`] for when that is allowed.
-fn wnaf5(bytes: &[u8]) -> ([i8; WNAF_DIGITS], usize) {
+fn wnaf5(bytes: &[u8]) -> ([i16; WNAF_DIGITS], usize) {
     wnaf_vartime(bytes, 5)
 }
 
-/// Width-`w` non-adjacent form, for `w` from 2 to 8, and how many digits of
+/// Width-`w` non-adjacent form, for `w` from 2 to 12, and how many digits of
 /// it are used: each non-zero digit odd and in `[-(2^(w-1) - 1),
 /// 2^(w-1) - 1]`, with at least `w - 1` zeros after each. `bytes` is
 /// big-endian.
@@ -957,10 +985,10 @@ fn wnaf5(bytes: &[u8]) -> ([i8; WNAF_DIGITS], usize) {
 /// recoding as subtracting each digit from the scalar and shifting, which
 /// the tests keep as the reference ([`wnaf_by_subtraction`]); that one took
 /// a microsecond of a P-256 verification for its two recodings.
-pub(crate) fn wnaf_vartime(bytes: &[u8], w: u32) -> ([i8; WNAF_DIGITS], usize) {
-    debug_assert!((2..=8).contains(&w));
+pub(crate) fn wnaf_vartime(bytes: &[u8], w: u32) -> ([i16; WNAF_DIGITS], usize) {
+    debug_assert!((2..=12).contains(&w));
     let w = w as usize;
-    let mut naf = [0i8; WNAF_DIGITS];
+    let mut naf = [0i16; WNAF_DIGITS];
     let mut k = [0u64; WNAF_LIMBS];
     for (i, byte) in bytes.iter().rev().enumerate() {
         k[i / 8] |= (*byte as u64) << ((i % 8) * 8);
@@ -983,7 +1011,7 @@ pub(crate) fn wnaf_vartime(bytes: &[u8], w: u32) -> ([i8; WNAF_DIGITS], usize) {
         }
         let v = (v & ((1 << w) - 1)) + carry;
         carry = v >> (w - 1);
-        naf[bit] = (v as i64 - (carry << w) as i64) as i8;
+        naf[bit] = (v as i64 - (carry << w) as i64) as i16;
         len = bit + 1;
         bit += w;
     }
@@ -994,13 +1022,55 @@ pub(crate) fn wnaf_vartime(bytes: &[u8], w: u32) -> ([i8; WNAF_DIGITS], usize) {
     (naf, len)
 }
 
+/// Compact width-`w` non-adjacent form for `5 <= w <= 12`: returns the
+/// non-zero `(bit_pos, signed_digit)` pairs in strictly ascending `bit_pos`
+/// order and the count of entries written. Avoids zero-filling and later
+/// scanning a full `WNAF_DIGITS` array on verification's fast IFMA path.
+///
+/// **Variable time**, for public scalars only.
+#[cfg(feature = "std")]
+pub(crate) fn wnaf_events_vartime(bytes: &[u8], w: u32) -> ([(u16, i16); WNAF_EVENTS], usize) {
+    debug_assert!((5..=12).contains(&w));
+    let w = w as usize;
+    let mut events = [(0u16, 0i16); WNAF_EVENTS];
+    let mut k = [0u64; WNAF_LIMBS];
+    for (i, byte) in bytes.iter().rev().enumerate() {
+        k[i / 8] |= (*byte as u64) << ((i % 8) * 8);
+    }
+    let bits = 8 * bytes.len();
+    let mut carry = 0u64;
+    let mut bit = 0usize;
+    let mut count = 0usize;
+    while bit < bits {
+        let (word, shift) = (bit / 64, bit % 64);
+        if (k[word] >> shift) & 1 == carry {
+            bit += 1;
+            continue;
+        }
+        let mut v = k[word] >> shift;
+        if shift + w > 64 {
+            v |= k[word + 1] << (64 - shift);
+        }
+        let v = (v & ((1 << w) - 1)) + carry;
+        carry = v >> (w - 1);
+        events[count] = (bit as u16, (v as i64 - (carry << w) as i64) as i16);
+        count += 1;
+        bit += w;
+    }
+    if carry != 0 {
+        events[count] = (bit as u16, 1);
+        count += 1;
+    }
+    (events, count)
+}
+
 /// The recoding [`wnaf_vartime`] must match, as it was computed before it:
 /// take `d = k mods 2^w` where `k` is odd, subtract it, shift.
 #[cfg(test)]
-pub(crate) fn wnaf_by_subtraction(bytes: &[u8], w: u32) -> ([i8; WNAF_DIGITS], usize) {
+pub(crate) fn wnaf_by_subtraction(bytes: &[u8], w: u32) -> ([i16; WNAF_DIGITS], usize) {
     let window = 1u64 << w;
     let half = window >> 1;
-    let mut naf = [0i8; WNAF_DIGITS];
+    let mut naf = [0i16; WNAF_DIGITS];
     let mut k = [0u64; WNAF_LIMBS];
     for (i, byte) in bytes.iter().rev().enumerate() {
         k[i / 8] |= (*byte as u64) << ((i % 8) * 8);
@@ -1013,7 +1083,7 @@ pub(crate) fn wnaf_by_subtraction(bytes: &[u8], w: u32) -> ([i8; WNAF_DIGITS], u
             if d >= half as i64 {
                 d -= window as i64;
             }
-            naf[i] = d as i8;
+            naf[i] = d as i16;
             if d > 0 {
                 wnaf_sub(&mut k, d as u64);
             } else {
@@ -1160,13 +1230,13 @@ impl<C: Curve> AffinePoint<C> {
     pub fn from_sec1(bytes: &[u8]) -> Option<Self> {
         let f = C::FIELD_BYTES;
         if bytes.len() == 1 + 2 * f && bytes[0] == 0x04 {
-            let x = C::field_from_slice(&bytes[1..1 + f])?;
-            let y = C::field_from_slice(&bytes[1 + f..])?;
+            let x = C::field_from_slice_public(&bytes[1..1 + f])?;
+            let y = C::field_from_slice_public(&bytes[1 + f..])?;
             let p = AffinePoint { x, y };
             return bool::from(p.is_on_curve()).then_some(p);
         }
         if bytes.len() == 1 + f && (bytes[0] == 0x02 || bytes[0] == 0x03) {
-            let x = C::field_from_slice(&bytes[1..])?;
+            let x = C::field_from_slice_public(&bytes[1..])?;
 
             // y^2 = x^3 + a x + b
             let y2 = C::curve_rhs(&x);
@@ -1691,11 +1761,20 @@ mod tests {
                 cases.push(b);
             }
             for bytes in &cases {
-                for w in 2..=8 {
+                for w in 2..=10 {
                     let (got, got_len) = wnaf_vartime(bytes, w);
                     let (want, want_len) = wnaf_by_subtraction(bytes, w);
                     assert_eq!(got_len, want_len, "{bytes:02x?} width {w}");
                     assert!(got == want, "{bytes:02x?} width {w}");
+                    #[cfg(feature = "std")]
+                    if w >= 5 {
+                        let (events, count) = wnaf_events_vartime(bytes, w);
+                        let mut expanded = [0i16; WNAF_DIGITS];
+                        for &(pos, digit) in &events[..count] {
+                            expanded[pos as usize] = digit;
+                        }
+                        assert!(expanded == got, "events {bytes:02x?} width {w}");
+                    }
                 }
             }
         }
