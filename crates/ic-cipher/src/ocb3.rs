@@ -383,6 +383,9 @@ impl<C: OcbCipher> Ocb<C> {
         in_out: &mut [u8],
         tag: &mut [u8],
     ) -> Result<()> {
+        // `finish_tag` XORs `aad_hash` after the last block encryption's clear;
+        // cleared on every way out (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
         let mut h = self.hash(aad)?;
         let r = self.seal_hashed(nonce, &h, in_out, tag);
         h.zeroize();
@@ -398,6 +401,10 @@ impl<C: OcbCipher> Ocb<C> {
         in_out: &mut [u8],
         tag: &[u8],
     ) -> Result<()> {
+        // `finish_tag` XORs `aad_hash` and `open_inner` verifies the tag after
+        // the last block encryption's clear; cleared on every way out
+        // (`ic_core::vregs`).
+        let _wipe = ic_core::vregs::Wipe::new();
         let r = self.open_inner(nonce, aad, in_out, tag);
         match r {
             Ok(true) => Ok(()),

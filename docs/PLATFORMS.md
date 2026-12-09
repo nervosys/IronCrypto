@@ -9,14 +9,16 @@ verified on it.
 ## Phones
 
 Four targets, for an Android or iOS app (IronChat's messenger first). All
-four build with and without `std`, and all four are gated. None has
-executed: no test binary has run on Android or on iOS, on a device, an
-emulator or a simulator. The run scripts are written and not yet run.
+four build with and without `std`, and all four are gated. Both Android
+targets have executed on an Android 16 QPR2 (API 36.1) x86_64 emulator
+(`x86_64-linux-android` natively; `aarch64-linux-android` translated via
+`libndk_translation.so`). Neither Android target has run on a physical
+phone, and neither iOS target has executed anywhere.
 
 | Target | Built | Gated | Executed |
 | --- | --- | --- | --- |
-| `x86_64-linux-android` | `std` and `no_std` | 247 probes, 0 failures | **not executed**; `scripts/android-test.sh` is written for it, not yet run |
-| `aarch64-linux-android` | `std` and `no_std`; ARMv8 backends | 68 probes, 0 failures | **not executed**; `scripts/android-test.sh` is written for it, not yet run |
+| `x86_64-linux-android` | `std` and `no_std` | 247 probes, 0 failures | **emulator (native, 2026-12-08)**: Android 16 QPR2 (API 36.1) x86_64 emulator; 155/155 self-tests + integrity, 117 test binaries (2,199 passed, 0 failed, 49 ignored, 26 source-tree skipped); no physical phone |
+| `aarch64-linux-android` | `std` and `no_std`; ARMv8 backends | 68 probes, 0 failures | **emulator (translated, 2026-12-08)**: same API 36.1 x86_64 emulator via `libndk_translation.so`; default features 155/155 self-tests + 117 test binaries (2,035 passed, 0 failed, 37 ignored, 26 source-tree skipped); with `aarch64-crypto` 10 test binaries across `ic-core`/`ic-cipher`/`ic-hash`/`ic-fips` (302 passed, 0 failed, 3 ignored, 1 skipped; ARMv8 AES and PMULL GHASH exercised, SHA-2 and DIT absent); function evidence only, no arm64 CPU or physical phone |
 | `aarch64-apple-ios` | `std` and `no_std`; ARMv8 backends | 68 probes, 0 failures | **not executed**: no Mac, no device |
 | `aarch64-apple-ios-sim` | `std` and `no_std`; ARMv8 backends | 68 probes, 0 failures | **not executed**: no Mac; `scripts/ios-sim-test.sh` is written for one, not yet run |
 
@@ -38,7 +40,9 @@ Nothing else in the library depends on the OS. Three things do:
     exists only from API 28. Where the call is missing (ENOSYS, before
     Linux 3.17) or a seccomp policy refuses it (EPERM), `/dev/urandom` is
     used instead. A test, `android_uses_the_system_call`, fails if Android
-    ever takes the fallback. It runs only on Android, so it has not yet run.
+    ever takes the fallback. It passed on both `x86_64-linux-android` and
+    `aarch64-linux-android` (translated) on the Android 16 QPR2 (API 36.1)
+    emulator (2026-12-08).
   - iOS (and tvOS, watchOS, visionOS) uses `SecRandomCopyBytes`, which links
     Security.framework. Apple documents that call for apps. `getentropy` is
     in libSystem too, but App Store submissions have been rejected over it,
@@ -71,50 +75,117 @@ app's own build already sets.
 
 ### Android
 
-Built and gated, not executed. No Android emulator or device was used for
-this record, so nothing here has run on bionic or on an Android kernel.
+Built, gated, and executed on an Android emulator (2026-12-08); **no
+physical phone** has been tested.
 
-- **`x86_64-linux-android`.** `cargo build --workspace --lib`,
-  `cargo clippy --workspace --lib -- -D warnings` and the `no_std` facade
-  build. The compiled probes were read: 247 probes, 0 failures.
-- **`aarch64-linux-android`.** The same, plus the ARMv8 backends build.
-  68 probes, 0 failures.
-- **Test code.** It type-checks for both Android targets
-  (`cargo check --workspace --tests --target <target>`, which needs no
-  linker; type-checking is not running). An X448 test that needs the x86-64
-  assembly had lost its x86-64 gate, which kept `ic-ec`'s tests from
-  compiling on every aarch64 target; it is gated again, and the workspace's
-  tests type-check for `aarch64-linux-android` and `aarch64-apple-ios-sim`
-  (2026-12-04).
+Emulator environment: Android 16 QPR2 (API 36.1), system image
+`system-images/android-36.1/google_apis_playstore/x86_64/`, model
+`Google sdk_gphone64_x86_64`, build
+`google/sdk_gphone64_x86_64/emu64xa:16/BE4B.251210.005/14574095:user/release-keys`,
+kernel `6.12.38-android16-5-gbb9513914902-ab13996879`, Android Emulator
+`37.1.11.0`, on an `AMD Ryzen 9 9900X 12-Core Processor` host, built with
+`rustc 1.100.0` and Android NDK r27c (`27.2.12479018`) linking at API
+level 21.
 
-`scripts/android-test.sh` is written for this, and has not yet run. It
-builds the test binaries and `ic` with the NDK's clang as the linker,
-pushes them over adb to `/data/local/tmp`, runs `ic selftest`,
-`ic capabilities`, `ic rand 32` and every test binary there, totals the
-results, and removes the files. It says when an arm64 binary ran translated
-on an x86-64 emulator image, through its native bridge: that is evidence of
-what the code computes, not of how long it takes. With one emulator or
-phone attached (USB debugging on):
+- **`x86_64-linux-android` (native on the emulator).** `cargo build --workspace --lib`,
+  `cargo clippy --workspace --lib -- -D warnings`, the `no_std` facade
+  build, and 247 constant-time probes (0 failures). Executed via
+  `scripts/android-test.sh`:
+  - `ic selftest`: 155 passed, 0 failed; integrity check passed.
+  - `ic capabilities`: `hardware-accelerated` (`fastBulkSymmetric: true`);
+    the emulator exposes the host CPU's x86-64 extensions (AES-NI,
+    PCLMULQDQ, AVX2, BMI2+ADX, SHA-NI, VAES, VPCLMULQDQ, AVX-512VL/IFMA),
+    selecting `aes Aesni, ghash carry-less`, `chacha20 Zmm`, `poly1305`
+    AVX2/IFMA, and `keccak x4 AVX-512VL`.
+  - `ic rand 32`: returned 32 random bytes from `ic_drbg`;
+    `ic_core::entropy::tests::android_uses_the_system_call` passed,
+    confirming `getrandom(2)` through `syscall(2)` succeeded without falling
+    back to `/dev/urandom`.
+  - Workspace tests: all 117 test binaries across all 26 crates exited 0 —
+    **2,199 passed, 0 failed, 49 ignored, 26 filtered out** (plus
+    `ic-ec`'s harness-less `cold_tables` binary, which exited 0; 0 lines
+    reporting an unexercised backend with `--show-output`).
+- **`aarch64-linux-android` (translated on the same API 36.1 x86_64 emulator).**
+  The same build and `no_std` checks, plus the ARMv8 backends build and
+  68 constant-time probes (0 failures). Executed via
+  `scripts/android-test.sh --target aarch64-linux-android`, where standalone
+  arm64 ELF binaries ran through `libndk_translation.so`
+  (`ndk_translation_program_runner_binfmt_misc_arm64`) — **function evidence
+  only, not timing or native arm64 CPU behaviour**:
+  - Default features (`aarch64-crypto` off): `ic selftest` 155 passed,
+    0 failed, integrity check passed; `ic capabilities` reported
+    `portable-constant-time`; `ic rand 32` and
+    `android_uses_the_system_call` passed; all 117 test binaries across all
+    26 crates exited 0 — **2,035 passed, 0 failed, 37 ignored, 26 filtered
+    out** (plus `cold_tables` exited 0; 0 unexercised backend lines).
+  - With `--features ic-cipher/aarch64-crypto,ic-hash/aarch64-crypto` on
+    `ic-core`, `ic-cipher`, `ic-hash`, `ic-fips`: `ic selftest` 155 passed,
+    0 failed, integrity check passed; `ic capabilities` reported
+    `hardware-accelerated` (`aes-gcm default path: aes Armv8, ghash
+    carry-less`); 10 test binaries exited 0 — **302 passed, 0 failed,
+    3 ignored, 1 filtered out**, with **2 lines reporting a backend not
+    exercised**. Probing `getauxval(AT_HWCAP)` under
+    `libndk_translation.so` returned `0x19b` (`FP | ASIMD | AES | PMULL |
+    CRC32 | ATOMICS`, `AT_HWCAP2 = 0x0`): ARMv8 AES and PMULL GHASH
+    executed and passed under translation, whereas `FEAT_SHA2`,
+    `FEAT_SHA512`, and `FEAT_DIT` were not advertised, so ARMv8 SHA-256 and
+    SHA-512 fell back to portable (not exercised) and `ic_core::dit::Guard`
+    was inert.
+- **What the first Android run found and fixed.** Running the full workspace
+  on Android uncovered genuine issues on bionic and in the test harness:
+  - In unoptimised builds, `<[u8] as ic_core::Zeroize>::zeroize` moved its
+    40-byte `ChunksExactMut` iterator through `memcpy` in `into_remainder`,
+    and bionic's 40-byte `memcpy` loaded its overlapping tail (ending in
+    `chunk_size = 8`) into `xmm2`, leaving `0x8` in `ymm2[1]` whenever a
+    wipe ran on drop after `vregs::Wipe` (`ic-cipher` XTS/ChaCha/Poly1305
+    and `ic-mldsa` signing). Rewriting `<[u8] as Zeroize>::zeroize` as an
+    indexed loop over 8-byte volatile stores removed the iterator copy.
+  - `ccm_seal`/`ccm_open` and `Ocb::seal`/`Ocb::open` in `ic-cipher` lacked
+    an outer `vregs::Wipe` guard (unlike `gcm`, `gcm_siv`, and `siv`),
+    leaving post-block-cipher iterator residue (`0x10`) in `ymm2`; both now
+    hold `vregs::Wipe`.
+  - Four `vregs::residue_after` tests (`ic-ec` Ed25519/X25519 and `ic-kdf`
+    Argon2) wrote their outputs into `std::thread_local!` *after* the crypto
+    call; on Android API 21, emulated TLS (`pthread_getspecific`) left
+    bionic's `pthread_key_t` (`0x800000XX00000000`) in `xmm2[1]`. They now
+    pass `&mut out` via `residue_after`'s `ctx` pointer.
+  - Three bundled vector tests (`ic-kdf` SSH `ssh.rsp`, `ic-mldsa` and
+    `ic-mlkem` IronProof NTT reference JSON) ignored `IC_TEST_VECTORS`; they
+    now honour it and execute on Android.
+  - `scripts/android-test.sh` needed Git Bash path-conversion guards for
+    `adb`, Unix newlines from Python on Windows, stdin redirection on
+    `adb shell` so the binary loop runs past the first test binary, unique
+    per-binary log names, and `--show-output` so the unexercised-backend
+    counter actually sees passing tests' notices.
+
+`scripts/android-test.sh` builds the test binaries and `ic` with the NDK's
+clang as the linker, pushes them over adb to `/data/local/tmp`, runs
+`ic selftest`, `ic capabilities`, `ic rand 32` and every test binary there,
+totals the results, and removes the files. It notes when an arm64 binary
+runs translated on an x86-64 emulator image through its native bridge: that
+is evidence of what the code computes, not of how long it takes. With one
+emulator or phone attached (USB debugging on):
 
     rustup target add aarch64-linux-android x86_64-linux-android
     scripts/android-test.sh                    # the device's own ABI
     scripts/android-test.sh --target aarch64-linux-android
     scripts/android-test.sh -p ic-fips
 
-Its list of tests to skip is empty. Tests that read the build machine's
-source tree will fail on a device for that reason alone, and the first run
-shows which they are; each is listed then, and not before. That run is the
-first Android evidence, and what it finds should be recorded here.
+The 26 host-only tests that read the build machine's source tree (workspace
+hygiene, SBOM, provenance, header/Kotlin parity, ontology file citations)
+are skipped by name in `scripts/android-test.sh` (pass `IC_ANDROID_NO_SKIP=1`
+to run them); all 26 run on every host build.
 
-Not verified on Android, at all:
+Still **not verified** on Android:
 
-- that `getrandom(2)` through `syscall(2)` links and returns bytes, and
-  that the `/dev/urandom` fallback is not taken;
-- that the `getauxval` detection reports what the backends expect;
-- that DIT is set on a core with FEAT_DIT;
-- the self-tests;
-- the vector suites;
-- any timing.
+- any physical phone or native arm64 Android CPU (both emulator runs ran on
+  an x86-64 host; the `aarch64-linux-android` run was translated by
+  `libndk_translation.so`);
+- ARMv8 SHA-256 and SHA-512 backends on Android (`libndk_translation.so`
+  does not advertise `FEAT_SHA2` or `FEAT_SHA512`);
+- `PSTATE.DIT` set on a core with `FEAT_DIT` (`libndk_translation.so` does
+  not advertise `FEAT_DIT`, so the guard ran only its inert path);
+- any timing or side-channel measurement on a phone.
 
 ### iOS
 
@@ -163,6 +234,13 @@ extension. On the three aarch64 phone targets:
 - **Gated.** Their probes are among the 68 read on each target. The
   three loops were read in the iOS output and have the linux-gnu shapes
   (docs/CONSTANT_TIME.md, "The phones").
-- **Not executed** on any phone, emulator or simulator. Away from the
-  phones, `scripts/test-aarch64.sh` runs them under QEMU on Linux; that is
-  not a phone, and says nothing about an Android or Apple core.
+- **Partially executed under translation on Android; not executed on any
+  physical phone, native arm64 Android CPU, or iOS simulator/device.** On
+  the Android 16 QPR2 (API 36.1) x86_64 emulator under
+  `libndk_translation.so` (`AT_HWCAP = 0x19b`), the ARMv8 AES and PMULL
+  GHASH backends executed and passed (2026-12-08); `FEAT_SHA2`,
+  `FEAT_SHA512`, and `FEAT_DIT` were not advertised by the translator, so
+  the ARMv8 SHA-2 backends fell back to portable and `PSTATE.DIT` was
+  inert. Away from the phones, `scripts/test-aarch64.sh` runs all of them
+  (including SHA-2 and `FEAT_DIT`) under QEMU on Linux; neither QEMU nor
+  `libndk_translation.so` is a physical Android or Apple core.

@@ -364,11 +364,14 @@ mod tests {
 
     /// The bundled NIST file's records, each with the hash header in force.
     fn nist_records() -> Vec<(String, BTreeMap<String, String>)> {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../testvectors/sources/nist-cavp-kdf135/ssh.rsp"
-        );
-        let text = std::fs::read_to_string(path).expect("ssh.rsp is bundled");
+        let path = match std::env::var_os("IC_TEST_VECTORS") {
+            Some(dir) => std::path::PathBuf::from(dir).join("sources/nist-cavp-kdf135/ssh.rsp"),
+            None => std::path::PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../testvectors/sources/nist-cavp-kdf135/ssh.rsp"
+            )),
+        };
+        let text = std::fs::read_to_string(&path).expect("ssh.rsp is bundled");
         let mut hash = String::new();
         let mut out = Vec::new();
         let mut rec = BTreeMap::new();
