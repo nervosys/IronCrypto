@@ -507,7 +507,7 @@ impl core::fmt::Debug for Context {
 
 impl Context {
     /// A context for `aead` under `kdf` and `suite`, holding no key: the
-    /// key schedule fills it where it lies ([`key_schedule_into`]).
+    /// key schedule fills it where it lies ([`key_schedule_mode_into`]).
     fn unkeyed(kdf: Kdf, aead: Aead, suite: [u8; 10]) -> Self {
         Self {
             cipher: Cipher::unkeyed(aead),

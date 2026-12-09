@@ -18,7 +18,12 @@
 //! nonce, once and kept it in a callee-saved register across the calls
 //! that followed, and each callee saved it in a frame nothing wiped: one
 //! eight-byte run of it was left. `ic-kdf`'s `gcm_nonce_residue.rs` checks
-//! AES-GCM alone, with and without `std`.
+//! AES-GCM alone, with and without `std`, optimised only; this test likewise
+//! checks `base_nonce` only in optimised builds because `ic-hpke`'s
+//! `dev-dependencies` pull in `ic-cipher/std`, whose unoptimised `gcm_x86`
+//! helpers (`load`, `Counter::after`) spill `J0` and `Counter` to unnamed
+//! stack slots (the same reason `gcm_nonce_residue.rs` and `ic-cipher`'s
+//! `no_path_leaves_the_nonce_in_dead_stack` are `#[cfg(not(debug_assertions))]`).
 //!
 //! The KEMs' and the field arithmetic's temporaries depend on the secrets
 //! too, and stay; none is a run of a named secret. With `std` the
@@ -126,8 +131,8 @@ fn labeled_expand(suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: usiz
 /// The key schedule's secrets for one exchange under `Suite::CNSA`, by hand
 /// from the hybrid KEM's shared secret, and checked against the library: the
 /// key and base nonce by sealing with them directly, the exporter secret
-/// through `export`. The base nonce is not returned (see the top of this
-/// file).
+/// through `export`. `base_nonce` is included in optimised builds only (see
+/// the top of this file).
 fn secrets(kp: &KeyPair, byte: u8) -> Vec<(String, Vec<u8>)> {
     secrets_for(kp, byte, false)
 }
@@ -211,9 +216,18 @@ fn secrets_for(kp: &KeyPair, byte: u8, with_psk: bool) -> Vec<(String, Vec<u8>)>
         ("secret^opad".into(), pads(&secret, 0x5c)),
         ("secret".into(), secret),
         ("key".into(), key),
-        ("base_nonce".into(), base_nonce),
         ("exporter".into(), exporter),
     ];
+    // `base_nonce` is checked in optimised builds only: this test's
+    // dev-dependency on `ic-drbg/std` turns on `ic-cipher/std`, so AES-256-GCM
+    // runs `gcm_x86`, where unoptimised builds spill `load(j0)` and
+    // `Counter::after` to unnamed stack slots (`ic-kdf/tests/gcm_nonce_residue.rs`
+    // and `ic-cipher`'s `no_path_leaves_the_nonce_in_dead_stack` gate on
+    // `not(debug_assertions)` for the same reason). `scripts/check.sh` runs
+    // this test with `--release`, where `base_nonce` must leave zero runs.
+    if !cfg!(debug_assertions) {
+        out.push(("base_nonce".into(), base_nonce));
+    }
     if with_psk {
         out.push(("psk".into(), PSK.to_vec()));
     }
