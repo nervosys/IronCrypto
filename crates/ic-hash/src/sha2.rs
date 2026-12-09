@@ -1038,6 +1038,12 @@ impl Core512 {
         if avx2_bmi() {
             // SAFETY: `avx2_bmi()` is the feature test this requires.
             unsafe { avx2_512x2::digest_bmi2(h, data) };
+            // Optimised builds keep the register-ring and `tail_block_ymm!`
+            // words in `ymm` registers and wipe `Wk` on exit; unoptimised
+            // builds spill every macro local to dead stack in the
+            // `#[target_feature]` callee's frame.
+            #[cfg(debug_assertions)]
+            ic_core::stack_scrub::<65536>();
             return;
         }
         let mut w = Scratch::new([0u64; 80]);
@@ -1074,6 +1080,10 @@ fn hmac_64_one_shot<const OUT: usize>(iv: [u64; 8], key: &[u8], data: &[u8]) -> 
         let mut outer = Scratch::new(iv);
         // SAFETY: `avx2_bmi()` is the feature test this requires.
         unsafe { avx2_512x2::hmac_one_shot_bmi2::<OUT>(&mut inner, &mut outer, &ipad, data) };
+        // Clear unoptimised debug spills from the `#[target_feature]` callee
+        // (zero cost in release, where `tail_block_ymm!` stays in registers).
+        #[cfg(debug_assertions)]
+        ic_core::stack_scrub::<65536>();
         let mut tag = [0u8; OUT];
         for (o, w) in tag.chunks_mut(8).zip(outer.iter()) {
             o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
@@ -1103,6 +1113,10 @@ fn hmac_64_finish_into<const OUT: usize>(inner: &Core512, outer: &Core512, out: 
                 &mut outer_h,
             )
         };
+        // Clear unoptimised debug spills from the `#[target_feature]` callee
+        // (zero cost in release, where `tail_block_ymm!` stays in registers).
+        #[cfg(debug_assertions)]
+        ic_core::stack_scrub::<65536>();
         for (o, w) in out.chunks_mut(8).zip(outer_h.iter()) {
             o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
         }
