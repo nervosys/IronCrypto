@@ -250,7 +250,7 @@ impl<'a> PublicKey<'a> {
     /// curve's length. ML-DSA, which `ic_pkix::PublicKeyInfo` does not name,
     /// is read here per RFC 9881: no parameters, and a key of exactly the
     /// parameter set's length. SLH-DSA is read per RFC 9909 the same way, and
-    /// HSS/LMS per RFC 9708: no parameters, and a key whose own typecodes
+    /// HSS/LMS per RFC 9708 and RFC 9802: no parameters, and a key whose own typecodes
     /// `ic_lms` knows. A key `ic_pkix` refuses is not given a second reading.
     ///
     /// Two failures, kept apart because a protocol answers them differently: a
@@ -975,7 +975,7 @@ pub(crate) mod tests {
             4 + 7 * (lms_signature + lms_public_key) + lms_signature
         );
 
-        // RFC 9708 section 4: parameters are absent.
+        // RFC 9708 section 4 and RFC 9802 section 4: parameters are absent.
         let len = spki(oid::HSS_LMS, true, &pk, &mut buf);
         assert_eq!(
             kind(PublicKey::from_spki(&buf[..len])),

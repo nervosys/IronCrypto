@@ -14,6 +14,7 @@
 #![deny(missing_docs)]
 #![warn(clippy::all)]
 
+use ic_core::Zeroize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -148,6 +149,46 @@ impl Json {
     }
 }
 
+impl Zeroize for Json {
+    /// Recursively erase every string, object key, number, boolean, and nested
+    /// container in this value, leaving [`Json::Null`].
+    ///
+    /// String contents and object keys are wiped in place through
+    /// [`ic_core::Zeroize`] on their UTF-8 byte buffers (non-elidable volatile
+    /// writes plus a compiler fence) before being dropped.
+    fn zeroize(&mut self) {
+        match self {
+            Json::Null => {}
+            Json::Bool(b) => {
+                *b = false;
+                core::hint::black_box(&*b);
+            }
+            Json::Number(n) => {
+                *n = 0.0;
+                core::hint::black_box(&*n);
+            }
+            Json::String(s) => {
+                let mut bytes = core::mem::take(s).into_bytes();
+                bytes.as_mut_slice().zeroize();
+            }
+            Json::Array(items) => {
+                for item in items.iter_mut() {
+                    item.zeroize();
+                }
+                items.clear();
+            }
+            Json::Object(map) => {
+                for (k, mut v) in core::mem::take(map) {
+                    let mut key_bytes = k.into_bytes();
+                    key_bytes.as_mut_slice().zeroize();
+                    v.zeroize();
+                }
+            }
+        }
+        *self = Json::Null;
+    }
+}
+
 impl std::fmt::Display for Json {
     /// Serialize to compact JSON text.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -192,12 +233,33 @@ pub const MAX_DEPTH: usize = 64;
 /// Parse a JSON document.
 ///
 /// Nesting deeper than [`MAX_DEPTH`] is an error rather than a crash.
+///
+/// This parser is intentionally lenient for backwards compatibility: duplicate
+/// object keys overwrite earlier values (last key wins) and unpaired UTF-16
+/// surrogates become `U+FFFD`. Use [`parse_strict`] when parsing security- or
+/// protocol-sensitive documents such as JWK, JWT, or policy payloads.
 pub fn parse(input: &str) -> Result<Json, String> {
+    parse_with_mode(input, false)
+}
+
+/// Parse a JSON document strictly.
+///
+/// Enforces [`MAX_DEPTH`] like [`parse`], and additionally rejects:
+/// - duplicate keys in any object at any nesting depth, including keys that
+///   are equal after JSON string unescaping (e.g. `"a"` and `"\u0061"`), and
+/// - unpaired UTF-16 surrogates (`\uD800`..`\uDFFF` outside a valid high/low
+///   surrogate pair).
+pub fn parse_strict(input: &str) -> Result<Json, String> {
+    parse_with_mode(input, true)
+}
+
+fn parse_with_mode(input: &str, strict: bool) -> Result<Json, String> {
     let bytes: Vec<char> = input.chars().collect();
     let mut p = Parser {
         input: &bytes,
         pos: 0,
         depth: 0,
+        strict,
     };
     p.skip_ws();
     let value = p.value()?;
@@ -213,6 +275,8 @@ struct Parser<'a> {
     pos: usize,
     /// How many arrays and objects are open at this point.
     depth: usize,
+    /// Reject duplicate object keys and unpaired UTF-16 surrogates.
+    strict: bool,
 }
 
 impl Parser<'_> {
@@ -292,27 +356,41 @@ impl Parser<'_> {
                     Some('r') => out.push('\r'),
                     Some('t') => out.push('\t'),
                     Some('u') => {
-                        let mut code = 0u32;
-                        for _ in 0..4 {
-                            let c = self.bump().ok_or("truncated \\u escape")?;
-                            let d = c.to_digit(16).ok_or("invalid \\u escape")?;
-                            code = code * 16 + d;
-                        }
-                        // Surrogate pairs are joined; a lone surrogate becomes
-                        // the replacement character rather than an error, which
-                        // matches what lenient JSON consumers do.
-                        if (0xD800..0xDC00).contains(&code) && self.peek() == Some('\\') {
-                            self.pos += 1;
-                            self.expect('u')?;
-                            let mut low = 0u32;
-                            for _ in 0..4 {
-                                let c = self.bump().ok_or("truncated \\u escape")?;
-                                let d = c.to_digit(16).ok_or("invalid \\u escape")?;
-                                low = low * 16 + d;
+                        let code = self.hex4()?;
+                        if (0xD800..0xDC00).contains(&code) {
+                            if self.input.get(self.pos) == Some(&'\\')
+                                && self.input.get(self.pos + 1) == Some(&'u')
+                            {
+                                let saved = self.pos;
+                                self.pos += 2;
+                                let low = self.hex4()?;
+                                if (0xDC00..0xE000).contains(&low) {
+                                    let scalar = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                    let ch = char::from_u32(scalar).ok_or_else(|| {
+                                        "invalid unicode scalar value".to_string()
+                                    })?;
+                                    out.push(ch);
+                                } else if self.strict {
+                                    return Err("lone high surrogate in \\u escape".to_string());
+                                } else {
+                                    self.pos = saved;
+                                    out.push('\u{FFFD}');
+                                }
+                            } else if self.strict {
+                                return Err("lone high surrogate in \\u escape".to_string());
+                            } else {
+                                out.push('\u{FFFD}');
                             }
-                            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                        } else if (0xDC00..0xE000).contains(&code) {
+                            if self.strict {
+                                return Err("lone low surrogate in \\u escape".to_string());
+                            }
+                            out.push('\u{FFFD}');
+                        } else {
+                            let ch = char::from_u32(code)
+                                .ok_or_else(|| "invalid unicode scalar value".to_string())?;
+                            out.push(ch);
                         }
-                        out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
                     }
                     _ => return Err("invalid escape".to_string()),
                 },
@@ -322,6 +400,16 @@ impl Parser<'_> {
                 Some(c) => out.push(c),
             }
         }
+    }
+
+    fn hex4(&mut self) -> Result<u32, String> {
+        let mut code = 0u32;
+        for _ in 0..4 {
+            let c = self.bump().ok_or("truncated \\u escape")?;
+            let d = c.to_digit(16).ok_or("invalid \\u escape")?;
+            code = code * 16 + d;
+        }
+        Ok(code)
     }
 
     fn number(&mut self) -> Result<Json, String> {
@@ -426,6 +514,9 @@ impl Parser<'_> {
             self.skip_ws();
             self.expect(':')?;
             let value = self.value()?;
+            if self.strict && map.contains_key(&key) {
+                return Err(format!("duplicate object key '{key}'"));
+            }
             map.insert(key, value);
             self.skip_ws();
             match self.bump() {
@@ -674,5 +765,165 @@ mod tests {
         assert_eq!(v.as_i64(), None);
         assert_eq!(v.as_bool(), None);
         assert_eq!(v.get("key"), None);
+    }
+
+    #[test]
+    fn parse_strict_rejects_duplicate_keys_at_every_depth() {
+        let duplicates = [
+            r#"{"a":1,"a":2}"#,
+            r#"{"":1,"":2}"#,
+            r#"{"a":1,"\u0061":2}"#,
+            r#"{"\u0041":1,"A":2}"#,
+            r#"{"\u0061":1,"\u0061":2}"#,
+            r#"{"😀":1,"\uD83D\uDE00":2}"#,
+            r#"{"a\nb":1,"a\u000ab":2}"#,
+            r#"{"outer":{"k":1,"k":2}}"#,
+            r#"{"a":{"b":{"c":{"x":1,"\u0078":2}}}}"#,
+            r#"[{"a":1,"a":2}]"#,
+            r#"{"arr":[1,{"k":true,"\u006b":false}]}"#,
+        ];
+        for doc in duplicates {
+            let err = parse_strict(doc).expect_err(&format!("{doc} must be rejected"));
+            assert!(
+                err.contains("duplicate"),
+                "expected duplicate-key error for {doc}, got: {err}"
+            );
+        }
+
+        // Same key names in distinct objects are NOT duplicates.
+        for ok in [
+            r#"{"a":{"a":1}}"#,
+            r#"[{"a":1},{"a":2}]"#,
+            r#"{"a":1,"A":2}"#,
+            r#"{"x":{"y":1},"z":{"y":2}}"#,
+        ] {
+            assert!(
+                parse_strict(ok).is_ok(),
+                "{ok} has no duplicate keys in any single object"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_strict_rejects_lone_and_reversed_surrogates_and_accepts_pairs() {
+        let invalid = [
+            // Lone high surrogates
+            r#""\uD800""#,
+            r#""\uDBFF""#,
+            r#""\uD83D""#,
+            r#""\uD800a""#,
+            r#""\uD800\n""#,
+            r#""\uD800\\""#,
+            r#""\uD800\u0041""#,
+            r#""\uD800\uD800""#,
+            r#""\uD800\uE000""#,
+            r#""\uD800\uD83D\uDE00""#,
+            r#""\uD83D\uDE00\uD800""#,
+            r#""\uD800\u12""#,
+            // Lone low surrogates
+            r#""\uDC00""#,
+            r#""\uDFFF""#,
+            r#""\uDE00""#,
+            r#""\uD83D\uDE00\uDE00""#,
+            // Reversed surrogate pairs
+            r#""\uDE00\uD83D""#,
+            r#""\uDC00\uD800""#,
+            // Inside object keys and arrays
+            r#"{"\uD800":1}"#,
+            r#"{"\uDC00":1}"#,
+            r#"["\uD83D"]"#,
+            r#"{"nested":["ok","\uDFFF"]}"#,
+        ];
+        for doc in invalid {
+            assert!(
+                parse_strict(doc).is_err(),
+                "{doc} must be rejected by parse_strict"
+            );
+        }
+
+        // Valid surrogate pairs and boundary BMP code points.
+        assert_eq!(
+            parse_strict(r#""\uD83D\uDE00""#).unwrap(),
+            Json::str("\u{1F600}")
+        );
+        assert_eq!(
+            parse_strict(r#""\uD800\uDC00""#).unwrap(),
+            Json::str("\u{10000}")
+        );
+        assert_eq!(
+            parse_strict(r#""\uDBFF\uDFFF""#).unwrap(),
+            Json::str("\u{10FFFF}")
+        );
+        assert_eq!(parse_strict(r#""\uD7FF""#).unwrap(), Json::str("\u{D7FF}"));
+        assert_eq!(parse_strict(r#""\uE000""#).unwrap(), Json::str("\u{E000}"));
+        let obj = parse_strict(r#"{"\uD83D\uDE00":"\uD83D\uDE00"}"#).unwrap();
+        assert_eq!(
+            obj.get("\u{1F600}").and_then(|v| v.as_str()),
+            Some("\u{1F600}")
+        );
+    }
+
+    #[test]
+    fn parse_remains_backwards_compatible() {
+        // Lenient parse keeps last-key-wins on duplicates.
+        let v = parse(r#"{"a":1,"a":2}"#).unwrap();
+        assert_eq!(v.get("a").and_then(|x| x.as_i64()), Some(2));
+        let v = parse(r#"{"a":1,"\u0061":3}"#).unwrap();
+        assert_eq!(v.get("a").and_then(|x| x.as_i64()), Some(3));
+
+        // Lenient parse replaces lone surrogates with U+FFFD without panicking.
+        assert_eq!(parse(r#""\uD800""#).unwrap(), Json::str("\u{FFFD}"));
+        assert_eq!(parse(r#""\uDC00""#).unwrap(), Json::str("\u{FFFD}"));
+        assert_eq!(parse(r#""\uD800\u0041""#).unwrap(), Json::str("\u{FFFD}A"));
+        assert_eq!(parse(r#""\uD83D\uDE00""#).unwrap(), Json::str("\u{1F600}"));
+    }
+
+    #[test]
+    fn parse_strict_enforces_max_depth() {
+        let deep = "[".repeat(MAX_DEPTH + 1) + &"]".repeat(MAX_DEPTH + 1);
+        let err = parse_strict(&deep).expect_err("over MAX_DEPTH must be rejected");
+        assert!(err.contains("nesting"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn zeroize_wipes_every_variant_and_nested_structure() {
+        let mut scalars = [
+            Json::Null,
+            Json::Bool(true),
+            Json::Number(12345.6789),
+            Json::str("super-secret-private-key"),
+        ];
+        for v in &mut scalars {
+            v.zeroize();
+            assert_eq!(*v, Json::Null);
+        }
+
+        let mut nested = parse_strict(
+            r#"{
+                "kty": "OKP",
+                "d": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+                "nested": {
+                    "secret_key": [
+                        {"token": "s3cr3t", "flag": true, "count": 42},
+                        "another-secret"
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        nested.zeroize();
+        assert_eq!(nested, Json::Null);
+
+        // Zeroizing<Json> compiles, derefs, and drops cleanly.
+        let mut wrapped = ic_core::Zeroizing::new(
+            parse_strict(r#"{"d":"secret-jwk-scalar","xs":[1,"two",{"k":"v"}]}"#).unwrap(),
+        );
+        assert_eq!(
+            wrapped.get().get("d").and_then(|v| v.as_str()),
+            Some("secret-jwk-scalar")
+        );
+        wrapped.get_mut().zeroize();
+        assert_eq!(*wrapped, Json::Null);
+        drop(wrapped);
     }
 }

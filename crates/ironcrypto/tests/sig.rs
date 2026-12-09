@@ -13,7 +13,8 @@
 //! held by NIST's vectors elsewhere, and what these hold is that each of RFC
 //! 9909's object identifiers is read as the set OpenSSL meant. HSS/LMS has no
 //! second implementation to hand, so the RFCs' own test cases in
-//! `testvectors/lms.json` are wrapped in the key encoding of RFC 9708 here.
+//! `testvectors/lms.json` are wrapped in the key encoding of RFC 9708 and
+//! RFC 9802 here.
 //!
 //! Beyond the values, each case is turned against the rule: a changed message,
 //! a changed or truncated signature, and the right signature under another

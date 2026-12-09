@@ -158,6 +158,26 @@ pub fn ct_base64_encode(input: &[u8; 3], output: &mut [u8; 4]) {
     let _ = ic_core::codec::base64_encode(input, output);
 }
 
+#[no_mangle]
+pub fn ct_base64url_encode(input: &[u8; 3], output: &mut [u8; 4]) {
+    let _ = ic_core::codec::base64url_encode(input, output);
+}
+
+#[no_mangle]
+pub fn ct_base64url_decode(input: &[u8; 4], output: &mut [u8; 3]) {
+    let _ = ic_core::codec::base64url_decode(input, output);
+}
+
+#[no_mangle]
+pub fn ct_base64url_encode_nopad(input: &[u8; 2], output: &mut [u8; 3]) {
+    let _ = ic_core::codec::base64url_encode_nopad(input, output);
+}
+
+#[no_mangle]
+pub fn ct_base64url_decode_nopad(input: &[u8; 3], output: &mut [u8; 2]) {
+    let _ = ic_core::codec::base64url_decode_nopad(input, output);
+}
+
 // P-256: the field and scalar operations that hashing to the curve, the OPRF,
 // ECDH and ECDSA are composed of.
 macro_rules! p256_probes {

@@ -500,7 +500,7 @@ and use them correctly, and refuses what it should not do:
 - **Refusals, not silence.** RC4, RC2, IDEA, CAST5, SEED, DSA and P-192 are in
   the ontology as excluded, with reasons; none is implemented.
 - **Self-tests that latch.** `ic_fips::initialize` runs the pre-operational
-  self-tests (`TEST_COUNT` 142, known-answer and pairwise-consistency tests),
+  self-tests (`TEST_COUNT` 159, known-answer and pairwise-consistency tests),
   and a failure latches the module in an error state that refuses service.
 - **A compiled-code constant-time gate.** `scripts/check-ct.py` inspects the
   compiled probes on x86-64, aarch64, thumbv6m, thumbv7em and riscv32imac, and
@@ -1057,7 +1057,7 @@ converting ACVP output.
 ## Honest limits
 
 **This is not a CMVP-validated module.** [FIPS.md](docs/FIPS.md) describes what
-is implemented (approved-mode policy, pre-operational self-tests, 155 algorithm
+is implemented (approved-mode policy, pre-operational self-tests, 159 algorithm
 known-answer tests (96 in an approved-only build), a latching error state, service indicators) and what
 validation would still require. `ic capabilities` reports
 `fips-validated: false` and will keep reporting it until a certificate exists.

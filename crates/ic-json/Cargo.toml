@@ -13,3 +13,4 @@ categories.workspace = true
 publish.workspace = true
 
 [dependencies]
+ic-core = { workspace = true, default-features = false }
