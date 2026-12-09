@@ -2193,6 +2193,70 @@ const MLKEM1024_P384_CONSTRAINTS: [Constraint; 3] = [
             severity: Severity::Serious,
         },
     ];
+const MLKEM768_P256_P: [Param; 4] = [
+    Param {
+        name: "encapsulation-key",
+        unit: Unit::Bytes,
+        min: 1249,
+        max: 1249,
+        recommended: 1249,
+        note: "ML-KEM-768's 1184 bytes, then the P-256 public key's 65 (SEC1 uncompressed).",
+    },
+    Param {
+        name: "decapsulation-key",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "A seed; both component keys are derived from it with SHAKE256.",
+    },
+    Param {
+        name: "ciphertext",
+        unit: Unit::Bytes,
+        min: 1153,
+        max: 1153,
+        recommended: 1153,
+        note: "ML-KEM-768's 1088 bytes, then the P-256 ephemeral public key's 65.",
+    },
+    Param {
+        name: "shared-secret",
+        unit: Unit::Bytes,
+        min: 32,
+        max: 32,
+        recommended: 32,
+        note: "Already the output of SHA3-256 over both secrets and the P-256 transcript.",
+    },
+];
+
+const PREFER_CATEGORY_5_MLKEM768_P256: Constraint = Constraint {
+    id: "prefer-the-highest-security-level",
+    requirement: "MLKEM768-P256's lattice half is ML-KEM-768. Where the application can carry \
+                  category 5, use MLKEM1024-P384, ML-KEM-1024 with ECDH on P-384 under one \
+                  combiner.",
+    consequence: PREFER_CATEGORY_5_XWING.consequence,
+    severity: Severity::Serious,
+};
+
+/// MLKEM768-P256's rules: the implicit rejection it inherits from ML-KEM, the
+/// drafts' status, the SHA3-256 combiner under CNSA 2.0, and the preference
+/// for category 5.
+const MLKEM768_P256_CONSTRAINTS: [Constraint; 4] = [
+    Constraint {
+        id: "do-not-reveal-decapsulation-failures",
+        requirement: "Return the shared secret decapsulation gives you, whatever it is, and never signal that a ciphertext was malformed.",
+        consequence: "A tampered ML-KEM half is implicitly rejected, as in ML-KEM itself; reporting the difference rebuilds the decryption oracle the transform removes. The one error decapsulation returns, for a P-256 half that is not a point on the curve, depends only on public bytes and reveals nothing.",
+        severity: Severity::Critical,
+    },
+    Constraint {
+        id: "pin-the-draft-revision",
+        requirement: "Interoperate only with peers implementing draft-irtf-cfrg-concrete-hybrid-kems-04 and draft-irtf-cfrg-hybrid-kems-12, and say so in the protocol.",
+        consequence: "MLKEM768-P256 is not yet an RFC. A later revision may change the label, the seed expansion or the key layout, and two parties on different revisions derive different secrets with no error.",
+        severity: Severity::Serious,
+    },
+    MLKEM1024_P384_CONSTRAINTS[2],
+    PREFER_CATEGORY_5_MLKEM768_P256,
+];
+
 /// HPKE with MLKEM1024-P384 (draft-ietf-hpke-pq-05, KEM 0x0051).
 const HPKE_MLKEM1024_P384_P: [Param; 4] = hpke_pq_params(
     32,
@@ -2202,6 +2266,15 @@ const HPKE_MLKEM1024_P384_P: [Param; 4] = hpke_pq_params(
     1665,
 );
 
+/// HPKE with MLKEM768-P256 (draft-ietf-hpke-pq-05, KEM 0x0050).
+const HPKE_MLKEM768_P256_P: [Param; 4] = hpke_pq_params(
+    32,
+    "The 32-byte seed; both component keys expand from it with SHAKE256.",
+    1249,
+    "ML-KEM-768's 1184 bytes, then the P-256 point's 65, uncompressed.",
+    1153,
+);
+
 /// HPKE with ML-KEM-1024 alone (draft-ietf-hpke-pq-05, KEM 0x0042).
 const HPKE_MLKEM1024_P: [Param; 4] = hpke_pq_params(
     64,
@@ -2209,6 +2282,24 @@ const HPKE_MLKEM1024_P: [Param; 4] = hpke_pq_params(
     1568,
     "The ML-KEM-1024 encapsulation key.",
     1568,
+);
+
+/// HPKE with ML-KEM-768 alone (draft-ietf-hpke-pq-05, KEM 0x0041).
+const HPKE_MLKEM768_P: [Param; 4] = hpke_pq_params(
+    64,
+    "FIPS 203's seed form, d || z; the decapsulation key is expanded from it on use.",
+    1184,
+    "The ML-KEM-768 encapsulation key.",
+    1088,
+);
+
+/// HPKE with ML-KEM-512 alone (draft-ietf-hpke-pq-05, KEM 0x0040).
+const HPKE_MLKEM512_P: [Param; 4] = hpke_pq_params(
+    64,
+    "FIPS 203's seed form, d || z; the decapsulation key is expanded from it on use.",
+    800,
+    "The ML-KEM-512 encapsulation key.",
+    768,
 );
 
 /// HPKE with X-Wing (draft-ietf-hpke-pq-05, KEM 0x647A).
@@ -2269,17 +2360,19 @@ const fn hpke_pq_params(
 const HPKE_PQ_CONSTRAINTS: [Constraint; 3] = [
     Constraint {
         id: "hpke-base-mode-is-unauthenticated",
-        requirement: "Authenticate the sender by other means; base mode proves nothing \
-                      about who encrypted.",
-        consequence: "Anyone holding the recipient's public key can produce messages \
+        requirement: "Authenticate the sender by other means in base mode, or use PSK mode with \
+                      a pre-shared key of at least 32 bytes; base mode proves nothing about who \
+                      encrypted.",
+        consequence: "Anyone holding the recipient's public key can produce base-mode messages \
                       the recipient will open.",
         severity: Severity::Serious,
     },
     Constraint {
         id: "hpke-fresh-encapsulation",
-        requirement: "Use setup_sender, seal or seal_in_place, which draw fresh \
-                      encapsulation randomness, outside test vectors; never reuse the \
-                      randomness passed to setup_sender_derand.",
+        requirement: "Use setup_sender, setup_sender_psk, seal, seal_psk or their in-place forms, \
+                      which draw fresh encapsulation randomness, outside test vectors; never \
+                      reuse the randomness passed to setup_sender_derand or \
+                      setup_sender_psk_derand.",
         consequence: "Two setups to one recipient with the same randomness and info derive \
                       the same AEAD key and nonces.",
         severity: Severity::Critical,
@@ -5096,8 +5189,8 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         id: "hpke-x25519-sha256",
         name: "HPKE, DHKEM(X25519, HKDF-SHA256)",
         aliases: &["hpke", "rfc9180"],
-        summary: "Encryption to a public key: X25519, HKDF-SHA256 and an AEAD, in RFC 9180's \
-                  base mode. What Encrypted Client Hello and MLS use.",
+        summary: "Encryption to a public key: X25519, HKDF-SHA256 and an AEAD, in all four RFC \
+                  9180 modes (base, PSK, auth, auth-PSK). What Encrypted Client Hello and MLS use.",
         class: Class::Kem,
         family: "HPKE",
         purposes: &[Purpose::Confidentiality, Purpose::KeyEstablishment],
@@ -5109,16 +5202,17 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         constraints: &[
             Constraint {
                 id: "hpke-base-mode-is-unauthenticated",
-                requirement: "Authenticate the sender by other means; base mode proves nothing \
-                              about who encrypted.",
-                consequence: "Anyone holding the recipient's public key can produce messages \
-                              the recipient will open.",
+                requirement: "Base mode proves nothing about who encrypted; use PSK, auth or \
+                              auth-PSK mode, or authenticate the sender by other means.",
+                consequence: "Anyone holding the recipient's public key can produce base-mode \
+                              messages the recipient will open.",
                 severity: Severity::Serious,
             },
             Constraint {
                 id: "hpke-fresh-ephemeral",
-                requirement: "Use setup_sender, which draws a fresh ephemeral key, outside test \
-                              vectors; never reuse the key passed to setup_sender_with_ephemeral.",
+                requirement: "Use setup_sender (or its PSK/auth/auth-PSK forms), which draws a \
+                              fresh ephemeral key, outside test vectors; never reuse the key \
+                              passed to the *_with_ephemeral functions.",
                 consequence: "Two setups with one ephemeral key to one recipient and the same \
                               info derive the same AEAD key and nonces.",
                 severity: Severity::Critical,
@@ -5143,17 +5237,21 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         rust_path: if_built("ic_hpke::Hpke"),
         example: if_built("let (enc, mut tx) = ic_hpke::setup_sender(&recipient_pk, b\"app/v1\", \
                   ic_hpke::Aead::Aes128Gcm, &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
-        notes: "Base mode only: no PSK, auth or auth-PSK modes, and one KEM. Not FIPS-approved, \
-                because X25519 is not. Contexts refuse rather than reuse a nonce once the \
-                64-bit sequence number would wrap.",
+        notes: "Supports all four RFC 9180 modes (base, PSK with at least 32 bytes of PSK and \
+                non-empty psk_id, auth and auth-PSK), including DhPrivate external-key receivers \
+                via setup_receiver{,_psk,_auth,_auth_psk}_with. Checked against RFC 9180 appendix \
+                A.1.1 and CFRG test-vectors.json across all four modes and all three AEADs. Not \
+                FIPS-approved, because X25519 is not. Contexts refuse rather than reuse a nonce \
+                once the 64-bit sequence number would wrap.",
     },
     Entry {
         id: "hpke-p256-sha256",
         name: "HPKE, DHKEM(P-256, HKDF-SHA256)",
         aliases: &["hpke-p256", "mls-suite-2-hpke"],
-        summary: "Encryption to a public key: P-256 ECDH, HKDF-SHA256 and an AEAD, in RFC 9180's \
-                  base mode. For a recipient key held in P-256-only hardware such as a secure \
-                  enclave; with AES-128-GCM, the HPKE of MLS cipher suite 2.",
+        summary: "Encryption to a public key: P-256 ECDH, HKDF-SHA256 and an AEAD, in all four \
+                  RFC 9180 modes (base, PSK, auth, auth-PSK). For a recipient key held in \
+                  P-256-only hardware such as a secure enclave; with AES-128-GCM, the HPKE of \
+                  MLS cipher suite 2.",
         class: Class::Kem,
         family: "HPKE",
         purposes: &[Purpose::Confidentiality, Purpose::KeyEstablishment],
@@ -5165,16 +5263,17 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         constraints: &[
             Constraint {
                 id: "hpke-base-mode-is-unauthenticated",
-                requirement: "Authenticate the sender by other means; base mode proves nothing \
-                              about who encrypted.",
-                consequence: "Anyone holding the recipient's public key can produce messages \
-                              the recipient will open.",
+                requirement: "Base mode proves nothing about who encrypted; use PSK, auth or \
+                              auth-PSK mode, or authenticate the sender by other means.",
+                consequence: "Anyone holding the recipient's public key can produce base-mode \
+                              messages the recipient will open.",
                 severity: Severity::Serious,
             },
             Constraint {
                 id: "hpke-fresh-ephemeral",
-                requirement: "Use setup_sender, which draws a fresh ephemeral key, outside test \
-                              vectors; never reuse the key passed to setup_sender_with_ephemeral.",
+                requirement: "Use setup_sender (or its PSK/auth/auth-PSK forms), which draws a \
+                              fresh ephemeral key, outside test vectors; never reuse the key \
+                              passed to the *_with_ephemeral functions.",
                 consequence: "Two setups with one ephemeral key to one recipient and the same \
                               info derive the same AEAD key and nonces.",
                 severity: Severity::Critical,
@@ -5211,20 +5310,22 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         rust_path: if_built("ic_hpke::p256::HpkeP256"),
         example: if_built("let (enc, mut tx) = ic_hpke::p256::setup_sender(&recipient_pk, b\"app/v1\", \
                   ic_hpke::Aead::Aes128Gcm, &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
-        notes: "Base mode only. Keys and encapsulations are uncompressed points, each checked \
-                on the curve. The recipient's private key may be held outside the process: \
-                ic_hpke::setup_receiver_with validates enc, asks the key for the raw \
-                Diffie-Hellman x-coordinate, checks its length and does the rest. Checked \
-                against every base-mode vector the CFRG publishes for the suite, and RFC 9180 \
-                appendices A.3.1 and A.5.1. Not FIPS-approved: see the hpke-not-a-fips-kdf \
-                constraint.",
+        notes: "Supports all four RFC 9180 modes (base, PSK, auth, auth-PSK). Keys and \
+                encapsulations are uncompressed points, each checked on the curve. The \
+                recipient's private key may be held outside the process: \
+                ic_hpke::setup_receiver{,_psk,_auth,_auth_psk}_with validates enc (and pkS in \
+                auth modes), asks the key for the raw Diffie-Hellman x-coordinate, checks its \
+                length and does the rest. Checked against the CFRG's test-vectors.json for all \
+                four modes and all three AEADs, and RFC 9180 appendices A.3 and A.5. Not \
+                FIPS-approved: see the hpke-not-a-fips-kdf constraint.",
     },
     Entry {
         id: "hpke-p384-sha384",
         name: "HPKE, DHKEM(P-384, HKDF-SHA384)",
         aliases: &["hpke-p384", "mls-suite-7-hpke"],
-        summary: "Encryption to a public key: P-384 ECDH, HKDF-SHA384 and an AEAD, in RFC 9180's \
-                  base mode. With AES-256-GCM, the HPKE of MLS cipher suite 7.",
+        summary: "Encryption to a public key: P-384 ECDH, HKDF-SHA384 and an AEAD, in all four \
+                  RFC 9180 modes (base, PSK, auth, auth-PSK). With AES-256-GCM, the HPKE of MLS \
+                  cipher suite 7.",
         class: Class::Kem,
         family: "HPKE",
         purposes: &[Purpose::Confidentiality, Purpose::KeyEstablishment],
@@ -5236,16 +5337,17 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         constraints: &[
             Constraint {
                 id: "hpke-base-mode-is-unauthenticated",
-                requirement: "Authenticate the sender by other means; base mode proves nothing \
-                              about who encrypted.",
-                consequence: "Anyone holding the recipient's public key can produce messages \
-                              the recipient will open.",
+                requirement: "Base mode proves nothing about who encrypted; use PSK, auth or \
+                              auth-PSK mode, or authenticate the sender by other means.",
+                consequence: "Anyone holding the recipient's public key can produce base-mode \
+                              messages the recipient will open.",
                 severity: Severity::Serious,
             },
             Constraint {
                 id: "hpke-fresh-ephemeral",
-                requirement: "Use setup_sender, which draws a fresh ephemeral key, outside test \
-                              vectors; never reuse the key passed to setup_sender_with_ephemeral.",
+                requirement: "Use setup_sender (or its PSK/auth/auth-PSK forms), which draws a \
+                              fresh ephemeral key, outside test vectors; never reuse the key \
+                              passed to the *_with_ephemeral functions.",
                 consequence: "Two setups with one ephemeral key to one recipient and the same \
                               info derive the same AEAD key and nonces.",
                 severity: Severity::Critical,
@@ -5271,18 +5373,20 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         rust_path: if_built("ic_hpke::p384::HpkeP384"),
         example: if_built("let (enc, mut tx) = ic_hpke::p384::setup_sender(&recipient_pk, b\"app/v1\", \
                   ic_hpke::Aead::Aes256Gcm, &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
-        notes: "Base mode only. Keys and encapsulations are uncompressed points, each checked \
-                on the curve. No published HPKE vector uses P-384; this is checked against an \
-                independent implementation that reproduces the CFRG's P-256 and P-521 vectors \
-                and interoperates with pyca/cryptography's HPKE. Not FIPS-approved: see the \
-                hpke-not-a-fips-kdf constraint.",
+        notes: "Supports all four RFC 9180 modes (base, PSK, auth, auth-PSK), including \
+                DhPrivate external-key receivers. Keys and encapsulations are uncompressed \
+                points, each checked on the curve. No published HPKE vector uses P-384; base \
+                mode is checked against an independent implementation that reproduces the CFRG's \
+                P-256 and P-521 vectors and interoperates with pyca/cryptography's HPKE, and \
+                PSK/auth/auth-PSK are checked against an independent RFC 9180 transcription. Not \
+                FIPS-approved: see the hpke-not-a-fips-kdf constraint.",
     },
     Entry {
         id: "hpke-mlkem1024-p384",
         name: "HPKE, MLKEM1024-P384 (draft-ietf-hpke-pq-05)",
         aliases: &["hpke-pq", "hpke-0x0051", "hpke-mlkem1024-p384-sha384"],
-        summary: "Encryption to a public key at security category 5: HPKE's base mode with the \
-                  MLKEM1024-P384 hybrid KEM, the key schedule's HKDF and an AEAD. With \
+        summary: "Encryption to a public key at security category 5: HPKE (base and PSK modes) \
+                  with the MLKEM1024-P384 hybrid KEM, the key schedule's HKDF and an AEAD. With \
                   HKDF-SHA384 and AES-256-GCM, the suite under the CNSA 2.0 default.",
         class: Class::Kem,
         family: "HPKE",
@@ -5318,25 +5422,25 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                   &recipient_pk, b\"app/v1\", &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
         notes: "draft-ietf-hpke-pq-05, an Internet-Draft of the HPKE working group, not an \
                 RFC, on draft-ietf-hpke-hpke-06 (also an Internet-Draft) and RFC 9180's key \
-                schedule; KEM 0x0051 is IANA's assignment. The KEM is ic_hpke::mlkem1024_p384 \
-                unchanged; HPKE adds DeriveKeyPair, SHAKE256.LabeledDerive(ikm, \
-                \"DeriveKeyPair\", \"\", 32). The private key is the 32-byte seed, which is all \
-                a recipient needs to store. ic_hpke::pq::Suite::CNSA names HKDF-SHA384 and \
-                AES-256-GCM; the strength is the KEM's, and an AEAD of 128-bit key caps it. \
-                Checked end to end against the draft's appendix A.6: DeriveKeyPair, enc, the \
-                shared secret, base_nonce and exporter_secret, all ten encryptions on both \
-                sides, and all five exports. The CAST is A.6's first encryption. Single-shot \
-                seal and open are ic_hpke::pq::seal and ic_hpke::pq::open; open reports every \
-                failure of a message as the same AuthenticationFailed. Not approved-mode: see \
-                the combiner constraint.",
+                schedule (base and PSK modes); KEM 0x0051 is IANA's assignment. The KEM is \
+                ic_hpke::mlkem1024_p384 unchanged; HPKE adds DeriveKeyPair, \
+                SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \"\", 32). The private key is the \
+                32-byte seed, which is all a recipient needs to store. ic_hpke::pq::Suite::CNSA \
+                names HKDF-SHA384 and AES-256-GCM; the strength is the KEM's, and an AEAD of \
+                128-bit key caps it. Checked end to end against the draft's appendix A.6: \
+                DeriveKeyPair, enc, the shared secret, base_nonce and exporter_secret, all ten \
+                encryptions on both sides, and all five exports. The CAST is A.6's first \
+                encryption. Single-shot seal and open are ic_hpke::pq::seal{,_psk} and \
+                ic_hpke::pq::open{,_psk}; open reports every failure of a message as the same \
+                AuthenticationFailed. Not approved-mode: see the combiner constraint.",
     },
     Entry {
         id: "hpke-ml-kem-1024",
         name: "HPKE, ML-KEM-1024 (draft-ietf-hpke-pq-05)",
         aliases: &["hpke-0x0042", "hpke-mlkem1024"],
-        summary: "Encryption to a public key with ML-KEM-1024 alone: HPKE's base mode with KEM \
-                  0x0042. For a peer that offers nothing else; the hybrid hpke-mlkem1024-p384 \
-                  is the default.",
+        summary: "Encryption to a public key with ML-KEM-1024 alone: HPKE (base and PSK modes) \
+                  with KEM 0x0042. For a peer that offers nothing else; the hybrid \
+                  hpke-mlkem1024-p384 is the default.",
         class: Class::Kem,
         family: "HPKE",
         purposes: &[Purpose::Confidentiality, Purpose::KeyEstablishment],
@@ -5366,21 +5470,22 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                   ic_hpke::Kdf::Sha384, ic_hpke::Aead::Aes256Gcm);\nlet (enc, mut tx) = \
                   ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\n\
                   tx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
-        notes: "draft-ietf-hpke-pq-05 section 3, an Internet-Draft, not an RFC; KEM 0x0042 is \
-                IANA's assignment. The private key is the 64-byte FIPS 203 seed d || z, from \
-                SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \"\", 64); decapsulation expands \
-                it again. Checked end to end against the draft's appendix A.3 (HKDF-SHA384, \
-                AES-256-GCM), and A.13's KEM half (its KDF is TurboSHAKE256, which this \
-                library does not implement). The CAST is A.3's first encryption. ML-KEM-1024 \
-                alone bets everything on Module-LWE: rule no-lattice-alone. Not approved-mode: \
-                HPKE is not an approved function.",
+        notes: "draft-ietf-hpke-pq-05 section 3, an Internet-Draft, not an RFC (base and PSK \
+                modes); KEM 0x0042 is IANA's assignment. The private key is the 64-byte FIPS 203 \
+                seed d || z, from SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \"\", 64); \
+                decapsulation expands it again. Checked end to end against the draft's appendix \
+                A.3 (HKDF-SHA384, AES-256-GCM), and A.13's KEM half (its KDF is TurboSHAKE256, \
+                which this library does not implement). The CAST is A.3's first encryption. \
+                ML-KEM-1024 alone bets everything on Module-LWE: rule no-lattice-alone. Not \
+                approved-mode: HPKE is not an approved function.",
     },
     Entry {
         id: "hpke-x-wing",
         name: "HPKE, X-Wing (draft-ietf-hpke-pq-05)",
         aliases: &["hpke-xwing", "hpke-0x647a", "hpke-mlkem768-x25519"],
         summary: "Encryption to a public key with the X-Wing hybrid KEM (ML-KEM-768 and \
-                  X25519), in HPKE's base mode: the post-quantum fallback, at category 3.",
+                  X25519), in HPKE's base and PSK modes: the post-quantum fallback, at \
+                  category 3.",
         class: Class::Kem,
         family: "HPKE",
         purposes: &[Purpose::Confidentiality, Purpose::KeyEstablishment],
@@ -5413,13 +5518,153 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                   ic_hpke::Kdf::Sha256, ic_hpke::Aead::ChaCha20Poly1305);\nlet (enc, mut tx) = \
                   ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\n\
                   tx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
-        notes: "draft-ietf-hpke-pq-05, an Internet-Draft, not an RFC; KEM 0x647A is IANA's \
-                assignment, which the draft asks to rename MLKEM768-X25519. The KEM is \
-                ic_hpke::xwing (draft-connolly-cfrg-xwing-kem-11) unchanged; the private key \
-                is its 32-byte seed, from SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \"\", \
-                32). Checked end to end against the draft's appendix A.5 (HKDF-SHA256, \
-                ChaCha20-Poly1305). The CAST is A.5's first encryption. Category 3 and outside \
-                CNSA 2.0, as X-Wing is; not approved-mode, since X25519 is not.",
+        notes: "draft-ietf-hpke-pq-05, an Internet-Draft, not an RFC (base and PSK modes); KEM \
+                0x647A is IANA's assignment, which the draft asks to rename MLKEM768-X25519. The \
+                KEM is ic_hpke::xwing (draft-connolly-cfrg-xwing-kem-11) unchanged; the private \
+                key is its 32-byte seed, from SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \
+                \"\", 32). Checked end to end against the draft's appendix A.5 (HKDF-SHA256, \
+                ChaCha20-Poly1305), and A.12's KEM half (its KDF is SHAKE128, which this \
+                library does not offer as an HPKE KDF). The CAST is A.5's first encryption. \
+                Category 3 and outside CNSA 2.0, as X-Wing is; not approved-mode, since X25519 \
+                is not.",
+    },
+    Entry {
+        id: "hpke-mlkem768-p256",
+        name: "HPKE, MLKEM768-P256 (draft-ietf-hpke-pq-05)",
+        aliases: &["hpke-0x0050", "hpke-mlkem768-p256-sha256"],
+        summary: "Encryption to a public key at security category 3: HPKE (base and PSK modes) \
+                  with the MLKEM768-P256 hybrid KEM, the key schedule's HKDF and an AEAD.",
+        class: Class::Kem,
+        family: "HPKE",
+        purposes: &[Purpose::Confidentiality, Purpose::KeyEstablishment],
+        strength: Strength { classical: 192, quantum: 192 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-ietf-hpke-pq-05", "draft-ietf-hpke-hpke-06", "RFC 9180"],
+        params: &HPKE_MLKEM768_P256_P,
+        constraints: &[
+            HPKE_PQ_CONSTRAINTS[0],
+            HPKE_PQ_CONSTRAINTS[1],
+            HPKE_PQ_CONSTRAINTS[2],
+            MLKEM768_P256_CONSTRAINTS[2],
+            PREFER_CATEGORY_5_MLKEM768_P256,
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "mlkem768-p256" },
+            Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
+            Edge { relation: Relation::BuiltOn, target: "ecdh-p256" },
+            Edge { relation: Relation::BuiltOn, target: "sha3-256" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
+            Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
+            Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: if_built("ic_hpke::pq::HpkeMlKem768P256"),
+        example: if_built("let suite = ic_hpke::pq::Suite::new(ic_hpke::pq::PqKem::MlKem768P256, \
+                  ic_hpke::Kdf::Sha256, ic_hpke::Aead::Aes128Gcm);\nlet (enc, mut tx) = \
+                  ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\n\
+                  tx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
+        notes: "draft-ietf-hpke-pq-05, an Internet-Draft, not an RFC (base and PSK modes); KEM \
+                0x0050 is IANA's assignment. The KEM is ic_hpke::mlkem768_p256 unchanged; HPKE \
+                adds DeriveKeyPair, SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \"\", 32). \
+                The private key is the 32-byte seed. Checked end to end against the draft's \
+                appendix A.4 (HKDF-SHA256, AES-128-GCM), and A.11's KEM half (its KDF is \
+                SHAKE128), plus PSK mode against an independent RFC 9180 transcription. The \
+                CAST is A.4's first encryption. Category 3 and outside CNSA 2.0; prefer \
+                hpke-mlkem1024-p384 where category 5 fits. Not approved-mode.",
+    },
+    Entry {
+        id: "hpke-ml-kem-768",
+        name: "HPKE, ML-KEM-768 (draft-ietf-hpke-pq-05)",
+        aliases: &["hpke-0x0041", "hpke-mlkem768"],
+        summary: "Encryption to a public key with ML-KEM-768 alone: HPKE (base and PSK modes) \
+                  with KEM 0x0041. For a peer that offers nothing else; the hybrid \
+                  hpke-mlkem1024-p384 is the default.",
+        class: Class::Kem,
+        family: "HPKE",
+        purposes: &[Purpose::Confidentiality, Purpose::KeyEstablishment],
+        strength: Strength { classical: 192, quantum: 192 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-ietf-hpke-pq-05", "draft-ietf-hpke-hpke-06", "RFC 9180", "FIPS 203"],
+        params: &HPKE_MLKEM768_P,
+        constraints: &[
+            MLKEM_CONSTRAINTS[0],
+            HPKE_PQ_CONSTRAINTS[0],
+            HPKE_PQ_CONSTRAINTS[1],
+            HPKE_PQ_CONSTRAINTS[2],
+            PREFER_CATEGORY_5_KEM,
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
+            Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
+            Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: if_built("ic_hpke::pq::HpkeMlKem768"),
+        example: if_built("let suite = ic_hpke::pq::Suite::new(ic_hpke::pq::PqKem::MlKem768, \
+                  ic_hpke::Kdf::Sha256, ic_hpke::Aead::Aes128Gcm);\nlet (enc, mut tx) = \
+                  ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\n\
+                  tx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
+        notes: "draft-ietf-hpke-pq-05 section 3, an Internet-Draft, not an RFC (base and PSK \
+                modes); KEM 0x0041 is IANA's assignment. The private key is the 64-byte FIPS 203 \
+                seed d || z, from SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \"\", 64). \
+                Checked end to end against the draft's appendix A.2 (HKDF-SHA256, AES-128-GCM). \
+                The CAST is A.2's first encryption. ML-KEM-768 alone bets everything on \
+                Module-LWE: rule no-lattice-alone. Not approved-mode: HPKE is not an approved \
+                function.",
+    },
+    Entry {
+        id: "hpke-ml-kem-512",
+        name: "HPKE, ML-KEM-512 (draft-ietf-hpke-pq-05)",
+        aliases: &["hpke-0x0040", "hpke-mlkem512"],
+        summary: "Encryption to a public key with ML-KEM-512 alone: HPKE (base and PSK modes) \
+                  with KEM 0x0040. For a peer that offers nothing else; the hybrid \
+                  hpke-mlkem1024-p384 is the default.",
+        class: Class::Kem,
+        family: "HPKE",
+        purposes: &[Purpose::Confidentiality, Purpose::KeyEstablishment],
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-ietf-hpke-pq-05", "draft-ietf-hpke-hpke-06", "RFC 9180", "FIPS 203"],
+        params: &HPKE_MLKEM512_P,
+        constraints: &[
+            MLKEM_CONSTRAINTS[0],
+            HPKE_PQ_CONSTRAINTS[0],
+            HPKE_PQ_CONSTRAINTS[1],
+            HPKE_PQ_CONSTRAINTS[2],
+            PREFER_CATEGORY_5_KEM,
+        ],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "ml-kem-512" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
+            Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
+            Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
+        ],
+        performance: Performance::Moderate,
+        rust_path: if_built("ic_hpke::pq::HpkeMlKem512"),
+        example: if_built("let suite = ic_hpke::pq::Suite::new(ic_hpke::pq::PqKem::MlKem512, \
+                  ic_hpke::Kdf::Sha256, ic_hpke::Aead::Aes128Gcm);\nlet (enc, mut tx) = \
+                  ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\n\
+                  tx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;"),
+        notes: "draft-ietf-hpke-pq-05 section 3, an Internet-Draft, not an RFC (base and PSK \
+                modes); KEM 0x0040 is IANA's assignment. The private key is the 64-byte FIPS 203 \
+                seed d || z, from SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \"\", 64). \
+                Checked end to end against the draft's appendix A.1 (HKDF-SHA256, AES-128-GCM). \
+                The CAST is A.1's first encryption. ML-KEM-512 alone bets everything on \
+                Module-LWE: rule no-lattice-alone. Not approved-mode: HPKE is not an approved \
+                function.",
     },
     Entry {
         id: "ecdh-p384",
@@ -5815,6 +6060,31 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         rust_path: if_built("ic_hpke::mlkem1024_p384::MlKem1024P384"),
         example: if_built("let mut sk = [0u8; 32];\nlet mut ek = [0u8; 1665];\nic_hpke::mlkem1024_p384::generate_key_pair(&mut rng, &mut sk, &mut ek)?;\nic_hpke::mlkem1024_p384::encapsulate(&mut rng, &ek, &mut ct, &mut secret)?;\nic_hpke::mlkem1024_p384::decapsulate(&sk, &ct, &mut secret)?;"),
         notes: "draft-irtf-cfrg-concrete-hybrid-kems-04 section 4.3 with the CG framework of draft-irtf-cfrg-hybrid-kems-12 section 5.5, Internet-Drafts, not yet RFCs. The shared secret is SHA3-256(ss_PQ || ss_T || ct_T || ek_T || label): the C2PRI combiner, which does not hash the ML-KEM ciphertext or key. It stays secret while either ML-KEM-1024 or ECDH on P-384 does. This is the category 5 hybrid, the highest level, which CIRG's statement of 2026-11-30 recommends where the application can carry it; X-Wing is the smaller category 3 one. The decapsulation key is a 32-byte seed, expanded with SHAKE256 to 112 bytes: ML-KEM's d and z, then the P-384 scalar, which fails rather than retries if it is zero or at least the order. Encapsulation takes 80 bytes of randomness, ML-KEM's message first. Checked against the draft's ten test vectors in Appendix B.3, every byte of key, ciphertext and secret; their randomness is one byte repeated, so the order of its split is checked separately against the rule. A P-384 public key or ciphertext that is not on the curve is refused. An attacker must break both halves, so the strength is the stronger half's, ML-KEM-1024's, classically and against a quantum attacker. Not approved-mode here: this module claims no approval for the combiner, a bare SHA3-256 over the concatenation. To encrypt to a public key with it, use HPKE (hpke-mlkem1024-p384, ic_hpke::pq with Suite::CNSA) rather than keying an AEAD from the secret by hand.",
+    },
+    Entry {
+        id: "mlkem768-p256",
+        name: "MLKEM768-P256 (ML-KEM-768 + P-256)",
+        aliases: &["mlkem768-p256-hybrid", "ml-kem-768-p256"],
+        summary: "Hybrid key encapsulation at security category 3: ML-KEM-768 and ECDH on P-256 under a SHA3-256 combiner, secure while either holds.",
+        class: Class::Kem,
+        family: "Hybrid KEM",
+        purposes: &[Purpose::KeyEstablishment],
+        strength: Strength { classical: 192, quantum: 192 },
+        fips: FipsStatus::NotApproved,
+        status: NOT_APPROVED_STATUS,
+        standards: &["draft-irtf-cfrg-concrete-hybrid-kems-04", "draft-irtf-cfrg-hybrid-kems-12", "FIPS 203", "SP 800-186", "FIPS 202"],
+        params: &MLKEM768_P256_P,
+        constraints: &MLKEM768_P256_CONSTRAINTS,
+        edges: &[
+            Edge { relation: Relation::Combines, target: "ml-kem-768" },
+            Edge { relation: Relation::Combines, target: "ecdh-p256" },
+            Edge { relation: Relation::BuiltOn, target: "sha3-256" },
+            Edge { relation: Relation::BuiltOn, target: "shake256" },
+        ],
+        performance: Performance::Fast,
+        rust_path: if_built("ic_hpke::mlkem768_p256::MlKem768P256"),
+        example: if_built("let mut sk = [0u8; 32];\nlet mut ek = [0u8; 1249];\nic_hpke::mlkem768_p256::generate_key_pair(&mut rng, &mut sk, &mut ek)?;\nic_hpke::mlkem768_p256::encapsulate(&mut rng, &ek, &mut ct, &mut secret)?;\nic_hpke::mlkem768_p256::decapsulate(&sk, &ct, &mut secret)?;"),
+        notes: "draft-irtf-cfrg-concrete-hybrid-kems-04 section 4.1 with the CG framework of draft-irtf-cfrg-hybrid-kems-12 section 5.5, Internet-Drafts, not yet RFCs. The shared secret is SHA3-256(ss_PQ || ss_T || ct_T || ek_T || label): the C2PRI combiner with label \"MLKEM768-P256\". It stays secret while either ML-KEM-768 or ECDH on P-256 does. The decapsulation key is a 32-byte seed, expanded with SHAKE256 to 192 bytes: ML-KEM-768's 64-byte seed d || z, then four 32-byte RandomScalar candidate chunks (section 3.1.1) for P-256, taking the first non-zero chunk strictly below the curve order. Encapsulation takes 160 bytes of randomness: ML-KEM's 32-byte message, then four 32-byte P-256 scalar candidates. Checked against the draft's ten test vectors in Appendix B.1, every byte of key, ciphertext and secret; the split order and multi-chunk rejection sampling are checked separately against the rule. A P-256 public key or ciphertext that is not on the curve is refused. Category 3; prefer MLKEM1024-P384 where category 5 fits. Not approved-mode here: this module claims no approval for the combiner, a bare SHA3-256 over the concatenation. To encrypt to a public key with it, use HPKE (hpke-mlkem768-p256) rather than keying an AEAD from the secret by hand.",
     },
     Entry {
         id: "mlkem768-ecdh-p256-sha3-256",

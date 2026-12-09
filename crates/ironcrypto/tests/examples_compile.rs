@@ -1883,6 +1883,33 @@ ic_hpke::mlkem1024_p384::decapsulate(&sk, &ct, &mut secret)?;",
     Ok(())
 }
 
+/// MLKEM768-P256: the example's three calls, compiled, and the two secrets
+/// shown to agree.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn mlkem768_p256_example_compiles_and_matches() -> Result<()> {
+    let mut rng = drbg::Rng::from_entropy(&[0x5a; 48], b"mlkem768-p256 example")?;
+    let mut ct = [0u8; ic_hpke::mlkem768_p256::CIPHERTEXT_LEN];
+    let mut secret = [0u8; 32];
+
+    let mut sk = [0u8; 32];
+    let mut ek = [0u8; 1249];
+    ic_hpke::mlkem768_p256::generate_key_pair(&mut rng, &mut sk, &mut ek)?;
+    ic_hpke::mlkem768_p256::encapsulate(&mut rng, &ek, &mut ct, &mut secret)?;
+    let sent = secret;
+    ic_hpke::mlkem768_p256::decapsulate(&sk, &ct, &mut secret)?;
+    assert_eq!(sent, secret);
+    check_example(
+        "mlkem768-p256",
+        "let mut sk = [0u8; 32];
+let mut ek = [0u8; 1249];
+ic_hpke::mlkem768_p256::generate_key_pair(&mut rng, &mut sk, &mut ek)?;
+ic_hpke::mlkem768_p256::encapsulate(&mut rng, &ek, &mut ct, &mut secret)?;
+ic_hpke::mlkem768_p256::decapsulate(&sk, &ct, &mut secret)?;",
+    );
+    Ok(())
+}
+
 /// FrodoKEM-1344, both variants: the example's calls, compiled, and the two
 /// secrets shown to agree. Written once per variant, verbatim, because the
 /// comparison with the registry is textual.
@@ -2095,6 +2122,60 @@ fn hpke_pq_examples_compile_and_match() -> Result<()> {
     check_example(
         "hpke-x-wing",
         "let suite = ic_hpke::pq::Suite::new(ic_hpke::pq::PqKem::XWing, ic_hpke::Kdf::Sha256, ic_hpke::Aead::ChaCha20Poly1305);\nlet (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;",
+    );
+    let mut rx = pq::setup_receiver(suite, enc.as_bytes(), &recipient, b"app/v1")?;
+    rx.open_in_place(b"aad", &mut msg, &tag)?;
+    assert_eq!(&msg, b"message");
+
+    let recipient = KeyPair::generate(PqKem::MlKem768P256, &mut rng)?;
+    let recipient_pk = recipient.public().to_vec();
+    let mut msg = *b"message";
+    let suite = ic_hpke::pq::Suite::new(
+        ic_hpke::pq::PqKem::MlKem768P256,
+        ic_hpke::Kdf::Sha256,
+        ic_hpke::Aead::Aes128Gcm,
+    );
+    let (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b"app/v1", &mut rng)?;
+    tx.seal_in_place(b"aad", &mut msg, &mut tag)?;
+    check_example(
+        "hpke-mlkem768-p256",
+        "let suite = ic_hpke::pq::Suite::new(ic_hpke::pq::PqKem::MlKem768P256, ic_hpke::Kdf::Sha256, ic_hpke::Aead::Aes128Gcm);\nlet (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;",
+    );
+    let mut rx = pq::setup_receiver(suite, enc.as_bytes(), &recipient, b"app/v1")?;
+    rx.open_in_place(b"aad", &mut msg, &tag)?;
+    assert_eq!(&msg, b"message");
+
+    let recipient = KeyPair::generate(PqKem::MlKem768, &mut rng)?;
+    let recipient_pk = recipient.public().to_vec();
+    let mut msg = *b"message";
+    let suite = ic_hpke::pq::Suite::new(
+        ic_hpke::pq::PqKem::MlKem768,
+        ic_hpke::Kdf::Sha256,
+        ic_hpke::Aead::Aes128Gcm,
+    );
+    let (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b"app/v1", &mut rng)?;
+    tx.seal_in_place(b"aad", &mut msg, &mut tag)?;
+    check_example(
+        "hpke-ml-kem-768",
+        "let suite = ic_hpke::pq::Suite::new(ic_hpke::pq::PqKem::MlKem768, ic_hpke::Kdf::Sha256, ic_hpke::Aead::Aes128Gcm);\nlet (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;",
+    );
+    let mut rx = pq::setup_receiver(suite, enc.as_bytes(), &recipient, b"app/v1")?;
+    rx.open_in_place(b"aad", &mut msg, &tag)?;
+    assert_eq!(&msg, b"message");
+
+    let recipient = KeyPair::generate(PqKem::MlKem512, &mut rng)?;
+    let recipient_pk = recipient.public().to_vec();
+    let mut msg = *b"message";
+    let suite = ic_hpke::pq::Suite::new(
+        ic_hpke::pq::PqKem::MlKem512,
+        ic_hpke::Kdf::Sha256,
+        ic_hpke::Aead::Aes128Gcm,
+    );
+    let (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b"app/v1", &mut rng)?;
+    tx.seal_in_place(b"aad", &mut msg, &mut tag)?;
+    check_example(
+        "hpke-ml-kem-512",
+        "let suite = ic_hpke::pq::Suite::new(ic_hpke::pq::PqKem::MlKem512, ic_hpke::Kdf::Sha256, ic_hpke::Aead::Aes128Gcm);\nlet (enc, mut tx) = ic_hpke::pq::setup_sender(suite, &recipient_pk, b\"app/v1\", &mut rng)?;\ntx.seal_in_place(b\"aad\", &mut msg, &mut tag)?;",
     );
     let mut rx = pq::setup_receiver(suite, enc.as_bytes(), &recipient, b"app/v1")?;
     rx.open_in_place(b"aad", &mut msg, &tag)?;

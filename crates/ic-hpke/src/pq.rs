@@ -1,21 +1,25 @@
-//! HPKE with post-quantum and hybrid KEMs: draft-ietf-hpke-pq-05, base mode.
+//! HPKE with post-quantum and hybrid KEMs: draft-ietf-hpke-pq-05, Base and
+//! PSK modes.
 //!
-//! The KEMs of draft-ietf-hpke-pq-05 (July 2026, an Internet-Draft of the
-//! IETF HPKE working group, not an RFC), under RFC 9180's key schedule and
-//! AEADs:
+//! The six KEMs of draft-ietf-hpke-pq-05 (July 2026, an Internet-Draft of
+//! the IETF HPKE working group, not an RFC), under RFC 9180's key schedule
+//! and AEADs:
 //!
 //! | KEM | ID | `Nsk` | `Npk` | `Nenc` | this crate's KEM |
 //! |---|---|---|---|---|---|
 //! | MLKEM1024-P384 | `0x0051` | 32 | 1665 | 1665 | [`crate::mlkem1024_p384`] |
-//! | ML-KEM-1024 | `0x0042` | 64 | 1568 | 1568 | `ic_mlkem::MlKem1024` |
+//! | MLKEM768-P256 | `0x0050` | 32 | 1249 | 1153 | [`crate::mlkem768_p256`] |
 //! | X-Wing (MLKEM768-X25519) | `0x647A` | 32 | 1216 | 1120 | [`crate::xwing`] |
+//! | ML-KEM-1024 | `0x0042` | 64 | 1568 | 1568 | `ic_mlkem::MlKem1024` |
+//! | ML-KEM-768 | `0x0041` | 64 | 1184 | 1088 | `ic_mlkem::MlKem768` |
+//! | ML-KEM-512 | `0x0040` | 64 | 800 | 768 | `ic_mlkem::MlKem512` |
 //!
-//! All three have `Nsecret = 32`. The identifiers are IANA's assignments. A
-//! private key is a seed, serialized as itself: MLKEM1024-P384's and
-//! X-Wing's 32 bytes, ML-KEM-1024's 64-byte `d || z` (FIPS 203's seed form,
-//! draft section 3). The KDF is the caller's choice, HKDF-SHA256 or
-//! HKDF-SHA384, named with the KEM and AEAD in a [`Suite`];
-//! [`Suite::CNSA`] is MLKEM1024-P384, HKDF-SHA384 and AES-256-GCM.
+//! All six have `Nsecret = 32`. The identifiers are IANA's assignments. A
+//! private key is a seed, serialized as itself: the hybrids' 32 bytes, or
+//! ML-KEM's 64-byte `d || z` (FIPS 203's seed form, draft section 3). The
+//! KDF is the caller's choice, HKDF-SHA256 or HKDF-SHA384, named with the
+//! KEM and AEAD in a [`Suite`]; [`Suite::CNSA`] is MLKEM1024-P384,
+//! HKDF-SHA384 and AES-256-GCM.
 //!
 //! ```
 //! # #[cfg(not(ic_approved_only))]
@@ -61,40 +65,52 @@
 //!
 //! # Not here
 //!
-//! The single-stage KDFs (SHAKE and TurboSHAKE, `0x0010` to `0x0013`), and so
-//! the draft's vectors that use them; MLKEM768-P256 (`0x0050`) and ML-KEM-512
-//! and -768 (`0x0040`, `0x0041`); PSK and auth modes.
+//! The single-stage KDFs (SHAKE and TurboSHAKE, `0x0010` to `0x0013`), and
+//! Auth/AuthPSK modes (draft-ietf-hpke-pq-05 KEMs do not support Auth
+//! modes).
 //!
 //! # Failure
 //!
 //! [`setup_receiver`] decapsulates as the KEM does. An ML-KEM ciphertext that
 //! was tampered with decapsulates to a pseudorandom secret (implicit
-//! rejection), so the failure surfaces at the AEAD. A P-384 half that is not
-//! a point on the curve, or an X25519 half of small order, is refused at
-//! once: whether a point is valid depends only on public bytes. [`open`] and
-//! [`open_in_place`] report every failure after the KEM check as the same
+//! rejection), so the failure surfaces at the AEAD. A P-384 or P-256 half
+//! that is not a point on the curve, or an X25519 half of small order, is
+//! refused at once: whether a point is valid depends only on public bytes.
+//! [`open`], [`open_in_place`], [`open_psk`] and [`open_psk_in_place`]
+//! report every failure after the parameter checks as the same
 //! `AuthenticationFailed`.
 //!
 //! # Checked against
 //!
-//! The draft's appendix A.6 (MLKEM1024-P384, HKDF-SHA384, AES-256-GCM), A.3
-//! (ML-KEM-1024, HKDF-SHA384, AES-256-GCM) and A.5 (X-Wing, HKDF-SHA256,
-//! ChaCha20-Poly1305), end to end, in `tests/hpke_pq.rs`; and A.13's KEM half
-//! (its KDF is TurboSHAKE256). The first encryption of each is a self-test.
+//! The draft's appendices A.1 (ML-KEM-512), A.2 (ML-KEM-768), A.3
+//! (ML-KEM-1024), A.4 (MLKEM768-P256), A.5 (X-Wing) and A.6
+//! (MLKEM1024-P384), end to end, in `tests/hpke_pq.rs`; and A.11, A.12 and
+//! A.13's KEM halves (their KDFs are SHAKE/TurboSHAKE). The first encryption
+//! of each of A.1 to A.6 is a self-test.
 
-use crate::{key_schedule_into, mlkem1024_p384 as hybrid, xwing, Aead, Context, Kdf, TAG_LEN};
+use crate::{
+    key_schedule_mode_into, mlkem1024_p384 as hybrid, mlkem768_p256 as hybrid768,
+    verify_psk_inputs, xwing, Aead, Context, Kdf, Mode, TAG_LEN,
+};
 use ic_core::traits::internal::Xof;
 use ic_core::traits::{Algorithm, RandomSource, SelfTest};
 use ic_core::{ensure, Error, ErrorKind, Result, WipedSlot, Zeroizing};
 use ic_hash::Shake256;
 use ic_mlkem::kem as mlkem768;
 use ic_mlkem::kem1024 as mlkem;
-use ic_mlkem::MlKem1024;
+use ic_mlkem::kem512 as mlkem512;
+use ic_mlkem::{MlKem1024, MlKem512, MlKem768};
 
 /// `MLKEM1024-P384`, IANA's HPKE KEM identifier `0x0051`.
 pub const MLKEM1024_P384_KEM_ID: u16 = 0x0051;
+/// `MLKEM768-P256`, IANA's HPKE KEM identifier `0x0050`.
+pub const MLKEM768_P256_KEM_ID: u16 = 0x0050;
 /// `ML-KEM-1024`, IANA's HPKE KEM identifier `0x0042`.
 pub const MLKEM1024_KEM_ID: u16 = 0x0042;
+/// `ML-KEM-768`, IANA's HPKE KEM identifier `0x0041`.
+pub const MLKEM768_KEM_ID: u16 = 0x0041;
+/// `ML-KEM-512`, IANA's HPKE KEM identifier `0x0040`.
+pub const MLKEM512_KEM_ID: u16 = 0x0040;
 /// `X-Wing` (`MLKEM768-X25519` in the draft), IANA's HPKE KEM identifier
 /// `0x647A`.
 pub const XWING_KEM_ID: u16 = 0x647A;
@@ -103,12 +119,13 @@ pub const XWING_KEM_ID: u16 = 0x647A;
 pub const MAX_PUBLIC_KEY_LEN: usize = hybrid::ENCAPS_KEY_LEN;
 /// The longest encapsulation, `Nenc`, of any KEM here: MLKEM1024-P384's.
 pub const MAX_ENC_LEN: usize = hybrid::CIPHERTEXT_LEN;
-/// The longest private key, `Nsk`, of any KEM here: ML-KEM-1024's seed.
+/// The longest private key, `Nsk`, of any KEM here: ML-KEM's 64-byte seed.
 pub const MAX_PRIVATE_KEY_LEN: usize = 64;
 /// `Nsecret`, the same for every KEM here.
 pub const SHARED_SECRET_LEN: usize = 32;
-/// The most randomness an encapsulation draws: MLKEM1024-P384's.
-const MAX_RANDOMNESS_LEN: usize = hybrid::ENCAPS_RANDOMNESS_LEN;
+/// The most randomness an encapsulation draws: MLKEM768-P256's 160 bytes
+/// (32 for ML-KEM-768, 128 for P-256 `RandomScalar`).
+const MAX_RANDOMNESS_LEN: usize = hybrid768::ENCAPS_RANDOMNESS_LEN;
 
 /// X-Wing's encapsulation randomness: ML-KEM-768's message, then the X25519
 /// ephemeral secret.
@@ -122,9 +139,17 @@ pub enum PqKem {
     /// MLKEM1024-P384, `0x0051`: ML-KEM-1024 and ECDH on P-384, at security
     /// category 5. The CNSA 2.0 choice.
     MlKem1024P384,
+    /// MLKEM768-P256, `0x0050`: ML-KEM-768 and ECDH on P-256, at security
+    /// category 3.
+    MlKem768P256,
     /// ML-KEM-1024 alone, `0x0042`. This library deploys no lattice scheme
     /// alone by default: prefer [`PqKem::MlKem1024P384`].
     MlKem1024,
+    /// ML-KEM-768 alone, `0x0041`. This library deploys no lattice scheme
+    /// alone by default: prefer [`PqKem::MlKem1024P384`].
+    MlKem768,
+    /// ML-KEM-512 alone, `0x0040`. Category 1; prefer [`PqKem::MlKem1024P384`].
+    MlKem512,
     /// X-Wing, `0x647A`: ML-KEM-768 and X25519, at category 3. The
     /// post-quantum fallback, outside CNSA 2.0.
     XWing,
@@ -135,7 +160,10 @@ impl PqKem {
     pub const fn id(self) -> u16 {
         match self {
             Self::MlKem1024P384 => MLKEM1024_P384_KEM_ID,
+            Self::MlKem768P256 => MLKEM768_P256_KEM_ID,
             Self::MlKem1024 => MLKEM1024_KEM_ID,
+            Self::MlKem768 => MLKEM768_KEM_ID,
+            Self::MlKem512 => MLKEM512_KEM_ID,
             Self::XWing => XWING_KEM_ID,
         }
     }
@@ -144,7 +172,10 @@ impl PqKem {
     pub const fn from_id(id: u16) -> Option<Self> {
         match id {
             MLKEM1024_P384_KEM_ID => Some(Self::MlKem1024P384),
+            MLKEM768_P256_KEM_ID => Some(Self::MlKem768P256),
             MLKEM1024_KEM_ID => Some(Self::MlKem1024),
+            MLKEM768_KEM_ID => Some(Self::MlKem768),
+            MLKEM512_KEM_ID => Some(Self::MlKem512),
             XWING_KEM_ID => Some(Self::XWing),
             _ => None,
         }
@@ -154,7 +185,10 @@ impl PqKem {
     pub const fn public_key_len(self) -> usize {
         match self {
             Self::MlKem1024P384 => hybrid::ENCAPS_KEY_LEN,
+            Self::MlKem768P256 => hybrid768::ENCAPS_KEY_LEN,
             Self::MlKem1024 => mlkem::ENCAPS_KEY_LEN,
+            Self::MlKem768 => mlkem768::ENCAPS_KEY_LEN,
+            Self::MlKem512 => mlkem512::ENCAPS_KEY_LEN,
             Self::XWing => xwing::ENCAPS_KEY_LEN,
         }
     }
@@ -163,7 +197,10 @@ impl PqKem {
     pub const fn enc_len(self) -> usize {
         match self {
             Self::MlKem1024P384 => hybrid::CIPHERTEXT_LEN,
+            Self::MlKem768P256 => hybrid768::CIPHERTEXT_LEN,
             Self::MlKem1024 => mlkem::CIPHERTEXT_LEN,
+            Self::MlKem768 => mlkem768::CIPHERTEXT_LEN,
+            Self::MlKem512 => mlkem512::CIPHERTEXT_LEN,
             Self::XWing => xwing::CIPHERTEXT_LEN,
         }
     }
@@ -172,18 +209,21 @@ impl PqKem {
     pub const fn private_key_len(self) -> usize {
         match self {
             Self::MlKem1024P384 => hybrid::DECAPS_KEY_LEN,
-            Self::MlKem1024 => 64,
+            Self::MlKem768P256 => hybrid768::DECAPS_KEY_LEN,
+            Self::MlKem1024 | Self::MlKem768 | Self::MlKem512 => 64,
             Self::XWing => xwing::DECAPS_KEY_LEN,
         }
     }
 
-    /// The randomness one encapsulation draws: 80 bytes for MLKEM1024-P384
-    /// (ML-KEM's message, then the P-384 scalar's seed), 32 for ML-KEM-1024,
-    /// 64 for X-Wing. The draft's vectors give it as `ikmE`.
+    /// The randomness one encapsulation draws: 80 bytes for MLKEM1024-P384,
+    /// 160 for MLKEM768-P256 (32 for ML-KEM-768, 128 for P-256 `RandomScalar`),
+    /// 32 for ML-KEM-512/-768/-1024, 64 for X-Wing. The draft's vectors give
+    /// it as `ikmE`.
     pub const fn randomness_len(self) -> usize {
         match self {
             Self::MlKem1024P384 => hybrid::ENCAPS_RANDOMNESS_LEN,
-            Self::MlKem1024 => 32,
+            Self::MlKem768P256 => hybrid768::ENCAPS_RANDOMNESS_LEN,
+            Self::MlKem1024 | Self::MlKem768 | Self::MlKem512 => 32,
             Self::XWing => XWING_RANDOMNESS_LEN,
         }
     }
@@ -388,11 +428,33 @@ impl KeyPair {
                     dk_t.get_mut(),
                 )
             }
+            PqKem::MlKem768P256 => {
+                let (ek_pq, ek_t) = public.split_at_mut(mlkem768::ENCAPS_KEY_LEN);
+                hybrid768::expand_parts(
+                    exact(seed)?,
+                    exact_mut(ek_pq)?,
+                    exact_mut(&mut ek_t[..hybrid768::T_PUB])?,
+                    exact_mut(&mut dk.get_mut()[..mlkem768::DECAPS_KEY_LEN])?,
+                    exact_mut(&mut dk_t.get_mut()[..hybrid768::T_SCALAR])?,
+                )
+            }
             PqKem::MlKem1024 => MlKem1024::keygen_deterministic(
                 exact(&seed[..32])?,
                 exact(&seed[32..])?,
                 exact_mut(&mut public[..mlkem::ENCAPS_KEY_LEN])?,
                 dk.get_mut(),
+            ),
+            PqKem::MlKem768 => MlKem768::keygen_deterministic(
+                exact(&seed[..32])?,
+                exact(&seed[32..])?,
+                exact_mut(&mut public[..mlkem768::ENCAPS_KEY_LEN])?,
+                exact_mut(&mut dk.get_mut()[..mlkem768::DECAPS_KEY_LEN])?,
+            ),
+            PqKem::MlKem512 => MlKem512::keygen_deterministic(
+                exact(&seed[..32])?,
+                exact(&seed[32..])?,
+                exact_mut(&mut public[..mlkem512::ENCAPS_KEY_LEN])?,
+                exact_mut(&mut dk.get_mut()[..mlkem512::DECAPS_KEY_LEN])?,
             ),
             PqKem::XWing => {
                 let (ek_m, pk_x) = public.split_at_mut(mlkem768::ENCAPS_KEY_LEN);
@@ -531,6 +593,12 @@ fn encap(
             exact_mut(&mut enc[..hybrid::CIPHERTEXT_LEN])?,
             shared,
         ),
+        PqKem::MlKem768P256 => hybrid768::encapsulate_derand(
+            exact(public)?,
+            exact(randomness)?,
+            exact_mut(&mut enc[..hybrid768::CIPHERTEXT_LEN])?,
+            shared,
+        ),
         PqKem::MlKem1024 => {
             let ek = exact(public)?;
             MlKem1024::validate_encapsulation_key(ek)?;
@@ -538,6 +606,26 @@ fn encap(
                 exact(randomness)?,
                 ek,
                 exact_mut(&mut enc[..mlkem::CIPHERTEXT_LEN])?,
+                shared,
+            )
+        }
+        PqKem::MlKem768 => {
+            let ek = exact(public)?;
+            MlKem768::validate_encapsulation_key(ek)?;
+            MlKem768::encapsulate_deterministic(
+                exact(randomness)?,
+                ek,
+                exact_mut(&mut enc[..mlkem768::CIPHERTEXT_LEN])?,
+                shared,
+            )
+        }
+        PqKem::MlKem512 => {
+            let ek = exact(public)?;
+            MlKem512::validate_encapsulation_key(ek)?;
+            MlKem512::encapsulate_deterministic(
+                exact(randomness)?,
+                ek,
+                exact_mut(&mut enc[..mlkem512::CIPHERTEXT_LEN])?,
                 shared,
             )
         }
@@ -568,7 +656,24 @@ fn decap(key: &KeyPair, enc: &[u8], shared: &mut [u8; SHARED_SECRET_LEN]) -> Res
             exact(enc)?,
             shared,
         ),
+        PqKem::MlKem768P256 => hybrid768::decapsulate_parts(
+            exact(&key.dk.get()[..mlkem768::DECAPS_KEY_LEN])?,
+            exact(&key.dk_t.get()[..hybrid768::T_SCALAR])?,
+            exact(&key.public[mlkem768::ENCAPS_KEY_LEN..hybrid768::ENCAPS_KEY_LEN])?,
+            exact(enc)?,
+            shared,
+        ),
         PqKem::MlKem1024 => MlKem1024::decapsulate(key.dk.get(), exact(enc)?, shared),
+        PqKem::MlKem768 => MlKem768::decapsulate(
+            exact(&key.dk.get()[..mlkem768::DECAPS_KEY_LEN])?,
+            exact(enc)?,
+            shared,
+        ),
+        PqKem::MlKem512 => MlKem512::decapsulate(
+            exact(&key.dk.get()[..mlkem512::DECAPS_KEY_LEN])?,
+            exact(enc)?,
+            shared,
+        ),
         PqKem::XWing => xwing::decapsulate_parts(
             exact(&key.dk.get()[..mlkem768::DECAPS_KEY_LEN])?,
             exact(&key.dk_t.get()[..32])?,
@@ -646,6 +751,35 @@ impl Drop for ScrubOnDrop {
 /// and the key schedule are in this frame and below it. The context is
 /// built in `context`, the caller's.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn setup_sender_mode_unscrubbed<R: RandomSource + ?Sized>(
+    mode: Mode,
+    suite: Suite,
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    rng: &mut R,
+    context: &mut Option<Context>,
+) -> Result<Enc> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(mode, psk, psk_id)?;
+    let mut randomness = Zeroizing::new([0u8; MAX_RANDOMNESS_LEN]);
+    let randomness = &mut randomness.get_mut()[..suite.kem.randomness_len()];
+    rng.fill(randomness)?;
+    setup_sender_mode_derand_unscrubbed(
+        mode,
+        suite,
+        recipient_public,
+        info,
+        psk,
+        psk_id,
+        randomness,
+        context,
+    )
+}
+
+#[inline(never)]
 fn setup_sender_unscrubbed<R: RandomSource + ?Sized>(
     suite: Suite,
     recipient_public: &[u8],
@@ -653,11 +787,16 @@ fn setup_sender_unscrubbed<R: RandomSource + ?Sized>(
     rng: &mut R,
     context: &mut Option<Context>,
 ) -> Result<Enc> {
-    ic_core::module::operational()?;
-    let mut randomness = Zeroizing::new([0u8; MAX_RANDOMNESS_LEN]);
-    let randomness = &mut randomness.get_mut()[..suite.kem.randomness_len()];
-    rng.fill(randomness)?;
-    setup_sender_derand_unscrubbed(suite, recipient_public, info, randomness, context)
+    setup_sender_mode_unscrubbed(
+        Mode::Base,
+        suite,
+        recipient_public,
+        info,
+        b"",
+        b"",
+        rng,
+        context,
+    )
 }
 
 /// [`setup_sender`] with the encapsulation randomness given rather than
@@ -675,23 +814,94 @@ pub fn setup_sender_derand(
     let _scrub = ScrubOnDrop;
     in_slot(
         |context| {
-            setup_sender_derand_unscrubbed(suite, recipient_public, info, randomness, context)
+            setup_sender_mode_derand_unscrubbed(
+                Mode::Base,
+                suite,
+                recipient_public,
+                info,
+                b"",
+                b"",
+                randomness,
+                context,
+            )
         },
         |enc, context| (enc, context),
     )
 }
 
-/// [`setup_sender_derand`] without the scrub, the context built in
-/// `context`.
-#[inline(never)]
-fn setup_sender_derand_unscrubbed(
+/// Set up a sender's context in PSK mode (`SetupPSKS`) under `suite`, with
+/// fresh encapsulation randomness from `rng`. `psk` must be at least
+/// [`crate::MIN_PSK_LEN`] bytes and `psk_id` non-empty.
+pub fn setup_sender_psk<R: RandomSource + ?Sized>(
     suite: Suite,
     recipient_public: &[u8],
     info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    rng: &mut R,
+) -> Result<(Enc, Context)> {
+    let _scrub = ScrubOnDrop;
+    in_slot(
+        |context| {
+            setup_sender_mode_unscrubbed(
+                Mode::Psk,
+                suite,
+                recipient_public,
+                info,
+                psk,
+                psk_id,
+                rng,
+                context,
+            )
+        },
+        |enc, context| (enc, context),
+    )
+}
+
+/// [`setup_sender_psk`] with caller-supplied encapsulation randomness (for
+/// test vectors).
+pub fn setup_sender_psk_derand(
+    suite: Suite,
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    randomness: &[u8],
+) -> Result<(Enc, Context)> {
+    let _scrub = ScrubOnDrop;
+    in_slot(
+        |context| {
+            setup_sender_mode_derand_unscrubbed(
+                Mode::Psk,
+                suite,
+                recipient_public,
+                info,
+                psk,
+                psk_id,
+                randomness,
+                context,
+            )
+        },
+        |enc, context| (enc, context),
+    )
+}
+
+/// [`setup_sender_derand`] / [`setup_sender_psk_derand`] without the scrub,
+/// the context built in `context`.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn setup_sender_mode_derand_unscrubbed(
+    mode: Mode,
+    suite: Suite,
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
     randomness: &[u8],
     context: &mut Option<Context>,
 ) -> Result<Enc> {
     ic_core::module::operational()?;
+    verify_psk_inputs(mode, psk, psk_id)?;
     let mut enc = Enc {
         bytes: [0u8; MAX_ENC_LEN],
         len: suite.kem.enc_len(),
@@ -704,12 +914,15 @@ fn setup_sender_derand_unscrubbed(
         &mut enc.bytes,
         shared.get_mut(),
     )?;
-    key_schedule_into(
+    key_schedule_mode_into(
+        mode,
         suite.kem.id(),
         suite.kdf,
         suite.aead,
         shared.get(),
         info,
+        psk,
+        psk_id,
         context,
     )?;
     Ok(enc)
@@ -720,8 +933,8 @@ fn setup_sender_derand_unscrubbed(
 ///
 /// `recipient` must belong to `suite`'s KEM, else `InvalidParameter`; `enc`
 /// must be exactly `Nenc` bytes, else `InvalidLength`. Decapsulation then
-/// fails only where the KEM's does: a P-384 or X25519 half the curve refuses.
-/// A tampered ML-KEM half yields a context that opens nothing.
+/// fails only where the KEM's does: a P-384, P-256 or X25519 half the curve
+/// refuses. A tampered ML-KEM half yields a context that opens nothing.
 pub fn setup_receiver(
     suite: Suite,
     enc: &[u8],
@@ -731,6 +944,34 @@ pub fn setup_receiver(
     let _scrub = ScrubOnDrop;
     in_slot(
         |context| setup_receiver_unscrubbed(suite, enc, recipient, info, context),
+        |(), context| context,
+    )
+}
+
+/// Set up a recipient's context in PSK mode (`SetupPSKR`). `psk` must be at
+/// least [`crate::MIN_PSK_LEN`] bytes and `psk_id` non-empty.
+pub fn setup_receiver_psk(
+    suite: Suite,
+    enc: &[u8],
+    recipient: &KeyPair,
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+) -> Result<Context> {
+    let _scrub = ScrubOnDrop;
+    in_slot(
+        |context| {
+            setup_receiver_mode_unscrubbed(
+                Mode::Psk,
+                suite,
+                enc,
+                recipient,
+                info,
+                psk,
+                psk_id,
+                context,
+            )
+        },
         |(), context| context,
     )
 }
@@ -746,7 +987,23 @@ fn setup_receiver_unscrubbed(
     info: &[u8],
     context: &mut Option<Context>,
 ) -> Result<()> {
+    setup_receiver_mode_unscrubbed(Mode::Base, suite, enc, recipient, info, b"", b"", context)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn setup_receiver_mode_unscrubbed(
+    mode: Mode,
+    suite: Suite,
+    enc: &[u8],
+    recipient: &KeyPair,
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    context: &mut Option<Context>,
+) -> Result<()> {
     ic_core::module::operational()?;
+    verify_psk_inputs(mode, psk, psk_id)?;
     ensure!(
         recipient.kem == suite.kem,
         InvalidParameter,
@@ -754,12 +1011,15 @@ fn setup_receiver_unscrubbed(
     );
     let mut shared = Zeroizing::new([0u8; SHARED_SECRET_LEN]);
     decap(recipient, enc, shared.get_mut())?;
-    key_schedule_into(
+    key_schedule_mode_into(
+        mode,
         suite.kem.id(),
         suite.kdf,
         suite.aead,
         shared.get(),
         info,
+        psk,
+        psk_id,
         context,
     )
 }
@@ -921,6 +1181,188 @@ pub fn open(
     Ok(out)
 }
 
+/// Single-shot `Seal` in PSK mode, in place.
+#[allow(clippy::too_many_arguments)]
+pub fn seal_psk_in_place<R: RandomSource + ?Sized>(
+    suite: Suite,
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aad: &[u8],
+    in_out: &mut [u8],
+    tag: &mut [u8; TAG_LEN],
+    rng: &mut R,
+) -> Result<Enc> {
+    let outcome = seal_psk_in_place_unscrubbed(
+        suite,
+        recipient_public,
+        info,
+        psk,
+        psk_id,
+        aad,
+        in_out,
+        tag,
+        rng,
+    );
+    scrub_stack();
+    outcome
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn seal_psk_in_place_unscrubbed<R: RandomSource + ?Sized>(
+    suite: Suite,
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aad: &[u8],
+    in_out: &mut [u8],
+    tag: &mut [u8; TAG_LEN],
+    rng: &mut R,
+) -> Result<Enc> {
+    let mut context = None;
+    let enc = setup_sender_mode_unscrubbed(
+        Mode::Psk,
+        suite,
+        recipient_public,
+        info,
+        psk,
+        psk_id,
+        rng,
+        &mut context,
+    )?;
+    context
+        .as_mut()
+        .ok_or(Error::new(ErrorKind::Internal, "hpke-pq: no context"))?
+        .seal_in_place(aad, in_out, tag)?;
+    Ok(enc)
+}
+
+/// Single-shot `Open` in PSK mode, in place.
+///
+/// Module state, KEM mismatch, and invalid PSK parameters (`psk.len() < 32`
+/// or empty `psk_id`) report their parameter error; every message failure
+/// (including a wrong PSK or `psk_id`) reports `AuthenticationFailed` and
+/// wipes `in_out`.
+#[allow(clippy::too_many_arguments)]
+pub fn open_psk_in_place(
+    suite: Suite,
+    recipient: &KeyPair,
+    enc: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aad: &[u8],
+    in_out: &mut [u8],
+    tag: &[u8; TAG_LEN],
+) -> Result<()> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(Mode::Psk, psk, psk_id)?;
+    ensure!(
+        recipient.kem == suite.kem,
+        InvalidParameter,
+        "hpke-pq: the recipient's key is not for the suite's KEM"
+    );
+    let outcome =
+        open_psk_in_place_unscrubbed(suite, recipient, enc, info, psk, psk_id, aad, in_out, tag);
+    scrub_stack();
+    outcome.map_err(|_| Error::new(ErrorKind::AuthenticationFailed, "hpke-pq open failed"))
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn open_psk_in_place_unscrubbed(
+    suite: Suite,
+    recipient: &KeyPair,
+    enc: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aad: &[u8],
+    in_out: &mut [u8],
+    tag: &[u8; TAG_LEN],
+) -> Result<()> {
+    let mut context = None;
+    setup_receiver_mode_unscrubbed(
+        Mode::Psk,
+        suite,
+        enc,
+        recipient,
+        info,
+        psk,
+        psk_id,
+        &mut context,
+    )?;
+    context
+        .as_mut()
+        .ok_or(Error::new(ErrorKind::Internal, "hpke-pq: no context"))?
+        .open_in_place(aad, in_out, tag)
+}
+
+/// Single-shot `Seal` in PSK mode: the encapsulated key, and the ciphertext
+/// with its tag appended.
+#[cfg(feature = "std")]
+#[allow(clippy::too_many_arguments)]
+pub fn seal_psk<R: RandomSource + ?Sized>(
+    suite: Suite,
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aad: &[u8],
+    plaintext: &[u8],
+    rng: &mut R,
+) -> Result<(Enc, std::vec::Vec<u8>)> {
+    let mut out = std::vec::Vec::with_capacity(plaintext.len() + TAG_LEN);
+    out.extend_from_slice(plaintext);
+    let mut tag = [0u8; TAG_LEN];
+    let enc = seal_psk_in_place(
+        suite,
+        recipient_public,
+        info,
+        psk,
+        psk_id,
+        aad,
+        &mut out,
+        &mut tag,
+        rng,
+    )?;
+    out.extend_from_slice(&tag);
+    Ok((enc, out))
+}
+
+/// Single-shot `Open` in PSK mode of a ciphertext with its tag appended.
+#[cfg(feature = "std")]
+#[allow(clippy::too_many_arguments)]
+pub fn open_psk(
+    suite: Suite,
+    recipient: &KeyPair,
+    enc: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aad: &[u8],
+    ciphertext: &[u8],
+) -> Result<std::vec::Vec<u8>> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(Mode::Psk, psk, psk_id)?;
+    ensure!(
+        ciphertext.len() >= TAG_LEN,
+        AuthenticationFailed,
+        "hpke-pq open failed"
+    );
+    let (body, tag) = ciphertext.split_at(ciphertext.len() - TAG_LEN);
+    let mut tag_bytes = [0u8; TAG_LEN];
+    tag_bytes.copy_from_slice(tag);
+    let mut out = body.to_vec();
+    open_psk_in_place(
+        suite, recipient, enc, info, psk, psk_id, aad, &mut out, &tag_bytes,
+    )?;
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // Self-tests: each suite's first encryption from the draft's appendix A.
 
@@ -1055,6 +1497,87 @@ impl SelfTest for HpkeXWing {
     }
 }
 
+/// HPKE with MLKEM768-P256, HKDF-SHA256 and AES-128-GCM: the name in the
+/// ontology (`hpke-mlkem768-p256`) and the type its known-answer test runs on.
+#[derive(Debug, Clone, Copy)]
+pub struct HpkeMlKem768P256;
+
+impl Algorithm for HpkeMlKem768P256 {
+    const ID: &'static str = "hpke-mlkem768-p256";
+    const NAME: &'static str = "HPKE (MLKEM768-P256, base mode)";
+}
+
+impl SelfTest for HpkeMlKem768P256 {
+    /// draft-ietf-hpke-pq-05 appendix A.4, the first encryption.
+    fn self_test() -> Result<()> {
+        known_answer(
+            Suite::new(PqKem::MlKem768P256, Kdf::Sha256, Aead::Aes128Gcm),
+            b"3bf888035cc5f48fa476c2ccdb73a5482e97a0d0578fa710b1e393ca9716b6f0",
+            b"60bb82b558667cd90fdaa6dad511b68ecc36c74aaba659838978c2f1f6e9194f\
+              e391cdcd5aaf218bd2132ee45652de419faeff24b210dcdefd78db2f4d80757d\
+              c026148067910f470240b079c36f31463f43a33962585e1a84f6230384071be6\
+              9eac96ecf1ff4b4b4be510631406690c62c037d7ab2623ae4980c5885284d8b6\
+              10e446eb79b5b6ecbc914ed3b924db036e8604569bec37093231d13bf31eb9df",
+            b"c55b375ecf13081a2448aefca58ca81ba771e04bc7299f9152aded351c76ac05\
+              cdc985a1609335f1399855f528adb21f48dfcc841fd7ef1c38bc64d9bdcd9c18\
+              c68d6d7a6c247429677d",
+            "hpke-mlkem768-p256: sealed ciphertext differs from draft-ietf-hpke-pq-05 A.4",
+        )
+    }
+}
+
+/// HPKE with ML-KEM-768 alone, HKDF-SHA256 and AES-128-GCM: the name in the
+/// ontology (`hpke-ml-kem-768`) and the type its known-answer test runs on.
+#[derive(Debug, Clone, Copy)]
+pub struct HpkeMlKem768;
+
+impl Algorithm for HpkeMlKem768 {
+    const ID: &'static str = "hpke-ml-kem-768";
+    const NAME: &'static str = "HPKE (ML-KEM-768, base mode)";
+}
+
+impl SelfTest for HpkeMlKem768 {
+    /// draft-ietf-hpke-pq-05 appendix A.2, the first encryption.
+    fn self_test() -> Result<()> {
+        known_answer(
+            Suite::new(PqKem::MlKem768, Kdf::Sha256, Aead::Aes128Gcm),
+            b"a60b35f174ce9ac7a4ff5b9f81e38125b03506ecbd56a3a55c31ece0f5907052\
+              0729773a61a499d5137daaef824b493848b6e4dd332a815ff19aa9f58a381eb8",
+            b"9b933cd9c9421cd58db0c5f6cea53eedbd7fae056ff95d688d8ed9a58177e76b",
+            b"4b7dd443eecc37d978fb2e41808d8b3025e0afdefb57b96be0b2ee1c1e437a6a\
+              676e379812eac544f55e463d07b20cbe88225ba97736c48ba39bdd96bcd783b4\
+              3a67eedb77bcd612820b",
+            "hpke-ml-kem-768: sealed ciphertext differs from draft-ietf-hpke-pq-05 A.2",
+        )
+    }
+}
+
+/// HPKE with ML-KEM-512 alone, HKDF-SHA256 and AES-128-GCM: the name in the
+/// ontology (`hpke-ml-kem-512`) and the type its known-answer test runs on.
+#[derive(Debug, Clone, Copy)]
+pub struct HpkeMlKem512;
+
+impl Algorithm for HpkeMlKem512 {
+    const ID: &'static str = "hpke-ml-kem-512";
+    const NAME: &'static str = "HPKE (ML-KEM-512, base mode)";
+}
+
+impl SelfTest for HpkeMlKem512 {
+    /// draft-ietf-hpke-pq-05 appendix A.1, the first encryption.
+    fn self_test() -> Result<()> {
+        known_answer(
+            Suite::new(PqKem::MlKem512, Kdf::Sha256, Aead::Aes128Gcm),
+            b"53c72362cd4c0d3c04fb963bb2d8fa3b61be2a83befb53883892f68d1e6af3ee\
+              2ab07a445a87cd505fe27f3434e35c8ad26e6452b51f24e5c9d3d174b326fb0e",
+            b"a4f31f1285babd975087bad56c61ce3947c2f537d4256e184f5657f8ba4c7668",
+            b"c80cc04803277f688c29c5c0a9f222f1977c7bfc5cc5e66ff4210c5bc315ceb3\
+              47135531581a411dc61bb35059a781fbf8c52e9539c1e55bef647086ea64a7cf\
+              3e5d6c4211f38f747276",
+            "hpke-ml-kem-512: sealed ciphertext differs from draft-ietf-hpke-pq-05 A.1",
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1062,7 +1585,10 @@ mod tests {
     #[test]
     fn the_self_tests_pass() {
         HpkeMlKem1024P384::self_test().unwrap();
+        HpkeMlKem768P256::self_test().unwrap();
         HpkeMlKem1024::self_test().unwrap();
+        HpkeMlKem768::self_test().unwrap();
+        HpkeMlKem512::self_test().unwrap();
         HpkeXWing::self_test().unwrap();
     }
 
@@ -1070,7 +1596,10 @@ mod tests {
     fn kem_identifiers_and_lengths_are_the_drafts() {
         for (kem, id, nsk, npk, nenc, nrand) in [
             (PqKem::MlKem1024P384, 0x0051, 32, 1665, 1665, 80),
+            (PqKem::MlKem768P256, 0x0050, 32, 1249, 1153, 160),
             (PqKem::MlKem1024, 0x0042, 64, 1568, 1568, 32),
+            (PqKem::MlKem768, 0x0041, 64, 1184, 1088, 32),
+            (PqKem::MlKem512, 0x0040, 64, 800, 768, 32),
             (PqKem::XWing, 0x647A, 32, 1216, 1120, 64),
         ] {
             assert_eq!(kem.id(), id);
@@ -1082,7 +1611,7 @@ mod tests {
             assert!(npk <= MAX_PUBLIC_KEY_LEN && nenc <= MAX_ENC_LEN);
             assert!(nsk <= MAX_PRIVATE_KEY_LEN && nrand <= MAX_RANDOMNESS_LEN);
         }
-        for id in [0x0040, 0x0041, 0x0050, 0x0020, 0x0011, 0xFFFF] {
+        for id in [0x0000, 0x0043, 0x0052, 0x0020, 0x0011, 0xFFFF] {
             assert_eq!(PqKem::from_id(id), None, "{id:#06x}");
         }
         assert_eq!(Kdf::from_id(0x0001), Some(Kdf::Sha256));
@@ -1161,6 +1690,6 @@ mod tests {
             assert_eq!(shared.as_slice(), hex(v, "shared_secret"));
             checked += 1;
         }
-        assert_eq!(checked, 3, "A.3, A.5 and A.6");
+        assert_eq!(checked, 6, "A.1 through A.6");
     }
 }

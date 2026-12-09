@@ -1,7 +1,7 @@
-//! HPKE, RFC 9180, in base mode with DHKEM(X25519, HKDF-SHA256) and
-//! HKDF-SHA256 -- or, in [`p256`], DHKEM(P-256, HKDF-SHA256) and HKDF-SHA256,
-//! or in [`p384`], DHKEM(P-384, HKDF-SHA384) and HKDF-SHA384 -- over
-//! AES-128-GCM, AES-256-GCM or ChaCha20-Poly1305.
+//! HPKE, RFC 9180, with DHKEM(X25519, HKDF-SHA256) and HKDF-SHA256 -- or,
+//! in [`p256`], DHKEM(P-256, HKDF-SHA256) and HKDF-SHA256, or in [`p384`],
+//! DHKEM(P-384, HKDF-SHA384) and HKDF-SHA384 -- over AES-128-GCM,
+//! AES-256-GCM or ChaCha20-Poly1305, in Base, PSK, Auth and AuthPSK modes.
 //!
 //! HPKE encrypts to a recipient's public key: a fresh X25519 exchange makes a
 //! shared secret, a key schedule turns it and the caller's `info` into an AEAD
@@ -46,12 +46,14 @@
 //!
 //! # What is here, and what is not
 //!
-//! Base mode only: no PSK, auth or auth-PSK modes. Three DHKEMs: X25519,
-//! here, P-256 in [`p256`] and P-384 in [`p384`], each with its own KDF --
-//! MLS cipher suites 1, 2 and 7. That is what Encrypted Client Hello and MLS
-//! use. Three post-quantum and hybrid KEMs in [`pq`]: MLKEM1024-P384,
-//! ML-KEM-1024 and X-Wing, with HKDF-SHA256 or HKDF-SHA384. The other modes
-//! and KEMs are not implemented rather than half-implemented. The export
+//! Three DHKEMs -- X25519 here, P-256 in [`p256`] and P-384 in [`p384`], each
+//! with its own KDF (MLS cipher suites 1, 2 and 7) -- in all four RFC 9180
+//! modes: Base, PSK, Auth and AuthPSK. Six post-quantum and hybrid KEMs in
+//! [`pq`] (MLKEM1024-P384, MLKEM768-P256, X-Wing, ML-KEM-1024, ML-KEM-768 and
+//! ML-KEM-512), with HKDF-SHA256 or HKDF-SHA384, in Base and PSK modes
+//! (draft-ietf-hpke-pq-05 KEMs do not support Auth modes). The single-stage
+//! SHAKE/TurboSHAKE KDFs (`0x0010` to `0x0013`) and the export-only AEAD
+//! (`0xFFFF`) are not implemented rather than half-implemented. The export
 //! interface is here.
 //!
 //! # A recipient key held elsewhere
@@ -105,6 +107,7 @@ use ic_mac::{HmacSha256, HmacSha384};
 pub mod composite_kem;
 pub mod mlkem1024_frodokem1344_p384;
 pub mod mlkem1024_p384;
+pub mod mlkem768_p256;
 pub mod opaque;
 pub mod p256;
 pub mod p384;
@@ -127,6 +130,46 @@ pub const TAG_LEN: usize = 16;
 pub const NONCE_LEN: usize = 12;
 /// The longest export: `255 * Nh`.
 pub const MAX_EXPORT_LEN: usize = 255 * 32;
+/// Minimum pre-shared key length for PSK and AuthPSK modes (RFC 9180 section 9.1).
+pub const MIN_PSK_LEN: usize = 32;
+
+/// RFC 9180 section 5 HPKE mode identifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Mode {
+    Base = 0x00,
+    Psk = 0x01,
+    Auth = 0x02,
+    AuthPsk = 0x03,
+}
+
+/// RFC 9180 section 5.1 `VerifyPSKInputs` plus section 9.1's 32-byte minimum
+/// PSK length.
+pub(crate) fn verify_psk_inputs(mode: Mode, psk: &[u8], psk_id: &[u8]) -> Result<()> {
+    match mode {
+        Mode::Base | Mode::Auth => {
+            ensure!(
+                psk.is_empty() && psk_id.is_empty(),
+                InvalidParameter,
+                "hpke: PSK inputs provided for a non-PSK mode"
+            );
+            Ok(())
+        }
+        Mode::Psk | Mode::AuthPsk => {
+            ensure!(
+                !psk_id.is_empty(),
+                InvalidParameter,
+                "hpke: PSK mode requires a non-empty psk_id"
+            );
+            ensure!(
+                psk.len() >= MIN_PSK_LEN,
+                InvalidLength,
+                "hpke: PSK must be at least 32 bytes (RFC 9180 section 9.1)"
+            );
+            Ok(())
+        }
+    }
+}
 
 /// The KDFs this crate implements, RFC 9180 section 7.2: the key schedule's
 /// HKDF and, for a DHKEM, the KEM's own.
@@ -629,6 +672,191 @@ pub fn setup_sender_with_ephemeral(
     Ok((enc, context))
 }
 
+/// Set up a sender's context to `recipient_public` in PSK mode (`SetupPSKS`),
+/// with a fresh ephemeral key. `psk` must be at least [`MIN_PSK_LEN`] bytes
+/// and `psk_id` non-empty.
+pub fn setup_sender_psk<R: RandomSource + ?Sized>(
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aead: Aead,
+    rng: &mut R,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(Mode::Psk, psk, psk_id)?;
+    let ephemeral = KeyPair::generate_untested(rng)?;
+    setup_sender_psk_with_ephemeral(recipient_public, info, psk, psk_id, aead, &ephemeral)
+}
+
+/// [`setup_sender_psk`] with a caller-supplied ephemeral key (for test vectors).
+pub fn setup_sender_psk_with_ephemeral(
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aead: Aead,
+    ephemeral: &KeyPair,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(Mode::Psk, psk, psk_id)?;
+    ensure!(
+        recipient_public.len() == PUBLIC_KEY_LEN,
+        InvalidLength,
+        "hpke x25519 public key must be 32 bytes"
+    );
+    let mut dh = Zeroizing::new([0u8; 32]);
+    X25519::agree(ephemeral.private.get(), recipient_public, dh.get_mut())?;
+    let enc = ephemeral.public;
+    let shared_secret = extract_and_expand(dh.get(), &enc, recipient_public)?;
+    let context = key_schedule_mode(
+        Mode::Psk,
+        KEM_ID,
+        Kdf::Sha256,
+        aead,
+        shared_secret.get(),
+        info,
+        psk,
+        psk_id,
+    )?;
+    Ok((enc, context))
+}
+
+/// Set up a sender's context to `recipient_public` in Auth mode (`SetupAuthS`),
+/// authenticating the sender with `sender`, using a fresh ephemeral key.
+pub fn setup_sender_auth<R: RandomSource + ?Sized>(
+    recipient_public: &[u8],
+    info: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    rng: &mut R,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    let ephemeral = KeyPair::generate_untested(rng)?;
+    setup_sender_auth_with_ephemeral(recipient_public, info, sender, aead, &ephemeral)
+}
+
+/// [`setup_sender_auth`] with a caller-supplied ephemeral key (for test vectors).
+pub fn setup_sender_auth_with_ephemeral(
+    recipient_public: &[u8],
+    info: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    ephemeral: &KeyPair,
+) -> Result<([u8; ENC_LEN], Context)> {
+    setup_sender_auth_mode_with_ephemeral(
+        Mode::Auth,
+        recipient_public,
+        info,
+        b"",
+        b"",
+        sender,
+        aead,
+        ephemeral,
+    )
+}
+
+/// Set up a sender's context to `recipient_public` in AuthPSK mode
+/// (`SetupAuthPSKS`), authenticating with both `sender` and `psk`/`psk_id`,
+/// using a fresh ephemeral key.
+pub fn setup_sender_auth_psk<R: RandomSource + ?Sized>(
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    rng: &mut R,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(Mode::AuthPsk, psk, psk_id)?;
+    let ephemeral = KeyPair::generate_untested(rng)?;
+    setup_sender_auth_psk_with_ephemeral(
+        recipient_public,
+        info,
+        psk,
+        psk_id,
+        sender,
+        aead,
+        &ephemeral,
+    )
+}
+
+/// [`setup_sender_auth_psk`] with a caller-supplied ephemeral key (for test vectors).
+pub fn setup_sender_auth_psk_with_ephemeral(
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    ephemeral: &KeyPair,
+) -> Result<([u8; ENC_LEN], Context)> {
+    setup_sender_auth_mode_with_ephemeral(
+        Mode::AuthPsk,
+        recipient_public,
+        info,
+        psk,
+        psk_id,
+        sender,
+        aead,
+        ephemeral,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_sender_auth_mode_with_ephemeral(
+    mode: Mode,
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    ephemeral: &KeyPair,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(mode, psk, psk_id)?;
+    ensure!(
+        recipient_public.len() == PUBLIC_KEY_LEN,
+        InvalidLength,
+        "hpke x25519 public key must be 32 bytes"
+    );
+    let mut dh_e = Zeroizing::new([0u8; 32]);
+    let mut dh_s = Zeroizing::new([0u8; 32]);
+    X25519::agree(ephemeral.private.get(), recipient_public, dh_e.get_mut())?;
+    X25519::agree(sender.private.get(), recipient_public, dh_s.get_mut())?;
+    ensure!(
+        !bool::from(ic_core::ct::is_zero(dh_e.get()))
+            && !bool::from(ic_core::ct::is_zero(dh_s.get())),
+        InvalidParameter,
+        "hpke: all-zero x25519 output"
+    );
+    let enc = ephemeral.public;
+    let mut shared_secret = Zeroizing::new([0u8; 32]);
+    dhkem_auth_extract_and_expand(
+        KEM_ID,
+        Kdf::Sha256,
+        dh_e.get(),
+        dh_s.get(),
+        &enc,
+        recipient_public,
+        sender.public(),
+        shared_secret.get_mut(),
+    )?;
+    let context = key_schedule_mode(
+        mode,
+        KEM_ID,
+        Kdf::Sha256,
+        aead,
+        shared_secret.get(),
+        info,
+        psk,
+        psk_id,
+    )?;
+    Ok((enc, context))
+}
+
 /// Set up a recipient's context from the sender's encapsulated key.
 ///
 /// `SetupBaseR` in RFC 9180: [`setup_receiver_with`] with this key pair as
@@ -636,6 +864,44 @@ pub fn setup_sender_with_ephemeral(
 /// same path.
 pub fn setup_receiver(enc: &[u8], recipient: &KeyPair, info: &[u8], aead: Aead) -> Result<Context> {
     setup_receiver_with(enc, recipient, info, aead)
+}
+
+/// Set up a recipient's context in PSK mode (`SetupPSKR`).
+pub fn setup_receiver_psk(
+    enc: &[u8],
+    recipient: &KeyPair,
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aead: Aead,
+) -> Result<Context> {
+    setup_receiver_psk_with(enc, recipient, info, psk, psk_id, aead)
+}
+
+/// Set up a recipient's context in Auth mode (`SetupAuthR`), authenticating
+/// `sender_public`.
+pub fn setup_receiver_auth(
+    enc: &[u8],
+    recipient: &KeyPair,
+    info: &[u8],
+    sender_public: &[u8],
+    aead: Aead,
+) -> Result<Context> {
+    setup_receiver_auth_with(enc, recipient, info, sender_public, aead)
+}
+
+/// Set up a recipient's context in AuthPSK mode (`SetupAuthPSKR`),
+/// authenticating both `sender_public` and `psk`/`psk_id`.
+pub fn setup_receiver_auth_psk(
+    enc: &[u8],
+    recipient: &KeyPair,
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender_public: &[u8],
+    aead: Aead,
+) -> Result<Context> {
+    setup_receiver_auth_psk_with(enc, recipient, info, psk, psk_id, sender_public, aead)
 }
 
 impl DhPrivate for KeyPair {
@@ -815,9 +1081,86 @@ pub fn setup_receiver_with<K: DhPrivate + ?Sized>(
     info: &[u8],
     aead: Aead,
 ) -> Result<Context> {
+    setup_receiver_mode_with(Mode::Base, enc, recipient, info, b"", b"", None, aead)
+}
+
+/// Set up a recipient's context in PSK mode (`SetupPSKR`) with a private key
+/// behind [`DhPrivate`], for any of the three DHKEMs.
+pub fn setup_receiver_psk_with<K: DhPrivate + ?Sized>(
+    enc: &[u8],
+    recipient: &K,
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aead: Aead,
+) -> Result<Context> {
+    setup_receiver_mode_with(Mode::Psk, enc, recipient, info, psk, psk_id, None, aead)
+}
+
+/// Set up a recipient's context in Auth mode (`SetupAuthR`) with a private
+/// key behind [`DhPrivate`], authenticating `sender_public`, for any of the
+/// three DHKEMs.
+pub fn setup_receiver_auth_with<K: DhPrivate + ?Sized>(
+    enc: &[u8],
+    recipient: &K,
+    info: &[u8],
+    sender_public: &[u8],
+    aead: Aead,
+) -> Result<Context> {
+    setup_receiver_mode_with(
+        Mode::Auth,
+        enc,
+        recipient,
+        info,
+        b"",
+        b"",
+        Some(sender_public),
+        aead,
+    )
+}
+
+/// Set up a recipient's context in AuthPSK mode (`SetupAuthPSKR`) with a
+/// private key behind [`DhPrivate`], authenticating `sender_public` and
+/// `psk`/`psk_id`, for any of the three DHKEMs.
+pub fn setup_receiver_auth_psk_with<K: DhPrivate + ?Sized>(
+    enc: &[u8],
+    recipient: &K,
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender_public: &[u8],
+    aead: Aead,
+) -> Result<Context> {
+    setup_receiver_mode_with(
+        Mode::AuthPsk,
+        enc,
+        recipient,
+        info,
+        psk,
+        psk_id,
+        Some(sender_public),
+        aead,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_receiver_mode_with<K: DhPrivate + ?Sized>(
+    mode: Mode,
+    enc: &[u8],
+    recipient: &K,
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender_public: Option<&[u8]>,
+    aead: Aead,
+) -> Result<Context> {
     ic_core::module::operational()?;
+    verify_psk_inputs(mode, psk, psk_id)?;
     let kem = recipient.kem();
     check_point(kem, enc, "hpke enc")?;
+    if let Some(pk_s) = sender_public {
+        check_point(kem, pk_s, "hpke sender public key")?;
+    }
 
     let mut pk_r = [0u8; MAX_PUBLIC_KEY_LEN];
     let pk_len = recipient.public_key(&mut pk_r)?;
@@ -829,17 +1172,17 @@ pub fn setup_receiver_with<K: DhPrivate + ?Sized>(
     let pk_r = &pk_r[..pk_len];
     check_point(kem, pk_r, "hpke recipient public key")?;
 
-    let mut dh = Zeroizing::new([0u8; DH_BUFFER_LEN]);
-    let dh_len = recipient.agree(enc, dh.get_mut())?;
+    let mut dh_e = Zeroizing::new([0u8; DH_BUFFER_LEN]);
+    let dh_len = recipient.agree(enc, dh_e.get_mut())?;
     ensure!(
         dh_len == kem.dh_len(),
         InvalidLength,
         "hpke: the private key's agreement returned the wrong length"
     );
-    let dh = &dh.get()[..dh_len];
+    let dh_e = &dh_e.get()[..dh_len];
     if kem == Kem::X25519Sha256 {
         ensure!(
-            !bool::from(ic_core::ct::is_zero(dh)),
+            !bool::from(ic_core::ct::is_zero(dh_e)),
             InvalidParameter,
             "hpke: all-zero x25519 output"
         );
@@ -848,8 +1191,28 @@ pub fn setup_receiver_with<K: DhPrivate + ?Sized>(
     let kdf = kem.kdf();
     let mut shared_secret = Zeroizing::new([0u8; MAX_NH]);
     let shared_secret = &mut shared_secret.get_mut()[..kdf.nh()];
-    dhkem_extract_and_expand(kem.id(), kdf, dh, enc, pk_r, shared_secret)?;
-    key_schedule(kem.id(), kdf, aead, shared_secret, info)
+
+    if let Some(pk_s) = sender_public {
+        let mut dh_s = Zeroizing::new([0u8; DH_BUFFER_LEN]);
+        let dh_s_len = recipient.agree(pk_s, dh_s.get_mut())?;
+        ensure!(
+            dh_s_len == kem.dh_len(),
+            InvalidLength,
+            "hpke: the private key's auth agreement returned the wrong length"
+        );
+        let dh_s = &dh_s.get()[..dh_s_len];
+        if kem == Kem::X25519Sha256 {
+            ensure!(
+                !bool::from(ic_core::ct::is_zero(dh_s)),
+                InvalidParameter,
+                "hpke: all-zero x25519 output"
+            );
+        }
+        dhkem_auth_extract_and_expand(kem.id(), kdf, dh_e, dh_s, enc, pk_r, pk_s, shared_secret)?;
+    } else {
+        dhkem_extract_and_expand(kem.id(), kdf, dh_e, enc, pk_r, shared_secret)?;
+    }
+    key_schedule_mode(mode, kem.id(), kdf, aead, shared_secret, info, psk, psk_id)
 }
 
 /// `DeserializePublicKey` with RFC 9180 section 7.1.4's validation: the
@@ -923,11 +1286,45 @@ pub(crate) fn dhkem_extract_and_expand(
     )
 }
 
+/// DHKEM's `ExtractAndExpand` for Auth and AuthPSK modes (RFC 9180 section
+/// 7.1): `dh = dh_ephem || dh_auth`, `kem_context = enc || pk_r || pk_s`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dhkem_auth_extract_and_expand(
+    kem_id: u16,
+    kdf: Kdf,
+    dh_ephem: &[u8],
+    dh_auth: &[u8],
+    enc: &[u8],
+    pk_r: &[u8],
+    pk_s: &[u8],
+    out: &mut [u8],
+) -> Result<()> {
+    let kem_suite = kem_suite_id(kem_id);
+    let mut eae_prk = Zeroizing::new([0u8; MAX_NH]);
+    let eae_prk = &mut eae_prk.get_mut()[..kdf.nh()];
+    labeled_extract(
+        kdf,
+        &kem_suite,
+        b"",
+        b"eae_prk",
+        &[dh_ephem, dh_auth],
+        eae_prk,
+    )?;
+    labeled_expand(
+        kdf,
+        &kem_suite,
+        eae_prk,
+        b"shared_secret",
+        &[enc, pk_r, pk_s],
+        out,
+    )
+}
+
 /// `KeySchedule` in base mode: no PSK, so `psk` and `psk_id` are empty.
 ///
 /// Returns the context by value, which copies it; the slot it was built in
 /// is wiped behind it, but what the copy passes through on its way out is
-/// the compiler's choice. [`key_schedule_into`] builds it in the caller's
+/// the compiler's choice. [`key_schedule_mode_into`] builds it in the caller's
 /// memory instead (docs/CONSTANT_TIME.md, "Keyed in place").
 pub(crate) fn key_schedule(
     kem_id: u16,
@@ -936,30 +1333,58 @@ pub(crate) fn key_schedule(
     shared_secret: &[u8],
     info: &[u8],
 ) -> Result<Context> {
-    // Moved out into the return value, and the slot it was built in wiped
-    // as it drops.
+    key_schedule_mode(Mode::Base, kem_id, kdf, aead, shared_secret, info, b"", b"")
+}
+
+/// `KeySchedule` in any RFC 9180 mode, returning the context through a
+/// [`ic_core::WipedSlot`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn key_schedule_mode(
+    mode: Mode,
+    kem_id: u16,
+    kdf: Kdf,
+    aead: Aead,
+    shared_secret: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+) -> Result<Context> {
     let mut context = ic_core::WipedSlot::new();
-    key_schedule_into(kem_id, kdf, aead, shared_secret, info, context.slot())?;
+    key_schedule_mode_into(
+        mode,
+        kem_id,
+        kdf,
+        aead,
+        shared_secret,
+        info,
+        psk,
+        psk_id,
+        context.slot(),
+    )?;
     context.take().ok_or(ic_core::err!(
         Internal,
         "hpke: key schedule left no context"
     ))
 }
 
-/// `KeySchedule` in base mode into `slot`: the context is stored there
-/// unkeyed, and the base nonce, the exporter secret and the AEAD's keyed
-/// state are written into it where it lies. On failure `slot` may hold a
-/// partly filled context, which wipes itself as it drops; it seals and opens
-/// nothing until the AEAD is keyed.
-pub(crate) fn key_schedule_into(
+/// `KeySchedule` in any RFC 9180 mode into `slot`: the context is stored
+/// there unkeyed, and the base nonce, the exporter secret and the AEAD's
+/// keyed state are written into it where it lies. On failure `slot` may hold
+/// a partly filled context, which wipes itself as it drops; it seals and
+/// opens nothing until the AEAD is keyed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn key_schedule_mode_into(
+    mode: Mode,
     kem_id: u16,
     kdf: Kdf,
     aead: Aead,
     shared_secret: &[u8],
     info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
     slot: &mut Option<Context>,
 ) -> Result<()> {
-    const MODE_BASE: u8 = 0x00;
+    verify_psk_inputs(mode, psk, psk_id)?;
     let suite = suite_id(kem_id, kdf, aead);
     let nh = kdf.nh();
 
@@ -969,7 +1394,7 @@ pub(crate) fn key_schedule_into(
         &suite,
         b"",
         b"psk_id_hash",
-        &[],
+        &[psk_id],
         &mut psk_id_hash[..nh],
     )?;
     let mut info_hash = [0u8; MAX_NH];
@@ -982,14 +1407,14 @@ pub(crate) fn key_schedule_into(
         &mut info_hash[..nh],
     )?;
     let mut ksc = [0u8; 1 + 2 * MAX_NH];
-    ksc[0] = MODE_BASE;
+    ksc[0] = mode as u8;
     ksc[1..1 + nh].copy_from_slice(&psk_id_hash[..nh]);
     ksc[1 + nh..1 + 2 * nh].copy_from_slice(&info_hash[..nh]);
     let ksc = &ksc[..1 + 2 * nh];
 
     let mut secret = Zeroizing::new([0u8; MAX_NH]);
     let secret = &mut secret.get_mut()[..nh];
-    labeled_extract(kdf, &suite, shared_secret, b"secret", &[], secret)?;
+    labeled_extract(kdf, &suite, shared_secret, b"secret", &[psk], secret)?;
 
     let context = slot.insert(Context::unkeyed(kdf, aead, suite));
     labeled_expand(

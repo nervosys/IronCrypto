@@ -38,6 +38,11 @@ const REGION: usize = 96 * 1024;
 const PAINT: u8 = 0xA5;
 const INFO: &[u8] = b"no_std residue info";
 const AAD: &[u8] = b"no_std residue aad";
+const PSK: [u8; 32] = [
+    0x13, 0x37, 0x51, 0x73, 0x95, 0xb7, 0xd9, 0xfb, 0x24, 0x46, 0x68, 0x8a, 0xac, 0xce, 0xf0, 0x12,
+    0x35, 0x57, 0x79, 0x9b, 0xbd, 0xdf, 0xe1, 0x03, 0x26, 0x48, 0x6a, 0x8c, 0xae, 0xd0, 0xf2, 0x14,
+];
+const PSK_ID: &[u8] = b"no_std residue psk id";
 
 #[inline(never)]
 fn paint() {
@@ -124,6 +129,10 @@ fn labeled_expand(suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: usiz
 /// through `export`. The base nonce is not returned (see the top of this
 /// file).
 fn secrets(kp: &KeyPair, byte: u8) -> Vec<(String, Vec<u8>)> {
+    secrets_for(kp, byte, false)
+}
+
+fn secrets_for(kp: &KeyPair, byte: u8, with_psk: bool) -> Vec<(String, Vec<u8>)> {
     let eseed = [byte; hybrid::ENCAPS_RANDOMNESS_LEN];
     let mut ct = [0u8; hybrid::CIPHERTEXT_LEN];
     let mut shared = [0u8; 32];
@@ -135,26 +144,46 @@ fn secrets(kp: &KeyPair, byte: u8) -> Vec<(String, Vec<u8>)> {
     )
     .unwrap();
     let suite = Suite::CNSA.suite_id();
-    let mut ksc = vec![0u8];
-    ksc.extend_from_slice(&labeled_extract(&suite, b"", b"psk_id_hash", b""));
+    let (mode, psk, psk_id): (u8, &[u8], &[u8]) = if with_psk {
+        (1, &PSK[..], PSK_ID)
+    } else {
+        (0, b"", b"")
+    };
+    let mut ksc = vec![mode];
+    ksc.extend_from_slice(&labeled_extract(&suite, b"", b"psk_id_hash", psk_id));
     ksc.extend_from_slice(&labeled_extract(&suite, b"", b"info_hash", INFO));
-    let secret = labeled_extract(&suite, &shared, b"secret", b"");
+    let secret = labeled_extract(&suite, &shared, b"secret", psk);
     let key = labeled_expand(&suite, &secret, b"key", &ksc, 32);
     let base_nonce = labeled_expand(&suite, &secret, b"base_nonce", &ksc, 12);
     let exporter = labeled_expand(&suite, &secret, b"exp", &ksc, 48);
 
     let mut a = [0x77u8; 64];
     let mut ta = [0u8; 16];
-    let enc = pq::seal_in_place(
-        Suite::CNSA,
-        kp.public(),
-        INFO,
-        AAD,
-        &mut a,
-        &mut ta,
-        &mut Fixed(byte),
-    )
-    .unwrap();
+    let enc = if with_psk {
+        pq::seal_psk_in_place(
+            Suite::CNSA,
+            kp.public(),
+            INFO,
+            psk,
+            psk_id,
+            AAD,
+            &mut a,
+            &mut ta,
+            &mut Fixed(byte),
+        )
+        .unwrap()
+    } else {
+        pq::seal_in_place(
+            Suite::CNSA,
+            kp.public(),
+            INFO,
+            AAD,
+            &mut a,
+            &mut ta,
+            &mut Fixed(byte),
+        )
+        .unwrap()
+    };
     assert_eq!(enc.as_bytes(), &ct[..], "encapsulation by hand");
     let mut b = [0x77u8; 64];
     let mut tb = [0u8; 16];
@@ -163,7 +192,11 @@ fn secrets(kp: &KeyPair, byte: u8) -> Vec<(String, Vec<u8>)> {
         .seal_detached(&base_nonce, AAD, &mut b, &mut tb)
         .unwrap();
     assert_eq!((a, ta), (b, tb), "key schedule by hand");
-    let (_, ctx) = pq::setup_sender_derand(Suite::CNSA, kp.public(), INFO, &eseed).unwrap();
+    let (_, ctx) = if with_psk {
+        pq::setup_sender_psk_derand(Suite::CNSA, kp.public(), INFO, psk, psk_id, &eseed).unwrap()
+    } else {
+        pq::setup_sender_derand(Suite::CNSA, kp.public(), INFO, &eseed).unwrap()
+    };
     let mut x = [0u8; 32];
     ctx.export(b"ctx", &mut x).unwrap();
     assert_eq!(
@@ -173,14 +206,18 @@ fn secrets(kp: &KeyPair, byte: u8) -> Vec<(String, Vec<u8>)> {
     );
 
     let pads = |v: &[u8], p: u8| v.iter().map(|b| b ^ p).collect::<Vec<u8>>();
-    vec![
+    let mut out = vec![
         ("secret^ipad".into(), pads(&secret, 0x36)),
         ("secret^opad".into(), pads(&secret, 0x5c)),
         ("secret".into(), secret),
         ("key".into(), key),
         ("base_nonce".into(), base_nonce),
         ("exporter".into(), exporter),
-    ]
+    ];
+    if with_psk {
+        out.push(("psk".into(), PSK.to_vec()));
+    }
+    out
 }
 
 /// Each secret as bytes, and as the big-endian words a SHA-2 message
@@ -285,6 +322,75 @@ fn run() -> Vec<String> {
         if !hits.is_empty() {
             failures.push(format!("open_in_place, key {seed:#x}: {hits:?}"));
         }
+
+        // PSK mode one-shots and setup: neither the PSK nor any derived
+        // key-schedule output remains in dead stack frames.
+        let psk_secrets = secrets_for(&kp, byte, true);
+        let mut setup_psk = || {
+            let got = pq::setup_sender_psk_derand(
+                Suite::CNSA,
+                black_box(kp.public()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                &eseed,
+            );
+            black_box(&got);
+        };
+        setup_psk();
+        let img = image(&mut setup_psk);
+        let hits = found(&img, &psk_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!("setup_sender_psk_derand, key {seed:#x}: {hits:?}"));
+        }
+
+        let mut enc_psk = None;
+        let mut seal_psk = || {
+            message = [0x77; 64];
+            let got = pq::seal_psk_in_place(
+                Suite::CNSA,
+                black_box(kp.public()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut Fixed(byte),
+            );
+            enc_psk = Some(got.unwrap());
+        };
+        seal_psk();
+        let img = image(&mut seal_psk);
+        let hits = found(&img, &psk_secrets);
+        if !hits.is_empty() {
+            failures.push(format!("seal_psk_in_place, key {seed:#x}: {hits:?}"));
+        }
+
+        let enc_psk = enc_psk.unwrap();
+        let sealed_psk = message;
+        let mut open_psk = || {
+            message = sealed_psk;
+            pq::open_psk_in_place(
+                Suite::CNSA,
+                &kp,
+                black_box(enc_psk.as_bytes()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                AAD,
+                &mut message,
+                &tag,
+            )
+            .unwrap();
+        };
+        open_psk();
+        let img = image(&mut open_psk);
+        assert_eq!(message, [0x77; 64], "open_psk");
+        let hits = found(&img, &psk_secrets);
+        if !hits.is_empty() {
+            failures.push(format!("open_psk_in_place, key {seed:#x}: {hits:?}"));
+        }
     }
     failures
 }
@@ -323,7 +429,10 @@ fn key_pairs() -> Vec<String> {
         &mut dk,
     )
     .unwrap();
-    let secrets = vec![("s".to_string(), dk[..1536].to_vec())];
+    let secrets = vec![
+        ("s".to_string(), dk[..1536].to_vec()),
+        ("dk_t_p384".to_string(), wide[64..112].to_vec()),
+    ];
 
     let mut from_private = || {
         let kp = KeyPair::from_private(PqKem::MlKem1024P384, black_box(&seed));
@@ -353,6 +462,32 @@ fn key_pairs() -> Vec<String> {
     let hits = found(&image(&mut generate), &secrets);
     if !hits.is_empty() && !cfg!(debug_assertions) {
         failures.push(format!("generate: {hits:?}"));
+    }
+
+    // MLKEM768-P256 key pair: no run of its ML-KEM-768 secret `s` (1152 bytes)
+    // or P-256 scalar remains after `from_private` or `generate`.
+    let wide768 = ic_hpke::mlkem768_p256::expand_seed(&seed);
+    let mut ek768 = [0u8; ic_mlkem::kem::ENCAPS_KEY_LEN];
+    let mut dk768 = [0u8; ic_mlkem::kem::DECAPS_KEY_LEN];
+    ic_mlkem::MlKem768::keygen_deterministic(
+        wide768[..32].try_into().unwrap(),
+        wide768[32..64].try_into().unwrap(),
+        &mut ek768,
+        &mut dk768,
+    )
+    .unwrap();
+    let secrets768 = vec![
+        ("s768".to_string(), dk768[..1152].to_vec()),
+        ("dk_t_p256".to_string(), wide768[64..96].to_vec()),
+    ];
+    let mut from_private_768 = || {
+        let kp = KeyPair::from_private(PqKem::MlKem768P256, black_box(&seed));
+        black_box(&kp);
+    };
+    from_private_768();
+    let hits = found(&image(&mut from_private_768), &secrets768);
+    if !hits.is_empty() && !cfg!(debug_assertions) {
+        failures.push(format!("from_private (mlkem768-p256): {hits:?}"));
     }
     failures
 }

@@ -1546,9 +1546,12 @@ mod tests {
                 // ic-ratchet keys every message from ML-KEM-1024 and a curve
                 // (P-384 or X25519) together; a lattice break leaves the
                 // curve half standing. HPKE with the post-quantum KEMs is
-                // modelled the same way, and with ML-KEM-1024 alone.
+                // modelled the same way, and with ML-KEM alone.
                 "hpke-ml-kem-1024",
+                "hpke-ml-kem-512",
+                "hpke-ml-kem-768",
                 "hpke-mlkem1024-p384",
+                "hpke-mlkem768-p256",
                 "hpke-x-wing",
                 "ic-ratchet-cnsa2",
                 "ic-ratchet-pqxdh-triple",
@@ -1565,9 +1568,10 @@ mod tests {
                 "mldsa65-ed25519-sha512",
                 "mldsa87-ecdsa-p384-sha512",
                 "mldsa87-ed448-shake256",
-                // MLKEM1024-P384 rests on ML-KEM-1024 and P-384, and X-Wing on
-                // ML-KEM-768 and X25519, in the same way: a lattice break
-                // leaves the curve half standing. So do the composite KEMs.
+                // MLKEM1024-P384 rests on ML-KEM-1024 and P-384, MLKEM768-P256
+                // on ML-KEM-768 and P-256, and X-Wing on ML-KEM-768 and X25519,
+                // in the same way: a lattice break leaves the curve half
+                // standing. So do the composite KEMs.
                 "mlkem1024-ecdh-p384-sha3-256",
                 "mlkem1024-ecdh-p521-sha3-256",
                 // The three-way hybrid leaves FrodoKEM and P-384 standing.
@@ -1575,6 +1579,7 @@ mod tests {
                 "mlkem1024-p384",
                 "mlkem768-ecdh-p256-sha3-256",
                 "mlkem768-ecdh-p384-sha3-256",
+                "mlkem768-p256",
                 "x-wing",
             ]
         );
@@ -1726,6 +1731,7 @@ mod tests {
         for (id, parts) in [
             ("x-wing", ["ml-kem-768", "x25519"]),
             ("mlkem1024-p384", ["ml-kem-1024", "ecdh-p384"]),
+            ("mlkem768-p256", ["ml-kem-768", "ecdh-p256"]),
             ("mlkem768-ecdh-p256-sha3-256", ["ml-kem-768", "ecdh-p256"]),
             ("mlkem768-ecdh-p384-sha3-256", ["ml-kem-768", "ecdh-p384"]),
             ("mlkem1024-ecdh-p384-sha3-256", ["ml-kem-1024", "ecdh-p384"]),
@@ -1814,7 +1820,7 @@ mod tests {
         }
         let lattice = Assumptions::EMPTY.with(ModuleLwe);
         let curve = Assumptions::EMPTY.with(EcDiscreteLog);
-        for id in ["x-wing", "mlkem1024-p384"] {
+        for id in ["x-wing", "mlkem1024-p384", "mlkem768-p256"] {
             // Either half alone survives, and is not enough to stand on.
             assert_eq!(survives(id, lattice), Some(true), "{id}");
             assert_eq!(survives(id, curve), Some(true), "{id}");

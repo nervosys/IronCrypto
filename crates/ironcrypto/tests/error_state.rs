@@ -388,6 +388,30 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
                 hpke::Aead::ChaCha20Poly1305,
             ),
         ),
+        (
+            "hpke-mlkem768-p256",
+            hpke::pq::Suite::new(
+                hpke::pq::PqKem::MlKem768P256,
+                hpke::Kdf::Sha256,
+                hpke::Aead::Aes128Gcm,
+            ),
+        ),
+        (
+            "hpke-ml-kem-768",
+            hpke::pq::Suite::new(
+                hpke::pq::PqKem::MlKem768,
+                hpke::Kdf::Sha256,
+                hpke::Aead::Aes128Gcm,
+            ),
+        ),
+        (
+            "hpke-ml-kem-512",
+            hpke::pq::Suite::new(
+                hpke::pq::PqKem::MlKem512,
+                hpke::Kdf::Sha256,
+                hpke::Aead::Aes128Gcm,
+            ),
+        ),
     ]
     .into_iter()
     .map(|(id, suite)| {
@@ -1817,6 +1841,131 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         hpke384_sender.seal_in_place(b"", &mut data, &mut tag),
     );
     assert_eq!(data, [0u8; 16], "hpke: nothing was sealed");
+    let hpke_psk = [0x66u8; 32];
+    seen.refused(
+        "hpke-x25519-sha256",
+        "setup_sender_psk",
+        hpke::setup_sender_psk(
+            hpke_recipient.public(),
+            b"info",
+            &hpke_psk,
+            b"psk-id",
+            hpke::Aead::Aes256Gcm,
+            &mut rng,
+        ),
+    );
+    seen.refused(
+        "hpke-x25519-sha256",
+        "setup_sender_auth",
+        hpke::setup_sender_auth(
+            hpke_recipient.public(),
+            b"info",
+            &hpke_ephemeral,
+            hpke::Aead::Aes256Gcm,
+            &mut rng,
+        ),
+    );
+    seen.refused(
+        "hpke-x25519-sha256",
+        "setup_sender_auth_psk",
+        hpke::setup_sender_auth_psk(
+            hpke_recipient.public(),
+            b"info",
+            &hpke_psk,
+            b"psk-id",
+            &hpke_ephemeral,
+            hpke::Aead::Aes256Gcm,
+            &mut rng,
+        ),
+    );
+    seen.refused(
+        "hpke-x25519-sha256",
+        "setup_receiver_psk",
+        hpke::setup_receiver_psk(
+            &hpke_enc,
+            &hpke_recipient,
+            b"info",
+            &hpke_psk,
+            b"psk-id",
+            hpke::Aead::Aes256Gcm,
+        ),
+    );
+    seen.refused(
+        "hpke-x25519-sha256",
+        "setup_receiver_auth",
+        hpke::setup_receiver_auth(
+            &hpke_enc,
+            &hpke_recipient,
+            b"info",
+            hpke_ephemeral.public(),
+            hpke::Aead::Aes256Gcm,
+        ),
+    );
+    seen.refused(
+        "hpke-x25519-sha256",
+        "setup_receiver_auth_psk",
+        hpke::setup_receiver_auth_psk(
+            &hpke_enc,
+            &hpke_recipient,
+            b"info",
+            &hpke_psk,
+            b"psk-id",
+            hpke_ephemeral.public(),
+            hpke::Aead::Aes256Gcm,
+        ),
+    );
+    seen.refused(
+        "hpke-p256-sha256",
+        "setup_sender_auth_psk",
+        hpke::p256::setup_sender_auth_psk(
+            hpke256_recipient.public(),
+            b"info",
+            &hpke_psk,
+            b"psk-id",
+            &hpke256_ephemeral,
+            hpke::Aead::Aes128Gcm,
+            &mut rng,
+        ),
+    );
+    seen.refused(
+        "hpke-p256-sha256",
+        "setup_receiver_auth_psk_with",
+        hpke::setup_receiver_auth_psk_with(
+            &hpke256_enc,
+            &hpke256_recipient,
+            b"info",
+            &hpke_psk,
+            b"psk-id",
+            hpke256_ephemeral.public(),
+            hpke::Aead::Aes128Gcm,
+        ),
+    );
+    seen.refused(
+        "hpke-p384-sha384",
+        "setup_sender_auth_psk",
+        hpke::p384::setup_sender_auth_psk(
+            hpke384_recipient.public(),
+            b"info",
+            &hpke_psk,
+            b"psk-id",
+            &hpke384_ephemeral,
+            hpke::Aead::Aes256Gcm,
+            &mut rng,
+        ),
+    );
+    seen.refused(
+        "hpke-p384-sha384",
+        "setup_receiver_auth_psk",
+        hpke::p384::setup_receiver_auth_psk(
+            &hpke384_enc,
+            &hpke384_recipient,
+            b"info",
+            &hpke_psk,
+            b"psk-id",
+            hpke384_ephemeral.public(),
+            hpke::Aead::Aes256Gcm,
+        ),
+    );
     for (id, suite, recipient, enc, body, tag) in &hpke_pq {
         seen.refused(
             id,
@@ -1835,8 +1984,32 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         );
         seen.refused(
             id,
+            "setup_sender_psk",
+            hpke::pq::setup_sender_psk(
+                *suite,
+                recipient.public(),
+                b"info",
+                &hpke_psk,
+                b"psk-id",
+                &mut rng,
+            ),
+        );
+        seen.refused(
+            id,
             "setup_receiver",
             hpke::pq::setup_receiver(*suite, enc.as_bytes(), recipient, b"info"),
+        );
+        seen.refused(
+            id,
+            "setup_receiver_psk",
+            hpke::pq::setup_receiver_psk(
+                *suite,
+                enc.as_bytes(),
+                recipient,
+                b"info",
+                &hpke_psk,
+                b"psk-id",
+            ),
         );
         // The single-shot open reports the module's state, not a failed
         // message, and leaves the ciphertext as it was.
@@ -1855,6 +2028,22 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
             ),
         );
         assert_eq!(&opened, body, "{id}: nothing was opened");
+        seen.refused(
+            id,
+            "open_psk_in_place",
+            hpke::pq::open_psk_in_place(
+                *suite,
+                recipient,
+                enc.as_bytes(),
+                b"info",
+                &hpke_psk,
+                b"psk-id",
+                b"",
+                &mut opened,
+                tag,
+            ),
+        );
+        assert_eq!(&opened, body, "{id}: nothing was opened (psk)");
     }
 
     // Shamir.
@@ -2254,6 +2443,47 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         "mlkem1024-p384: no key written"
     );
     assert_eq!(hk_ss, [0u8; 32], "mlkem1024-p384: no shared secret written");
+
+    // MLKEM768-P256: no key from a seed, no encapsulation, no decapsulation,
+    // and no shared secret written by any of them.
+    {
+        use hpke::mlkem768_p256 as hk256;
+        let mut hk_sk = [0u8; hk256::DECAPS_KEY_LEN];
+        let mut hk_ek = [0u8; hk256::ENCAPS_KEY_LEN];
+        let mut hk_ct = [0u8; hk256::CIPHERTEXT_LEN];
+        let mut hk_ss = [0u8; hk256::SHARED_SECRET_LEN];
+        seen.refused(
+            "mlkem768-p256",
+            "generate_key_pair",
+            hk256::generate_key_pair(&mut rng, &mut hk_sk, &mut hk_ek),
+        );
+        seen.refused(
+            "mlkem768-p256",
+            "generate_key_pair_derand",
+            hk256::generate_key_pair_derand(&[7u8; 32], &mut hk_ek),
+        );
+        seen.refused(
+            "mlkem768-p256",
+            "encapsulate_derand",
+            hk256::encapsulate_derand(
+                &hk_ek,
+                &[9u8; hk256::ENCAPS_RANDOMNESS_LEN],
+                &mut hk_ct,
+                &mut hk_ss,
+            ),
+        );
+        seen.refused(
+            "mlkem768-p256",
+            "decapsulate",
+            hk256::decapsulate(&[7u8; 32], &hk_ct, &mut hk_ss),
+        );
+        assert_eq!(
+            hk_ek,
+            [0u8; hk256::ENCAPS_KEY_LEN],
+            "mlkem768-p256: no key written"
+        );
+        assert_eq!(hk_ss, [0u8; 32], "mlkem768-p256: no shared secret written");
+    }
 
     // ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384: no key generated or
     // derived, no encapsulation, no decapsulation, and nothing written. The

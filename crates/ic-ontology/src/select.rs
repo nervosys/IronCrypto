@@ -3176,7 +3176,11 @@ mod exclusion_tests {
                 match recommend(to_pk, p) {
                     Ok(r) => {
                         for e in [Some(r.primary), r.alternative].into_iter().flatten() {
-                            assert_ne!(e.id, "hpke-ml-kem-1024", "{} under {p:?}", a.id());
+                            for lattice_only in
+                                ["hpke-ml-kem-1024", "hpke-ml-kem-768", "hpke-ml-kem-512"]
+                            {
+                                assert_ne!(e.id, lattice_only, "{} under {p:?}", a.id());
+                            }
                         }
                     }
                     Err(NoRecommendation::KnownButUnavailable { id }) => {
@@ -3189,9 +3193,11 @@ mod exclusion_tests {
         if cfg!(ic_approved_only) {
             return;
         }
-        // The case the refusal is for: the lattice-alone suite stands.
+        // The case the refusal is for: the lattice-alone suites stand.
         let no_curves = Policy::DEFAULT.without(Assumption::EcDiscreteLog);
-        assert_eq!(stands("hpke-ml-kem-1024", no_curves.excluded), Some(true));
+        for lattice_only in ["hpke-ml-kem-1024", "hpke-ml-kem-768", "hpke-ml-kem-512"] {
+            assert_eq!(stands(lattice_only, no_curves.excluded), Some(true));
+        }
         for p in [
             no_curves,
             Policy::POST_QUANTUM

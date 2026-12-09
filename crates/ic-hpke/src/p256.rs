@@ -1,5 +1,5 @@
-//! HPKE base mode with DHKEM(P-256, HKDF-SHA256) and HKDF-SHA256: KEM
-//! `0x0010`, KDF `0x0001`.
+//! HPKE with DHKEM(P-256, HKDF-SHA256) and HKDF-SHA256: KEM `0x0010`, KDF
+//! `0x0001`, in Base, PSK, Auth and AuthPSK modes.
 //!
 //! The suite for a recipient whose private key is held in hardware that does
 //! only P-256 -- the iOS Secure Enclave, most Android StrongBox parts, a
@@ -53,8 +53,9 @@
 //! and ChaCha20-Poly1305 cases with RFC 9180 appendices A.3.1 and A.5.1.
 
 use crate::{
-    dhkem_extract_and_expand, kem_suite_id, key_schedule, labeled_expand, labeled_extract, Aead,
-    Context, Kdf,
+    dhkem_auth_extract_and_expand, dhkem_extract_and_expand, kem_suite_id, key_schedule,
+    key_schedule_mode, labeled_expand, labeled_extract, verify_psk_inputs, Aead, Context, Kdf,
+    Mode,
 };
 use ic_core::traits::{Algorithm, KeyAgreement, RandomSource, SelfTest};
 use ic_core::{ensure, ErrorKind, Result, Zeroizing};
@@ -302,6 +303,191 @@ pub fn setup_sender_with_ephemeral(
     Ok((enc, context))
 }
 
+/// Set up a sender's context to `recipient_public` in PSK mode (`SetupPSKS`),
+/// with a fresh ephemeral key. `psk` must be at least [`crate::MIN_PSK_LEN`]
+/// bytes and `psk_id` non-empty.
+pub fn setup_sender_psk<R: RandomSource + ?Sized>(
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aead: Aead,
+    rng: &mut R,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(Mode::Psk, psk, psk_id)?;
+    let ephemeral = KeyPair::generate_untested(rng)?;
+    setup_sender_psk_with_ephemeral(recipient_public, info, psk, psk_id, aead, &ephemeral)
+}
+
+/// [`setup_sender_psk`] with a caller-supplied ephemeral key (for test vectors).
+pub fn setup_sender_psk_with_ephemeral(
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aead: Aead,
+    ephemeral: &KeyPair,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(Mode::Psk, psk, psk_id)?;
+    check_public(
+        recipient_public,
+        "hpke p-256 public key must be 65 bytes, uncompressed",
+    )?;
+    let mut dh = Zeroizing::new([0u8; DH_LEN]);
+    EcdhP256::agree(ephemeral.private.get(), recipient_public, dh.get_mut())?;
+    let enc = ephemeral.public;
+    let mut shared_secret = Zeroizing::new([0u8; SHARED_SECRET_LEN]);
+    dhkem_extract_and_expand(
+        KEM_ID,
+        KDF,
+        dh.get(),
+        &enc,
+        recipient_public,
+        shared_secret.get_mut(),
+    )?;
+    let context = key_schedule_mode(
+        Mode::Psk,
+        KEM_ID,
+        KDF,
+        aead,
+        shared_secret.get(),
+        info,
+        psk,
+        psk_id,
+    )?;
+    Ok((enc, context))
+}
+
+/// Set up a sender's context to `recipient_public` in Auth mode (`SetupAuthS`),
+/// authenticating the sender with `sender`, using a fresh ephemeral key.
+pub fn setup_sender_auth<R: RandomSource + ?Sized>(
+    recipient_public: &[u8],
+    info: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    rng: &mut R,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    let ephemeral = KeyPair::generate_untested(rng)?;
+    setup_sender_auth_with_ephemeral(recipient_public, info, sender, aead, &ephemeral)
+}
+
+/// [`setup_sender_auth`] with a caller-supplied ephemeral key (for test vectors).
+pub fn setup_sender_auth_with_ephemeral(
+    recipient_public: &[u8],
+    info: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    ephemeral: &KeyPair,
+) -> Result<([u8; ENC_LEN], Context)> {
+    setup_sender_auth_mode_with_ephemeral(
+        Mode::Auth,
+        recipient_public,
+        info,
+        b"",
+        b"",
+        sender,
+        aead,
+        ephemeral,
+    )
+}
+
+/// Set up a sender's context to `recipient_public` in AuthPSK mode
+/// (`SetupAuthPSKS`), authenticating with both `sender` and `psk`/`psk_id`,
+/// using a fresh ephemeral key.
+pub fn setup_sender_auth_psk<R: RandomSource + ?Sized>(
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    rng: &mut R,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(Mode::AuthPsk, psk, psk_id)?;
+    let ephemeral = KeyPair::generate_untested(rng)?;
+    setup_sender_auth_psk_with_ephemeral(
+        recipient_public,
+        info,
+        psk,
+        psk_id,
+        sender,
+        aead,
+        &ephemeral,
+    )
+}
+
+/// [`setup_sender_auth_psk`] with a caller-supplied ephemeral key (for test vectors).
+pub fn setup_sender_auth_psk_with_ephemeral(
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    ephemeral: &KeyPair,
+) -> Result<([u8; ENC_LEN], Context)> {
+    setup_sender_auth_mode_with_ephemeral(
+        Mode::AuthPsk,
+        recipient_public,
+        info,
+        psk,
+        psk_id,
+        sender,
+        aead,
+        ephemeral,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_sender_auth_mode_with_ephemeral(
+    mode: Mode,
+    recipient_public: &[u8],
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender: &KeyPair,
+    aead: Aead,
+    ephemeral: &KeyPair,
+) -> Result<([u8; ENC_LEN], Context)> {
+    ic_core::module::operational()?;
+    verify_psk_inputs(mode, psk, psk_id)?;
+    check_public(
+        recipient_public,
+        "hpke p-256 public key must be 65 bytes, uncompressed",
+    )?;
+    let mut dh_e = Zeroizing::new([0u8; DH_LEN]);
+    let mut dh_s = Zeroizing::new([0u8; DH_LEN]);
+    EcdhP256::agree(ephemeral.private.get(), recipient_public, dh_e.get_mut())?;
+    EcdhP256::agree(sender.private.get(), recipient_public, dh_s.get_mut())?;
+    let enc = ephemeral.public;
+    let mut shared_secret = Zeroizing::new([0u8; SHARED_SECRET_LEN]);
+    dhkem_auth_extract_and_expand(
+        KEM_ID,
+        KDF,
+        dh_e.get(),
+        dh_s.get(),
+        &enc,
+        recipient_public,
+        sender.public(),
+        shared_secret.get_mut(),
+    )?;
+    let context = key_schedule_mode(
+        mode,
+        KEM_ID,
+        KDF,
+        aead,
+        shared_secret.get(),
+        info,
+        psk,
+        psk_id,
+    )?;
+    Ok((enc, context))
+}
+
 /// Set up a recipient's context from the sender's encapsulated key.
 /// `SetupBaseR` in RFC 9180.
 ///
@@ -309,6 +495,44 @@ pub fn setup_sender_with_ephemeral(
 /// in-memory key and a hardware-held one take the same path.
 pub fn setup_receiver(enc: &[u8], recipient: &KeyPair, info: &[u8], aead: Aead) -> Result<Context> {
     crate::setup_receiver_with(enc, recipient, info, aead)
+}
+
+/// Set up a recipient's context in PSK mode (`SetupPSKR`).
+pub fn setup_receiver_psk(
+    enc: &[u8],
+    recipient: &KeyPair,
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    aead: Aead,
+) -> Result<Context> {
+    crate::setup_receiver_psk_with(enc, recipient, info, psk, psk_id, aead)
+}
+
+/// Set up a recipient's context in Auth mode (`SetupAuthR`), authenticating
+/// `sender_public`.
+pub fn setup_receiver_auth(
+    enc: &[u8],
+    recipient: &KeyPair,
+    info: &[u8],
+    sender_public: &[u8],
+    aead: Aead,
+) -> Result<Context> {
+    crate::setup_receiver_auth_with(enc, recipient, info, sender_public, aead)
+}
+
+/// Set up a recipient's context in AuthPSK mode (`SetupAuthPSKR`),
+/// authenticating both `sender_public` and `psk`/`psk_id`.
+pub fn setup_receiver_auth_psk(
+    enc: &[u8],
+    recipient: &KeyPair,
+    info: &[u8],
+    psk: &[u8],
+    psk_id: &[u8],
+    sender_public: &[u8],
+    aead: Aead,
+) -> Result<Context> {
+    crate::setup_receiver_auth_psk_with(enc, recipient, info, psk, psk_id, sender_public, aead)
 }
 
 impl crate::DhPrivate for KeyPair {
