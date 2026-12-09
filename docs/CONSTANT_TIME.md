@@ -71,12 +71,14 @@ To move the pin:
 
 ## What it checks
 
-Forty-seven exported probes call the actual implementations on every target,
-186 more on x86-64, seven more on aarch64, and seventeen more on both 64-bit
-architectures: Ed448's twelve and the five of P-521's 58-bit field. That is
-250 on each x86-64 target (linux-gnu and Android), 71 on each aarch64
-target (linux-gnu, Android, iOS and the iOS simulator), and 47 on each of the
-three 32-bit targets: 925 gating probe/target checks over nine targets.
+Fifty-one exported probes call the actual implementations on every target,
+195 more on x86-64, seven more on aarch64, and 38 more on both 64-bit
+architectures (Ed448's twelve, P-521's five 58-bit field probes, the twelve
+64-bit NIST probes, `ct_fe51_add`, and the eight portable P-256 and P-384
+field probes). That is 284 on each x86-64 target (linux-gnu and Android), 96
+on each aarch64 target (linux-gnu, Android, iOS and the iOS simulator), and
+51 on each of the three 32-bit targets: 1,105 gating probe/target checks over
+nine targets.
 Their public sizes and algorithm parameters are fixed; secret inputs remain
 runtime arguments.
 Release optimization with fat LTO exposes the called implementation inside
@@ -111,8 +113,10 @@ release profile; this is not the workspace binary's overflow-checked profile.
   indexes by a secret; the one branch on its inputs, refusing a P-384 point
   that is not uncompressed or not on the curve, depends on public bytes.
 - Core 8-, 32- and 64-bit selection; four-byte equality, zero checking,
-  big-endian ordering, conditional copy and swap; one-byte hex encoding and
-  three-byte Base64 encoding.
+  big-endian ordering, conditional copy and swap; one-byte hex encoding,
+  three-byte Base64 encoding, and padded and unpadded Base64url encoding and
+  decoding (`ct_base64url_encode`, `ct_base64url_decode`,
+  `ct_base64url_encode_nopad`, `ct_base64url_decode_nopad`).
 - P-256 field and scalar operations: reduction from bytes, addition,
   subtraction, multiplication, negation, conditional move, equality and
   parity, each from and back to bytes. Hashing to the curve, the OPRF,
@@ -8361,3 +8365,143 @@ kernels', and is left for a change of its own.
 
 No probe's code changed: `xor_keystream` and `chacha20_xor` have no
 probe, and the kernels are unchanged.
+
+## Constant-time Base64url, 2026-12-09
+
+`ic_core::codec` now provides padded and unpadded URL-safe Base64url
+(RFC 4648 §5: `base64url_encode`, `base64url_encode_nopad`,
+`base64url_decode`, `base64url_decode_nopad`, plus length helpers and
+`alloc`/`std` wrappers). Like the hex and standard Base64 codecs beside them,
+encoding and decoding use branch-free arithmetic character mapping
+(`base64url_char`, `base64url_value` via `neg_mask`) with zero lookup tables
+and no secret-dependent branches.
+
+Decoding enforces RFC 4648 §3.5 canonical trailing zero bits in constant time
+without branching on the secret bits: padded decode computes padding masks
+`m_eq3` and `m_eq2` and checks `bad_bits = ((v1 & 0x0F) & m_eq2) | ((v2 &
+0x03) & m_pad1)` via `neg_mask`, while unpadded decode checks `(v1 & 0x0F)`
+or `(v2 & 0x03)` on the public remainder length. Validity is accumulated
+behind `core::hint::black_box`, output bytes are masked with `valid`, and any
+error wipes the output buffer to zero.
+
+Four probes (`ct_base64url_encode`, `ct_base64url_decode`,
+`ct_base64url_encode_nopad`, `ct_base64url_decode_nopad` in
+`scripts/ct-audit/src/lib.rs`, added to `SYMBOLS` in `scripts/check-ct.py`)
+gate all nine targets with zero findings and zero excuses, raising the gate
+total from 1,069 to 1,105 checks (284 per x86-64 target, 96 per aarch64
+target, 51 per 32-bit target). Scope matches the other codec probes:
+fixed-size inputs (3/4 bytes padded, 2/3 bytes unpadded); input lengths and
+loop counts are public.
+
+## AVX2+BMI2 SHA-512/384 and HMAC-SHA-512/384 residue, 2026-12-09
+
+On x86-64 with `std`, one-shot SHA-512/384 (`Core512::one_shot` ->
+`avx2_512x2::digest_bmi2`) and HMAC over the 64-bit SHA-2 digests
+(`HmacSha384`, `HmacSha512`, `HmacSha512_256`, `HmacSha512_224` via
+`hmac_64_one_shot` -> `hmac_one_shot_bmi2` and `hmac_64_finish_into` ->
+`hmac_finish_bmi2`) now use an AVX2+BMI2 register-ring schedule with
+in-register tail padding (`< 112` bytes requires no stack message-schedule
+buffer) and paired-block `two_blocks_ymm!` compression.
+
+Two residue hazards were addressed:
+
+- **Preventing `ipad` CSE spills in release:** in `hmac_one_shot_bmi2`, the
+  outer compression is split into an out-of-line `#[inline(never)]` callee,
+  `hmac_outer_bmi2`, so LLVM cannot CSE the `ipad` vector loads from the inner
+  phase across the inner message loop and spill byte-swapped `ipad` words to
+  dead stack. `hmac_outer_bmi2` reloads `ipad`, derives `opad` in `ymm`
+  registers by XORing with `0x36 ^ 0x5c`, forms `outer_block_1` directly from
+  `inner_h`, and reuses the single 2,560-byte `Wk` buffer that
+  `hmac_one_shot_bmi2` wipes once before returning (`ipad`, `inner`, and
+  `outer` drop through `Scratch`).
+- **Debug-only macro spills:** in unoptimised (`#[cfg(debug_assertions)]`)
+  builds, the `#[target_feature(enable = "avx2,bmi1,bmi2")]` callees spill
+  every `tail_block_ymm!` and register-ring macro local to unnamed stack
+  slots. `Core512::one_shot`, `hmac_64_one_shot`, and `hmac_64_finish_into`
+  therefore call `ic_core::stack_scrub::<65536>()` under
+  `#[cfg(debug_assertions)]`, at zero cost in release builds where the values
+  stay in `ymm` registers and `Wk` is wiped on exit.
+
+`crates/ic-mac/tests/no_std_residue.rs` (`hmac_leaves_no_key_or_message`)
+paints 16 KiB of dead stack and checks HMAC-SHA-256, -384, -512, -512/256 and
+-512/224 on both one-shot `mac` and in-place `new_in` + `finalize_into` paths
+across short, block-aligned and oversized keys and messages for any eight-byte
+run of the key, `ipad`, `opad` or message (as bytes, reversed or 4-byte
+words). `scripts/check.sh` gates it in release both without `std` (portable)
+and with `std` (AVX2+BMI2). Existing `ct_sha512_avx2_bmi2_*` probe kernels
+are unchanged.
+
+## ML-DSA PreparedSigningKey hygiene and zero-move SHAKE finalization, 2026-12-09
+
+`ic_mldsa::{sign44, sign, sign87}::PreparedSigningKey` (`new` and
+`new_streamed`) caches `K`, `tr`, `NTT(s1)`, `NTT(s2)`, `NTT(t0)` and (under
+`std` via `new`) the expanded public matrix `A` for repeated zero-allocation
+signing (`sign`, `sign_deterministic`, `sign_prehash`, `sign_mu`). Secret
+handling and residue controls:
+
+- **In-place construction and constant-time bounds:** `build_inner` constructs
+  the key inside `ic_core::WipedSlot::<Self>` and checks every decoded `s1`
+  and `s2` coefficient against `[-ETA, ETA]` without secret-dependent
+  branches (`over |= c + ETA`, branching once on `over < 0` after scanning
+  every row). On refusal (`MalformedEncoding`), `WipedSlot` drops and wipes
+  every decoded polynomial before returning.
+- **Drop wipe, MCDT and register guards, and `std` stack scrub:** `Drop` wipes
+  `key`, `tr`, `s1_hat`, `s2_hat` and `t0_hat` (leaving public `a` alone);
+  `Debug` is redacted and neither `Clone` nor `Copy` is implemented.
+  Construction and signing hold `mcdt_and_wipe()` (`ic_core::mcdt::Guard` and
+  `ic_core::vregs::Wipe`). Under `std`, constructors scrub `STACK_SCRUB`
+  (`65536` bytes) via `ScrubOnDrop::<65536>` after the return slot is written,
+  and signing entry points call `ic_core::stack_scrub::<65536>()` on exit.
+- **Zero-move SHAKE finalization:** `ic_hash::Shake{128,256}::finalize_xof_in_place(&mut self, out)`
+  (`#[doc(hidden)]`) finishes and squeezes the sponge in place without moving
+  the `Zeroizing<[u64; 25]>` state by value. `ic-mldsa`'s `h` and
+  `expand_mask_poly` call it, eliminating by-value `Shake256` copies holding
+  `K` and `rho'` from `no_std` dead stack.
+
+`crates/ic-mldsa/tests/no_std_residue.rs` verifies all three layers across
+ML-DSA-44, -65 and -87: raw-memory volatile inspection after `drop_in_place`
+(`prepared_signing_key_drop_wipes_all_secrets`), 128 KiB dead-stack 8-byte
+run checks across valid and malformed `new`/`new_streamed` and all four
+signing methods (`prepared_signing_leaves_no_secret_runs_in_dead_stack`,
+release), and a 64 KiB `std` differential stack-scrub check
+(`prepared_signing_scrubs_stack_below_caller`). `scripts/check.sh` gates it
+in release both without `std` and with `std`.
+
+## NIST EC key generation, P-521 fixed-base multiplication, and Ed448/X448 divsteps, 2026-12-09
+
+- **FIPS 186-5 EC key generation (`ic_ec::nist::{ecdh,ecdsa}::generate`):**
+  `sample_private_key` (out of line, `#[inline(never)]`) holds each candidate
+  in `Zeroizing<[u8; 66]>`, masks P-521's seven unused top bits, evaluates
+  both range bounds unconditionally via `ic_core::ct::is_zero(cand).not().and(ic_core::ct::lt_be(cand, order))`
+  so timing does not distinguish zero from `>= n`, and wipes every rejected
+  candidate before the next iteration. `generate` follows `sample_private_key`
+  with `ic_core::stack_scrub::<DECODE_SCRUB>()` (`1024` bytes), runs the
+  curve's FIPS 140-3 §10.3.A.2 pairwise consistency test inside
+  `ic_core::module::conditional_self_test`, wipes both `private_out` and
+  `public_out` on any failure (RNG error, 64-attempt exhaustion or PCT
+  failure), and scrubs the full curve stack frame (`scrub_stack` /
+  `scrub_sign_stack`) before returning. Checked by
+  `ic-ec/tests/ecdsa_residue.rs::generate_leaves_no_key_or_rejected_candidate`
+  (gated in release with and without `std` by `scripts/check.sh`) and
+  `ic-ec/tests/stack_scrub.rs`.
+- **P-521 constant-time fixed-base multiplication (`ic-ec/src/nist/p521_58.rs`,
+  `p521_58/adx.rs`):** `P521::scan_affine` scans all 32 18-word affine
+  generator-table entries under secret masks via AVX2 (`scan_avx2_18`, using
+  `vpand`/`vpor`/`vmovdqu`, all on Intel's DOIT list) or SSE2
+  (`p256_x86::scan_into::<18>`). `digits6_p521` recodes the 521-bit scalar in
+  `Secret` into 87 canonical signed 6-bit digits with straight-line
+  arithmetic. `adx::table_mul` runs 86 incomplete MULX/ADX mixed additions
+  (`p521_add_affine`) via `add_affine_known_inf` — passing both `acc_inf` and
+  `keep` through `arith::barrier2` and updating `acc_inf &= zero` without
+  branches — wipes its workspace `ws`, and completes digit 86 with the
+  complete addition (falling back to the 58-bit `Fe` `table_mul_portable`
+  without BMI2/ADX). Existing generated/probed P-521 kernels (`p521_add_affine`,
+  `p521_double`, `ct_p521_58_*`, `ct_p521_adx_*`) are unchanged.
+- **Ed448 / X448 divsteps inversion (`ic-ec/src/nist/safegcd.rs::invert_448`):**
+  64-bit `GF(2^448 - 2^224 - 1)` inversion now executes 21 written-out,
+  out-of-line batches of 62 Bernstein-Yang divsteps (1,302 steps, meeting
+  Theorem 11.2's `floor((49 * 448 + 80) / 17) = 1296` bound), reusing the
+  same branch-free `divsteps_62` / `State::apply` / `State::finish` machinery
+  audited for P-384 and P-521. `ct_ed448_fe_invert` on x86-64 and aarch64
+  reads this implementation and passes within its existing ceiling
+  (`counter loop <= 3`, no ceiling increase).

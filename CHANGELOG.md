@@ -86,6 +86,24 @@ all of them.
   official CFRG mode 1/2/3 vectors and an independent RFC 9180 transcription
   for P-384.
 
+### Changed
+
+- **`scripts/check.sh` release residue gating:** wired `ic-mac` and `ic-mldsa`
+  `no_std_residue` tests (both `--no-default-features` and `std`),
+  `ic-cipher`'s x86-64 release dead-stack tests
+  (`aes::tests::keying_in_place_leaves_no_round_key_in_dead_stack` and
+  `gcm::tests::filling_the_powers_leaves_none_of_them_in_dead_stack`), and
+  `ic-mlkem`'s release `stack_scrub` (exercising its 64 KiB deep release window
+  on `keygen_deterministic`) into the `-- no_std residue, release` gate.
+- **`docs/FIPS.md` and `docs/CONSTANT_TIME.md`:** refreshed CAST counts
+  (`159` default / `96` approved-only), compiled-code CT probe counts
+  (`1,105` checks across 9 targets), vector/rule provenance for NIST EC key
+  generation and ML-DSA `PreparedVerifyingKey`/`PreparedSigningKey`, and
+  constant-time/residue documentation for Base64url, AVX2+BMI2 SHA-512/HMAC
+  (`hmac_outer_bmi2` and debug stack scrubs), ML-DSA `PreparedSigningKey` /
+  `finalize_xof_in_place`, NIST EC `generate`, P-521 fixed-base multiplication,
+  and `safegcd::invert_448`.
+
 ### Performance
 
 - **`ic_ec`: faster P-521 fixed-base multiplication, Ed448/X448 field
