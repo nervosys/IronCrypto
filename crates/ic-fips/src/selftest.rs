@@ -281,6 +281,15 @@ static CASTS: &[Cast] = &[
     #[cfg(not(ic_approved_only))]
     ("hpke-x-wing", ic_hpke::pq::HpkeXWing::self_test),
     #[cfg(not(ic_approved_only))]
+    (
+        "hpke-mlkem768-p256",
+        ic_hpke::pq::HpkeMlKem768P256::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    ("hpke-ml-kem-768", ic_hpke::pq::HpkeMlKem768::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("hpke-ml-kem-512", ic_hpke::pq::HpkeMlKem512::self_test),
+    #[cfg(not(ic_approved_only))]
     ("x-wing", ic_hpke::xwing::XWing::self_test),
     // FrodoKEM-1344: each runs the designers' known-answer case 0 through
     // key generation, encapsulation and decapsulation.
@@ -295,6 +304,11 @@ static CASTS: &[Cast] = &[
     (
         "mlkem1024-p384",
         ic_hpke::mlkem1024_p384::MlKem1024P384::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "mlkem768-p256",
+        ic_hpke::mlkem768_p256::MlKem768P256::self_test,
     ),
     // The three-way hybrid's combiner, against the independent
     // transcription's answer; its components have their own tests above.
@@ -1078,7 +1092,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 155;
+pub const TEST_COUNT: usize = 159;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1183,7 +1197,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "ad89da337c9ce0faae98c8a46a7d8bf613dc4457f5f3aa0f1ada95327108536a";
+const INTEGRITY_TAG: &str = "f8940bc62a19e219338b97245bb22e186f5ffae79a16735fadfafa570dac53d8";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

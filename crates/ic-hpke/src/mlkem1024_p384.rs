@@ -90,15 +90,22 @@ struct Expanded {
     ek_t: [u8; T_PUB],
 }
 
+/// SHAKE256(seed) into `out`, 112 bytes: ML-KEM's `d || z`, then the P-384
+/// scalar's seed. Writes into caller-owned memory so no copy is left in a
+/// callee frame.
+pub(crate) fn expand_seed_into(seed: &[u8; DECAPS_KEY_LEN], out: &mut [u8; EXPANDED_SEED_LEN]) {
+    let mut x = Shake256::default();
+    <Shake256 as Xof>::update(&mut x, seed);
+    x.finalize_xof(&mut out[..]);
+}
+
 /// SHAKE256(seed), 112 bytes: ML-KEM's `d || z`, then the P-384 scalar's seed.
 ///
 /// For checking against the draft's vectors, whose `decapsulation_key_pq` is
 /// the first 64 bytes and `decapsulation_key_t` the last 48. Both are secret.
 pub fn expand_seed(seed: &[u8; DECAPS_KEY_LEN]) -> Zeroizing<[u8; EXPANDED_SEED_LEN]> {
     let mut wide = Zeroizing::new([0u8; EXPANDED_SEED_LEN]);
-    let mut x = Shake256::default();
-    <Shake256 as Xof>::update(&mut x, seed);
-    x.finalize_xof(&mut wide[..]);
+    expand_seed_into(seed, wide.get_mut());
     wide
 }
 
@@ -142,7 +149,8 @@ pub(crate) fn expand_parts(
     dk_pq: &mut [u8; mlkem::DECAPS_KEY_LEN],
     dk_t: &mut [u8; T_SCALAR],
 ) -> Result<()> {
-    let wide = expand_seed(seed);
+    let mut wide = Zeroizing::new([0u8; EXPANDED_SEED_LEN]);
+    expand_seed_into(seed, wide.get_mut());
 
     let mut d = Zeroizing::new([0u8; 32]);
     let mut z = Zeroizing::new([0u8; 32]);

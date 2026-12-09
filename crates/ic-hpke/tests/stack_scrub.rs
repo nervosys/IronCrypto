@@ -227,6 +227,109 @@ fn run() -> Vec<String> {
         },
         &mut failures,
     );
+
+    // PSK mode operations scrub the stack just as base mode does.
+    let psks = [[0x41u8; 32], [0xb6u8; 32]];
+    let psk_id = b"stack-scrub-psk";
+    check(
+        "seal_psk_in_place",
+        MARGIN,
+        &mut |w| {
+            let mut rng = Fixed(bytes[w]);
+            message = [0x77; 64];
+            mark();
+            let got = pq::seal_psk_in_place(
+                suite,
+                keys[0].public(),
+                INFO,
+                &psks[w],
+                psk_id,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut rng,
+            );
+            black_box(got.unwrap());
+        },
+        &mut failures,
+    );
+
+    let sealed_psk: Vec<_> = keys
+        .iter()
+        .zip(psks.iter())
+        .map(|(k, psk)| {
+            let mut m = [0x77u8; 64];
+            let mut t = [0u8; 16];
+            let enc = pq::seal_psk_in_place(
+                suite,
+                k.public(),
+                INFO,
+                psk,
+                psk_id,
+                AAD,
+                &mut m,
+                &mut t,
+                &mut Fixed(9),
+            )
+            .unwrap();
+            (enc, m, t)
+        })
+        .collect();
+
+    check(
+        "open_psk_in_place",
+        MARGIN,
+        &mut |w| {
+            let (enc, m, t) = &sealed_psk[w];
+            message = *m;
+            mark();
+            pq::open_psk_in_place(
+                suite,
+                &keys[w],
+                enc.as_bytes(),
+                INFO,
+                &psks[w],
+                psk_id,
+                AAD,
+                &mut message,
+                t,
+            )
+            .unwrap();
+            black_box(&message);
+        },
+        &mut failures,
+    );
+
+    // MLKEM768-P256 one-shots scrub the stack too.
+    let suite768 = Suite::new(
+        PqKem::MlKem768P256,
+        ic_hpke::Kdf::Sha256,
+        ic_hpke::Aead::Aes128Gcm,
+    );
+    let keys768 = [
+        KeyPair::from_private(PqKem::MlKem768P256, &[0x31; 32]).unwrap(),
+        KeyPair::from_private(PqKem::MlKem768P256, &[0xc4; 32]).unwrap(),
+    ];
+    check(
+        "seal_in_place (mlkem768-p256)",
+        MARGIN,
+        &mut |w| {
+            let mut rng = Fixed(bytes[w]);
+            message = [0x77; 64];
+            mark();
+            let got = pq::seal_in_place(
+                suite768,
+                keys768[0].public(),
+                INFO,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut rng,
+            );
+            black_box(got.unwrap());
+        },
+        &mut failures,
+    );
     failures
 }
 

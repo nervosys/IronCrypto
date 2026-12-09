@@ -16,6 +16,28 @@ all of them.
   `no_std` and zero-allocation builds) caches `tr` and `t1` while streaming `A`
   from `rho`. Exposes `verify`, `verify_prehash`, `verify_mu`, `mu`, and `tr`,
   and agrees with the unprepared functions on every ACVP and Wycheproof case.
+- **`ic-hpke`: `MLKEM768-P256` hybrid KEM (`ic_hpke::mlkem768_p256`)** per
+  `draft-irtf-cfrg-concrete-hybrid-kems-04` §4.1 and §3.1.1 (`RandomScalar`
+  4-chunk rejection sampling over P-256), with SHA3-256 C2PRI combiner,
+  all 10 Appendix B.1 test vectors, ontology entry (`mlkem768-p256`), CAST,
+  and `no_std` residue and stack-scrub checks.
+- **`ic-hpke::pq`: `MLKEM768-P256` (`0x0050`), `ML-KEM-768` (`0x0041`), and
+  `ML-KEM-512` (`0x0040`) suites, plus PSK mode across all six PQ/hybrid
+  KEMs** (`setup_sender_psk{,_derand}`, `setup_receiver_psk`,
+  `seal_psk{,_in_place}`, `open_psk{,_in_place}`), verified against
+  `draft-ietf-hpke-pq-05` Appendices A.1–A.6 end to end and A.11–A.13 KEM
+  halves, with ontology entries (`hpke-mlkem768-p256`, `hpke-ml-kem-768`,
+  `hpke-ml-kem-512`) and CASTs. Default recommendations remain unchanged
+  (`hpke-mlkem1024-p384` primary, `hpke-x-wing` fallback; lattice-alone
+  suites are never recommended).
+- **`ic-hpke`: RFC 9180 PSK, Auth, and AuthPSK modes on DHKEM(X25519),
+  DHKEM(P-256), and DHKEM(P-384)** (`setup_sender_{psk,auth,auth_psk}`,
+  `setup_sender_{psk,auth,auth_psk}_with_ephemeral`,
+  `setup_receiver_{psk,auth,auth_psk}`, and `DhPrivate` external-key
+  adapters `setup_receiver_{psk,auth,auth_psk}_with`), enforcing RFC 9180
+  §7.2.1's 32-byte PSK floor and non-empty `psk_id`, verified against 18
+  official CFRG mode 1/2/3 vectors and an independent RFC 9180 transcription
+  for P-384.
 
 ### Performance
 

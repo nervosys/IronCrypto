@@ -1,14 +1,17 @@
 //! HPKE with post-quantum and hybrid KEMs against draft-ietf-hpke-pq-05's
 //! published test vectors.
 //!
-//! `data/hpke-pq-05-vectors.json` holds four of the thirteen entries of the
+//! `data/hpke-pq-05-vectors.json` holds nine of the thirteen entries of the
 //! draft's `hpke-pq-test-vectors.json`, from https://github.com/hpkewg/hpke-pq
 //! at tag `draft-ietf-hpke-pq-05` (commit
 //! 6433c8fce0b8b749dfc86c1095081a88698ccfab; the file's SHA-256 is
 //! `35c59f4a0132e5631e50ac039d8ca3a72e99f5e92dfd94d45338d6ae243f613c`), each
-//! entry copied whole and unchanged: appendix A.3 (ML-KEM-1024, HKDF-SHA384,
-//! AES-256-GCM), A.5 (X-Wing, HKDF-SHA256, ChaCha20-Poly1305), A.6
-//! (MLKEM1024-P384, HKDF-SHA384, AES-256-GCM) and A.13 (ML-KEM-1024,
+//! entry copied whole and unchanged: appendix A.1 (ML-KEM-512, HKDF-SHA256,
+//! AES-128-GCM), A.2 (ML-KEM-768, HKDF-SHA256, AES-128-GCM), A.3 (ML-KEM-1024,
+//! HKDF-SHA384, AES-256-GCM), A.4 (MLKEM768-P256, HKDF-SHA256, AES-128-GCM),
+//! A.5 (X-Wing, HKDF-SHA256, ChaCha20-Poly1305), A.6 (MLKEM1024-P384,
+//! HKDF-SHA384, AES-256-GCM), A.11 (MLKEM768-P256, SHAKE128, AES-256-GCM),
+//! A.12 (X-Wing, SHAKE256, ChaCha20-Poly1305), and A.13 (ML-KEM-1024,
 //! TurboSHAKE256, AES-128-GCM). The draft's text and the JSON agree for every
 //! vector. The draft is an Internet-Draft, not an RFC.
 #![cfg(not(ic_approved_only))]
@@ -113,7 +116,7 @@ fn vector(kem: u16, kdf: u16, aead: u16) -> Vector {
 }
 
 #[test]
-fn the_file_holds_the_four_appendix_entries() {
+fn the_file_holds_the_nine_appendix_entries() {
     let ids: Vec<_> = vectors()
         .iter()
         .map(|v| (v.kem_id, v.kdf_id, v.aead_id))
@@ -121,9 +124,14 @@ fn the_file_holds_the_four_appendix_entries() {
     assert_eq!(
         ids,
         [
+            (0x0040, 0x0001, 0x0001), // A.1
+            (0x0041, 0x0001, 0x0001), // A.2
             (0x0042, 0x0002, 0x0002), // A.3
+            (0x0050, 0x0001, 0x0001), // A.4
             (0x647A, 0x0001, 0x0003), // A.5
             (0x0051, 0x0002, 0x0002), // A.6
+            (0x0050, 0x0010, 0x0002), // A.11
+            (0x647A, 0x0011, 0x0003), // A.12
             (0x0042, 0x0013, 0x0001), // A.13
         ]
     );
@@ -141,6 +149,24 @@ fn kem_shared_secrets(kem: PqKem, v: &Vector) -> ([u8; 32], [u8; 32], Vec<u8>) {
     let ct = match kem {
         PqKem::MlKem1024P384 => {
             use ic_hpke::mlkem1024_p384 as k;
+            let mut ct = [0u8; k::CIPHERTEXT_LEN];
+            k::encapsulate_derand(
+                v.pk_rm.as_slice().try_into().unwrap(),
+                v.ikm_e.as_slice().try_into().unwrap(),
+                &mut ct,
+                &mut sent,
+            )
+            .unwrap();
+            k::decapsulate(
+                v.sk_rm.as_slice().try_into().unwrap(),
+                v.enc.as_slice().try_into().unwrap(),
+                &mut got,
+            )
+            .unwrap();
+            ct.to_vec()
+        }
+        PqKem::MlKem768P256 => {
+            use ic_hpke::mlkem768_p256 as k;
             let mut ct = [0u8; k::CIPHERTEXT_LEN];
             k::encapsulate_derand(
                 v.pk_rm.as_slice().try_into().unwrap(),
@@ -201,6 +227,62 @@ fn kem_shared_secrets(kem: PqKem, v: &Vector) -> ([u8; 32], [u8; 32], Vec<u8>) {
             )
             .unwrap();
             MlKem1024::decapsulate(&dk, v.enc.as_slice().try_into().unwrap(), &mut got).unwrap();
+            ct.to_vec()
+        }
+        PqKem::MlKem768 => {
+            use ic_mlkem::kem as k;
+            use ic_mlkem::MlKem768;
+            let mut ek = [0u8; k::ENCAPS_KEY_LEN];
+            let mut dk = [0u8; k::DECAPS_KEY_LEN];
+            MlKem768::keygen_deterministic(
+                v.sk_rm[..32].try_into().unwrap(),
+                v.sk_rm[32..].try_into().unwrap(),
+                &mut ek,
+                &mut dk,
+            )
+            .unwrap();
+            assert_eq!(
+                ek.as_slice(),
+                v.pk_rm.as_slice(),
+                "ML-KEM-768 KeyGen_internal(d, z)"
+            );
+            let mut ct = [0u8; k::CIPHERTEXT_LEN];
+            MlKem768::encapsulate_deterministic(
+                v.ikm_e.as_slice().try_into().unwrap(),
+                &ek,
+                &mut ct,
+                &mut sent,
+            )
+            .unwrap();
+            MlKem768::decapsulate(&dk, v.enc.as_slice().try_into().unwrap(), &mut got).unwrap();
+            ct.to_vec()
+        }
+        PqKem::MlKem512 => {
+            use ic_mlkem::kem512 as k;
+            use ic_mlkem::MlKem512;
+            let mut ek = [0u8; k::ENCAPS_KEY_LEN];
+            let mut dk = [0u8; k::DECAPS_KEY_LEN];
+            MlKem512::keygen_deterministic(
+                v.sk_rm[..32].try_into().unwrap(),
+                v.sk_rm[32..].try_into().unwrap(),
+                &mut ek,
+                &mut dk,
+            )
+            .unwrap();
+            assert_eq!(
+                ek.as_slice(),
+                v.pk_rm.as_slice(),
+                "ML-KEM-512 KeyGen_internal(d, z)"
+            );
+            let mut ct = [0u8; k::CIPHERTEXT_LEN];
+            MlKem512::encapsulate_deterministic(
+                v.ikm_e.as_slice().try_into().unwrap(),
+                &ek,
+                &mut ct,
+                &mut sent,
+            )
+            .unwrap();
+            MlKem512::decapsulate(&dk, v.enc.as_slice().try_into().unwrap(), &mut got).unwrap();
             ct.to_vec()
         }
         _ => unreachable!(),
@@ -295,10 +377,28 @@ fn a6_mlkem1024_p384_hkdf_sha384_aes256gcm() {
     end_to_end(PqKem::MlKem1024P384, Kdf::Sha384, Aead::Aes256Gcm);
 }
 
+/// Appendix A.1: ML-KEM-512, HKDF-SHA256, AES-128-GCM.
+#[test]
+fn a1_mlkem512_hkdf_sha256_aes128gcm() {
+    end_to_end(PqKem::MlKem512, Kdf::Sha256, Aead::Aes128Gcm);
+}
+
+/// Appendix A.2: ML-KEM-768, HKDF-SHA256, AES-128-GCM.
+#[test]
+fn a2_mlkem768_hkdf_sha256_aes128gcm() {
+    end_to_end(PqKem::MlKem768, Kdf::Sha256, Aead::Aes128Gcm);
+}
+
 /// Appendix A.3: ML-KEM-1024, HKDF-SHA384, AES-256-GCM.
 #[test]
 fn a3_mlkem1024_hkdf_sha384_aes256gcm() {
     end_to_end(PqKem::MlKem1024, Kdf::Sha384, Aead::Aes256Gcm);
+}
+
+/// Appendix A.4: MLKEM768-P256, HKDF-SHA256, AES-128-GCM.
+#[test]
+fn a4_mlkem768_p256_hkdf_sha256_aes128gcm() {
+    end_to_end(PqKem::MlKem768P256, Kdf::Sha256, Aead::Aes128Gcm);
 }
 
 /// Appendix A.5: X-Wing, HKDF-SHA256, ChaCha20-Poly1305.
@@ -307,24 +407,31 @@ fn a5_xwing_hkdf_sha256_chacha20poly1305() {
     end_to_end(PqKem::XWing, Kdf::Sha256, Aead::ChaCha20Poly1305);
 }
 
-/// Appendix A.13: ML-KEM-1024 with TurboSHAKE256 (`0x0013`), which this
-/// crate does not implement. Its KEM half does not depend on the KDF and is
-/// checked: `DeriveKeyPair`, the encapsulation and both shared secrets.
+/// Appendices A.11, A.12 and A.13 use one-stage KDFs (`SHAKE128` `0x0010`,
+/// `SHAKE256` `0x0011`, `TurboSHAKE256` `0x0013`), which this crate does not
+/// implement. Their KEM halves do not depend on the KDF and are checked:
+/// `DeriveKeyPair`, the encapsulation and both shared secrets.
 #[test]
-fn a13_kem_half_only() {
-    let v = vector(0x0042, 0x0013, 0x0001);
-    assert_eq!(
-        Kdf::from_id(0x0013),
-        None,
-        "TurboSHAKE256 is not implemented"
-    );
-    let recipient = KeyPair::derive(PqKem::MlKem1024, &v.ikm_r).unwrap();
-    assert_eq!(recipient.private_key(), v.sk_rm.as_slice(), "skRm");
-    assert_eq!(recipient.public(), v.pk_rm.as_slice(), "pkRm");
-    let (sent, got, ct) = kem_shared_secrets(PqKem::MlKem1024, &v);
-    assert_eq!(ct, v.enc, "enc");
-    assert_eq!(sent.as_slice(), v.shared_secret.as_slice());
-    assert_eq!(got.as_slice(), v.shared_secret.as_slice());
+fn a11_a12_a13_kem_halves_only() {
+    for (kem, kdf_id, aead_id) in [
+        (PqKem::MlKem768P256, 0x0010, 0x0002), // A.11
+        (PqKem::XWing, 0x0011, 0x0003),        // A.12
+        (PqKem::MlKem1024, 0x0013, 0x0001),    // A.13
+    ] {
+        let v = vector(kem.id(), kdf_id, aead_id);
+        assert_eq!(
+            Kdf::from_id(kdf_id),
+            None,
+            "KDF {kdf_id:#06x} unimplemented"
+        );
+        let recipient = KeyPair::derive(kem, &v.ikm_r).unwrap();
+        assert_eq!(recipient.private_key(), v.sk_rm.as_slice(), "{kem:?} skRm");
+        assert_eq!(recipient.public(), v.pk_rm.as_slice(), "{kem:?} pkRm");
+        let (sent, got, ct) = kem_shared_secrets(kem, &v);
+        assert_eq!(ct, v.enc, "{kem:?} enc");
+        assert_eq!(sent.as_slice(), v.shared_secret.as_slice());
+        assert_eq!(got.as_slice(), v.shared_secret.as_slice());
+    }
 }
 
 /// The suite identifier enters `DeriveKeyPair`: one `ikm` derives different
@@ -336,7 +443,14 @@ fn derive_key_pair_is_bound_to_the_kem() {
     let a = KeyPair::derive(PqKem::MlKem1024P384, &ikm).unwrap();
     let b = KeyPair::derive(PqKem::XWing, &ikm).unwrap();
     assert_ne!(a.private_key(), b.private_key());
-    for kem in [PqKem::MlKem1024P384, PqKem::MlKem1024, PqKem::XWing] {
+    for kem in [
+        PqKem::MlKem1024P384,
+        PqKem::MlKem768P256,
+        PqKem::MlKem1024,
+        PqKem::MlKem768,
+        PqKem::MlKem512,
+        PqKem::XWing,
+    ] {
         let n = kem.private_key_len();
         assert_eq!(
             KeyPair::derive(kem, &ikm[..n - 1]).unwrap_err().kind(),
@@ -358,10 +472,13 @@ impl ic_core::traits::RandomSource for Counter {
     }
 }
 
-fn suites() -> [Suite; 3] {
+fn suites() -> [Suite; 6] {
     [
         Suite::CNSA,
+        Suite::new(PqKem::MlKem768P256, Kdf::Sha256, Aead::Aes128Gcm),
         Suite::new(PqKem::MlKem1024, Kdf::Sha384, Aead::Aes256Gcm),
+        Suite::new(PqKem::MlKem768, Kdf::Sha256, Aead::Aes128Gcm),
+        Suite::new(PqKem::MlKem512, Kdf::Sha256, Aead::Aes128Gcm),
         Suite::new(PqKem::XWing, Kdf::Sha256, Aead::ChaCha20Poly1305),
     ]
 }
@@ -569,4 +686,261 @@ fn the_vec_forms_agree_with_the_in_place_ones() {
     )
     .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::AuthenticationFailed);
+}
+
+/// PSK mode across all six post-quantum/hybrid KEMs: streaming setup,
+/// single-shot in-place and allocating helpers, PSK/psk_id binding,
+/// cross-mode separation against Base mode, and parameter validation.
+#[test]
+fn pq_psk_mode_round_trip_and_rules() {
+    let mut rng = Counter(19);
+    let psk = [0x42u8; 32];
+    let psk_id = b"gateway-psk-v1";
+    let bad_psk = [0x43u8; 32];
+
+    for suite in suites() {
+        let key = KeyPair::generate(suite.kem, &mut rng).unwrap();
+
+        // Streaming PSK contexts + exports.
+        let (enc, mut tx) =
+            pq::setup_sender_psk(suite, key.public(), b"info", &psk, psk_id, &mut rng).unwrap();
+        let mut rx =
+            pq::setup_receiver_psk(suite, enc.as_bytes(), &key, b"info", &psk, psk_id).unwrap();
+        for i in 0..3u8 {
+            let mut m = [i ^ 0x5a; 21];
+            let mut tag = [0u8; TAG_LEN];
+            tx.seal_in_place(&[i], &mut m, &mut tag).unwrap();
+            rx.open_in_place(&[i], &mut m, &tag).unwrap();
+            assert_eq!(m, [i ^ 0x5a; 21]);
+        }
+        let mut exp_tx = [0u8; 32];
+        let mut exp_rx = [0u8; 32];
+        tx.export(b"exp", &mut exp_tx).unwrap();
+        rx.export(b"exp", &mut exp_rx).unwrap();
+        assert_eq!(exp_tx, exp_rx);
+
+        // Single-shot PSK in-place.
+        let mut body = *b"authenticated by pre-shared key";
+        let mut tag = [0u8; TAG_LEN];
+        let enc = pq::seal_psk_in_place(
+            suite,
+            key.public(),
+            b"info",
+            &psk,
+            psk_id,
+            b"aad",
+            &mut body,
+            &mut tag,
+            &mut rng,
+        )
+        .unwrap();
+        let mut opened = body;
+        pq::open_psk_in_place(
+            suite,
+            &key,
+            enc.as_bytes(),
+            b"info",
+            &psk,
+            psk_id,
+            b"aad",
+            &mut opened,
+            &tag,
+        )
+        .unwrap();
+        assert_eq!(&opened, b"authenticated by pre-shared key");
+
+        // Wrong PSK, wrong psk_id, or Base receiver on PSK ciphertext -> AuthenticationFailed.
+        for (p, pid) in [(&bad_psk[..], &psk_id[..]), (&psk[..], b"gateway-psk-v2")] {
+            let mut m = body;
+            let err = pq::open_psk_in_place(
+                suite,
+                &key,
+                enc.as_bytes(),
+                b"info",
+                p,
+                pid,
+                b"aad",
+                &mut m,
+                &tag,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::AuthenticationFailed);
+            assert_ne!(&m, b"authenticated by pre-shared key");
+        }
+        let mut m = body;
+        let err = pq::open_in_place(suite, &key, enc.as_bytes(), b"info", b"aad", &mut m, &tag)
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AuthenticationFailed);
+
+        // Base-mode ciphertext cannot be opened under PSK mode.
+        let mut base_body = *b"base ciphertext";
+        let mut base_tag = [0u8; TAG_LEN];
+        let base_enc = pq::seal_in_place(
+            suite,
+            key.public(),
+            b"info",
+            b"aad",
+            &mut base_body,
+            &mut base_tag,
+            &mut rng,
+        )
+        .unwrap();
+        let mut m = base_body;
+        let err = pq::open_psk_in_place(
+            suite,
+            &key,
+            base_enc.as_bytes(),
+            b"info",
+            &psk,
+            psk_id,
+            b"aad",
+            &mut m,
+            &base_tag,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AuthenticationFailed);
+
+        // Parameter validation: PSK shorter than 32 bytes or empty psk_id.
+        for short in [0usize, 16, 31] {
+            let err = pq::setup_sender_psk(
+                suite,
+                key.public(),
+                b"info",
+                &psk[..short],
+                psk_id,
+                &mut rng,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidLength);
+            let err =
+                pq::setup_receiver_psk(suite, enc.as_bytes(), &key, b"info", &psk[..short], psk_id)
+                    .unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidLength);
+        }
+        let err =
+            pq::setup_sender_psk(suite, key.public(), b"info", &psk, b"", &mut rng).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidParameter);
+        let err =
+            pq::setup_receiver_psk(suite, enc.as_bytes(), &key, b"info", &psk, b"").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidParameter);
+
+        #[cfg(feature = "std")]
+        {
+            let (enc_v, ct_v) = pq::seal_psk(
+                suite,
+                key.public(),
+                b"info",
+                &psk,
+                psk_id,
+                b"aad",
+                b"vec-psk",
+                &mut rng,
+            )
+            .unwrap();
+            let pt_v = pq::open_psk(
+                suite,
+                &key,
+                enc_v.as_bytes(),
+                b"info",
+                &psk,
+                psk_id,
+                b"aad",
+                &ct_v,
+            )
+            .unwrap();
+            assert_eq!(pt_v, b"vec-psk");
+        }
+    }
+}
+
+/// Independent transcription of RFC 9180 §5.1 PSK key schedule on top of
+/// MLKEM768-P256 + HKDF-SHA256 + AES-128-GCM, pinning mode byte `0x01`,
+/// `psk_id_hash`, and `secret = LabeledExtract(shared_secret, "secret", psk)`.
+#[test]
+fn pq_psk_mode_matches_rfc9180_transcription() {
+    use ic_core::traits::{Aead as AeadTrait, Mac};
+    use ic_mac::HmacSha256;
+
+    let hmac = |key: &[u8], parts: &[&[u8]]| -> Vec<u8> {
+        let mut m = HmacSha256::new(key).unwrap();
+        for p in parts {
+            m.update(p);
+        }
+        m.finalize().unwrap().to_vec()
+    };
+    let suite_id = *b"HPKE\x00\x50\x00\x01\x00\x01";
+    let labeled_extract = |salt: &[u8], label: &[u8], ikm: &[u8]| -> Vec<u8> {
+        let zeros = [0u8; 32];
+        let s = if salt.is_empty() { &zeros[..] } else { salt };
+        hmac(s, &[b"HPKE-v1", &suite_id, label, ikm])
+    };
+    let labeled_expand = |prk: &[u8], label: &[u8], info: &[u8], len: usize| -> Vec<u8> {
+        let mut inp = (len as u16).to_be_bytes().to_vec();
+        inp.extend_from_slice(b"HPKE-v1");
+        inp.extend_from_slice(&suite_id);
+        inp.extend_from_slice(label);
+        inp.extend_from_slice(info);
+        let mut out = Vec::new();
+        let mut prev = Vec::new();
+        for c in 1u8.. {
+            if out.len() >= len {
+                break;
+            }
+            prev = hmac(prk, &[&prev, &inp, &[c]]);
+            out.extend_from_slice(&prev);
+        }
+        out.truncate(len);
+        out
+    };
+
+    let seed = [0x17u8; 32];
+    let eseed = [0x29u8; 160];
+    let info = b"pq-psk-transcription";
+    let psk = [0x9du8; 32];
+    let psk_id = b"id-alpha";
+    let aad = b"hdr";
+    let pt = b"check mode 0x01 and psk binding";
+
+    let kp = KeyPair::from_private(PqKem::MlKem768P256, &seed).unwrap();
+    let mut ct_kem = [0u8; ic_hpke::mlkem768_p256::CIPHERTEXT_LEN];
+    let mut shared = [0u8; 32];
+    ic_hpke::mlkem768_p256::encapsulate_derand(
+        kp.public().try_into().unwrap(),
+        &eseed,
+        &mut ct_kem,
+        &mut shared,
+    )
+    .unwrap();
+
+    let mut ksc = vec![0x01u8]; // mode_psk
+    ksc.extend_from_slice(&labeled_extract(b"", b"psk_id_hash", psk_id));
+    ksc.extend_from_slice(&labeled_extract(b"", b"info_hash", info));
+    let secret = labeled_extract(&shared, b"secret", &psk);
+    let key = labeled_expand(&secret, b"key", &ksc, 16);
+    let base_nonce = labeled_expand(&secret, b"base_nonce", &ksc, 12);
+    let exporter_secret = labeled_expand(&secret, b"exp", &ksc, 32);
+
+    let suite = Suite::new(PqKem::MlKem768P256, Kdf::Sha256, Aead::Aes128Gcm);
+    let (enc, mut tx) =
+        pq::setup_sender_psk_derand(suite, kp.public(), info, &psk, psk_id, &eseed).unwrap();
+    assert_eq!(enc.as_bytes(), &ct_kem[..]);
+    let mut body = pt.to_vec();
+    let mut tag = [0u8; TAG_LEN];
+    tx.seal_in_place(aad, &mut body, &mut tag).unwrap();
+
+    let mut want_body = pt.to_vec();
+    let mut want_tag = [0u8; TAG_LEN];
+    ic_cipher::Aes128Gcm::new(&key)
+        .unwrap()
+        .seal_detached(&base_nonce, aad, &mut want_body, &mut want_tag)
+        .unwrap();
+    assert_eq!(body, want_body);
+    assert_eq!(tag, want_tag);
+
+    let mut exp = [0u8; 32];
+    tx.export(b"ctx", &mut exp).unwrap();
+    assert_eq!(
+        exp.as_slice(),
+        labeled_expand(&exporter_secret, b"sec", b"ctx", 32).as_slice()
+    );
 }

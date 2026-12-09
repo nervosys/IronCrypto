@@ -1117,8 +1117,12 @@ fn hammered_here() -> Vec<&'static str> {
         "hpke-mlkem1024-p384",
         "hpke-ml-kem-1024",
         "hpke-x-wing",
+        "hpke-mlkem768-p256",
+        "hpke-ml-kem-768",
+        "hpke-ml-kem-512",
         "x-wing",
         "mlkem1024-p384",
+        "mlkem768-p256",
         "frodokem-1344-shake",
         "frodokem-1344-aes",
         "mlkem1024-frodokem1344-ecdh-p384",
@@ -1959,6 +1963,13 @@ fn hpke_pq_is_total_on_its_encapsulation() {
             hpke::Kdf::Sha256,
             hpke::Aead::ChaCha20Poly1305,
         ),
+        Suite::new(
+            PqKem::MlKem768P256,
+            hpke::Kdf::Sha256,
+            hpke::Aead::Aes128Gcm,
+        ),
+        Suite::new(PqKem::MlKem768, hpke::Kdf::Sha256, hpke::Aead::Aes128Gcm),
+        Suite::new(PqKem::MlKem512, hpke::Kdf::Sha256, hpke::Aead::Aes128Gcm),
     ] {
         let kem = suite.kem;
         let recipient = KeyPair::generate(kem, &mut drbg).unwrap();
@@ -1996,7 +2007,10 @@ fn hpke_pq_is_total_on_its_encapsulation() {
         for len in [kem.public_key_len(), kem.public_key_len() + 1, 0] {
             for pk in hostile_inputs(&mut rng, len, 2) {
                 let result = pq::setup_sender(suite, &pk, b"info", &mut drbg);
-                if pk.len() != kem.public_key_len() || kem == PqKem::MlKem1024P384 {
+                if pk.len() != kem.public_key_len()
+                    || kem == PqKem::MlKem1024P384
+                    || kem == PqKem::MlKem768P256
+                {
                     assert!(
                         result.is_err(),
                         "{kem:?}: a hostile {}-byte public key was accepted",
@@ -2260,6 +2274,60 @@ fn mlkem1024_p384_is_total_on_hostile_input() {
     }
     let mut ct = good;
     for b in &mut ct[hk::CIPHERTEXT_LEN - 97..] {
+        *b = 0;
+    }
+    assert!(hk::decapsulate(&sk, &ct, &mut secret).is_err());
+
+    for _ in 0..20 {
+        let mut hostile = [0u8; hk::ENCAPS_KEY_LEN];
+        rng.fill(&mut hostile);
+        let mut ct = [0u8; hk::CIPHERTEXT_LEN];
+        assert!(hk::encapsulate(&mut drbg, &hostile, &mut ct, &mut secret).is_err());
+    }
+
+    // A genuine key still works afterwards, both ways.
+    hk::decapsulate(&sk, &good, &mut secret).unwrap();
+    assert_eq!(sent, secret);
+}
+
+/// MLKEM768-P256 is total on the bytes an attacker sends: the ciphertext and
+/// the encapsulation key.
+///
+/// Same contract as `mlkem1024_p384_is_total_on_hostile_input`: a ciphertext
+/// whose P-256 half is a genuine point decapsulates to a secret whatever its
+/// ML-KEM-768 half holds, by implicit rejection; a random ciphertext or an
+/// all-zero P-256 half is refused; random encapsulation keys are refused by
+/// ML-KEM's modulus check or P-256's point validation. Nothing panics.
+#[test]
+fn mlkem768_p256_is_total_on_hostile_input() {
+    use hpke::mlkem768_p256 as hk;
+    let mut rng = Rng::new(0x0768);
+    let mut drbg = drbg::Rng::from_entropy(&[0x5au8; 32], b"hostile-input mlkem768-p256").unwrap();
+    let mut sk = [0u8; hk::DECAPS_KEY_LEN];
+    let mut ek = [0u8; hk::ENCAPS_KEY_LEN];
+    hk::generate_key_pair(&mut drbg, &mut sk, &mut ek).unwrap();
+    let mut secret = [0u8; hk::SHARED_SECRET_LEN];
+
+    // A genuine ciphertext, with a hostile ML-KEM half: always a secret.
+    let mut good = [0u8; hk::CIPHERTEXT_LEN];
+    let mut sent = [0u8; 32];
+    hk::encapsulate(&mut drbg, &ek, &mut good, &mut sent).unwrap();
+    for _ in 0..20 {
+        let mut ct = good;
+        rng.fill(&mut ct[..hk::CIPHERTEXT_LEN - 65]);
+        hk::decapsulate(&sk, &ct, &mut secret)
+            .expect("a hostile ML-KEM half must decapsulate to a secret");
+        assert_ne!(secret, sent);
+    }
+
+    // Fully random ciphertexts, and the all-zero P-256 half: refused, no panic.
+    for _ in 0..20 {
+        let mut ct = [0u8; hk::CIPHERTEXT_LEN];
+        rng.fill(&mut ct);
+        let _ = hk::decapsulate(&sk, &ct, &mut secret);
+    }
+    let mut ct = good;
+    for b in &mut ct[hk::CIPHERTEXT_LEN - 65..] {
         *b = 0;
     }
     assert!(hk::decapsulate(&sk, &ct, &mut secret).is_err());
