@@ -3,6 +3,40 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Added
+
+- **`ic_mldsa`: `PreparedVerifyingKey` for ML-DSA-44, -65, and -87.**
+  `ic_mldsa::{sign44, sign, sign87}::PreparedVerifyingKey` (re-exported at the
+  top level as `MlDsa44PreparedVerifyingKey`, `MlDsa65PreparedVerifyingKey`,
+  and `MlDsa87PreparedVerifyingKey`, and through `ironcrypto::mldsa`) caches
+  the decoded public key, `tr = H(pk, 64)`, `NTT(t1 * 2^d)`, and under `std`
+  the pre-expanded NTT matrix `A` (`new`); `new_streamed` (available in
+  `no_std` and zero-allocation builds) caches `tr` and `t1` while streaming `A`
+  from `rho`. Exposes `verify`, `verify_prehash`, `verify_mu`, `mu`, and `tr`,
+  and agrees with the unprepared functions on every ACVP and Wycheproof case.
+
+### Performance
+
+- **`ic_cipher`: lighter AES-GCM key setup and drop on x86-64.**
+  `Aes128Gcm`, `Aes192Gcm`, and `Aes256Gcm` now expand only the forward
+  (encryption) AES-NI round keys (`EncKeys`, skipping `AESIMC` and decryption
+  round-key storage), consolidate vector-register clearing to one
+  `ic_core::vregs::Wipe` guard per construction, compact `HashKey` from 1600 B
+  to 1216 B (`powers[8]` + `h16` alongside the 32-entry twisted/Karatsuba
+  tables), compute the initial `H^1..H^8` doubling tree in registers, and fill
+  the 32-block GHASH tier immediately on a single `>= 8 KiB` message while
+  keeping per-message key setup fast for 64 B and 1 KiB messages.
+- **`ic_mlkem`: overlapped `H(ek)` in key generation and faster
+  `ByteEncode_12`.** On CPUs with parallel Keccak (`KeccakX8`/`KeccakX4`),
+  `keygen_deterministic` now overlaps `H(ek) = SHA3-256(ek)` with matrix `A`
+  and noise sampling in one schedule (ordering row 0 of `A`, `s`, and `e[0]`
+  first so `H(ek)` starts on the earliest permutation and parks cleanly if a
+  later row waits on `SampleNTT`). `byte_encode(_, 12, _)` now packs eight
+  12-bit fields via 64- and 32-bit integer shifts without `u128` temporaries,
+  and key generation normalizes owned `t` and `s` polynomials in place.
+
 ## 0.8.0
 
 ### For reviewers: constant-time audit rule changes
