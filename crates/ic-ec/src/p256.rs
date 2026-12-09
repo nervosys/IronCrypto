@@ -8,7 +8,7 @@ use crate::mont_field;
 use crate::nist::arith::{sqrt_p3mod4, Field};
 use crate::nist::point::Curve;
 use crate::nist::{ecdh, ecdsa};
-use ic_core::traits::{Algorithm, KeyAgreement, SelfTest, SignatureScheme};
+use ic_core::traits::{Algorithm, KeyAgreement, RandomSource, SelfTest, SignatureScheme};
 use ic_core::{ensure, Result};
 
 // On 64-bit targets the field uses arithmetic specialised to p's shape; see
@@ -324,6 +324,23 @@ impl SignatureScheme for EcdsaP256Sha256 {
 }
 
 impl EcdsaP256Sha256 {
+    /// Generate a P-256 signing key pair by rejection sampling onto
+    /// `[1, n - 1]` (FIPS 186-5 Appendix A.2.2).
+    ///
+    /// Writes the 32-byte big-endian private scalar into `private_out` and
+    /// the 65-byte SEC1 uncompressed public key into `public_out`. Runs the
+    /// FIPS 140-3 §10.3.A.2 pairwise consistency test (deterministic sign and
+    /// verify) before returning; a consistency failure enters the module error
+    /// state and returns `SelfTestFailed`. On any error after length checks,
+    /// both output buffers are wiped.
+    pub fn generate<R: RandomSource + ?Sized>(
+        rng: &mut R,
+        private_out: &mut [u8],
+        public_out: &mut [u8],
+    ) -> Result<()> {
+        ecdsa::generate::<P256, R>(rng, private_out, public_out)
+    }
+
     /// Verify a signature over a digest the caller computed, for signatures
     /// made with a hash other than SHA-256.
     ///
@@ -419,6 +436,23 @@ impl KeyAgreement for EcdhP256 {
 }
 
 impl EcdhP256 {
+    /// Generate a P-256 key-agreement pair by rejection sampling onto
+    /// `[1, n - 1]` (FIPS 186-5 Appendix A.2.2 / SP 800-56A §5.6.1.2.2).
+    ///
+    /// Writes the 32-byte big-endian private scalar into `private_out` and
+    /// the 65-byte SEC1 uncompressed public key into `public_out`. Runs the
+    /// FIPS 140-3 §10.3.A.2 pairwise consistency test before returning; a
+    /// consistency failure enters the module error state and returns
+    /// `SelfTestFailed`. On any error after length checks, both output
+    /// buffers are wiped.
+    pub fn generate<R: RandomSource + ?Sized>(
+        rng: &mut R,
+        private_out: &mut [u8],
+        public_out: &mut [u8],
+    ) -> Result<()> {
+        ecdh::generate::<P256, R>(rng, private_out, public_out)
+    }
+
     /// Compute the public key in SEC1 compressed form (33 bytes).
     ///
     /// Interoperates with TLS, COSE, and JOSE, which all prefer compressed

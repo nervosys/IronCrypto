@@ -31,7 +31,7 @@ use crate::mont_field;
 use crate::nist::arith::Field;
 use crate::nist::point::Curve;
 use crate::nist::{ecdh, ecdsa};
-use ic_core::traits::{Algorithm, KeyAgreement, SelfTest, SignatureScheme};
+use ic_core::traits::{Algorithm, KeyAgreement, RandomSource, SelfTest, SignatureScheme};
 use ic_core::{ensure, Result};
 
 /// The prime `p = 2^521 - 1`, little-endian.
@@ -354,6 +354,25 @@ impl SignatureScheme for EcdsaP521Sha512 {
 }
 
 impl EcdsaP521Sha512 {
+    /// Generate a P-521 signing key pair by rejection sampling onto
+    /// `[1, n - 1]` (FIPS 186-5 Appendix A.2.2).
+    ///
+    /// Masks the seven unused high bits of the first byte (`cand[0] &= 0x01`)
+    /// before checking `1 <= d <= n - 1`, matching the 521-bit group order.
+    /// Writes the 66-byte big-endian private scalar into `private_out` and
+    /// the 133-byte SEC1 uncompressed public key into `public_out`. Runs the
+    /// FIPS 140-3 §10.3.A.2 pairwise consistency test (deterministic sign and
+    /// verify) before returning; a consistency failure enters the module error
+    /// state and returns `SelfTestFailed`. On any error after length checks,
+    /// both output buffers are wiped.
+    pub fn generate<R: RandomSource + ?Sized>(
+        rng: &mut R,
+        private_out: &mut [u8],
+        public_out: &mut [u8],
+    ) -> Result<()> {
+        ecdsa::generate::<P521, R>(rng, private_out, public_out)
+    }
+
     /// Verify a signature over a digest the caller computed, for signatures
     /// made with a hash other than SHA-512.
     ///
@@ -446,6 +465,25 @@ impl KeyAgreement for EcdhP521 {
 }
 
 impl EcdhP521 {
+    /// Generate a P-521 key-agreement pair by rejection sampling onto
+    /// `[1, n - 1]` (FIPS 186-5 Appendix A.2.2 / SP 800-56A §5.6.1.2.2).
+    ///
+    /// Masks the seven unused high bits of the first byte (`cand[0] &= 0x01`)
+    /// before checking `1 <= d <= n - 1`, matching the 521-bit group order.
+    /// Writes the 66-byte big-endian private scalar into `private_out` and
+    /// the 133-byte SEC1 uncompressed public key into `public_out`. Runs the
+    /// FIPS 140-3 §10.3.A.2 pairwise consistency test before returning; a
+    /// consistency failure enters the module error state and returns
+    /// `SelfTestFailed`. On any error after length checks, both output
+    /// buffers are wiped.
+    pub fn generate<R: RandomSource + ?Sized>(
+        rng: &mut R,
+        private_out: &mut [u8],
+        public_out: &mut [u8],
+    ) -> Result<()> {
+        ecdh::generate::<P521, R>(rng, private_out, public_out)
+    }
+
     /// Compute the public key in SEC1 compressed form (67 bytes).
     pub fn public_key_compressed(private_key: &[u8], out: &mut [u8]) -> Result<()> {
         ecdh::public_key_compressed::<P521>(private_key, out)

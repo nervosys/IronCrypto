@@ -13,7 +13,7 @@ use crate::mont_field;
 use crate::nist::arith::{sqrt_p3mod4, Field};
 use crate::nist::point::Curve;
 use crate::nist::{ecdh, ecdsa};
-use ic_core::traits::{Algorithm, KeyAgreement, SelfTest, SignatureScheme};
+use ic_core::traits::{Algorithm, KeyAgreement, RandomSource, SelfTest, SignatureScheme};
 use ic_core::{ensure, Result};
 
 /// The prime `p`, little-endian.
@@ -477,6 +477,23 @@ impl SignatureScheme for EcdsaP384Sha384 {
 }
 
 impl EcdsaP384Sha384 {
+    /// Generate a P-384 signing key pair by rejection sampling onto
+    /// `[1, n - 1]` (FIPS 186-5 Appendix A.2.2).
+    ///
+    /// Writes the 48-byte big-endian private scalar into `private_out` and
+    /// the 97-byte SEC1 uncompressed public key into `public_out`. Runs the
+    /// FIPS 140-3 §10.3.A.2 pairwise consistency test (deterministic sign and
+    /// verify) before returning; a consistency failure enters the module error
+    /// state and returns `SelfTestFailed`. On any error after length checks,
+    /// both output buffers are wiped.
+    pub fn generate<R: RandomSource + ?Sized>(
+        rng: &mut R,
+        private_out: &mut [u8],
+        public_out: &mut [u8],
+    ) -> Result<()> {
+        ecdsa::generate::<P384, R>(rng, private_out, public_out)
+    }
+
     /// Verify a signature over a digest the caller computed, for signatures
     /// made with a hash other than SHA-384.
     ///
@@ -566,6 +583,23 @@ impl KeyAgreement for EcdhP384 {
 }
 
 impl EcdhP384 {
+    /// Generate a P-384 key-agreement pair by rejection sampling onto
+    /// `[1, n - 1]` (FIPS 186-5 Appendix A.2.2 / SP 800-56A §5.6.1.2.2).
+    ///
+    /// Writes the 48-byte big-endian private scalar into `private_out` and
+    /// the 97-byte SEC1 uncompressed public key into `public_out`. Runs the
+    /// FIPS 140-3 §10.3.A.2 pairwise consistency test before returning; a
+    /// consistency failure enters the module error state and returns
+    /// `SelfTestFailed`. On any error after length checks, both output
+    /// buffers are wiped.
+    pub fn generate<R: RandomSource + ?Sized>(
+        rng: &mut R,
+        private_out: &mut [u8],
+        public_out: &mut [u8],
+    ) -> Result<()> {
+        ecdh::generate::<P384, R>(rng, private_out, public_out)
+    }
+
     /// Compute the public key in SEC1 compressed form (49 bytes).
     pub fn public_key_compressed(private_key: &[u8], out: &mut [u8]) -> Result<()> {
         ecdh::public_key_compressed::<P384>(private_key, out)

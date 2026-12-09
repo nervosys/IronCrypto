@@ -7,7 +7,8 @@
 use super::arith::{Field, Wiped};
 use super::gentable::{Comb, HasGeneratorTable};
 use super::point::{AffinePoint, Curve, Point};
-use ic_core::{ensure, Result, Zeroize};
+use ic_core::traits::RandomSource;
+use ic_core::{ensure, Result, Zeroize, Zeroizing};
 
 /// Bytes of stack below each operation on the private key scrubbed on
 /// return, in hosted builds (`ic_core::stack_scrub`), for a curve of at most
@@ -62,6 +63,133 @@ fn load_scalar<C: Curve>(bytes: &[u8]) -> Result<C::Scalar> {
         "ecdh private key must not be zero"
     );
     Ok(d)
+}
+
+/// Maximum candidate draws before declaring entropy failure.
+///
+/// One draw's rejection probability is below `2^-32` on P-256, `2^-192` on
+/// P-384, and `2^-260` on P-521 (after masking the seven unused top bits), so
+/// 64 consecutive rejections indicates a stuck or broken RNG.
+const MAX_KEYGEN_ATTEMPTS: usize = 64;
+
+/// Widest scalar across the NIST prime curves (P-521: 66 bytes).
+const MAX_SCALAR: usize = 66;
+
+/// Sample a uniform private scalar `d` in `[1, n - 1]` by rejection sampling
+/// (FIPS 186-5 Appendix A.2.2 / SP 800-56A §5.6.1.2.2), writing its canonical
+/// big-endian encoding into `private_out`.
+///
+/// Out of line so its frame and candidate buffer live below the caller where
+/// stack scrubbing reaches; the candidate buffer is also wrapped in
+/// [`Zeroizing`] and explicitly wiped on every rejection so no rejected
+/// candidate stays in dead stack even without `std`.
+#[inline(never)]
+pub(super) fn sample_private_key<C: Curve, R: RandomSource + ?Sized>(
+    rng: &mut R,
+    private_out: &mut [u8],
+) -> Result<()> {
+    let n = C::SCALAR_BYTES;
+    debug_assert!(n <= MAX_SCALAR);
+    debug_assert_eq!(private_out.len(), n);
+    let unused_bits = 8 * n - C::ORDER_BITS;
+    let order = C::Scalar::MODULUS_BYTES;
+    let order = order.as_ref();
+
+    let mut cand = Zeroizing::new([0u8; MAX_SCALAR]);
+    for _ in 0..MAX_KEYGEN_ATTEMPTS {
+        rng.fill(&mut cand.get_mut()[..n])?;
+        if unused_bits != 0 {
+            cand.get_mut()[0] &= 0xffu8 >> unused_bits;
+        }
+        // Constant-time range check: `1 <= d <= n - 1`. Both predicates are
+        // evaluated unconditionally and folded into one `Choice` before
+        // branching on acceptance so timing never distinguishes zero from
+        // `>= n`.
+        let non_zero = ic_core::ct::is_zero(&cand.get()[..n]).not();
+        let below_n = ic_core::ct::lt_be(&cand.get()[..n], order);
+        if bool::from(non_zero.and(below_n)) {
+            private_out.copy_from_slice(&cand.get()[..n]);
+            cand.get_mut().zeroize();
+            return Ok(());
+        }
+        cand.get_mut().zeroize();
+    }
+    Err(ic_core::err!(
+        EntropyFailure,
+        "ec key generation: 64 candidate draws all out of range"
+    ))
+}
+
+/// The pairwise consistency test for a generated key-agreement pair
+/// (FIPS 140-3 §10.3.A.2 / SP 800-56A §5.6.2.1.4): recompute the public key
+/// from `private_key` and compare it in constant time against `public_key`.
+///
+/// Does not enter the module error state itself so unit tests can exercise
+/// mismatch rejection; [`generate`] wraps it in
+/// [`ic_core::module::conditional_self_test`].
+#[inline(never)]
+fn pairwise_consistency<C: HasGeneratorTable>(private_key: &[u8], public_key: &[u8]) -> Result<()> {
+    let len = 1 + 2 * C::FIELD_BYTES;
+    ensure!(
+        public_key.len() == len,
+        SelfTestFailed,
+        "ecdh key pair failed its pairwise consistency test; the key is withheld"
+    );
+    let mut again = [0u8; 1 + 2 * MAX_SCALAR];
+    public_key_unscrubbed::<C>(private_key, &mut again[..len]).map_err(|_| {
+        ic_core::err!(
+            SelfTestFailed,
+            "ecdh key pair failed its pairwise consistency test; the key is withheld"
+        )
+    })?;
+    ensure!(
+        ic_core::ct::verify(&again[..len], public_key),
+        SelfTestFailed,
+        "ecdh key pair failed its pairwise consistency test; the key is withheld"
+    );
+    Ok(())
+}
+
+/// Generate an ECDH key pair by rejection sampling onto `[1, n - 1]`
+/// (FIPS 186-5 Appendix A.2.2 / SP 800-56A §5.6.1.2.2).
+///
+/// Writes the big-endian private scalar into `private_out` and the SEC1
+/// uncompressed public key into `public_out`. Runs the FIPS 140-3 §10.3.A.2
+/// pairwise consistency test before returning; a consistency failure enters
+/// the module error state (`SelfTestFailed`). On any error after length
+/// checks, both output buffers are wiped.
+pub fn generate<C: HasGeneratorTable, R: RandomSource + ?Sized>(
+    rng: &mut R,
+    private_out: &mut [u8],
+    public_out: &mut [u8],
+) -> Result<()> {
+    ic_core::module::operational()?;
+    ensure!(
+        private_out.len() == C::SCALAR_BYTES,
+        InvalidLength,
+        "ecdh private key buffer"
+    );
+    ensure!(
+        public_out.len() == 1 + 2 * C::FIELD_BYTES,
+        InvalidLength,
+        "ecdh public key buffer"
+    );
+    let sampled = sample_private_key::<C, R>(rng, private_out);
+    ic_core::stack_scrub::<{ super::arith::DECODE_SCRUB }>();
+    let outcome = sampled
+        .and_then(|()| public_key_unscrubbed::<C>(private_out, public_out))
+        .and_then(|()| {
+            ic_core::module::conditional_self_test(pairwise_consistency::<C>(
+                private_out,
+                public_out,
+            ))
+        });
+    if outcome.is_err() {
+        private_out.zeroize();
+        public_out.zeroize();
+    }
+    scrub_stack::<C>();
+    outcome
 }
 
 /// Compute the public key, SEC1 uncompressed.
@@ -703,6 +831,282 @@ mod tests {
         prepared_refusals::<P256>();
         prepared_refusals::<P384>();
         prepared_refusals::<P521>();
+    }
+
+    /// Deterministic scripted RNG for testing FIPS 186-5 A.2.2 rejection
+    /// sampling: yields queued draws in order, or repeats the last/fallback
+    /// byte pattern, and counts total `fill` calls.
+    struct ScriptRng {
+        draws: Vec<Vec<u8>>,
+        pos: usize,
+        fallback: Option<u8>,
+        fail_after: Option<usize>,
+        calls: usize,
+    }
+
+    impl ScriptRng {
+        fn sequence(draws: Vec<Vec<u8>>) -> Self {
+            Self {
+                draws,
+                pos: 0,
+                fallback: None,
+                fail_after: None,
+                calls: 0,
+            }
+        }
+
+        fn constant(byte: u8) -> Self {
+            Self {
+                draws: Vec::new(),
+                pos: 0,
+                fallback: Some(byte),
+                fail_after: None,
+                calls: 0,
+            }
+        }
+
+        fn failing(fail_after: usize) -> Self {
+            Self {
+                draws: Vec::new(),
+                pos: 0,
+                fallback: Some(0x42),
+                fail_after: Some(fail_after),
+                calls: 0,
+            }
+        }
+    }
+
+    impl RandomSource for ScriptRng {
+        fn fill(&mut self, out: &mut [u8]) -> Result<()> {
+            if self.fail_after == Some(self.calls) {
+                return Err(ic_core::err!(EntropyFailure, "mock rng failure"));
+            }
+            self.calls += 1;
+            if self.pos < self.draws.len() {
+                out.copy_from_slice(&self.draws[self.pos]);
+                self.pos += 1;
+                Ok(())
+            } else if let Some(b) = self.fallback {
+                out.fill(b);
+                Ok(())
+            } else {
+                Err(ic_core::err!(EntropyFailure, "mock rng exhausted"))
+            }
+        }
+    }
+
+    /// Add 1 to a big-endian byte string, returning the result.
+    fn add_one_be(bytes: &[u8]) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        let mut carry = 1u16;
+        for b in out.iter_mut().rev() {
+            let s = *b as u16 + carry;
+            *b = s as u8;
+            carry = s >> 8;
+        }
+        assert_eq!(carry, 0);
+        out
+    }
+
+    /// Subtract 1 from a nonzero big-endian byte string.
+    fn sub_one_be(bytes: &[u8]) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        let mut borrow = 1u16;
+        for b in out.iter_mut().rev() {
+            let d = (*b as u16).wrapping_sub(borrow);
+            *b = d as u8;
+            borrow = (d >> 8) & 1;
+        }
+        assert_eq!(borrow, 0);
+        out
+    }
+
+    fn verify_modulus_bytes<C: Curve>() {
+        let n_minus_1 = C::Scalar::ZERO.sub(&C::Scalar::ONE).to_bytes();
+        let expected_n = add_one_be(n_minus_1.as_ref());
+        assert_eq!(C::Scalar::MODULUS_BYTES.as_ref(), expected_n.as_slice());
+    }
+
+    fn test_ecdh_generate_for<C: HasGeneratorTable>() {
+        verify_modulus_bytes::<C>();
+        let sk_len = C::SCALAR_BYTES;
+        let pk_len = 1 + 2 * C::FIELD_BYTES;
+        let order = C::Scalar::MODULUS_BYTES;
+        let order = order.as_ref();
+
+        let zero = std::vec![0u8; sk_len];
+        let mut one = std::vec![0u8; sk_len];
+        one[sk_len - 1] = 1;
+        let n_minus_1 = sub_one_be(order);
+        let n_exact = order.to_vec();
+        let n_plus_1 = add_one_be(order);
+        let all_ff = std::vec![0xffu8; sk_len];
+
+        // Reject 0, n, n+1, 0xff..ff, then accept 1.
+        let mut rng = ScriptRng::sequence(std::vec![
+            zero.clone(),
+            n_exact.clone(),
+            n_plus_1.clone(),
+            all_ff.clone(),
+            one.clone(),
+        ]);
+        let mut sk = std::vec![0xaau8; sk_len];
+        let mut pk = std::vec![0xbbu8; pk_len];
+        generate::<C, _>(&mut rng, &mut sk, &mut pk).unwrap();
+        assert_eq!(
+            rng.calls,
+            5,
+            "{}: expected 4 rejections + 1 accept",
+            C::NAME
+        );
+        assert_eq!(sk, one, "{}", C::NAME);
+        let mut want_pk = std::vec![0u8; pk_len];
+        public_key::<C>(&sk, &mut want_pk).unwrap();
+        assert_eq!(pk, want_pk, "{}", C::NAME);
+
+        // Reject n, then accept n - 1.
+        let mut rng = ScriptRng::sequence(std::vec![n_exact.clone(), n_minus_1.clone()]);
+        generate::<C, _>(&mut rng, &mut sk, &mut pk).unwrap();
+        assert_eq!(rng.calls, 2, "{}", C::NAME);
+        assert_eq!(sk, n_minus_1, "{}", C::NAME);
+        public_key::<C>(&sk, &mut want_pk).unwrap();
+        assert_eq!(pk, want_pk, "{}", C::NAME);
+
+        // Retry exhaustion: stuck-zero RNG fails cleanly after 64 draws and
+        // wipes both outputs without entering module error state.
+        let mut stuck = ScriptRng::constant(0);
+        sk.fill(0xcc);
+        pk.fill(0xdd);
+        let err = generate::<C, _>(&mut stuck, &mut sk, &mut pk).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ic_core::ErrorKind::EntropyFailure,
+            "{}",
+            C::NAME
+        );
+        assert_eq!(stuck.calls, MAX_KEYGEN_ATTEMPTS, "{}", C::NAME);
+        assert!(
+            sk.iter().all(|&b| b == 0),
+            "{}: private_out not wiped",
+            C::NAME
+        );
+        assert!(
+            pk.iter().all(|&b| b == 0),
+            "{}: public_out not wiped",
+            C::NAME
+        );
+        assert!(!ic_core::module::in_error_state());
+
+        // RNG error wipes both outputs.
+        let mut failing = ScriptRng::failing(0);
+        sk.fill(0xee);
+        pk.fill(0xff);
+        let err = generate::<C, _>(&mut failing, &mut sk, &mut pk).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ic_core::ErrorKind::EntropyFailure,
+            "{}",
+            C::NAME
+        );
+        assert!(sk.iter().all(|&b| b == 0));
+        assert!(pk.iter().all(|&b| b == 0));
+
+        // Bad slice lengths return InvalidLength without touching RNG.
+        let mut untouched = ScriptRng::constant(1);
+        for (slen, plen) in [
+            (sk_len - 1, pk_len),
+            (sk_len + 1, pk_len),
+            (sk_len, pk_len - 1),
+            (sk_len, pk_len + 1),
+        ] {
+            let mut s = std::vec![0u8; slen];
+            let mut p = std::vec![0u8; plen];
+            let err = generate::<C, _>(&mut untouched, &mut s, &mut p).unwrap_err();
+            assert_eq!(err.kind(), ic_core::ErrorKind::InvalidLength);
+        }
+        assert_eq!(untouched.calls, 0);
+
+        // Pairwise consistency test accepts matching pairs and rejects
+        // mismatched or bit-flipped public keys.
+        let mut sk_a = std::vec![0u8; sk_len];
+        let mut pk_a = std::vec![0u8; pk_len];
+        let mut sk_b = std::vec![0u8; sk_len];
+        let mut pk_b = std::vec![0u8; pk_len];
+        let mut two = std::vec![0u8; sk_len];
+        two[sk_len - 1] = 2;
+        let mut rng_a = ScriptRng::sequence(std::vec![one.clone()]);
+        let mut rng_b = ScriptRng::sequence(std::vec![two.clone()]);
+        generate::<C, _>(&mut rng_a, &mut sk_a, &mut pk_a).unwrap();
+        generate::<C, _>(&mut rng_b, &mut sk_b, &mut pk_b).unwrap();
+        pairwise_consistency::<C>(&sk_a, &pk_a).unwrap();
+        pairwise_consistency::<C>(&sk_b, &pk_b).unwrap();
+        assert_eq!(
+            pairwise_consistency::<C>(&sk_a, &pk_b).unwrap_err().kind(),
+            ic_core::ErrorKind::SelfTestFailed
+        );
+        let mut flipped = pk_a.clone();
+        flipped[1] ^= 1;
+        assert_eq!(
+            pairwise_consistency::<C>(&sk_a, &flipped)
+                .unwrap_err()
+                .kind(),
+            ic_core::ErrorKind::SelfTestFailed
+        );
+
+        // Two-party ECDH agreement round-trip with generated keys.
+        let mut s1 = std::vec![0u8; C::FIELD_BYTES];
+        let mut s2 = std::vec![0u8; C::FIELD_BYTES];
+        agree::<C>(&sk_a, &pk_b, &mut s1).unwrap();
+        agree::<C>(&sk_b, &pk_a, &mut s2).unwrap();
+        assert_eq!(s1, s2, "{}", C::NAME);
+    }
+
+    #[test]
+    fn ecdh_generate_rejection_sampling_and_pct() {
+        test_ecdh_generate_for::<P256>();
+        test_ecdh_generate_for::<P384>();
+        test_ecdh_generate_for::<P521>();
+    }
+
+    #[test]
+    fn p521_generate_masks_top_seven_unused_bits() {
+        let order = <P521 as Curve>::Scalar::MODULUS_BYTES;
+        // First byte 0xfe masks to 0x00 -> in range, accepted on first draw!
+        let mut draw_fe = std::vec![0x33u8; 66];
+        draw_fe[0] = 0xfe;
+        let mut rng = ScriptRng::sequence(std::vec![draw_fe.clone()]);
+        let mut sk = [0u8; 66];
+        let mut pk = [0u8; 133];
+        crate::p521::EcdhP521::generate(&mut rng, &mut sk, &mut pk).unwrap();
+        assert_eq!(rng.calls, 1);
+        assert_eq!(sk[0], 0x00);
+        assert_eq!(&sk[1..], &draw_fe[1..]);
+
+        // First byte 0xff with low tail below n masks to 0x01 || tail < n -> accepted on first draw!
+        let mut draw_ff_ok = std::vec![0x00u8; 66];
+        draw_ff_ok[0] = 0xff;
+        draw_ff_ok[65] = 0x01;
+        let mut rng = ScriptRng::sequence(std::vec![draw_ff_ok.clone()]);
+        crate::p521::EcdhP521::generate(&mut rng, &mut sk, &mut pk).unwrap();
+        assert_eq!(rng.calls, 1);
+        assert_eq!(sk[0], 0x01);
+        assert_eq!(&sk[1..], &draw_ff_ok[1..]);
+
+        // First byte 0xfe with remaining bytes all zero masks to 0 -> rejected!
+        // First byte 0xff with remaining bytes matching order[1..] masks to n -> rejected!
+        let mut draw_masked_zero = std::vec![0x00u8; 66];
+        draw_masked_zero[0] = 0xfe;
+        let mut draw_masked_n = order.to_vec();
+        draw_masked_n[0] = 0xff; // 0xff & 0x01 == 0x01 == order[0]
+        let mut rng = ScriptRng::sequence(std::vec![
+            draw_masked_zero,
+            draw_masked_n,
+            draw_ff_ok.clone(),
+        ]);
+        crate::p521::EcdhP521::generate(&mut rng, &mut sk, &mut pk).unwrap();
+        assert_eq!(rng.calls, 3);
+        assert_eq!(sk[0], 0x01);
+        assert_eq!(&sk[1..], &draw_ff_ok[1..]);
     }
 
     #[cfg(not(ic_approved_only))]

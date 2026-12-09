@@ -550,6 +550,23 @@ pub(crate) fn to_be_bytes<const N: usize>(limbs: &[u64; N], out: &mut [u8]) {
     }
 }
 
+/// Encode `limbs` (little-endian 64-bit words) into `B` big-endian bytes at
+/// compile time, for exposing a ring's modulus in canonical byte order.
+pub(crate) const fn modulus_to_be_bytes<const N: usize, const B: usize>(
+    limbs: [u64; N],
+) -> [u8; B] {
+    let mut out = [0u8; B];
+    let mut i = 0;
+    while i < B {
+        let byte_from_lsb = B - 1 - i;
+        let limb = byte_from_lsb / 8;
+        let shift = (byte_from_lsb % 8) * 8;
+        out[i] = (limbs[limb] >> shift) as u8;
+        i += 1;
+    }
+    out
+}
+
 /// `-m^-1 mod 2^64`, by Newton iteration.
 ///
 /// `x_{k+1} = x_k * (2 - m * x_k)` doubles the number of correct bits each
@@ -577,6 +594,8 @@ pub trait Field: Copy + Clone + core::fmt::Debug + PartialEq + Eq + Sized {
     const ZERO: Self;
     /// The multiplicative identity.
     const ONE: Self;
+    /// The ring modulus in canonical big-endian bytes.
+    const MODULUS_BYTES: Self::Bytes;
 
     /// Ring addition.
     fn add(&self, rhs: &Self) -> Self;
@@ -1110,6 +1129,8 @@ macro_rules! mont_field {
                 },
                 Self::R2,
             ));
+            const MODULUS_BYTES: Self::Bytes =
+                $crate::nist::arith::modulus_to_be_bytes::<$limbs, $bytes>(Self::MODULUS);
 
             #[inline]
             fn add(&self, other: &Self) -> Self {
