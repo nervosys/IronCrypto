@@ -368,7 +368,8 @@ mod aesni {
         // SAFETY: as the caller guarantees.
         unsafe {
             let (_sched, keys) = load(round_keys);
-            gcm_x86::probe_short(&keys, &hk.0, j0, aad, data, true)
+            let (rk, rounds) = keys.enc_round_keys();
+            gcm_x86::probe_short(rk, rounds, &hk.0, j0, aad, data, true)
         }
     }
 
@@ -388,7 +389,8 @@ mod aesni {
         // SAFETY: as the caller guarantees.
         unsafe {
             let (_sched, keys) = load(round_keys);
-            gcm_x86::probe_short(&keys, &hk.0, j0, aad, data, false)
+            let (rk, rounds) = keys.enc_round_keys();
+            gcm_x86::probe_short(rk, rounds, &hk.0, j0, aad, data, false)
         }
     }
 }
@@ -782,15 +784,17 @@ mod aesni_probe_tests {
         let Some((sched, rk)) = setup() else { return };
         // SAFETY: `setup` found AES-NI.
         let keys = unsafe { x86::Keys::load(&sched) };
+        let (enc_rk, rounds) = keys.enc_round_keys();
         // SAFETY: `setup` found AES-NI, PCLMULQDQ and SSSE3.
-        let hk = GcmKey(unsafe { HashKey::new(&keys, Kernel::Clmul8) });
+        let hk = GcmKey(unsafe { HashKey::new(enc_rk, rounds, Kernel::Clmul8) });
         let j0: [u8; 16] = core::array::from_fn(|i| if i == 15 { 1 } else { 0x40 + i as u8 });
         let aad: [u8; 13] = core::array::from_fn(|i| 0xa0 + i as u8);
         let plain: [u8; 31] = core::array::from_fn(|i| (i as u8).wrapping_mul(13));
 
         let mut want = plain;
         // SAFETY: `hk` was made above, on this CPU.
-        let want_tag = unsafe { gcm_x86::seal_or_open(&keys, &hk.0, &j0, &aad, &mut want, true) };
+        let want_tag =
+            unsafe { gcm_x86::seal_or_open(enc_rk, rounds, &hk.0, &j0, &aad, &mut want, true) };
 
         let mut sealed = plain;
         // SAFETY: as `setup` found.

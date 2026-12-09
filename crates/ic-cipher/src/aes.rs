@@ -366,6 +366,7 @@ fn expand(key: &[u8]) -> Result<Keys> {
 /// portable schedule the Armv8 load reads from is a local, which wipes
 /// itself as it drops. A key of another length is refused, and `keys` is
 /// then unkeyed or as it was.
+#[cfg(all(test, not(debug_assertions), target_arch = "x86_64", feature = "std"))]
 fn expand_into(keys: &mut Keys, key: &[u8]) -> Result<()> {
     #[cfg(any(
         all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
@@ -856,6 +857,205 @@ impl Keys {
     }
 }
 
+/// Encryption-only AES key schedule, for modes such as AES-GCM that never
+/// invoke the inverse block cipher. On x86/x86-64 with AES-NI this omits the
+/// `AESIMC` instructions, storage, return copy, and drop-time wiping of the
+/// decryption round keys.
+enum EncOnlyKeys {
+    Portable(portable::Schedule),
+    #[cfg(any(
+        all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+        all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            not(feature = "std"),
+            target_feature = "aes"
+        )
+    ))]
+    Aesni(x86::EncKeys),
+    #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
+    Armv8(aarch64::Keys),
+}
+
+/// Forward-only AES cipher handle used inside AES-GCM.
+pub(crate) struct EncCipher(EncOnlyKeys);
+
+impl EncCipher {
+    /// An unkeyed instance pre-shaped for the live backend so
+    /// [`Self::key_in_place_unwiped`] writes into it without re-zeroing a
+    /// different enum variant.
+    #[inline]
+    pub(crate) fn unkeyed() -> Self {
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
+        if aesni_available() {
+            return Self(EncOnlyKeys::Aesni(x86::EncKeys::zeroed()));
+        }
+        Self(EncOnlyKeys::Portable(portable::Schedule::zeroed()))
+    }
+
+    /// Expand `key` into this instance in place.
+    ///
+    /// Does not invoke `ic_core::vregs::Wipe` itself: the AES-GCM constructor
+    /// holds a single `Wipe` guard covering both key expansion and GHASH
+    /// hash-key setup (and `x86_keyexp::expand*_enc` zeroes its own `xmm0..4`
+    /// registers before returning).
+    pub(crate) fn key_in_place_unwiped(&mut self, key: &[u8]) -> Result<()> {
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
+        if aesni_available() {
+            if !matches!(self.0, EncOnlyKeys::Aesni(_)) {
+                self.0 = EncOnlyKeys::Aesni(x86::EncKeys::zeroed());
+            }
+            if let EncOnlyKeys::Aesni(k) = &mut self.0 {
+                // SAFETY: `aesni_available()` established the `aes` target feature.
+                unsafe { k.expand_into(key)? };
+            }
+            return Ok(());
+        }
+
+        #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
+        if armv8_aes_available() {
+            let mut sched = portable::Schedule::zeroed();
+            sched.expand_into(key)?;
+            // PSTATE.DIT for the kernel; see ic_core::dit.
+            let _dit = ic_core::dit::Guard::enter();
+            if !matches!(self.0, EncOnlyKeys::Armv8(_)) {
+                self.0 = EncOnlyKeys::Armv8(aarch64::Keys::zeroed());
+            }
+            if let EncOnlyKeys::Armv8(k) = &mut self.0 {
+                // SAFETY: `armv8_aes_available()` established the `aes` feature.
+                unsafe { k.load_into(&sched) };
+            }
+            return Ok(());
+        }
+
+        if !matches!(self.0, EncOnlyKeys::Portable(_)) {
+            self.0 = EncOnlyKeys::Portable(portable::Schedule::zeroed());
+        }
+        #[allow(irrefutable_let_patterns)]
+        if let EncOnlyKeys::Portable(sched) = &mut self.0 {
+            sched.expand_into(key)?;
+        }
+        Ok(())
+    }
+
+    /// The AES-NI encryption round keys, when that is the live backend.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline]
+    pub(crate) fn aesni_enc_keys(&self) -> Option<&x86::EncKeys> {
+        match &self.0 {
+            EncOnlyKeys::Aesni(k) => Some(k),
+            _ => None,
+        }
+    }
+}
+
+impl crate::gcm::GcmCipher for EncCipher {
+    #[inline]
+    fn gcm_encrypt_block(&self, block: &mut [u8]) -> Result<()> {
+        match &self.0 {
+            EncOnlyKeys::Portable(s) => portable::encrypt_block(s, block),
+            #[cfg(any(
+                all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+                all(
+                    any(target_arch = "x86", target_arch = "x86_64"),
+                    not(feature = "std"),
+                    target_feature = "aes"
+                )
+            ))]
+            EncOnlyKeys::Aesni(k) => {
+                // SAFETY: this variant is only constructed after a feature check.
+                unsafe { x86::encrypt_block_enc(k, block) }
+            }
+            #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
+            EncOnlyKeys::Armv8(k) => {
+                // PSTATE.DIT for the kernel; see ic_core::dit.
+                let _dit = ic_core::dit::Guard::enter();
+                // SAFETY: this variant is only constructed after a feature check.
+                unsafe { aarch64::encrypt_block(k, block) }
+            }
+        }
+    }
+
+    #[inline]
+    fn gcm_encrypt_blocks(&self, data: &mut [u8]) -> Result<()> {
+        match &self.0 {
+            EncOnlyKeys::Portable(s) => {
+                ensure!(
+                    data.len().is_multiple_of(BLOCK_LEN),
+                    InvalidLength,
+                    "aes batch must be block-aligned"
+                );
+                if data.len() >= bitslice::GROUP {
+                    let keys = bitslice::RoundKeys::new(s);
+                    let mut groups = data.chunks_exact_mut(bitslice::GROUP);
+                    for group in &mut groups {
+                        bitslice::encrypt_group(&keys, group);
+                    }
+                    for block in groups.into_remainder().chunks_exact_mut(BLOCK_LEN) {
+                        portable::encrypt_block(s, block)?;
+                    }
+                } else {
+                    for block in data.chunks_exact_mut(BLOCK_LEN) {
+                        portable::encrypt_block(s, block)?;
+                    }
+                }
+                Ok(())
+            }
+            #[cfg(any(
+                all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+                all(
+                    any(target_arch = "x86", target_arch = "x86_64"),
+                    not(feature = "std"),
+                    target_feature = "aes"
+                )
+            ))]
+            EncOnlyKeys::Aesni(k) => {
+                let _wipe = ic_core::vregs::Wipe::new();
+                // SAFETY: this variant is only constructed after a feature check.
+                unsafe { x86::encrypt_blocks_enc(k, data) }
+            }
+            #[cfg(all(target_arch = "aarch64", feature = "aarch64-crypto", feature = "std"))]
+            EncOnlyKeys::Armv8(k) => {
+                // PSTATE.DIT for the kernel; see ic_core::dit.
+                let _dit = ic_core::dit::Guard::enter();
+                // SAFETY: this variant is only constructed after a feature check.
+                unsafe { aarch64::encrypt_blocks(k, data) }
+            }
+        }
+    }
+
+    fn gcm_ctr32_xor(&self, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) -> Result<()> {
+        #[cfg(any(
+            all(any(target_arch = "x86", target_arch = "x86_64"), feature = "std"),
+            all(
+                any(target_arch = "x86", target_arch = "x86_64"),
+                not(feature = "std"),
+                target_feature = "aes"
+            )
+        ))]
+        if let EncOnlyKeys::Aesni(keys) = &self.0 {
+            let _wipe = ic_core::vregs::Wipe::new();
+            // SAFETY: this variant is only constructed after a feature check.
+            unsafe { x86::ctr32_xor_enc(keys, counter, data) };
+            return Ok(());
+        }
+        crate::gcm::ctr32_xor_generic(self, counter, data)
+    }
+}
+
 macro_rules! aes_variant {
     ($name:ident, $id:literal, $disp:literal, $keylen:literal, $kat_key:literal, $kat_ct:literal) => {
         #[doc = concat!("FIPS 197 ", $disp, ".")]
@@ -868,9 +1068,10 @@ macro_rules! aes_variant {
                 self.0.backend()
             }
 
-            /// The AES-NI round keys, when that is the live backend: what the
-            /// fused AES-GCM kernels in `gcm_x86` run their rounds on.
-            #[cfg(all(target_arch = "x86_64", feature = "std"))]
+            /// The AES-NI round keys, when that is the live backend: used in
+            /// tests to cross-check `gcm_x86` and dead-stack residue.
+            #[cfg(all(test, target_arch = "x86_64", feature = "std"))]
+            #[allow(dead_code)]
             #[inline]
             pub(crate) fn aesni_keys(&self) -> Option<&x86::Keys> {
                 match &self.0 {
@@ -895,6 +1096,7 @@ macro_rules! aes_variant {
             /// An instance holding no key, for storage that
             /// [`Self::key_in_place`] then keys where it lies: every round
             /// key zero. Never used to encrypt.
+            #[cfg(all(test, not(debug_assertions), target_arch = "x86_64", feature = "std"))]
             pub(crate) const fn unkeyed() -> Self {
                 Self(Keys::Portable(portable::Schedule::zeroed()))
             }
@@ -905,6 +1107,7 @@ macro_rules! aes_variant {
             /// a dead frame (docs/CONSTANT_TIME.md, "Keyed in place"). A key
             /// of another length is refused, and the instance is then unkeyed
             /// or as it was.
+            #[cfg(all(test, not(debug_assertions), target_arch = "x86_64", feature = "std"))]
             pub(crate) fn key_in_place(&mut self, key: &[u8]) -> Result<()> {
                 ensure!(key.len() == $keylen, InvalidLength, $id);
                 expand_into(&mut self.0, key)

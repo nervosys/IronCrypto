@@ -155,6 +155,121 @@ impl Drop for Keys {
     }
 }
 
+/// Encryption-only AES round keys held in SIMD registers.
+///
+/// Used by modes that only invoke the forward cipher (AES-GCM), avoiding the
+/// `AESIMC` instructions, storage, copying and drop-time wiping of the inverse
+/// cipher's round keys.
+pub(crate) struct EncKeys {
+    enc: [__m128i; 15],
+    rounds: usize,
+}
+
+impl Drop for EncKeys {
+    fn drop(&mut self) {
+        macro_rules! wipe {
+            ($($i:literal)*) => {
+                // SAFETY: each is a valid, aligned and exclusive reference to
+                // an initialised `__m128i`, and all-zero bits are a valid value
+                // of that type. Volatile stores are not removed as dead.
+                unsafe {
+                    $(
+                        core::ptr::write_volatile(&mut self.enc[$i], core::mem::zeroed());
+                    )*
+                }
+            };
+        }
+        wipe!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14);
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl EncKeys {
+    /// Round keys holding no key, for in-place expansion via [`Self::expand_into`].
+    #[inline]
+    pub(crate) fn zeroed() -> EncKeys {
+        EncKeys {
+            // SAFETY: all-zero bits are a valid `__m128i`.
+            enc: unsafe { core::mem::zeroed() },
+            rounds: 0,
+        }
+    }
+
+    /// FIPS 197's forward `KeyExpansion` of a 16, 24 or 32 byte `key` by
+    /// AES-NI, into these keys where they lie, leaving slots past the last
+    /// round key zero.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AES-NI.
+    #[target_feature(enable = "aes")]
+    pub(crate) unsafe fn expand_into(&mut self, key: &[u8]) -> Result<()> {
+        let k = key.as_ptr();
+        let enc = self.enc.as_mut_ptr().cast::<u8>();
+        // SAFETY: AES-NI as the caller guarantees; `key` is the length each
+        // arm names, and `enc` is fifteen aligned `__m128i`, more than any
+        // key length's round keys.
+        let rounds = unsafe {
+            match key.len() {
+                16 => {
+                    keyexp::expand128_enc(k, enc);
+                    10
+                }
+                24 => {
+                    keyexp::expand192_enc(k, enc);
+                    12
+                }
+                32 => {
+                    keyexp::expand256_enc(k, enc);
+                    14
+                }
+                _ => {
+                    return Err(ic_core::err!(
+                        InvalidLength,
+                        "aes key must be 16, 24, or 32 bytes"
+                    ))
+                }
+            }
+        };
+        for slot in &mut self.enc[rounds + 1..] {
+            *slot = _mm_setzero_si128();
+        }
+        self.rounds = rounds;
+        Ok(())
+    }
+
+    /// The encryption round keys and the round count, for `gcm_x86`.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    pub(crate) fn enc_round_keys(&self) -> (&[__m128i; 15], usize) {
+        (&self.enc, self.rounds)
+    }
+
+    /// The encryption round keys, for the assembly kernels: `rounds + 1`
+    /// blocks, 16-byte aligned.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn enc_ptr(&self) -> *const u8 {
+        self.enc.as_ptr().cast()
+    }
+
+    /// Encrypt one block in registers (32-bit x86 path).
+    ///
+    /// # Safety
+    ///
+    /// Requires the `aes` target feature.
+    #[cfg(target_arch = "x86")]
+    #[target_feature(enable = "aes")]
+    #[inline]
+    unsafe fn encrypt(&self, block: __m128i) -> __m128i {
+        let mut b = _mm_xor_si128(block, self.enc[0]);
+        for &rk in &self.enc[1..self.rounds] {
+            b = _mm_aesenc_si128(b, rk);
+        }
+        _mm_aesenclast_si128(b, self.enc[self.rounds])
+    }
+}
+
 impl Keys {
     /// Round keys that hold no key, for storage that [`Keys::load_into`]
     /// then fills where it lies.
@@ -1052,6 +1167,73 @@ pub(crate) unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data:
     counter[12..].copy_from_slice(&n.to_be_bytes());
 }
 
+/// Encrypt one block in place using an encryption-only schedule (32-bit x86).
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn encrypt_block_enc(keys: &EncKeys, block: &mut [u8]) -> Result<()> {
+    ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
+    // SAFETY: `block` is exactly BLOCK_LEN bytes, checked above; unaligned loads/stores.
+    unsafe {
+        let b = _mm_loadu_si128(block.as_ptr() as *const __m128i);
+        let out = keys.encrypt(b);
+        _mm_storeu_si128(block.as_mut_ptr() as *mut __m128i, out);
+    }
+    Ok(())
+}
+
+/// Encrypt a whole number of blocks in place using an encryption-only schedule (32-bit x86).
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn encrypt_blocks_enc(keys: &EncKeys, data: &mut [u8]) -> Result<()> {
+    ensure!(
+        data.len().is_multiple_of(BLOCK_LEN),
+        InvalidLength,
+        "aes batch must be block-aligned"
+    );
+    for block in data.chunks_exact_mut(BLOCK_LEN) {
+        // SAFETY: the caller guarantees AES-NI.
+        unsafe { encrypt_block_enc(keys, block)? };
+    }
+    Ok(())
+}
+
+/// GCM `inc32` CTR using an encryption-only schedule (32-bit x86).
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86")]
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn ctr32_xor_enc(keys: &EncKeys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+    let mut n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
+    let mut block = *counter;
+    for chunk in data.chunks_mut(BLOCK_LEN) {
+        block[12..].copy_from_slice(&n.to_be_bytes());
+        // SAFETY: `block` is 16 bytes and AES-NI is guaranteed by the caller.
+        let ks = unsafe {
+            let b = _mm_loadu_si128(block.as_ptr() as *const __m128i);
+            let out = keys.encrypt(b);
+            let mut buf = [0u8; BLOCK_LEN];
+            _mm_storeu_si128(buf.as_mut_ptr() as *mut __m128i, out);
+            buf
+        };
+        for (d, k) in chunk.iter_mut().zip(ks.iter()) {
+            *d ^= k;
+        }
+        n = n.wrapping_add(1);
+    }
+    block.zeroize();
+    counter[12..].copy_from_slice(&n.to_be_bytes());
+}
+
 // ---------------------------------------------------------------------------
 // x86-64: the same entry points on the assembly kernels (`x86_asm.rs`),
 // which read the round keys from `Keys` and touch no stack.
@@ -1320,6 +1502,76 @@ pub(crate) unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data:
     counter[12..].copy_from_slice(&n.wrapping_add(used as u32).to_be_bytes());
 }
 
+/// Encrypt one block in place using an encryption-only schedule.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn encrypt_block_enc(keys: &EncKeys, block: &mut [u8]) -> Result<()> {
+    ensure!(block.len() == BLOCK_LEN, InvalidLength, "aes block");
+    // SAFETY: AES-NI as the caller guarantees; `block` is one block, checked
+    // above, and the keys are `EncKeys`' own.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            block::<_, false>(block.as_mut_ptr(), keys.enc_ptr())
+        )
+    };
+    Ok(())
+}
+
+/// Encrypt a whole number of blocks in place, eight at a time, using an
+/// encryption-only schedule.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn encrypt_blocks_enc(keys: &EncKeys, data: &mut [u8]) -> Result<()> {
+    ensure!(
+        data.len().is_multiple_of(BLOCK_LEN),
+        InvalidLength,
+        "aes batch must be block-aligned"
+    );
+    let (groups, singles) = groups_and_singles(data.len());
+    // SAFETY: AES-NI as the caller guarantees; `data` holds exactly the
+    // groups and single blocks counted from its length.
+    unsafe {
+        by_rounds!(
+            keys.rounds,
+            blocks::<_, false>(data.as_mut_ptr(), groups, singles, keys.enc_ptr())
+        )
+    };
+    Ok(())
+}
+
+/// GCM `inc32` CTR using an encryption-only schedule.
+///
+/// # Safety
+///
+/// Requires the `aes` target feature.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn ctr32_xor_enc(keys: &EncKeys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
+    let n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
+    let lo = le64(counter, 0);
+    let hb = u32::from_le_bytes([counter[8], counter[9], counter[10], counter[11]]) as u64;
+    let used = ctr_run(data, |p, groups, first| {
+        let c = n.wrapping_add(first as u32) as u64;
+        // SAFETY: as in `ctr_be_xor`.
+        unsafe {
+            by_rounds!(
+                keys.rounds,
+                ctr32::<_>(p, groups, lo, hb, c, keys.enc_ptr())
+            )
+        }
+    });
+    counter[12..].copy_from_slice(&n.wrapping_add(used as u32).to_be_bytes());
+}
+
 /// XTS over whole blocks in place, eight at a time, from the enciphered
 /// tweak `tweak`, which is left as the tweak of the block after the last.
 /// Encrypts, or decrypts with `DECRYPT`.
@@ -1509,6 +1761,26 @@ mod tests {
             }
             let past = (nr + 1) * BLOCK_LEN;
             assert!(enc[past..].iter().chain(&dec[past..]).all(|b| *b == 0));
+
+            let mut enc_only = EncKeys::zeroed();
+            // SAFETY: guarded by the runtime feature check above.
+            unsafe { enc_only.expand_into(&key).unwrap() };
+            assert_eq!(enc_only.rounds, nr);
+            let mut enc_only_bytes = [0u8; 15 * BLOCK_LEN];
+            for (r, slot) in enc_only.enc.iter().enumerate() {
+                // SAFETY: each slot is 16 bytes; unaligned store.
+                unsafe {
+                    _mm_storeu_si128(
+                        enc_only_bytes[r * BLOCK_LEN..].as_mut_ptr() as *mut __m128i,
+                        *slot,
+                    )
+                };
+            }
+            assert_eq!(
+                &enc_only_bytes[..],
+                enc,
+                "Nk {nk}: EncKeys differs from Keys"
+            );
         }
     }
 
@@ -1533,6 +1805,7 @@ mod tests {
             z ^ (z >> 31)
         };
         let mut reused = Keys::zeroed();
+        let mut reused_enc = EncKeys::zeroed();
         for n in 0..10_000 {
             for key_len in [16usize, 24, 32] {
                 let mut key = [0u8; 32];
@@ -1560,14 +1833,44 @@ mod tests {
                     round_key_bytes(&want),
                     "key {n}, {key_len} bytes, in place"
                 );
+                // SAFETY: as above.
+                unsafe { reused_enc.expand_into(key).unwrap() };
+                assert_eq!(reused_enc.rounds, want.rounds);
+                let mut got_enc = [0u8; 15 * BLOCK_LEN];
+                for (r, slot) in reused_enc.enc.iter().enumerate() {
+                    // SAFETY: each slot is 16 bytes; unaligned store.
+                    unsafe {
+                        _mm_storeu_si128(
+                            got_enc[r * BLOCK_LEN..].as_mut_ptr() as *mut __m128i,
+                            *slot,
+                        )
+                    };
+                }
+                assert_eq!(
+                    &got_enc[..],
+                    &round_key_bytes(&want)[..15 * BLOCK_LEN],
+                    "EncKeys key {n}, {key_len} bytes, in place"
+                );
             }
         }
         let before = round_key_bytes(&reused);
         for bad in [0usize, 1, 15, 17, 20, 23, 25, 31, 33, 64] {
             // SAFETY: as above.
             assert!(unsafe { reused.expand_into(&vec![0x5au8; bad]) }.is_err());
+            // SAFETY: as above.
+            assert!(unsafe { reused_enc.expand_into(&vec![0x5au8; bad]) }.is_err());
         }
         assert_eq!(round_key_bytes(&reused), before);
+        // Verify Drop wipes every round key slot in EncKeys.
+        let mut dropped = core::mem::ManuallyDrop::new(reused_enc);
+        // SAFETY: dropped once here; plain `__m128i` fields remain readable.
+        unsafe { core::mem::ManuallyDrop::drop(&mut dropped) };
+        for (r, slot) in dropped.enc.iter().enumerate() {
+            let mut bytes = [0xffu8; BLOCK_LEN];
+            // SAFETY: 16 bytes; unaligned store.
+            unsafe { _mm_storeu_si128(bytes.as_mut_ptr() as *mut __m128i, *slot) };
+            assert_eq!(bytes, [0u8; BLOCK_LEN], "EncKeys slot {r} survived drop");
+        }
     }
 
     /// The whole point of this backend is that it agrees with the portable one
