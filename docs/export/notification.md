@@ -945,6 +945,43 @@ GitHub shows `master` and `v0.8.0` at `77eecb0`. The crates.io API confirmed
 all twenty-six 0.8.0 packages live, none yanked. The first upload was
 `ic-core` at 2026-12-08 20:44:07 UTC and the last `ic-cli` at 20:44:57 UTC.
 
+## Notification submission for 0.9.0
+
+On 2026-12-09 an updated notice for 0.9.0 was drafted and checked against
+the integrated tree, `integrate-0.9d` at `3820575`. It adds no new package
+(the twenty-six crates.io packages and the GitHub repository are unchanged
+from 0.8.0) and adds new cryptographic functionality: the `MLKEM768-P256`
+hybrid KEM (`draft-irtf-cfrg-concrete-hybrid-kems-04` and
+`draft-irtf-cfrg-hybrid-kems-12`), HPKE over three additional post-quantum
+and hybrid KEMs (`MLKEM768-P256`, `ML-KEM-768` and `ML-KEM-512`,
+`draft-ietf-hpke-pq-05`, with SHAKE256 `DeriveKeyPair` from
+`draft-ietf-hpke-hpke-06`) plus HPKE PSK mode (RFC 9180) across all six
+post-quantum and hybrid suites, and HPKE PSK, Auth and AuthPSK modes
+(RFC 9180) over the three DHKEM suites (`X25519`, `P-256`, `P-384`), all in
+`ic-hpke`, alongside new interfaces over existing primitives (FIPS 186-5
+Appendix A.2.2 rejection-sampling key generation with pairwise consistency
+tests on NIST P-256, P-384 and P-521 in `ic-ec`, and prepared verifying and
+signing keys for ML-DSA-44, ML-DSA-65 and ML-DSA-87 in `ic-mldsa`). The
+text, now in `docs/export/update-0.9.0-as-printed.md`, is addressed to
+`crypt@bis.doc.gov` and `enc@nsa.gov`. It names the GitHub repository and
+the twenty-six crates.io packages, and leaves the contact fields and the
+date of the previous notification blank. It was printed in full for the
+maintainer on 2026-12-09. The maintainer then wrote "sent" and, asked,
+confirmed it went out as printed for version 0.9.0, keeping the FrodoKEM
+`draft-longa-cfrg-frodokem-03` citation and all five `CHANGES` bullets.
+
+The as-printed file's "Checked against" section, which was not part of the
+printed message, says that `draft-irtf-cfrg-concrete-hybrid-kems-04`,
+`draft-irtf-cfrg-hybrid-kems-12`, `draft-ietf-hpke-pq-05`,
+`draft-ietf-hpke-hpke-06`, RFC 9180, FIPS 186-5, the IANA HPKE registry and
+the rows carried over from 0.8.0 were not re-verified against external
+standards documents for the notice: its statements about them are the
+repository's.
+
+This records those replies. It does not record the sent message, its
+completed fields, its sending time or its recipients, none of which have
+been supplied here.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not

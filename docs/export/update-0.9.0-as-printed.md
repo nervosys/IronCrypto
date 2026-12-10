@@ -1,18 +1,23 @@
-# Updated notification for 0.9.0: draft for maintainer review
+# Updated notification for 0.9.0: the text printed, reported sent
 
-Draft of an updated notification under 15 CFR §742.15(b), prepared on
+The text of an updated notification under 15 CFR §742.15(b), drafted on
 2026-12-09 for IronCrypto 0.9.0 against the integrated tree,
 `integrate-0.9d` at `3820575`, whose manifests still read 0.8.0. 0.8.0 was
 published from `77eecb0`, tagged `v0.8.0`, its notice is
 `docs/export/update-0.8.0-as-printed.md`, and its publication record is
-`fd4e397` in `docs/export/notification.md`.
+`fd4e397` in `docs/export/notification.md`. It was printed in full for the
+maintainer on 2026-12-09. The maintainer then wrote "sent" and, asked,
+confirmed it went out as printed for version 0.9.0, keeping the FrodoKEM
+`draft-longa-cfrg-frodokem-03` citation and all five `CHANGES` bullets.
 
-**This is a draft, with its blanks, not a record of a sent message**: the
-contact fields and the date of the previous notification are the
+**This is the text as printed, with its blanks, not the message as sent**:
+the contact fields and the date of the previous notification are the
 maintainer's to fill in and are not inferred here. The bracketed "[to be
-confirmed by the maintainer]" after the version must be resolved before
-sending. Nothing has been sent, bumped, tagged, pushed or published.
-`docs/export/notification.md` and `docs/EXPORT.md` are untouched.
+confirmed by the maintainer]" after the version is as printed; the maintainer
+confirmed 0.9.0. Whether and when it was sent, and to whom, is recorded in
+`docs/export/notification.md` only as the maintainer reports it.
+
+`docs/EXPORT.md` is left as it was.
 
 ## Why an update
 
@@ -461,6 +466,7 @@ access.
   to list only the KEM and HPKE functionality additions.
 - **Tree coverage:** drafted against `integrate-0.9d` at `3820575`, which
   merges Waves 1–3 (`integrate-0.9c` at `cec85ea`) plus `ct-probes-09c`
-  (`575e37e`). If additional cryptographic functionality or packages are
-  merged before the 0.9.0 release, this draft must be re-checked and
-  updated before sending.
+  (`575e37e`). Printed for the maintainer and reported sent against
+  `3820575` (draft commit `23c47ed`); only this notification record and
+  the 0.9.0 version/documentation bump follow before `v0.9.0`, adding no
+  package, algorithm or public cryptographic function.
