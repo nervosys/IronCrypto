@@ -80,21 +80,136 @@ pub const fn z_bits(gamma1: i32) -> u32 {
 /// Bits go out least-significant first, and a coefficient straddles a byte
 /// boundary rather than being padded to one. `out` must be exactly
 /// [`packed_len`] bytes.
+#[inline]
 pub fn simple_bit_pack(p: &Poly, bits: u32, out: &mut [u8]) {
+    pack_mapped(p, bits, out, |x| {
+        debug_assert!(x >= 0, "simple_bit_pack takes unsigned coefficients");
+        x as u32
+    });
+}
+
+/// Core bit packer: maps each coefficient via `map` into an unsigned `bits`-bit
+/// integer and packs it little-endian into `out`.
+///
+/// All seven FIPS 204 widths (`3, 4, 6, 10, 13, 18, 20`) are specialized onto
+/// fixed `u32`/`u64` shifts with no intermediate polynomial or `u128` buffer,
+/// keeping both key generation and signing free of `u128` spills and extra
+/// stack copies. Pure integer register operations, constant time.
+#[inline(always)]
+fn pack_mapped(p: &Poly, bits: u32, out: &mut [u8], map: impl Fn(i32) -> u32) {
     assert_eq!(out.len(), packed_len(bits), "output length");
     assert!(bits > 0 && bits <= 32, "width out of range");
 
+    match bits {
+        3 => {
+            for (o, c) in out.chunks_exact_mut(3).zip(p.c.chunks_exact(8)) {
+                let w = (map(c[0]) & 7)
+                    | ((map(c[1]) & 7) << 3)
+                    | ((map(c[2]) & 7) << 6)
+                    | ((map(c[3]) & 7) << 9)
+                    | ((map(c[4]) & 7) << 12)
+                    | ((map(c[5]) & 7) << 15)
+                    | ((map(c[6]) & 7) << 18)
+                    | ((map(c[7]) & 7) << 21);
+                o[0] = w as u8;
+                o[1] = (w >> 8) as u8;
+                o[2] = (w >> 16) as u8;
+            }
+        }
+        4 => {
+            for (o, c) in out.chunks_exact_mut(4).zip(p.c.chunks_exact(8)) {
+                let w = (map(c[0]) & 0x0f)
+                    | ((map(c[1]) & 0x0f) << 4)
+                    | ((map(c[2]) & 0x0f) << 8)
+                    | ((map(c[3]) & 0x0f) << 12)
+                    | ((map(c[4]) & 0x0f) << 16)
+                    | ((map(c[5]) & 0x0f) << 20)
+                    | ((map(c[6]) & 0x0f) << 24)
+                    | ((map(c[7]) & 0x0f) << 28);
+                o.copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        6 => {
+            for (o, c) in out.chunks_exact_mut(3).zip(p.c.chunks_exact(4)) {
+                let w = (map(c[0]) & 0x3f)
+                    | ((map(c[1]) & 0x3f) << 6)
+                    | ((map(c[2]) & 0x3f) << 12)
+                    | ((map(c[3]) & 0x3f) << 18);
+                o[0] = w as u8;
+                o[1] = (w >> 8) as u8;
+                o[2] = (w >> 16) as u8;
+            }
+        }
+        10 => {
+            for (o, c) in out.chunks_exact_mut(5).zip(p.c.chunks_exact(4)) {
+                let w = u64::from(map(c[0]) & 0x03ff)
+                    | (u64::from(map(c[1]) & 0x03ff) << 10)
+                    | (u64::from(map(c[2]) & 0x03ff) << 20)
+                    | (u64::from(map(c[3]) & 0x03ff) << 30);
+                o[0] = w as u8;
+                o[1] = (w >> 8) as u8;
+                o[2] = (w >> 16) as u8;
+                o[3] = (w >> 24) as u8;
+                o[4] = (w >> 32) as u8;
+            }
+        }
+        13 => {
+            for (o, c) in out.chunks_exact_mut(13).zip(p.c.chunks_exact(8)) {
+                let t0 = u64::from(map(c[0]) & 0x1fff);
+                let t1 = u64::from(map(c[1]) & 0x1fff);
+                let t2 = u64::from(map(c[2]) & 0x1fff);
+                let t3 = u64::from(map(c[3]) & 0x1fff);
+                let t4 = u64::from(map(c[4]) & 0x1fff);
+                let t5 = u64::from(map(c[5]) & 0x1fff);
+                let t6 = u64::from(map(c[6]) & 0x1fff);
+                let t7 = u64::from(map(c[7]) & 0x1fff);
+                let lo = t0 | (t1 << 13) | (t2 << 26) | (t3 << 39) | (t4 << 52);
+                let hi = (t4 >> 12) | (t5 << 1) | (t6 << 14) | (t7 << 27);
+                o[..8].copy_from_slice(&lo.to_le_bytes());
+                o[8] = hi as u8;
+                o[9] = (hi >> 8) as u8;
+                o[10] = (hi >> 16) as u8;
+                o[11] = (hi >> 24) as u8;
+                o[12] = (hi >> 32) as u8;
+            }
+        }
+        18 => {
+            for (o, c) in out.chunks_exact_mut(9).zip(p.c.chunks_exact(4)) {
+                let t0 = u64::from(map(c[0]) & 0x0003_ffff);
+                let t1 = u64::from(map(c[1]) & 0x0003_ffff);
+                let t2 = u64::from(map(c[2]) & 0x0003_ffff);
+                let t3 = u64::from(map(c[3]) & 0x0003_ffff);
+                let lo = t0 | (t1 << 18) | (t2 << 36) | (t3 << 54);
+                o[..8].copy_from_slice(&lo.to_le_bytes());
+                o[8] = (t3 >> 10) as u8;
+            }
+        }
+        20 => {
+            for (o, c) in out.chunks_exact_mut(10).zip(p.c.chunks_exact(4)) {
+                let t0 = u64::from(map(c[0]) & 0x000f_ffff);
+                let t1 = u64::from(map(c[1]) & 0x000f_ffff);
+                let t2 = u64::from(map(c[2]) & 0x000f_ffff);
+                let t3 = u64::from(map(c[3]) & 0x000f_ffff);
+                let lo = t0 | (t1 << 20) | (t2 << 40) | (t3 << 60);
+                let hi = (t3 >> 4) as u16;
+                o[..8].copy_from_slice(&lo.to_le_bytes());
+                o[8..].copy_from_slice(&hi.to_le_bytes());
+            }
+        }
+        _ => pack_generic(p, bits, out, map),
+    }
+}
+
+/// Generic fallback for non-FIPS-204 widths.
+#[cold]
+#[inline(never)]
+fn pack_generic(p: &Poly, bits: u32, out: &mut [u8], map: impl Fn(i32) -> u32) {
     if let Some((g, gb)) = group(bits) {
-        // A group of coefficients at a time into one 128-bit word: the
-        // same bytes as the loop below, which is what every width without
-        // a whole-byte group takes. Signing packs `w1` this way on every
-        // attempt.
         let mask = (1u128 << bits) - 1;
         for (o, c) in out.chunks_exact_mut(gb).zip(p.c.chunks_exact(g)) {
             let mut acc = 0u128;
             for (i, &x) in c.iter().enumerate() {
-                debug_assert!(x >= 0, "simple_bit_pack takes unsigned coefficients");
-                acc |= ((x as u32 as u128) & mask) << (bits as usize * i);
+                acc |= (u128::from(map(x)) & mask) << (bits as usize * i);
             }
             o.copy_from_slice(&acc.to_le_bytes()[..gb]);
         }
@@ -111,8 +226,7 @@ pub fn simple_bit_pack(p: &Poly, bits: u32, out: &mut [u8]) {
     let mut at = 0;
 
     for &c in p.c.iter() {
-        debug_assert!(c >= 0, "simple_bit_pack takes unsigned coefficients");
-        window |= ((c as u64) & mask) << filled;
+        window |= (u64::from(map(c)) & mask) << filled;
         filled += bits;
         while filled >= 8 {
             out[at] = (window & 0xff) as u8;
@@ -141,19 +255,116 @@ const fn group(bits: u32) -> Option<(usize, usize)> {
 }
 
 /// FIPS 204 Algorithm 18. The inverse of [`simple_bit_pack`].
+#[inline]
 pub fn simple_bit_unpack(data: &[u8], bits: u32, p: &mut Poly) {
+    unpack_mapped(data, bits, p, |v| v as i32);
+}
+
+/// Core bit unpacker: extracts each `bits`-bit unsigned field and writes
+/// `map(field)` into `p`. Specialized for all seven FIPS 204 widths on `u32`/
+/// `u64` registers, with no intermediate stack buffer. Constant time.
+#[inline(always)]
+fn unpack_mapped(data: &[u8], bits: u32, p: &mut Poly, map: impl Fn(u32) -> i32) {
     assert_eq!(data.len(), packed_len(bits), "input length");
     assert!(bits > 0 && bits <= 32, "width out of range");
 
+    match bits {
+        3 => {
+            for (c, d) in p.c.chunks_exact_mut(8).zip(data.chunks_exact(3)) {
+                let w = u32::from(d[0]) | (u32::from(d[1]) << 8) | (u32::from(d[2]) << 16);
+                c[0] = map(w & 7);
+                c[1] = map((w >> 3) & 7);
+                c[2] = map((w >> 6) & 7);
+                c[3] = map((w >> 9) & 7);
+                c[4] = map((w >> 12) & 7);
+                c[5] = map((w >> 15) & 7);
+                c[6] = map((w >> 18) & 7);
+                c[7] = map((w >> 21) & 7);
+            }
+        }
+        4 => {
+            for (c, d) in p.c.chunks_exact_mut(8).zip(data.chunks_exact(4)) {
+                let w = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+                c[0] = map(w & 0x0f);
+                c[1] = map((w >> 4) & 0x0f);
+                c[2] = map((w >> 8) & 0x0f);
+                c[3] = map((w >> 12) & 0x0f);
+                c[4] = map((w >> 16) & 0x0f);
+                c[5] = map((w >> 20) & 0x0f);
+                c[6] = map((w >> 24) & 0x0f);
+                c[7] = map((w >> 28) & 0x0f);
+            }
+        }
+        6 => {
+            for (c, d) in p.c.chunks_exact_mut(4).zip(data.chunks_exact(3)) {
+                let w = u32::from(d[0]) | (u32::from(d[1]) << 8) | (u32::from(d[2]) << 16);
+                c[0] = map(w & 0x3f);
+                c[1] = map((w >> 6) & 0x3f);
+                c[2] = map((w >> 12) & 0x3f);
+                c[3] = map((w >> 18) & 0x3f);
+            }
+        }
+        10 => {
+            for (c, d) in p.c.chunks_exact_mut(4).zip(data.chunks_exact(5)) {
+                let w = u64::from(u32::from_le_bytes([d[0], d[1], d[2], d[3]]))
+                    | (u64::from(d[4]) << 32);
+                c[0] = map((w & 0x03ff) as u32);
+                c[1] = map(((w >> 10) & 0x03ff) as u32);
+                c[2] = map(((w >> 20) & 0x03ff) as u32);
+                c[3] = map(((w >> 30) & 0x03ff) as u32);
+            }
+        }
+        13 => {
+            for (c, d) in p.c.chunks_exact_mut(8).zip(data.chunks_exact(13)) {
+                let lo = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
+                let hi = u64::from(u32::from_le_bytes([d[8], d[9], d[10], d[11]]))
+                    | (u64::from(d[12]) << 32);
+                c[0] = map((lo & 0x1fff) as u32);
+                c[1] = map(((lo >> 13) & 0x1fff) as u32);
+                c[2] = map(((lo >> 26) & 0x1fff) as u32);
+                c[3] = map(((lo >> 39) & 0x1fff) as u32);
+                c[4] = map((((lo >> 52) | (hi << 12)) & 0x1fff) as u32);
+                c[5] = map(((hi >> 1) & 0x1fff) as u32);
+                c[6] = map(((hi >> 14) & 0x1fff) as u32);
+                c[7] = map(((hi >> 27) & 0x1fff) as u32);
+            }
+        }
+        18 => {
+            for (c, d) in p.c.chunks_exact_mut(4).zip(data.chunks_exact(9)) {
+                let lo = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
+                let hi = u64::from(d[8]);
+                c[0] = map((lo & 0x0003_ffff) as u32);
+                c[1] = map(((lo >> 18) & 0x0003_ffff) as u32);
+                c[2] = map(((lo >> 36) & 0x0003_ffff) as u32);
+                c[3] = map((((lo >> 54) | (hi << 10)) & 0x0003_ffff) as u32);
+            }
+        }
+        20 => {
+            for (c, d) in p.c.chunks_exact_mut(4).zip(data.chunks_exact(10)) {
+                let lo = u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]);
+                let hi = u64::from(u16::from_le_bytes([d[8], d[9]]));
+                c[0] = map((lo & 0x000f_ffff) as u32);
+                c[1] = map(((lo >> 20) & 0x000f_ffff) as u32);
+                c[2] = map(((lo >> 40) & 0x000f_ffff) as u32);
+                c[3] = map((((lo >> 60) | (hi << 4)) & 0x000f_ffff) as u32);
+            }
+        }
+        _ => unpack_generic(data, bits, p, map),
+    }
+}
+
+/// Generic fallback for non-FIPS-204 widths.
+#[cold]
+#[inline(never)]
+fn unpack_generic(data: &[u8], bits: u32, p: &mut Poly, map: impl Fn(u32) -> i32) {
     if let Some((g, gb)) = group(bits) {
-        // As in `simple_bit_pack`: a group at a time, the same values.
         let mask = (1u128 << bits) - 1;
         let mut word = [0u8; 16];
         for (c, d) in p.c.chunks_exact_mut(g).zip(data.chunks_exact(gb)) {
             word[..gb].copy_from_slice(d);
             let acc = u128::from_le_bytes(word);
             for (i, x) in c.iter_mut().enumerate() {
-                *x = ((acc >> (bits as usize * i)) & mask) as u32 as i32;
+                *x = map(((acc >> (bits as usize * i)) & mask) as u32);
             }
         }
         word.zeroize();
@@ -175,7 +386,7 @@ pub fn simple_bit_unpack(data: &[u8], bits: u32, p: &mut Poly) {
             at += 1;
             filled += 8;
         }
-        *c = (window & mask) as i32;
+        *c = map((window & mask) as u32);
         window >>= bits;
         filled -= bits;
     }
@@ -186,20 +397,15 @@ pub fn simple_bit_unpack(data: &[u8], bits: u32, p: &mut Poly) {
 /// The encoding stores `b - w`, which maps the range onto `[0, a + b]` and lets
 /// the unsigned packer do the work. Note the direction: `b - w`, not `w + a`.
 /// Both would be valid offset encodings and only one interoperates.
+#[inline]
 pub fn bit_pack(p: &Poly, b: i32, bits: u32, out: &mut [u8]) {
-    let mut shifted = Poly::ZERO;
-    for (o, &c) in shifted.c.iter_mut().zip(p.c.iter()) {
-        *o = b - c;
-    }
-    simple_bit_pack(&shifted, bits, out);
+    pack_mapped(p, bits, out, |c| (b - c) as u32);
 }
 
 /// FIPS 204 Algorithm 19. The inverse of [`bit_pack`].
+#[inline]
 pub fn bit_unpack(data: &[u8], b: i32, bits: u32, p: &mut Poly) {
-    simple_bit_unpack(data, bits, p);
-    for c in p.c.iter_mut() {
-        *c = b - *c;
-    }
+    unpack_mapped(data, bits, p, |v| b - v as i32);
 }
 
 /// FIPS 204 Algorithm 20. Pack a vector of hint polynomials.

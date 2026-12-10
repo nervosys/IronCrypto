@@ -240,6 +240,25 @@ pub fn power2round_poly(p: &Poly) -> (Poly, Poly) {
     (hi, lo)
 }
 
+/// [`power2round`] over a polynomial whose coefficients are already normalized
+/// into `[0, q)`, writing `(t1, t0)` into `(hi, lo)` in place.
+///
+/// Constant time: only an addition, an arithmetic right shift and a
+/// subtraction per coefficient, with no branch and no division. Skips
+/// [`reduce_q`] (which is the identity on `[0, q)`) and avoids returning two
+/// polynomials by value.
+pub(crate) fn power2round_normalized_poly(p: &Poly, hi: &mut Poly, lo: &mut Poly) {
+    for ((&r, h), l) in p.c.iter().zip(hi.c.iter_mut()).zip(lo.c.iter_mut()) {
+        debug_assert!(
+            (0..Q).contains(&r),
+            "power2round_normalized_poly input out of [0, q)"
+        );
+        let r1 = (r + (1 << (D - 1)) - 1) >> D;
+        *h = r1;
+        *l = r - (r1 << D);
+    }
+}
+
 /// [`decompose`] over a whole polynomial, giving `(w1, w0)`.
 pub fn decompose_poly(p: &Poly, gamma2: i32) -> (Poly, Poly) {
     let mut hi = Poly::ZERO;
@@ -466,6 +485,22 @@ mod tests {
         let r = r.rem_euclid(Q);
         let r0 = mod_pm_branching(r, 1 << D);
         ((r - r0) >> D, r0)
+    }
+
+    #[test]
+    fn power2round_normalized_matches_power2round_for_every_residue() {
+        let mut base = 0i32;
+        while base < Q {
+            let p = Poly {
+                c: core::array::from_fn(|i| (base + i as i32).min(Q - 1)),
+            };
+            let (want_hi, want_lo) = power2round_poly(&p);
+            let (mut got_hi, mut got_lo) = (Poly::ZERO, Poly::ZERO);
+            power2round_normalized_poly(&p, &mut got_hi, &mut got_lo);
+            assert_eq!(got_hi, want_hi, "hi from {base}");
+            assert_eq!(got_lo, want_lo, "lo from {base}");
+            base += N as i32;
+        }
     }
 
     /// FIPS 204 Algorithm 36 as written: the oracle for `decompose`.

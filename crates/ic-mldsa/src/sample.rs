@@ -247,23 +247,69 @@ pub(crate) fn rej_bounded_block(
     block: &[u8],
     eta: i32,
 ) -> usize {
-    for &b in block.iter() {
-        if filled >= N {
-            break;
+    match eta {
+        2 => {
+            for &b in block.iter() {
+                if filled >= N {
+                    break;
+                }
+                let lo = (b & 0x0f) as i32;
+                let hi = (b >> 4) as i32;
+                if lo < 15 {
+                    out.c[filled] = 2 - (lo - 5 * ((205 * lo) >> 10));
+                    filled += 1;
+                    if filled >= N {
+                        break;
+                    }
+                }
+                if hi < 15 {
+                    out.c[filled] = 2 - (hi - 5 * ((205 * hi) >> 10));
+                    filled += 1;
+                }
+            }
+            filled
         }
-        if let Some(z) = coeff_from_half_byte(b & 0x0f, eta) {
-            out.c[filled] = z;
-            filled += 1;
+        4 => {
+            for &b in block.iter() {
+                if filled >= N {
+                    break;
+                }
+                let lo = (b & 0x0f) as i32;
+                let hi = (b >> 4) as i32;
+                if lo < 9 {
+                    out.c[filled] = 4 - lo;
+                    filled += 1;
+                    if filled >= N {
+                        break;
+                    }
+                }
+                if hi < 9 {
+                    out.c[filled] = 4 - hi;
+                    filled += 1;
+                }
+            }
+            filled
         }
-        if filled >= N {
-            break;
-        }
-        if let Some(z) = coeff_from_half_byte(b >> 4, eta) {
-            out.c[filled] = z;
-            filled += 1;
+        _ => {
+            for &b in block.iter() {
+                if filled >= N {
+                    break;
+                }
+                if let Some(z) = coeff_from_half_byte(b & 0x0f, eta) {
+                    out.c[filled] = z;
+                    filled += 1;
+                }
+                if filled >= N {
+                    break;
+                }
+                if let Some(z) = coeff_from_half_byte(b >> 4, eta) {
+                    out.c[filled] = z;
+                    filled += 1;
+                }
+            }
+            filled
         }
     }
-    filled
 }
 
 /// One polynomial of `ExpandMask` (FIPS 204 Algorithm 34).

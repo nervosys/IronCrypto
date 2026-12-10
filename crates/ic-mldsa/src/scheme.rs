@@ -212,7 +212,8 @@ macro_rules! ml_dsa {
         use $crate::encode::{hint_bools, hint_pack, hint_unpack};
         use $crate::poly::{Poly, N};
         use $crate::rounding::{
-            form_z, hint_bits, low_check, normalize_high, power2round_poly, reduce_sum, use_hint, Flags, D,
+            form_z, hint_bits, low_check, normalize_high, power2round_normalized_poly, reduce_sum,
+            use_hint, Flags, D,
         };
         #[cfg(test)]
         use $crate::rounding::{decompose_poly, make_hint_poly, use_hint_poly};
@@ -1177,6 +1178,139 @@ macro_rules! ml_dsa {
                     }
                 }
             }
+
+            /// The held-matrix PCT catches a corrupted byte in every region
+            /// of `pk` (`rho`, `t1`) and `sk` (`rho`, `tr`, `s1`, `s2`, `t0`),
+            /// as well as a simultaneous `rho` mismatch against the cached `A`.
+            #[cfg(feature = "std")]
+            #[test]
+            fn pct_with_held_matrix_catches_every_corruption() {
+                const PROBE: &[u8] = b"ic-mldsa/pairwise-consistency";
+                for seed in 0..4u8 {
+                    let xi = [seed.wrapping_mul(31) ^ 0x2a; 32];
+                    let mut pk = [0u8; PUBLIC_KEY_LEN];
+                    let mut sk = [0u8; SECRET_KEY_LEN];
+                    let mut heap = SignHeap::zeroed();
+                    let rho = keygen_inner_held(&xi, &mut pk, &mut sk, &mut heap);
+                    assert!(
+                        pct_with_held_matrix(&pk, &sk, &rho, PROBE, &mut heap),
+                        "uncorrupted pair must pass PCT, seed {seed}"
+                    );
+
+                    // Corrupt `pk` (`rho` and `t1`) and `sk` (`rho`, `tr`, `s1`)
+                    // by a single bit: every one must fail PCT.
+                    for (label, in_pk, at) in [
+                        ("pk rho start", true, 0usize),
+                        ("pk rho end", true, 31),
+                        ("pk t1 start", true, 32),
+                        ("pk t1 end", true, PUBLIC_KEY_LEN - 1),
+                        ("sk rho start", false, 0usize),
+                        ("sk rho end", false, 31),
+                        ("sk tr start", false, 64),
+                        ("sk tr end", false, 127),
+                        ("sk s1 start", false, SK_S1_AT),
+                        ("sk s1 end", false, SK_S2_AT - 1),
+                    ] {
+                        let (mut bad_pk, mut bad_sk) = (pk, sk);
+                        if in_pk {
+                            bad_pk[at] ^= 0x01;
+                        } else {
+                            bad_sk[at] ^= 0x01;
+                        }
+                        assert!(
+                            !pct_with_held_matrix(&bad_pk, &bad_sk, &rho, PROBE, &mut heap),
+                            "PCT accepted corrupted {label}, seed {seed}"
+                        );
+                        assert!(
+                            !pct_streamed(&bad_pk, &bad_sk, PROBE),
+                            "streamed PCT accepted corrupted {label}, seed {seed}"
+                        );
+                    }
+
+                    // Corrupt `sk` `s2` out of `[-eta, eta]` (`0xff` exceeds `2*eta`
+                    // for both eta=2 and eta=4) and corrupt `t0` by flipping every
+                    // bit in the region (a single LSB flip in `s2` or `t0` changes
+                    // `w - c*s2 + c*t0` by at most `±1` per coefficient and can still
+                    // yield a valid signature under FIPS 204): held-matrix PCT must
+                    // reject both and agree with streamed PCT on single-bit flips too.
+                    for (label, at) in [
+                        ("sk s2 start", SK_S2_AT),
+                        ("sk s2 end", SK_T0_AT - 1),
+                    ] {
+                        let mut bad_sk = sk;
+                        bad_sk[at] = 0xff;
+                        assert!(
+                            !pct_with_held_matrix(&pk, &bad_sk, &rho, PROBE, &mut heap),
+                            "PCT accepted out-of-range {label}, seed {seed}"
+                        );
+                        assert!(
+                            !pct_streamed(&pk, &bad_sk, PROBE),
+                            "streamed PCT accepted out-of-range {label}, seed {seed}"
+                        );
+                        let mut bit_sk = sk;
+                        bit_sk[at] ^= 0x01;
+                        assert_eq!(
+                            pct_with_held_matrix(&pk, &bit_sk, &rho, PROBE, &mut heap),
+                            pct_streamed(&pk, &bit_sk, PROBE),
+                            "held and streamed PCT disagreed on {label}, seed {seed}"
+                        );
+                    }
+                    {
+                        let mut bad_sk = sk;
+                        for b in &mut bad_sk[SK_T0_AT..SECRET_KEY_LEN] {
+                            *b ^= 0xff;
+                        }
+                        assert!(
+                            !pct_with_held_matrix(&pk, &bad_sk, &rho, PROBE, &mut heap),
+                            "PCT accepted corrupted sk t0, seed {seed}"
+                        );
+                        assert!(
+                            !pct_streamed(&pk, &bad_sk, PROBE),
+                            "streamed PCT accepted corrupted sk t0, seed {seed}"
+                        );
+                        for (label, at) in [("sk t0 start", SK_T0_AT), ("sk t0 end", SECRET_KEY_LEN - 1)] {
+                            let mut bit_sk = sk;
+                            bit_sk[at] ^= 0x01;
+                            assert_eq!(
+                                pct_with_held_matrix(&pk, &bit_sk, &rho, PROBE, &mut heap),
+                                pct_streamed(&pk, &bit_sk, PROBE),
+                                "held and streamed PCT disagreed on {label}, seed {seed}"
+                            );
+                        }
+                    }
+
+                    // Even if both `pk[..32]` and `sk[..32]` are altered identically
+                    // so they still match each other, they no longer match `A`'s `rho`.
+                    let mut bad_pk = pk;
+                    let mut bad_sk = sk;
+                    bad_pk[7] ^= 0x80;
+                    bad_sk[7] ^= 0x80;
+                    assert!(
+                        !pct_with_held_matrix(&bad_pk, &bad_sk, &rho, PROBE, &mut heap),
+                        "PCT accepted mismatched rho against cached A, seed {seed}"
+                    );
+                }
+            }
+
+            /// Overlapped `keygen` matches `keygen_streamed` byte for byte at
+            /// both 4-lane and 8-lane Keccak widths.
+            #[cfg(feature = "std")]
+            #[test]
+            fn overlapped_keygen_matches_streamed_at_both_widths() {
+                for width in [4usize, 8] {
+                    $crate::lanes::WIDTH.with(|w| w.set(width));
+                    for seed in 0..4u8 {
+                        let xi = [seed.wrapping_mul(53) ^ 0x8c; 32];
+                        let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                        let (mut pk_s, mut sk_s) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+                        assert!(keygen(&xi, &mut pk, &mut sk));
+                        assert!(keygen_streamed(&xi, &mut pk_s, &mut sk_s));
+                        assert_eq!(pk, pk_s, "pk, width {width}, seed {seed}");
+                        assert_eq!(sk, sk_s, "sk, width {width}, seed {seed}");
+                    }
+                    $crate::lanes::WIDTH.with(|w| w.set(0));
+                }
+            }
         }
 
         /// Generate a key pair from a 32-byte seed.
@@ -1230,18 +1364,33 @@ macro_rules! ml_dsa {
             // outside `keygen_inner`'s guards, on values derived from the new
             // secret key: the vector registers are cleared after them too.
             let _wipe = ic_core::vregs::Wipe::new();
-            keygen_inner::<STREAMED>(xi, pk, sk);
-
-            // Sign a fixed message and verify it. For a signature scheme that is the
-            // whole meaning of "these two halves belong together", and it is the check
-            // that catches a public key that does not correspond to the secret one --
-            // a failure that would otherwise appear only at the far end, as signatures
-            // that never verify.
             const PROBE: &[u8] = b"ic-mldsa/pairwise-consistency";
-            let mut sig = [0u8; SIGNATURE_LEN];
-            // `sign_deterministic` and `verify`, or their streamed forms.
-            let ok = sign_framed::<STREAMED>(sk, DOMAIN_PURE, &[PROBE], b"", &[0u8; 32], &mut sig)
-                && verify_framed::<STREAMED>(pk, DOMAIN_PURE, &[PROBE], b"", &sig);
+
+            // Sign a fixed message and verify it against the finished `pk` and
+            // `sk` byte buffers (FIPS 140-3 §10.3.A.2). With `std` and
+            // `!STREAMED`, `keygen_inner_held` and `pct_with_held_matrix` share
+            // one heap allocation holding the public NTT matrix `A` (whose seed
+            // `rho` is verified against both `pk[..32]` and `sk[..32]`), while
+            // decoding every secret and public component afresh from `sk`/`pk`.
+            #[cfg(feature = "std")]
+            let ok = if !STREAMED {
+                let mut heap = SignHeap::zeroed();
+                let rho = keygen_inner_held(xi, pk, sk, &mut heap);
+                let ok = pct_with_held_matrix(pk, sk, &rho, PROBE, &mut heap);
+                drop(heap);
+                ok
+            } else {
+                keygen_inner_streamed(xi, pk, sk);
+                pct_streamed(pk, sk, PROBE)
+            };
+
+            #[cfg(not(feature = "std"))]
+            let ok = {
+                let _ = STREAMED;
+                keygen_inner_streamed(xi, pk, sk);
+                pct_streamed(pk, sk, PROBE)
+            };
+
             if !ok {
                 pk.fill(0);
                 sk.fill(0);
@@ -1249,24 +1398,208 @@ macro_rules! ml_dsa {
                 // only this call.
                 ic_core::module::enter_error_state();
             }
-            // The verification above runs below this frame, after the scrub in
-            // `sign_framed` has returned, so it is scrubbed here.
+            // Key generation, PCT signing, and PCT verification each run in
+            // their own `inline(never)` frame below this one, so a single scrub
+            // here covers all three.
             #[cfg(feature = "std")]
             ic_core::stack_scrub::<{ crate::scheme::STACK_SCRUB }>();
             ok
         }
 
-        /// Kept out of line so that its frame is gone before `keygen` signs its
-        /// consistency probe, rather than sitting under the signing frame.
+        /// Hosted `keygen` body: populates `pk`, `sk`, and the public NTT
+        /// matrix `A` in `heap.0[..HEAP_S]`, wiping all secret scratch in
+        /// `heap` before returning `rho`.
+        ///
+        /// Kept out of line so its frame is gone before `pct_with_held_matrix`
+        /// runs, rather than sitting underneath the PCT frame.
+        #[cfg(feature = "std")]
         #[inline(never)]
-        fn keygen_inner<const STREAMED: bool>(
+        fn keygen_inner_held(
+            xi: &[u8; SEED_LEN],
+            pk: &mut [u8; PUBLIC_KEY_LEN],
+            sk: &mut [u8; SECRET_KEY_LEN],
+            heap: &mut SignHeap,
+        ) -> [u8; 32] {
+            // Intel's MCDT mitigation and a vector-register clear, for the
+            // whole operation: see `crate::scheme::mcdt_and_wipe`.
+            let _guards = crate::scheme::mcdt_and_wipe();
+            // The k and l bytes are part of the hash input: two parameter sets
+            // with the same seed must not share an expansion.
+            let mut expanded = [0u8; 128];
+            h(&[xi, &[K as u8], &[L as u8]], &mut expanded);
+            let mut rho = [0u8; 32];
+            let mut rho_prime = [0u8; 64];
+            let mut key = [0u8; 32];
+            rho.copy_from_slice(&expanded[..32]);
+            rho_prime.copy_from_slice(&expanded[32..96]);
+            key.copy_from_slice(&expanded[96..]);
+            expanded.zeroize();
+
+            pk[..32].copy_from_slice(&rho);
+            sk[..32].copy_from_slice(&rho);
+            sk[32..64].copy_from_slice(&key);
+            key.zeroize();
+
+            let (a_slice, rest) = heap.0.split_at_mut(HEAP_S);
+            let s_buf = &mut rest[..L + K];
+            if $crate::lanes::parallel() {
+                let mut tr = [0u8; 64];
+                $crate::lanes::keygen_with_hash::<K, L>(
+                    &rho,
+                    &rho_prime,
+                    ETA,
+                    ETA_BITS,
+                    a_slice,
+                    s_buf,
+                    pk,
+                    &mut sk[SK_S1_AT..],
+                    &mut tr,
+                );
+                sk[64..128].copy_from_slice(&tr);
+            } else {
+                expand_s(&rho_prime, s_buf);
+                let (s1_hat, s2_drawn) = s_buf.split_at_mut(L);
+                for (p, chunk) in s1_hat.iter_mut().zip(sk[SK_S1_AT..SK_S2_AT].chunks_mut(S_LEN)) {
+                    bit_pack(p, ETA, ETA_BITS, chunk);
+                    p.ntt();
+                }
+                sample_a(&rho, a_slice);
+                let a = HeldRows(a_slice);
+                let mut t1 = Poly::ZERO;
+                let mut t0 = Poly::ZERO;
+                for (r, s2) in s2_drawn.iter().enumerate() {
+                    bit_pack(s2, ETA, ETA_BITS, &mut sk[SK_S2_AT + r * S_LEN..][..S_LEN]);
+                    let mut t = a.row_times(r, s1_hat);
+                    t.add_assign(s2);
+                    t.normalize();
+                    power2round_normalized_poly(&t, &mut t1, &mut t0);
+                    simple_bit_pack(&t1, T1_BITS, &mut pk[32 + r * T1_LEN..][..T1_LEN]);
+                    bit_pack(
+                        &t0,
+                        1 << (D - 1),
+                        T0_BITS,
+                        &mut sk[SK_T0_AT + r * T0_LEN..][..T0_LEN],
+                    );
+                    t.zeroize();
+                    t0.zeroize();
+                }
+                let mut tr = [0u8; 64];
+                h(&[&pk[..]], &mut tr);
+                sk[64..128].copy_from_slice(&tr);
+            }
+            rho_prime.zeroize();
+            // Wipe all secret slots (`s1`, `s2`) so PCT signing cannot see any
+            // state left over from key generation and must decode from `sk`.
+            heap.wipe();
+            rho
+        }
+
+        /// Pairwise consistency test (FIPS 140-3 §10.3.A.2) reusing the public
+        /// NTT matrix `A` already expanded in `heap.0[..HEAP_S]` for `rho`.
+        ///
+        /// Validates the finished `pk` and `sk` buffers: verifies both encoded
+        /// seeds match `rho`, decodes every secret component (`key`, `tr`,
+        /// `s1`, `s2`, `t0`) from `sk` to produce a full signature over
+        /// `probe`, and verifies that signature against `pk` (recomputing
+        /// `tr = H(pk, 64)` and decoding every `t1` row from `pk`).
+        #[cfg(feature = "std")]
+        #[inline(never)]
+        fn pct_with_held_matrix(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            sk: &[u8; SECRET_KEY_LEN],
+            rho: &[u8; 32],
+            probe: &[u8],
+            heap: &mut SignHeap,
+        ) -> bool {
+            if !ic_core::ct::verify(&pk[..32], rho) || !ic_core::ct::verify(&sk[..32], rho) {
+                return false;
+            }
+            let mut sig = [0u8; SIGNATURE_LEN];
+            if !pct_sign_with_held_matrix(sk, probe, heap, &mut sig) {
+                return false;
+            }
+            let mut tr = [0u8; 64];
+            h(&[&pk[..]], &mut tr);
+            let (prefix, ok) = message_prefix(DOMAIN_PURE, b"");
+            if !ok {
+                return false;
+            }
+            let mut mu = [0u8; MU_LEN];
+            let framed = Framed::new(&tr, &prefix, b"", &[probe]);
+            h(framed.as_slice(), &mut mu);
+            verify_mu_with(&mu, &sig, |c, z, hints| {
+                let a = HeldRows(&heap.0[..HEAP_S]);
+                w1_encoded_rows(&a, c, z, hints, |c_hat, r| {
+                    let mut t1 = Poly::ZERO;
+                    simple_bit_unpack(&pk[32 + r * T1_LEN..][..T1_LEN], T1_BITS, &mut t1);
+                    for coeff in t1.c.iter_mut() {
+                        *coeff <<= D;
+                    }
+                    t1.ntt();
+                    c_hat.pointwise(&t1)
+                })
+            })
+        }
+
+        /// Signing half of [`pct_with_held_matrix`], out of line so its frame
+        /// does not sit under the verification half.
+        #[cfg(feature = "std")]
+        #[inline(never)]
+        fn pct_sign_with_held_matrix(
+            sk: &[u8; SECRET_KEY_LEN],
+            probe: &[u8],
+            heap: &mut SignHeap,
+            sig: &mut [u8; SIGNATURE_LEN],
+        ) -> bool {
+            // Intel's MCDT mitigation and a vector-register clear for the PCT
+            // signing phase (same contract as `sign_mu_core`).
+            let _guards = crate::scheme::mcdt_and_wipe();
+            let (prefix, ok) = message_prefix(DOMAIN_PURE, b"");
+            if !ok {
+                return false;
+            }
+            let mut k = SigningKey::EMPTY;
+            sk_decode_into(sk, &mut k);
+            let mut mu = [0u8; MU_LEN];
+            let framed = Framed::new(&k.tr, &prefix, b"", &[probe]);
+            h(framed.as_slice(), &mut mu);
+            if !heap.load_secrets(sk) {
+                heap.wipe();
+                return false;
+            }
+            let mut rho_prime = [0u8; 64];
+            h(&[&k.key, &[0u8; 32], &mu], &mut rho_prime);
+            let signed = {
+                let (a, secrets, z, w) = heap.parts(sk);
+                sign_attempts(&a, &secrets, &mut HeldMask(z), w, &mu, &rho_prime, sig)
+            };
+            rho_prime.zeroize();
+            heap.wipe();
+            signed
+        }
+
+        /// Allocation-free pairwise consistency test for [`keygen_streamed`]
+        /// and `no_std` builds. Kept out of line so `sig` lives below
+        /// `keygen_with`'s scrub point.
+        #[inline(never)]
+        fn pct_streamed(
+            pk: &[u8; PUBLIC_KEY_LEN],
+            sk: &[u8; SECRET_KEY_LEN],
+            probe: &[u8],
+        ) -> bool {
+            let mut sig = [0u8; SIGNATURE_LEN];
+            sign_framed_inner::<true>(sk, DOMAIN_PURE, &[probe], b"", &[0u8; 32], &mut sig)
+                && verify_framed::<true>(pk, DOMAIN_PURE, &[probe], b"", &sig)
+        }
+
+        /// Allocation-free `keygen` body (`keygen_streamed` and `no_std`).
+        /// Kept out of line so its frame is gone before `pct_streamed` runs.
+        #[inline(never)]
+        fn keygen_inner_streamed(
             xi: &[u8; SEED_LEN],
             pk: &mut [u8; PUBLIC_KEY_LEN],
             sk: &mut [u8; SECRET_KEY_LEN],
         ) {
-            // Whether `s1`, `s2` and `A` are held on the heap: with `std`,
-            // unless the caller asked to stream.
-            let held = cfg!(feature = "std") && !STREAMED;
             // Intel's MCDT mitigation and a vector-register clear, for the
             // whole operation: see `crate::scheme::mcdt_and_wipe`.
             let _guards = crate::scheme::mcdt_and_wipe();
@@ -1290,47 +1623,29 @@ macro_rules! ml_dsa {
             sk[32..64].copy_from_slice(&key);
             key.zeroize();
 
-            // ExpandS: s1, then s2, with nonces 0..l+k. s1 is kept only in the
-            // transform domain, the form every row of A*s1 needs. Held, both
-            // are drawn together, four or eight streams at a time, onto the
-            // heap, wiped when `heap` drops. Streamed, s1 is held on the stack
-            // and each row of s2 drawn where it is used.
-            #[cfg(feature = "std")]
-            let mut heap = WipedPolys(std::vec::Vec::new());
-            let mut s1_store = [Poly::ZERO; L];
-            // Without `std` there is no held path to break out of.
-            #[cfg_attr(not(feature = "std"), allow(unused_labels))]
-            let (s1_hat, s2_drawn): (&mut [Poly], &[Poly]) = 'drawn: {
-                #[cfg(feature = "std")]
-                if held {
-                    heap.0 = std::vec![Poly::ZERO; L + K];
-                    expand_s(&rho_prime, &mut heap.0);
-                    let (s1, s2) = heap.0.split_at_mut(L);
-                    break 'drawn (s1, s2);
-                }
-                for (i, p) in s1_store.iter_mut().enumerate() {
-                    *p = rej_bounded_poly(&rho_prime, i as u16, ETA);
-                }
-                (&mut s1_store[..], &[])
-            };
-            for (p, chunk) in s1_hat.iter_mut().zip(sk[SK_S1_AT..SK_S2_AT].chunks_mut(S_LEN)) {
+            let mut s1_hat = [Poly::ZERO; L];
+            for (i, (p, chunk)) in s1_hat
+                .iter_mut()
+                .zip(sk[SK_S1_AT..SK_S2_AT].chunks_mut(S_LEN))
+                .enumerate()
+            {
+                *p = rej_bounded_poly(&rho_prime, i as u16, ETA);
                 bit_pack(p, ETA, ETA_BITS, chunk);
                 p.ntt();
             }
 
             // t = A*s1 + s2, a row at a time, each row split and encoded at once.
-            let a = matrix::<STREAMED>(&rho);
+            let a = StreamedMatrix(&rho);
+            let mut t1 = Poly::ZERO;
+            let mut t0 = Poly::ZERO;
             for r in 0..K {
-                let mut s2 = if held {
-                    s2_drawn[r]
-                } else {
-                    rej_bounded_poly(&rho_prime, (L + r) as u16, ETA)
-                };
+                let mut s2 = rej_bounded_poly(&rho_prime, (L + r) as u16, ETA);
                 bit_pack(&s2, ETA, ETA_BITS, &mut sk[SK_S2_AT + r * S_LEN..][..S_LEN]);
 
-                let mut t = a.row_times(r, s1_hat).add(&s2);
+                let mut t = a.row_times(r, &s1_hat);
+                t.add_assign(&s2);
                 t.normalize();
-                let (t1, mut t0) = power2round_poly(&t);
+                power2round_normalized_poly(&t, &mut t1, &mut t0);
                 simple_bit_pack(&t1, T1_BITS, &mut pk[32 + r * T1_LEN..][..T1_LEN]);
                 bit_pack(&t0, 1 << (D - 1), T0_BITS, &mut sk[SK_T0_AT + r * T0_LEN..][..T0_LEN]);
 
@@ -1338,10 +1653,8 @@ macro_rules! ml_dsa {
                 t.zeroize();
                 t0.zeroize();
             }
-            if !held {
-                for p in s1_store.iter_mut() {
-                    p.zeroize();
-                }
+            for p in s1_hat.iter_mut() {
+                p.zeroize();
             }
             rho_prime.zeroize();
 
@@ -1454,16 +1767,11 @@ macro_rules! ml_dsa {
         #[cfg(any(test, feature = "std"))]
         fn sample_a(rho: &[u8; 32], a: &mut [Poly]) {
             if $crate::lanes::parallel() {
-                let mut tasks = std::vec::Vec::with_capacity(K * L);
-                for r in 0..K {
-                    for s in 0..L {
-                        tasks.push(Task::Uniform {
-                            rho,
-                            index: [s as u8, r as u8],
-                            slot: r * L + s,
-                        });
-                    }
-                }
+                let tasks: [Task<'_>; K * L] = core::array::from_fn(|i| Task::Uniform {
+                    rho,
+                    index: [(i % L) as u8, (i / L) as u8],
+                    slot: i,
+                });
                 $crate::lanes::run(&tasks, a);
             } else {
                 for (i, p) in a.iter_mut().enumerate().take(K * L) {
@@ -1535,13 +1843,7 @@ macro_rules! ml_dsa {
         #[cfg(any(test, feature = "std"))]
         fn expand_mask(rho_prime: &[u8; 64], kappa: u16, y: &mut [Poly]) {
             if $crate::lanes::parallel() {
-                let tasks: [Task<'_>; L] = core::array::from_fn(|s| Task::Mask {
-                    seed: rho_prime,
-                    index: (kappa + s as u16).to_le_bytes(),
-                    gamma1: GAMMA1,
-                    slot: s,
-                });
-                $crate::lanes::run(&tasks, y);
+                $crate::lanes::expand_mask(rho_prime, kappa, GAMMA1, &mut y[..L]);
             } else {
                 for (s, p) in y.iter_mut().enumerate().take(L) {
                     *p = expand_mask_poly(rho_prime, kappa + s as u16, GAMMA1);
@@ -1591,27 +1893,41 @@ macro_rules! ml_dsa {
 
         #[cfg(any(test, feature = "std"))]
         impl SignHeap {
-            /// `None`, with nothing secret left behind, if `s1` or `s2` in
-            /// `sk` has a coefficient outside [-eta, eta]: the refusal
-            /// [`secrets_in_range`] makes, on the values decoded here.
-            fn new(rho: &[u8; 32], sk: &[u8; SECRET_KEY_LEN]) -> Option<Self> {
-                let mut heap = SignHeap(std::vec![Poly::ZERO; HEAP_LEN]);
-                let (a, rest) = heap.0.split_at_mut(HEAP_S);
-                sample_a(rho, a);
+            /// Fresh zero-initialised heap allocation sized for `A`, `s1`/`s2`,
+            /// `y`/`z`, and `w`.
+            fn zeroed() -> Self {
+                SignHeap(std::vec![Poly::ZERO; HEAP_LEN])
+            }
+
+            /// Decode and NTT `s1` and `s2` from `sk` into `self.0[HEAP_S..HEAP_Z]`,
+            /// checking every coefficient lies in `[-eta, eta]` in constant time.
+            fn load_secrets(&mut self, sk: &[u8; SECRET_KEY_LEN]) -> bool {
                 // s1 and s2 are adjacent in `sk` with the same width, so row
                 // `i` of both together is at `SK_S1_AT + i * S_LEN`. A field
                 // `x` decodes to `eta - x`, so `x > 2 eta` is a coefficient
                 // below `-eta`; as in `secrets_in_range`, no branch depends
                 // on one, only on whether any was.
                 let mut over = 0i32;
-                for (p, chunk) in rest.iter_mut().zip(sk[SK_S1_AT..SK_T0_AT].chunks(S_LEN)) {
+                for (p, chunk) in self.0[HEAP_S..HEAP_Z]
+                    .iter_mut()
+                    .zip(sk[SK_S1_AT..SK_T0_AT].chunks(S_LEN))
+                {
                     bit_unpack(chunk, ETA, ETA_BITS, p);
                     for &c in p.c.iter() {
                         over |= c + ETA;
                     }
                     p.ntt();
                 }
-                (over >= 0).then_some(heap)
+                over >= 0
+            }
+
+            /// `None`, with nothing secret left behind, if `s1` or `s2` in
+            /// `sk` has a coefficient outside [-eta, eta]: the refusal
+            /// [`secrets_in_range`] makes, on the values decoded here.
+            fn new(rho: &[u8; 32], sk: &[u8; SECRET_KEY_LEN]) -> Option<Self> {
+                let mut heap = Self::zeroed();
+                sample_a(rho, &mut heap.0[..HEAP_S]);
+                heap.load_secrets(sk).then_some(heap)
             }
 
             /// `A`, the secrets, `y`/`z` and `w`, borrowed apart.
@@ -1640,19 +1956,6 @@ macro_rules! ml_dsa {
         impl Drop for SignHeap {
             fn drop(&mut self) {
                 self.wipe();
-            }
-        }
-
-        /// Secret polynomials on the heap, wiped on drop.
-        #[cfg(feature = "std")]
-        struct WipedPolys(std::vec::Vec<Poly>);
-
-        #[cfg(feature = "std")]
-        impl Drop for WipedPolys {
-            fn drop(&mut self) {
-                for p in self.0.iter_mut() {
-                    p.zeroize();
-                }
             }
         }
 
