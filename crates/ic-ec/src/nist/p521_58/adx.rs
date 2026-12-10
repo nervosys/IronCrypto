@@ -191,7 +191,7 @@ const P: [u64; 9] = [
 /// folded into the bottom (2^521 = 1), which leaves the value below
 /// 2^521 + 2^55, then p subtracted where that reached it, by a mask behind
 /// a barrier.
-fn canonical(w: &[u64; 9]) -> [u64; 9] {
+pub(super) fn canonical(w: &[u64; 9]) -> [u64; 9] {
     let mut v = *w;
     let top = v[8] >> 9;
     v[8] &= 0x1ff;

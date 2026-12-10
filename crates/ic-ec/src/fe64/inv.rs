@@ -342,6 +342,45 @@ struct State {
     zeta: i64,
 }
 
+/// `[f, _] <- t * [f, g] / 2^62`, skipping `g` on the last round where only
+/// the sign of `f` (`f[4]`) is read.
+#[inline(always)]
+fn update_f_only(f: &mut [i64; 5], g: &[i64; 5], t: &Trans) {
+    let (u, v) = (t.u, t.v);
+    let mut cf = m(u, f[0]).wrapping_add(m(v, g[0]));
+    debug_assert_eq!(cf as u64 & M62, 0);
+    cf >>= 62;
+    for i in 1..5 {
+        cf = cf.wrapping_add(m(u, f[i])).wrapping_add(m(v, g[i]));
+        f[i - 1] = (cf as u64 & M62) as i64;
+        cf >>= 62;
+    }
+    f[4] = cf as i64;
+}
+
+/// `[d, _] <- t * [d, e] / 2^62 (mod p)`, skipping `e` on the last round.
+#[inline(always)]
+fn update_d_only(d: &mut [i64; 5], e: &[i64; 5], t: &Trans) {
+    let (u, v) = (t.u, t.v);
+    let sd = d[4] >> 63;
+    let se = e[4] >> 63;
+    let mut md = (u & sd).wrapping_add(v & se);
+    let mut cd = m(u, d[0]).wrapping_add(m(v, e[0]));
+    md = md.wrapping_sub((P_INV62.wrapping_mul(cd as u64).wrapping_add(md as u64) & M62) as i64);
+    cd = cd.wrapping_add(m(P[0], md));
+    debug_assert_eq!(cd as u64 & M62, 0);
+    cd >>= 62;
+    for i in 1..5 {
+        cd = cd.wrapping_add(m(u, d[i])).wrapping_add(m(v, e[i]));
+        if P[i] != 0 {
+            cd = cd.wrapping_add(m(P[i], md));
+        }
+        d[i - 1] = (cd as u64 & M62) as i64;
+        cd >>= 62;
+    }
+    d[4] = cd as i64;
+}
+
 /// One round: 60 divsteps on the low words, then their matrix applied to
 /// the full-width values.
 #[inline(never)]
@@ -374,7 +413,14 @@ pub(super) fn invert(x: [u64; 4]) -> [u64; 4] {
     };
     // Ten rounds of 60, written out rather than looped: the count is fixed,
     // and as calls they leave no loop branch in the compiled code for the
-    // constant-time gate to have to tell from a secret one.
+    // constant-time gate to have to tell from a secret one. Round 0 inlines
+    // so constant `d = 0, e = 1, f = P` folds; round 9 drops dead `g` and `e`.
+    {
+        let (z, t) = divsteps_60(st.zeta, st.f[0] as u64, st.g[0] as u64);
+        st.zeta = z;
+        update_fg(&mut st.f, &mut st.g, &t);
+        update_de(&mut st.d, &mut st.e, &t);
+    }
     round(&mut st);
     round(&mut st);
     round(&mut st);
@@ -383,8 +429,11 @@ pub(super) fn invert(x: [u64; 4]) -> [u64; 4] {
     round(&mut st);
     round(&mut st);
     round(&mut st);
-    round(&mut st);
-    round(&mut st);
+    {
+        let (_z, t) = divsteps_60(st.zeta, st.f[0] as u64, st.g[0] as u64);
+        update_f_only(&mut st.f, &st.g, &t);
+        update_d_only(&mut st.d, &st.e, &t);
+    }
     let State { mut d, f, .. } = st;
     // g is now zero and f is +-1, its sign that of the top limb; d is +-x^-1.
     normalize(&mut d, f[4]);

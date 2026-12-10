@@ -44,6 +44,15 @@ use crate::p521::{Fn, Fp, P521};
 #[allow(unsafe_code)]
 pub(crate) mod adx;
 
+// Four-lane AVX-512 IFMA P-521 scalar multiplication (11 limbs at radix 2^52
+// in ymm0..ymm15, zero opmask registers, zero spills).
+#[cfg(all(
+    target_arch = "x86_64",
+    not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+))]
+#[allow(unsafe_code)]
+mod ifma;
+
 const M58: u64 = (1 << 58) - 1;
 const M57: u64 = (1 << 57) - 1;
 
@@ -665,12 +674,23 @@ impl Jac {
 /// in this frame, the whole ECDSA nonce without `std`.
 pub(crate) fn mul_scalar(p: &Point<P521>, scalar: &Fn) -> Point<P521> {
     let bytes = Secret::new(Encoded(scalar.to_bytes()));
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    if let Some(r) = ifma::mul_scalar_bytes(p, &bytes.0) {
+        return r;
+    }
     mul_scalar_bytes(p, &bytes.0)
 }
 
 /// [`mul_scalar`] from the scalar's 66 bytes, big-endian, on the fastest
 /// form of the field this CPU runs: `adx`'s blocks take the same steps in
 /// the same order, and the tests hold the two to the same answers.
+///
+/// Out of line so its fallback frames do not inflate [`mul_scalar`]'s stack
+/// frame when `ifma::mul_scalar_bytes` handles the call.
+#[inline(never)]
 fn mul_scalar_bytes(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> {
     #[cfg(all(
         target_arch = "x86_64",

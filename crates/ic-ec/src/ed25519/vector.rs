@@ -20,25 +20,29 @@
 use std::sync::OnceLock;
 
 use super::basepoint_table::{self, window};
-use super::{odd_multiples, signed_digits, wnaf, Ext};
-use crate::f51x4::{Ifma, N4, P4};
+use super::{signed_digits, wnaf, wnaf_half, Ext, HalfSizeScalars};
+use crate::f51x4::{Ifma, StaticWindows, N4, P4};
 use crate::fe64::Fe64;
 
 /// `2`, the `2 Z` of an affine operand.
 const TWO: Fe64 = Fe64([2, 0, 0, 0]);
 
-#[allow(clippy::declare_interior_mutable_const)]
-const NO_WINDOW: OnceLock<[N4; 8]> = OnceLock::new();
-/// `basepoint_table`'s windows, as operands.
-static WINDOWS: [OnceLock<[N4; 8]>; 32] = [NO_WINDOW; 32];
+/// `basepoint_table`'s 32 windows in contiguous `.bss` storage, built one
+/// window at a time on first use with zero heap allocations.
+static WINDOWS: StaticWindows = StaticWindows::new();
 
 #[allow(clippy::declare_interior_mutable_const)]
 const NO_ODD: OnceLock<N4> = OnceLock::new();
-/// `basepoint_table`'s odd multiples, as operands.
+/// `basepoint_table`'s odd multiples of `B`, as operands.
 static ODD: [OnceLock<N4>; 64] = [NO_ODD; 64];
+/// `basepoint_table`'s odd multiples of `2^128 * B`, as operands.
+static ODD_HIGH: [OnceLock<N4>; 64] = [NO_ODD; 64];
 
-fn window4(t: Ifma, j: usize) -> &'static [N4; 8] {
-    WINDOWS[j].get_or_init(|| {
+fn windows4(t: Ifma) -> &'static [[N4; 8]; 32] {
+    WINDOWS.get_or_init(|j| {
+        if j == 0 {
+            basepoint_table::prepare::<Fe64>();
+        }
         let w = window::<Fe64>(j);
         core::array::from_fn(|i| {
             let e = &w.entries()[i];
@@ -47,11 +51,70 @@ fn window4(t: Ifma, j: usize) -> &'static [N4; 8] {
     })
 }
 
+#[cfg(test)]
+fn window4(t: Ifma, j: usize) -> &'static [N4; 8] {
+    &windows4(t)[j]
+}
+
+/// Fill the IFMA windows table ahead of time (`crate::prepare`).
+pub(super) fn prepare(t: Ifma) {
+    let _ = windows4(t);
+}
+
 fn odd4(t: Ifma, i: usize) -> &'static N4 {
     ODD[i].get_or_init(|| {
         let e = basepoint_table::odd_multiple::<Fe64>(i);
         t.operand(&e.ymx, &e.ypx, &e.t2d, &TWO)
     })
+}
+
+fn odd_high4(t: Ifma, i: usize) -> &'static N4 {
+    ODD_HIGH[i].get_or_init(|| {
+        let e = basepoint_table::odd_high_multiple::<Fe64>(i);
+        t.operand(&e.ymx, &e.ypx, &e.t2d, &TWO)
+    })
+}
+
+/// Convert a four-lane point `(X, Y, Z, T)` to an addition operand
+/// `(Y - X, Y + X, 2d T, 2 Z)`.
+#[inline]
+fn p4_to_n4(t: Ifma, p: &P4) -> N4 {
+    let [x, y, z, tt] = t.coordinates(p);
+    t.operand(
+        &y.sub(&x),
+        &y.add(&x),
+        &tt.mul(&<Fe64 as super::EdField>::D2),
+        &z.add(&z),
+    )
+}
+
+/// Build `1, 3, ..., (2*N - 1)` times `p` and their negations in four-lane
+/// IFMA form.
+fn odd_multiples4<const N: usize>(t: Ifma, p: &Ext<Fe64>) -> ([N4; N], [N4; N]) {
+    let p4 = t.point(&p.x, &p.y, &p.z, &p.t);
+    let twice = p4_to_n4(t, &t.double(&p4));
+    let mut cur = p4;
+    let mut plus = [twice; N];
+    plus[0] = t.operand(
+        &p.y.sub(&p.x),
+        &p.y.add(&p.x),
+        &p.t.mul(&<Fe64 as super::EdField>::D2),
+        &p.z.add(&p.z),
+    );
+    for slot in plus.iter_mut().skip(1) {
+        cur = t.add(&cur, &twice);
+        *slot = p4_to_n4(t, &cur);
+    }
+    let minus = core::array::from_fn(|i| t.negate(&plus[i]));
+    (plus, minus)
+}
+
+/// Whether `[8]p == O`, variable time, on four-lane IFMA.
+pub(super) fn has_small_order(t: Ifma, p: &Ext<Fe64>) -> bool {
+    let p4 = t.point(&p.x, &p.y, &p.z, &p.t);
+    let p8 = t.double(&t.double(&t.double(&p4)));
+    let [x, y, z, _] = t.coordinates(&p8);
+    x.to_bytes() == [0u8; 32] && y.to_bytes() == z.to_bytes()
 }
 
 fn to_ext(t: Ifma, p: &P4) -> Ext<Fe64> {
@@ -65,17 +128,11 @@ fn identity(t: Ifma) -> P4 {
 
 /// `scalar * B`, constant time.
 pub(super) fn mul_base(t: Ifma, scalar: &[u8; 32]) -> Ext<Fe64> {
-    basepoint_table::prepare::<Fe64>();
+    let tables = windows4(t);
     let digits = signed_digits(scalar);
-    // Odd-numbered digits into one accumulator, even-numbered into the
-    // other, each step of the two independent of the other.
-    let mut odd = identity(t);
-    let mut even = identity(t);
-    for j in 0..32 {
-        let table = window4(t, j);
-        odd = t.add(&odd, &t.select(table, digits[2 * j + 1]));
-        even = t.add(&even, &t.select(table, digits[2 * j]));
-    }
+    // Odd-numbered digits (lanes 0..3) and even-numbered digits (lanes 4..7)
+    // advance simultaneously in 512-bit zmm0..zmm15.
+    let (mut odd, even) = t.mul_base_dual(tables, &digits);
     // 16 * odd + even.
     for _ in 0..4 {
         odd = t.double(&odd);
@@ -93,12 +150,7 @@ pub(super) fn mul_base(t: Ifma, scalar: &[u8; 32]) -> Ext<Fe64> {
 /// `[k]A + [s]B`, variable time.
 pub(super) fn double_mul(t: Ifma, a: &Ext<Fe64>, k: &[u8; 32], s: &[u8; 32]) -> Ext<Fe64> {
     basepoint_table::prepare::<Fe64>();
-    let odd_a = odd_multiples(a);
-    let plus: [N4; 8] = core::array::from_fn(|i| {
-        let n = &odd_a[i];
-        t.operand(&n.ymx, &n.ypx, &n.t2d, &n.z.add(&n.z))
-    });
-    let minus: [N4; 8] = core::array::from_fn(|i| t.negate(&plus[i]));
+    let (plus, minus) = odd_multiples4::<8>(t, a);
     let naf_a = wnaf(k, 5);
     let naf_b = wnaf(s, 8);
 
@@ -129,6 +181,65 @@ pub(super) fn double_mul(t: Ifma, a: &Ext<Fe64>, k: &[u8; 32], s: &[u8; 32]) -> 
         }
         i -= 1;
     }
+}
+
+/// `[u0]B + [u1](2^128 B) + [v1](neg_a) + [v0](neg_r)`, variable time, for
+/// half-size verification scalars.
+pub(super) fn quad_mul(
+    t: Ifma,
+    neg_a: &Ext<Fe64>,
+    neg_r: &Ext<Fe64>,
+    hs: &HalfSizeScalars,
+) -> Ext<Fe64> {
+    basepoint_table::prepare::<Fe64>();
+    let (a_plus, a_minus) = odd_multiples4::<4>(t, neg_a);
+    let (r_plus, r_minus) = odd_multiples4::<4>(t, neg_r);
+    let (naf_u0, len_u0) = wnaf_half(&hs.u0, 8, false);
+    let (naf_u1, len_u1) = wnaf_half(&hs.u1, 8, false);
+    let (naf_a, len_a) = wnaf_half(&hs.v1, 4, hs.v1_neg);
+    let (naf_r, len_r) = wnaf_half(&hs.v0, 4, false);
+
+    let top = len_u0.max(len_u1).max(len_a).max(len_r);
+    if top == 0 {
+        return Ext::IDENTITY;
+    }
+    let mut acc = identity(t);
+    for i in (0..top).rev() {
+        if i + 1 < top {
+            acc = t.double(&acc);
+        }
+        let da = naf_a[i];
+        if da > 0 {
+            acc = t.add(&acc, &a_plus[(da as usize) / 2]);
+        } else if da < 0 {
+            acc = t.add(&acc, &a_minus[(da.unsigned_abs() as usize) / 2]);
+        }
+        let dr = naf_r[i];
+        if dr > 0 {
+            acc = t.add(&acc, &r_plus[(dr as usize) / 2]);
+        } else if dr < 0 {
+            acc = t.add(&acc, &r_minus[(dr.unsigned_abs() as usize) / 2]);
+        }
+        let d0 = naf_u0[i];
+        if d0 != 0 {
+            let n = odd4(t, (d0.unsigned_abs() as usize) / 2);
+            acc = if d0 > 0 {
+                t.add(&acc, n)
+            } else {
+                t.add(&acc, &t.negate(n))
+            };
+        }
+        let d1 = naf_u1[i];
+        if d1 != 0 {
+            let n = odd_high4(t, (d1.unsigned_abs() as usize) / 2);
+            acc = if d1 > 0 {
+                t.add(&acc, n)
+            } else {
+                t.add(&acc, &t.negate(n))
+            };
+        }
+    }
+    to_ext(t, &acc)
 }
 
 #[cfg(test)]
