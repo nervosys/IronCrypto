@@ -252,6 +252,25 @@ class P384FieldSymbolTests(unittest.TestCase):
             self.assertEqual(audit.inspect(asm, "riscv32imac-unknown-none-elf"), [])
 
 
+class PqEncode64SymbolTests(unittest.TestCase):
+    """The 64-bit portable ML-KEM/ML-DSA encoding probes are required on every
+    64-bit target and on no 32-bit one, each on its own."""
+
+    def test_required_on_64_bit_targets_only(self):
+        for target in audit.TARGETS:
+            with self.subTest(target):
+                wide = target.startswith(("x86_64", "aarch64"))
+                self.assertEqual(set(audit.PQ_ENCODE_64) <= set(audit.symbols_for(target)), wide)
+                self.assertFalse(not wide and set(audit.PQ_ENCODE_64) & set(audit.symbols_for(target)))
+        self.assertFalse(set(audit.PQ_ENCODE_64) & (set(audit.X86_ONLY) | set(audit.AARCH64_ONLY)))
+        self.assertEqual(len(audit.PQ_ENCODE_64), 9)
+        for name in audit.PQ_ENCODE_64:
+            asm = assembly().replace(f"{name}:", "unrelated:")
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "missing probe"):
+                audit.inspect(asm, "aarch64-unknown-linux-gnu")
+            self.assertEqual(audit.inspect(asm, "riscv32imac-unknown-none-elf"), [])
+
+
 class CpuDispatchTests(unittest.TestCase):
     """The cpu-feature dispatch rule: a conditional branch in a body that
     takes no input is excused, in the probes listed under it, and nothing
@@ -510,7 +529,8 @@ class Aarch64SymbolTests(unittest.TestCase):
         self.assertEqual(set(audit.symbols_for(a64)),
                          common | set(audit.AARCH64_ONLY) | set(audit.ED448)
                          | set(audit.P521_58) | set(audit.NIST_64) | set(audit.FE51)
-                         | set(audit.P256_FIELD) | set(audit.P384_FIELD))
+                         | set(audit.P256_FIELD) | set(audit.P384_FIELD)
+                         | set(audit.PQ_ENCODE_64))
         self.assertFalse(set(audit.AARCH64_ONLY) & set(audit.symbols_for("x86_64-unknown-linux-gnu")))
         self.assertIn(a64, audit.TARGETS)
 
@@ -924,7 +944,7 @@ class X86LoopTests(unittest.TestCase):
         self.assertTrue(set(audit.X86_EXCUSE_CEILINGS)
                         <= set(audit.X86_ONLY) | set(audit.ED448) | set(audit.P521_58)
                         | set(audit.NIST_64) | set(audit.X86_ADX_BUILD)
-                        | set(audit.P384_FIELD))
+                        | set(audit.P384_FIELD) | set(audit.PQ_ENCODE_64))
         self.assertEqual(len(audit.over_ceiling(
             self.X86, collections.Counter({("ct_reduce_q", "counter loop"): 1}))), 1)
 
@@ -2051,6 +2071,12 @@ class Aarch64LoopTests(unittest.TestCase):
                 "mov w8, #256", ".LBB0_1:", "mov w11, #4", ".LBB0_2:", "subs x11, x11, #1",
                 "sha512h q0, q1, v2.2d", "b.ne .LBB0_2", "subs x8, x8, #128",
                 "add x1, x1, #128", "b.ne .LBB0_1", "ret"],
+            "neon tbl and usubw/usubw2 in a counter loop": [
+                "mov x8, xzr", ".LBB0_1:",
+                "tbl v2.16b, { v16.16b, v17.16b }, v0.16b",
+                "usubw v26.4s, v7.4s, v21.4h",
+                "usubw2 v1.4s, v7.4s, v5.8h",
+                "add x8, x8, #16", "cmp x8, #128", "b.ne .LBB0_1", "ret"],
         }
         for name, lines in cases.items():
             with self.subTest(name):
@@ -2097,6 +2123,12 @@ class Aarch64LoopTests(unittest.TestCase):
                 ".LBB0_1:", "msr nzcv, x0", "subs x9, x9, #1", "b.ne .LBB0_1", "ret"],
             "an unknown instruction between the flags and the branch": [
                 ".LBB0_1:", "subs x9, x9, #1", "frobnicate x0", "b.ne .LBB0_1", "ret"],
+            "a secret branch alongside neon tbl/usubw": [
+                "mov x8, xzr", ".LBB0_1:",
+                "tbl v2.16b, { v16.16b, v17.16b }, v0.16b",
+                "usubw v26.4s, v7.4s, v21.4h",
+                "usubw2 v1.4s, v7.4s, v5.8h",
+                "ldr x0, [x1]", "cmp x0, #0", "b.eq .LBB0_1", "ret"],
             "br indirect": ["adr x16, .LBB0_1", "br x16", ".LBB0_1:", "ret"],
             "blr indirect": ["blr x8", "ret"],
         }
@@ -2166,19 +2198,20 @@ class Aarch64LoopTests(unittest.TestCase):
             self.assertNotIn(probe, audit.AARCH64_EXCUSE_CEILINGS)
         self.assertTrue(set(audit.AARCH64_EXCUSE_CEILINGS)
                         <= set(audit.AARCH64_ONLY) | set(audit.ED448) | set(audit.P521_58)
-                        | set(audit.NIST_64) | set(audit.P384_FIELD))
+                        | set(audit.NIST_64) | set(audit.P384_FIELD)
+                        | set(audit.PQ_ENCODE_64))
 
     def test_x86_ceilings_do_not_apply_on_aarch64(self):
         # A probe with an x86-64 ceiling and no aarch64 one excuses nothing
         # here, and the reverse.
         failures, excused = self.run_on(self.SUBS, "ct_reduce_q")
         self.assertTrue(failures)
-        # Only Ed448's, P-521's 58-bit field's, the NIST window reads' and
-        # P-384's portable field's probes compile on both, and each target's
-        # ceilings were read from its own assembly.
+        # Only Ed448's, P-521's 58-bit field's, the NIST window reads',
+        # P-384's portable field's, and the 64-bit PQ encode probes compile on
+        # both, and each target's ceilings were read from its own assembly.
         self.assertTrue(set(audit.AARCH64_EXCUSE_CEILINGS) & set(audit.X86_EXCUSE_CEILINGS)
                         <= set(audit.ED448) | set(audit.P521_58) | set(audit.NIST_64)
-                        | set(audit.P384_FIELD))
+                        | set(audit.P384_FIELD) | set(audit.PQ_ENCODE_64))
 
     def test_a_counter_branch_inside_the_loop_is_not(self):
         failures, excused = self.run_on([

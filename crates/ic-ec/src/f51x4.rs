@@ -249,9 +249,10 @@ unsafe fn select_into(o: &mut MaybeUninit<F4>, table: &[N4; 8], digit: i8) {
     }
 }
 
-/// Spill buffer for the fused 251-step X25519 ladder loop.
+/// Spill buffer for the fused 251-step X25519 ladder loop. `pub` only so
+/// `ct_probes` can name it.
 #[repr(C, align(32))]
-struct LadderLoopSpill([u64; LADDER_LOOP_SPILL_WORDS]);
+pub struct LadderLoopSpill([u64; LADDER_LOOP_SPILL_WORDS]);
 
 const LADDER_LOOP_SPILL_WORDS: usize = 184;
 
@@ -1779,6 +1780,12 @@ pub mod probes {
     /// Four elements as `[u64; 4]` limbs, as the probes pass them.
     pub type Lanes = [[u64; 4]; 4];
 
+    /// Four 51-bit-limb elements in lanes, for [`x25519_ladder`].
+    pub use super::F4;
+
+    /// Spill buffer for [`x25519_ladder`].
+    pub use super::LadderLoopSpill;
+
     /// Precomputed addition operand `(Y - X, Y + X, 2d T, 2 Z)` for [`mul_base_dual`].
     pub use super::N4;
 
@@ -1876,6 +1883,49 @@ pub mod probes {
             negate_into(&mut o, &N4(load(n)));
             store(o.assume_init_ref())
         }
+    }
+
+    /// Fused 251-step clamped X25519 Montgomery ladder loop on four-lane
+    /// AVX-512 IFMA (`x25519_ladder_loop_asm`), followed by `vzeroall` as
+    /// `Ifma::x25519_ladder`'s `ic_core::vregs::Wipe` clears `ymm0..ymm15`.
+    ///
+    /// # Safety
+    ///
+    /// As [`ladder_step`].
+    pub unsafe fn x25519_ladder(
+        a: &mut F4,
+        o: &mut F4,
+        x1: &F4,
+        scalar: &[u8; 32],
+        spill: &mut LadderLoopSpill,
+    ) -> u64 {
+        // SAFETY: as the caller guarantees; `a`, `o`, `x1`, `scalar`, and
+        // `spill` are distinct and match `x25519_ladder_loop_asm`'s sizes
+        // and 32-byte alignment.
+        let prev = unsafe {
+            x25519_ladder_loop_asm(
+                a.0.as_mut_ptr(),
+                o.0.as_mut_ptr(),
+                x1.ptr(),
+                scalar.as_ptr(),
+                spill.0.as_mut_ptr(),
+            )
+        };
+        // As `Ifma::x25519_ladder` drops `ic_core::vregs::Wipe`, so that
+        // `X86_WIPED` verifies `x25519_ladder_loop_asm` writes only
+        // `ymm0..ymm15`.
+        // SAFETY: AVX-512 IFMA implies AVX, which `vzeroall` needs.
+        unsafe {
+            asm!(
+                "vzeroall",
+                out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
+                out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
+                out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
+                out("xmm12") _, out("xmm13") _, out("xmm14") _, out("xmm15") _,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        prev
     }
 
     /// 32-window dual-accumulator radix-16 basepoint table pass on 512-bit

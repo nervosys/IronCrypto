@@ -82,6 +82,74 @@ pub fn ct_montgomery_reduce(a: i32) -> i16 {
     ic_mlkem::poly::montgomery_reduce(a)
 }
 
+// 64-bit portable post-quantum bit packing/unpacking specializations: ML-KEM's
+// scalar `u64`/`u32` `ByteEncode_12` (secret key `s`) and ML-DSA's specialized
+// `bit_pack` / `bit_unpack` for `s1`/`s2` (`eta = 2`, `eta = 4`), `t0`
+// (`d = 13`), and `ExpandMask` (`gamma1 = 2^17`, `2^19`).
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_mlkem_byte_encode_12(p: &ic_mlkem::poly::Poly, out: &mut [u8; 384]) {
+    ic_mlkem::encode::byte_encode(p, 12, out);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_mldsa_bit_pack_eta2(p: &ic_mldsa::poly::Poly, out: &mut [u8; 96]) {
+    ic_mldsa::encode::bit_pack(p, 2, ic_mldsa::encode::ETA2_BITS, out);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_mldsa_bit_unpack_eta2(data: &[u8; 96], p: &mut ic_mldsa::poly::Poly) {
+    ic_mldsa::encode::bit_unpack(data, 2, ic_mldsa::encode::ETA2_BITS, p);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_mldsa_bit_pack_eta4(p: &ic_mldsa::poly::Poly, out: &mut [u8; 128]) {
+    ic_mldsa::encode::bit_pack(p, 4, ic_mldsa::encode::ETA4_BITS, out);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_mldsa_bit_unpack_eta4(data: &[u8; 128], p: &mut ic_mldsa::poly::Poly) {
+    ic_mldsa::encode::bit_unpack(data, 4, ic_mldsa::encode::ETA4_BITS, p);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_mldsa_bit_pack_t0(p: &ic_mldsa::poly::Poly, out: &mut [u8; 416]) {
+    ic_mldsa::encode::bit_pack(
+        p,
+        1 << (ic_mldsa::rounding::D - 1),
+        ic_mldsa::encode::T0_BITS,
+        out,
+    );
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_mldsa_bit_unpack_t0(data: &[u8; 416], p: &mut ic_mldsa::poly::Poly) {
+    ic_mldsa::encode::bit_unpack(
+        data,
+        1 << (ic_mldsa::rounding::D - 1),
+        ic_mldsa::encode::T0_BITS,
+        p,
+    );
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_mldsa_bit_unpack_y18(data: &[u8; 576], p: &mut ic_mldsa::poly::Poly) {
+    ic_mldsa::encode::bit_unpack(data, 1 << 17, 18, p);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_mldsa_bit_unpack_y20(data: &[u8; 640], p: &mut ic_mldsa::poly::Poly) {
+    ic_mldsa::encode::bit_unpack(data, 1 << 19, 20, p);
+}
+
 // FrodoKEM-1344's secret-handling helpers: the CDT sampler over the whole
 // table, applied to every entry of S, S', E, E' and E''; the decoding of one
 // entry of M = C - B'S, the recovered message; and decapsulation's
@@ -891,6 +959,20 @@ mod x86 {
     /// # Safety
     /// Requires AVX-512 IFMA.
     #[no_mangle]
+    pub unsafe fn ct_x25519_ifma_ladder(
+        a: &mut p::ifma::F4,
+        o: &mut p::ifma::F4,
+        x1: &p::ifma::F4,
+        scalar: &[u8; 32],
+        spill: &mut p::ifma::LadderLoopSpill,
+    ) -> u64 {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::ifma::x25519_ladder(a, o, x1, scalar, spill) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512 IFMA.
+    #[no_mangle]
     pub unsafe fn ct_f51x4_mul_base_dual(
         tables: &[[p::ifma::N4; 8]; 32],
         digits: &[i8; 64],
@@ -1339,6 +1421,43 @@ mod x86_nist_ifma {
     /// # Safety
     /// Requires AVX-512 IFMA.
     #[no_mangle]
+    pub unsafe fn ct_p256_proj_double_n(
+        a: &mut p::P256,
+        o: &mut p::P256,
+        t: &mut p::P256ProjSpill,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512 IFMA.
+        unsafe { p::p256_proj_double_n(a, o, t) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512 IFMA.
+    #[no_mangle]
+    pub unsafe fn ct_p256_proj_add_ct(
+        a: &p::P256,
+        b: &p::P256,
+        m: &[u64; 3],
+        o: &mut p::P256,
+        t: &mut p::P256ProjSpill,
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512 IFMA.
+        unsafe { p::p256_proj_add_ct(a, b, m, o, t) }
+    }
+
+    /// # Safety
+    /// Requires AVX2, AVX-512F and AVX-512VL.
+    #[no_mangle]
+    pub unsafe fn ct_p256_proj_scan16(w: &[p::P256; 16], masks: &[u64; 16], out: &mut p::P256) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512VL.
+        unsafe { p::p256_proj_scan16(w, masks, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512 IFMA.
+    #[no_mangle]
     pub unsafe fn ct_p384_ifma_double(
         a: &[p::P384; 3],
         b: &[p::P384; 2],
@@ -1628,6 +1747,76 @@ mod x86_chacha {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
         unsafe { p::chacha20_avx2_eight_blocks_mac(key, nonce, counter, out, mac, ws, poly) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F and AVX-512VL.
+    #[no_mangle]
+    pub unsafe fn ct_chacha20_short_pair_vl(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        block1: &mut [u8; 64],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F and AVX-512VL.
+        unsafe { p::chacha20_short_pair_vl(key, nonce, poly_key, block1) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F and AVX-512VL.
+    #[no_mangle]
+    pub unsafe fn ct_chacha20_short_pair_vl_xor(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        block1: &mut [u8; 64],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F and AVX-512VL.
+        unsafe { p::chacha20_short_pair_vl_xor(key, nonce, poly_key, block1) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512F.
+    #[no_mangle]
+    pub unsafe fn ct_chacha20_short_quad(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        stream: &mut [u8; 192],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX-512F.
+        unsafe { p::chacha20_short_quad(key, nonce, poly_key, stream) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_chacha20_avx2_short_pair(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        block1: &mut [u8; 64],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { p::chacha20_avx2_short_pair(key, nonce, poly_key, block1) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_chacha20_avx2_short_pair_xor(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        block1: &mut [u8; 64],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { p::chacha20_avx2_short_pair_xor(key, nonce, poly_key, block1) }
     }
 
     #[no_mangle]
@@ -2218,6 +2407,105 @@ mod x86_mlkem {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2.
         unsafe { k::reduce(c) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_sub_assign(a: &mut [i16; 256], b: &[i16; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::sub_assign(a, b) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_decode_decompress_1(bytes: &[u8; 32], out: &mut [i16; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::decode_decompress_1(bytes, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_decode_decompress_4(bytes: &[u8; 128], out: &mut [i16; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::decode_decompress_4(bytes, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_decode_decompress_5(bytes: &[u8; 160], out: &mut [i16; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::decode_decompress_5(bytes, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_decode_decompress_10(bytes: &[u8; 320], out: &mut [i16; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::decode_decompress_10(bytes, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_decode_decompress_11(bytes: &[u8; 352], out: &mut [i16; 256]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::decode_decompress_11(bytes, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_byte_encode_4(c: &[i16; 256], out: &mut [u8; 128]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::byte_encode_4(c, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_byte_encode_5(c: &[i16; 256], out: &mut [u8; 160]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::byte_encode_5(c, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_byte_encode_10(c: &[i16; 256], out: &mut [u8; 320]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::byte_encode_10(c, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_byte_encode_11(c: &[i16; 256], out: &mut [u8; 352]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::byte_encode_11(c, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_mlkem_avx2_byte_encode_12(c: &[i16; 256], out: &mut [u8; 384]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2.
+        unsafe { k::byte_encode_12(c, out) }
     }
 }
 

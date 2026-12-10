@@ -577,7 +577,7 @@ pub unsafe fn groups2(start: &Start, data: &mut [u8; 2 * STRIDE]) {
 
 /// Constants for the AVX-512 short-message kernels ([`short_pair_vl`] and
 /// [`short_quad`]), addressed from one pointer.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 #[repr(C, align(64))]
 struct ShortConsts {
     sigma: [u32; 4],
@@ -585,7 +585,7 @@ struct ShortConsts {
     ctr_add: [u32; 16],
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 static SHORT_CONSTS: ShortConsts = ShortConsts {
     sigma: [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574],
     _pad: [0; 12],
@@ -595,7 +595,7 @@ static SHORT_CONSTS: ShortConsts = ShortConsts {
 /// One double round of ChaCha20 in by-row layout on four vector registers of
 /// width `$r` (`ymm` for two blocks, `zmm` for four), using single-instruction
 /// `vprold` for all four rotations.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 macro_rules! short_double_round {
     ($r:literal) => {
         concat!(
@@ -798,7 +798,7 @@ macro_rules! short_double_round {
 /// # Safety
 ///
 /// The CPU must support AVX-512F and AVX-512VL.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 #[inline(always)]
 pub unsafe fn short_pair_vl<const XOR_IN_PLACE: bool>(
     key: &[u8; 32],
@@ -924,7 +924,7 @@ pub unsafe fn short_pair_vl<const XOR_IN_PLACE: bool>(
 /// # Safety
 ///
 /// The CPU must support AVX-512F.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 #[inline(always)]
 pub unsafe fn short_quad(
     key: &[u8; 32],

@@ -72,13 +72,13 @@ To move the pin:
 ## What it checks
 
 Fifty-one exported probes call the actual implementations on every target,
-204 more on x86-64, seven more on aarch64, and 40 more on both 64-bit
+224 more on x86-64, seven more on aarch64, and 49 more on both 64-bit
 architectures (Ed448's thirteen, P-521's six 58-bit field and recoding probes,
-the twelve 64-bit NIST probes, `ct_fe51_add`, and the eight portable P-256 and
-P-384 field probes). That is 295 on each x86-64 target (linux-gnu and Android),
-98 on each aarch64 target (linux-gnu, Android, iOS and the iOS simulator), and
-51 on each of the three 32-bit targets: 1,135 gating probe/target checks over
-nine targets.
+the twelve 64-bit NIST probes, `ct_fe51_add`, the eight portable P-256 and
+P-384 field probes, and nine 64-bit ML-KEM/ML-DSA encoding probes). That is
+324 on each x86-64 target (linux-gnu and Android), 107 on each aarch64 target
+(linux-gnu, Android, iOS and the iOS simulator), and 51 on each of the three
+32-bit targets: 1,229 gating probe/target checks over nine targets.
 Their public sizes and algorithm parameters are fixed; secret inputs remain
 runtime arguments.
 Release optimization with fat LTO exposes the called implementation inside
@@ -8657,3 +8657,82 @@ rejection on every new probe: injecting a secret-dependent branch into
 failed `ct_sha512_digest_bmi2`, into `hmac_outer_bmi2` failed
 `ct_hmac_sha512_one_shot_bmi2`, and into `hmac_finish_bmi2` failed
 `ct_hmac_sha512_finish_bmi2`.
+
+## 0.10.0 Wave 1 secret-path kernel probes, 2026-12-10
+
+Twenty-nine compiled-code probes (20 in `X86_ONLY` and 9 in `PQ_ENCODE_64` on
+all six 64-bit targets) were added to `scripts/ct-audit/src/lib.rs` and
+`scripts/check-ct.py` to cover the 0.10.0 Wave 1 secret-path assembly, SIMD,
+and specialized encoding kernels (no existing checker rule or existing symbol
+ceiling was widened):
+
+- **Curve25519 fused 251-step X25519 IFMA Montgomery ladder
+  (`ic-ec/src/f51x4.rs::x25519_ladder_loop_asm`, probed as
+  `ct_x25519_ifma_ladder`, x86-64, `X86_WIPED`):** directly probes the fused
+  251-step clamped ladder (`pos = 253..=3`) with in-loop public-index scalar
+  bit extraction, branch-free conditional swap, and in-block spill zeroing,
+  followed by `vzeroall` (mirroring `Ifma::x25519_ladder`'s
+  `ic_core::vregs::Wipe`). Passes `X86_WIPED` (confirming only `ymm0..ymm15`
+  are touched and cleared), zero `movmsk`, and excuses `{"counter loop": 1}`.
+- **P-256 homogeneous projective AVX-512 IFMA kernels
+  (`ic-ec/src/nist/ifma.rs::p256_proj`, probed as `ct_p256_proj_double_n`,
+  `ct_p256_proj_add_ct`, and `ct_p256_proj_scan16`, x86-64):** directly probes
+  the three constant-time projective kernels (`p256_proj_double_n` at fixed
+  `WIDTH = 5`, `p256_proj_add_ct`, and `scan16_p256_asm`).
+  `ct_p256_proj_double_n` (`X86_WIPED`) excuses `{"counter loop": 1}`;
+  `ct_p256_proj_add_ct` (`X86_WIPED`) passes straight-line with 0 findings and
+  0 excuses; `ct_p256_proj_scan16` (`STACK_CLEAN`, 9 symbols total) passes
+  straight-line with 0 findings, 0 excuses, and zero uncleared stack residue.
+- **Short-message ChaCha20 AEAD kernels
+  (`ic-cipher/src/chacha/zmm.rs` and `chacha/avx2.rs`, probed as
+  `ct_chacha20_short_pair_vl`, `ct_chacha20_short_pair_vl_xor`,
+  `ct_chacha20_short_quad`, `ct_chacha20_avx2_short_pair`, and
+  `ct_chacha20_avx2_short_pair_xor`, x86-64):** probes both `XOR_IN_PLACE = false`
+  and `true` instantiations of `zmm::short_pair_vl` and `avx2::short_pair_aead`
+  plus `zmm::short_quad`. All three `zmm` probes are registered in `X86_WIPED`
+  (confirming `ymm0..ymm5` / `zmm0..zmm5` clearing before exit, bringing
+  `X86_WIPED` + `X86_WIPED_ALL` to 66 total); all five excuse
+  `{"counter loop": 1}` (the 10-double-round loop).
+- **ML-KEM AVX2 subtraction, fused `ByteDecode_d + Decompress_d`, and
+  multiply-free `ByteEncode_d` (`ic-mlkem/src/avx2.rs`, probed as
+  `ct_mlkem_avx2_sub_assign`, `ct_mlkem_avx2_decode_decompress_{1,4,5,10,11}`,
+  and `ct_mlkem_avx2_byte_encode_{4,5,10,11,12}`, x86-64):** verifies pure
+  integer AVX2 with zero `pmovmskb` / sign-mask moves, zero secret branches,
+  and zero division. `sub_assign`, `decode_decompress_{1,4,5,10}`, and
+  `byte_encode_4` pass straight-line with 0 excuses; `decode_decompress_11`
+  and `byte_encode_{5,10,11,12}` excuse `{"counter loop": 1}`.
+- **64-bit portable ML-KEM and ML-DSA specialized bit-packing and unpacking
+  (`PQ_ENCODE_64`, all six 64-bit targets: `ct_mlkem_byte_encode_12`,
+  `ct_mldsa_bit_pack_{eta2,eta4,t0}`, and
+  `ct_mldsa_bit_unpack_{eta2,eta4,t0,y18,y20}`):** probes
+  `ic-mlkem/src/encode.rs::encode_twelve` (scalar `ByteEncode_12` for secret
+  keys) and `ic-mldsa/src/encode.rs`'s specialized `u32`/`u64` secret-path
+  packers and unpackers (`s1`/`s2` at `eta = 2` and `eta = 4`, `t0` at 13
+  bits, and signing mask `y` at 18 and 20 bits). Each excuses
+  `{"counter loop": 1}` on both x86-64 and aarch64. On AArch64, LLVM
+  auto-vectorizes `eta2` pack/unpack with in-register NEON `tbl` using
+  compile-time `.LCPI` constant shuffle indices and `eta4` unpack with
+  widening `usubw`/`usubw2` (the subtraction duals of `uaddw`/`uaddw2`); those
+  three vector-destination-only NEON mnemonics (which write neither GPRs nor
+  NZCV flags) were added to `_A64_DEST` in `scripts/check-ct.py` with positive
+  and negative coverage in `scripts/test-check-ct.py`.
+- **`ic-mldsa::lanes::expand_mask` (`no_std` boundary):** `ic-mldsa/src/lanes.rs`
+  is gated behind `#[cfg(any(test, feature = "std"))]` (matching
+  `ic-mlkem/src/lanes.rs`) because runtime `KeccakX4`/`KeccakX8` CPU dispatch
+  requires `std`, whereas `scripts/ct-audit` builds `#![no_std]` without
+  `std`. Rather than forcing `std` into the `#![no_std]` audit harness, its
+  batched Keccak permutations remain directly audited by `ct_keccak_x4_permute`,
+  `ct_keccak_x4_permute_avx512vl`, and `ct_keccak_x8_permute`, and its 18-bit
+  and 20-bit signing-mask unpacking arithmetic is directly audited across all
+  six 64-bit targets by `ct_mldsa_bit_unpack_y18` and
+  `ct_mldsa_bit_unpack_y20`.
+
+`python scripts/check-ct.py` (rustc 1.100.0) passes with 0 failures across all
+9 targets and both x86-64 feature builds: 324 probes on each x86-64 target (66
+checked for cleared vector registers, 9 `STACK_CLEAN`), 107 on each aarch64
+target, and 51 on each 32-bit target — 1,229 gating probe/target checks plus 5
+feature-build checks (`+avx512f`: 1, `+bmi2+adx`: 4). Break-checking confirmed
+rejection on every single new probe: injecting a secret-dependent branch into
+each of the 29 kernels failed all 29 corresponding probes on x86-64 and all 9
+`PQ_ENCODE_64` probes on aarch64, and injecting an uncleared stack store into
+`scan16_p256_asm` additionally tripped `STACK_CLEAN` on `ct_p256_proj_scan16`.

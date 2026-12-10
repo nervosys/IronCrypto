@@ -137,6 +137,21 @@ SYMBOLS += P256_FIELD
 # reads in LLVM IR. Required where P-256's are, on the 64-bit targets only.
 P384_FIELD = tuple(f"ct_p384_field_{op}" for op in ("add", "sub", "mul", "square"))
 SYMBOLS += P384_FIELD
+# Specialized portable post-quantum bit packing and unpacking on 64-bit
+# targets (x86-64 and aarch64): ML-KEM's scalar u64/u32 `ByteEncode_12`
+# (secret key `s`) and ML-DSA's specialized `bit_pack` / `bit_unpack` for
+# secret `s1`/`s2` (`eta = 2`, `eta = 4`), `t0` (`d = 13`), and `ExpandMask`
+# (`gamma1 = 2^17`, `2^19`). Their fixed-count loops stay rolled on 32-bit
+# targets (where only P-256 loops are excused), so these gate on the six
+# 64-bit targets.
+PQ_ENCODE_64 = (
+    "ct_mlkem_byte_encode_12",
+    "ct_mldsa_bit_pack_eta2", "ct_mldsa_bit_unpack_eta2",
+    "ct_mldsa_bit_pack_eta4", "ct_mldsa_bit_unpack_eta4",
+    "ct_mldsa_bit_pack_t0", "ct_mldsa_bit_unpack_t0",
+    "ct_mldsa_bit_unpack_y18", "ct_mldsa_bit_unpack_y20",
+)
+SYMBOLS += PQ_ENCODE_64
 # The x86-64 Curve25519 backends: the MULX/ADX field, X25519's ladder step and
 # signing's group operations on it, and the AVX-512 IFMA four-lane forms.
 # They compile for x86-64 only, so they are required there and nowhere else.
@@ -149,7 +164,8 @@ X86_ONLY = (
     # Signing's radix-32 path on AVX2: the sixteen-entry table read, the step
     # with the next read inside its additions, and the digits themselves.
     "ct_ed25519_fe64_scan", "ct_ed25519_fe64_madd_ext2_scan", "ct_ed25519_digits32",
-    "ct_x25519_ifma_step", "ct_ed25519_ifma_select", "ct_ed25519_ifma_add",
+    "ct_x25519_ifma_step", "ct_x25519_ifma_ladder",
+    "ct_ed25519_ifma_select", "ct_ed25519_ifma_add",
     "ct_ed25519_ifma_double", "ct_ed25519_ifma_negate",
     "ct_f51x4_mul_base_dual",
     # P-256's field multiplication and squaring on MULX/ADCX/ADOX, chosen at
@@ -230,6 +246,9 @@ X86_ONLY = (
     # sixty-four of ciphertext; and HMAC-SHA256's SHA-NI key-pad compressions
     # and its last inner and outer compressions.
     "ct_chacha20_avx2_pair", "ct_chacha20_avx2_two_pairs",
+    "ct_chacha20_avx2_short_pair", "ct_chacha20_avx2_short_pair_xor",
+    "ct_chacha20_short_pair_vl", "ct_chacha20_short_pair_vl_xor",
+    "ct_chacha20_short_quad",
     "ct_chacha20_avx2_eight_blocks", "ct_chacha20_avx2_eight_blocks_mac",
     "ct_poly1305_short",
     "ct_hmac_sha256_pads", "ct_hmac_sha256_tail",
@@ -303,7 +322,18 @@ X86_ONLY = (
     "ct_mlkem_avx2_normalize",
     "ct_mlkem_avx2_to_mont",
     "ct_mlkem_avx2_add_assign",
+    "ct_mlkem_avx2_sub_assign",
     "ct_mlkem_avx2_reduce",
+    "ct_mlkem_avx2_decode_decompress_1",
+    "ct_mlkem_avx2_decode_decompress_4",
+    "ct_mlkem_avx2_decode_decompress_5",
+    "ct_mlkem_avx2_decode_decompress_10",
+    "ct_mlkem_avx2_decode_decompress_11",
+    "ct_mlkem_avx2_byte_encode_4",
+    "ct_mlkem_avx2_byte_encode_5",
+    "ct_mlkem_avx2_byte_encode_10",
+    "ct_mlkem_avx2_byte_encode_11",
+    "ct_mlkem_avx2_byte_encode_12",
     # ML-DSA's AVX2 routines, all of which see secrets in signing.
     "ct_mldsa_avx2_ntt",
     "ct_mldsa_avx2_inv_ntt",
@@ -354,6 +384,7 @@ X86_ONLY = (
     "ct_p256_ifma_double", "ct_p256_ifma_add", "ct_p256_ifma_madd", "ct_p256_ifma_madd4",
     "ct_p256_ifma_from_fp", "ct_p256_ifma_to_fp", "ct_p256_ifma_to_fp4",
     "ct_p256_ifma_select", "ct_p256_ifma_scan", "ct_p256_ifma_from_limbs",
+    "ct_p256_proj_double_n", "ct_p256_proj_add_ct", "ct_p256_proj_scan16",
     "ct_p384_ifma_double", "ct_p384_ifma_add", "ct_p384_ifma_madd", "ct_p384_ifma_madd4",
     "ct_p384_ifma_from_fp", "ct_p384_ifma_to_fp", "ct_p384_ifma_to_fp4",
     "ct_p384_ifma_select", "ct_p384_ifma_scan", "ct_p384_ifma_from_limbs",
@@ -423,7 +454,8 @@ def symbols_for(target):
     return tuple(s for s in SYMBOLS
                  if s not in X86_ONLY and s not in AARCH64_ONLY and s not in ED448
                  and s not in P521_58 and s not in NIST_64 and s not in FE51
-                 and s not in P256_FIELD and s not in P384_FIELD)
+                 and s not in P256_FIELD and s not in P384_FIELD
+                 and s not in PQ_ENCODE_64)
 
 # Runtime-library routines a probe may call on a target, because their bodies
 # are disassembled from that target's compiler_builtins and held to the same
@@ -518,11 +550,24 @@ X86_EXCUSE_CEILINGS = {
     # (`addq $6, %rax; cmpq $516, %rax; jne`); the top digit and wipe of
     # `Secret` are straight-line. Read on 2026-12-10, rustc 1.100.0.
     "ct_p521_digits6": {"counter loop": 2},
+    # Curve25519's fused 251-step clamped X25519 IFMA Montgomery ladder
+    # (`f51x4::x25519_ladder_loop_asm`, `ymm0..ymm15` only): one counted loop
+    # (`movl $253, %ecx ... decq %rcx; cmpq $2, %rcx; jne`), in-loop public-
+    # index scalar bit extraction, constant-time `vpblendvb` swap, in-block
+    # spill wipe, and `vzeroall` verified by `X86_WIPED`. Read on 2026-12-10,
+    # rustc 1.100.0.
+    "ct_x25519_ifma_ladder": {"counter loop": 1},
     # Curve25519's 8-lane AVX-512 IFMA dual-accumulator radix-16 basepoint
     # kernel (`f51x4::mul_base_dual_asm`, `zmm0..zmm15` only): the inner
     # 8-entry table scan (`dec; jnz`) and the outer 32-window pass (`dec; jnz`).
     # Read on 2026-12-10, rustc 1.100.0.
     "ct_f51x4_mul_base_dual": {"counter loop": 2},
+    # P-256 homogeneous projective IFMA fused multi-step doubling
+    # (`p256_proj::p256_proj_double_n`, probed at `WIDTH = 5`, `ymm0..ymm15`
+    # only): one counted loop (`dec; jnz`) over the public doubling count.
+    # (`ct_p256_proj_add_ct` and `ct_p256_proj_scan16` are straight-line and
+    # need no excuse.) Read on 2026-12-10, rustc 1.100.0.
+    "ct_p256_proj_double_n": {"counter loop": 1},
     # P-521's four-lane AVX-512 IFMA window select (`select_window`): the
     # 16-entry AVX2 scan (`incq %rax; cmpq $16, %rax; jne`); conditional Y
     # negation and `ScanMasks` are straight-line. (`ct_p521_ifma_mul4` is
@@ -660,12 +705,31 @@ X86_EXCUSE_CEILINGS = {
     # `hmac_outer_block_ymm!` are straight-line. Read on 2026-12-10,
     # rustc 1.100.0.
     "ct_hmac_sha512_finish_bmi2": {"counter loop": 2},
-    # ML-KEM's AVX2 routines need none. They were intrinsics with one counter
-    # loop each in `ntt`, `basemul_add`, `compress_1`, `compress_11`,
-    # `decode12` and `to_mont` and two in `inv_ntt`; they are now generated
-    # straight-line `asm!` blocks (scripts/gen_mlkem_avx2.py), the
-    # transforms' two calls of their group kernel written out by LLVM: the
-    # probes are calls and nothing else. Read on 2026-12-03.
+    # ML-KEM's AVX2 routines: the eleven generated `asm!` kernels
+    # (`scripts/gen_mlkem_avx2.py`), `sub_assign`, `decode_decompress_{1,4,5,10}`,
+    # and `byte_encode_4` are straight-line and need no excuse. The remaining
+    # five intrinsics kernels (`decode_decompress_11` and `byte_encode_{5,10,11,12}`)
+    # each keep one fixed-count 16-iteration loop (`addq $22/$10/$32, %rax;
+    # cmpq $352/$160/$512, %rax; jne`). Read on 2026-12-10, rustc 1.100.0.
+    "ct_mlkem_avx2_decode_decompress_11": {"counter loop": 1},
+    "ct_mlkem_avx2_byte_encode_5": {"counter loop": 1},
+    "ct_mlkem_avx2_byte_encode_10": {"counter loop": 1},
+    "ct_mlkem_avx2_byte_encode_11": {"counter loop": 1},
+    "ct_mlkem_avx2_byte_encode_12": {"counter loop": 1},
+    # Portable 64-bit post-quantum bit packing and unpacking (`PQ_ENCODE_64`):
+    # each runs one fixed-count loop over the 256 coefficients (32 groups of 8
+    # for `ByteEncode_12`, `eta = 2`, `eta = 4`, and `t0`; 64 groups of 4 for
+    # `y18` and `y20`, or 8 vectorized iterations for `eta = 4`). Read on
+    # 2026-12-10, rustc 1.100.0.
+    "ct_mlkem_byte_encode_12": {"counter loop": 1},
+    "ct_mldsa_bit_pack_eta2": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_eta2": {"counter loop": 1},
+    "ct_mldsa_bit_pack_eta4": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_eta4": {"counter loop": 1},
+    "ct_mldsa_bit_pack_t0": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_t0": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_y18": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_y20": {"counter loop": 1},
     # ML-DSA's AVX2 routines need none. They were intrinsics with two, three,
     # one and one counter loops (NTT, inverse, product, accumulated product);
     # they are now generated straight-line `asm!` blocks
@@ -823,6 +887,15 @@ X86_EXCUSE_CEILINGS = {
     # %eax`/`decl %eax`/`jne`, ten double rounds over a fixed count, the
     # counter written nowhere else in the loop.
     "ct_chacha20_avx2_eight_blocks": {"counter loop": 1},
+    # Short-message ChaCha20 AEAD kernels on AVX-512VL, AVX-512F and AVX2:
+    # each runs ten double rounds (`mov $10; dec; jnz`) over a fixed count,
+    # and the AVX-512VL / AVX-512F forms zero `ymm0..ymm5` / `zmm0..zmm5`
+    # before returning (`X86_WIPED`). Read on 2026-12-10, rustc 1.100.0.
+    "ct_chacha20_short_pair_vl": {"counter loop": 1},
+    "ct_chacha20_short_pair_vl_xor": {"counter loop": 1},
+    "ct_chacha20_short_quad": {"counter loop": 1},
+    "ct_chacha20_avx2_short_pair": {"counter loop": 1},
+    "ct_chacha20_avx2_short_pair_xor": {"counter loop": 1},
     # The same kernel with Poly1305 stitched in: the loop over the eight
     # double rounds that carry three Poly1305 blocks each, a fixed count, the
     # counter written nowhere else in the loop (the two that carry four are
@@ -969,6 +1042,18 @@ AARCH64_EXCUSE_CEILINGS = {
     # 2026-12-06, rustc 1.100.0.
     "ct_p384_field_mul": {"counter loop": 1},
     "ct_p384_field_square": {"counter loop": 1},
+    # Portable 64-bit post-quantum bit packing and unpacking (`PQ_ENCODE_64`):
+    # one fixed-count loop over the 256 coefficients per probe. Read on
+    # 2026-12-10, rustc 1.100.0.
+    "ct_mlkem_byte_encode_12": {"counter loop": 1},
+    "ct_mldsa_bit_pack_eta2": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_eta2": {"counter loop": 1},
+    "ct_mldsa_bit_pack_eta4": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_eta4": {"counter loop": 1},
+    "ct_mldsa_bit_pack_t0": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_t0": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_y18": {"counter loop": 1},
+    "ct_mldsa_bit_unpack_y20": {"counter loop": 1},
 }
 
 # Loads and stores, which do not set the flags a conditional branch reads, and
@@ -3184,8 +3269,8 @@ _A64_DEST = {
     "sha256su0", "sha256su1", "sha512h", "sha512h2", "sha512su0", "sha512su1", "eor3",
     "bcax", "rax1", "xar", "zip1", "zip2", "uzp1", "uzp2", "trn1", "trn2", "shl", "ushr",
     "sshr", "ushll", "ushll2", "sshll", "sshll2", "xtn", "xtn2", "addp", "cmeq", "cmhi",
-    "cmhs", "cmgt", "cmge", "uaddw", "uaddw2", "umlal", "umlal2", "umull2", "shrn",
-    "shrn2", "sli", "sri", "usra", "ssra",
+    "cmhs", "cmgt", "cmge", "uaddw", "uaddw2", "usubw", "usubw2", "umlal", "umlal2",
+    "umull2", "shrn", "shrn2", "sli", "sri", "usra", "ssra", "tbl",
 }
 _A64_LOADS = {
     "ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldrsw", "ldur", "ldurb", "ldurh",
@@ -3611,6 +3696,8 @@ X86_WIPED = (
     "ct_gcm_vaes512x32_seal", "ct_gcm_vaes512x32_open",
     "ct_p256_ifma_double", "ct_p256_ifma_add", "ct_p256_ifma_madd", "ct_p256_ifma_madd4",
     "ct_p256_ifma_from_fp", "ct_p256_ifma_to_fp", "ct_p256_ifma_to_fp4",
+    "ct_p256_proj_double_n", "ct_p256_proj_add_ct",
+    "ct_x25519_ifma_ladder",
     "ct_p384_ifma_double", "ct_p384_ifma_add", "ct_p384_ifma_madd", "ct_p384_ifma_madd4",
     "ct_p384_ifma_from_fp", "ct_p384_ifma_to_fp", "ct_p384_ifma_to_fp4",
     "ct_ed25519_fe64_scan", "ct_ed25519_fe64_madd_ext2_scan",
@@ -3618,7 +3705,9 @@ X86_WIPED = (
     "ct_rsa_select32_avx2_1536", "ct_rsa_select32_avx2_2048",
     "ct_rsa_ifma_pow_1024", "ct_rsa_ifma_pow_1536", "ct_rsa_ifma_pow_2048",
     "ct_rsa_ifma_pow2_1024", "ct_rsa_ifma_pow2_1536", "ct_rsa_ifma_pow2_2048",
-    "ct_chacha20_zmm_group", "ct_chacha20_zmm_groups2", "ct_keccak_x8_permute",
+    "ct_chacha20_zmm_group", "ct_chacha20_zmm_groups2",
+    "ct_chacha20_short_pair_vl", "ct_chacha20_short_pair_vl_xor",
+    "ct_chacha20_short_quad", "ct_keccak_x8_permute",
     "ct_keccak_x4_permute_avx512vl",
     "ct_blake3_hash8", "ct_blake3_parents8", "ct_poly1305_ifma",
     "ct_aes256_vaes512_ctr", "ct_aes256_vaes512_ctr_le32",
@@ -3867,6 +3956,7 @@ STACK_CLEAN = (
     # `ct_p256_ifma_select` and `ct_p384_ifma_select`, pass the masks' address
     # to the out-of-line kernel, which this rule refuses on principle.)
     "ct_p256_scan_avx2", "ct_p256_ifma_scan", "ct_p384_ifma_scan",
+    "ct_p256_proj_scan16",
     "ct_p521_adx_scan_affine",
 )
 
