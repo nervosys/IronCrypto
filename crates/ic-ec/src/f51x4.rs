@@ -530,14 +530,14 @@ impl StaticWindows {
 }
 
 /// 64-byte aligned 40-word buffer (5 limbs × 8 lanes) for the dual-accumulator
-/// `zmm` basepoint kernel.
-#[cfg(feature = "std")]
+/// `zmm` basepoint kernel. `pub` only so `ct_probes` can name it.
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 #[repr(C, align(64))]
-struct Align64([u64; 40]);
+pub struct Align64([u64; 40]);
 
 /// Constants for [`mul_base_dual_asm`], 64-byte aligned so every `zmm` load is
 /// aligned.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 #[repr(C, align(64))]
 struct DualConsts {
     mask51: [u64; 8],
@@ -556,7 +556,7 @@ struct DualConsts {
     idx: [[u64; 4]; 9],
 }
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 const _: () = {
     use core::mem::offset_of;
     assert!(offset_of!(DualConsts, mask51) == 0);
@@ -577,7 +577,7 @@ const _: () = {
     assert!(core::mem::size_of::<N4>() == 160);
 };
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 const DUAL_CONSTS: DualConsts = {
     const M51: u64 = (1u64 << 51) - 1;
     const P16_0: u64 = 16 * ((1u64 << 51) - 19);
@@ -618,7 +618,7 @@ const DUAL_CONSTS: DualConsts = {
 /// windows (40 960 bytes), `digits` to 64 `i8` entries in `[-8, 8]`, `consts`
 /// to `DUAL_CONSTS`, and `acc` and `op` to disjoint 64-byte-aligned 40-word
 /// buffers.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 #[inline(never)]
 unsafe fn mul_base_dual_asm(
     tables: *const u64,
@@ -1039,6 +1039,12 @@ pub mod probes {
     /// Four elements as `[u64; 4]` limbs, as the probes pass them.
     pub type Lanes = [[u64; 4]; 4];
 
+    /// Precomputed addition operand `(Y - X, Y + X, 2d T, 2 Z)` for [`mul_base_dual`].
+    pub use super::N4;
+
+    /// 64-byte aligned 40-word working buffer for [`mul_base_dual`].
+    pub use super::Align64;
+
     fn load(x: &Lanes) -> F4 {
         let e = x.map(Fe64);
         pack([&e[0], &e[1], &e[2], &e[3]])
@@ -1129,6 +1135,31 @@ pub mod probes {
         unsafe {
             negate_into(&mut o, &N4(load(n)));
             store(o.assume_init_ref())
+        }
+    }
+
+    /// 32-window dual-accumulator radix-16 basepoint table pass on 512-bit
+    /// `zmm0..zmm15` (`mul_base_dual_asm`).
+    ///
+    /// # Safety
+    ///
+    /// As [`ladder_step`].
+    pub unsafe fn mul_base_dual(
+        tables: &[[N4; 8]; 32],
+        digits: &[i8; 64],
+        acc: &mut Align64,
+        op: &mut Align64,
+    ) {
+        // SAFETY: as the caller guarantees; `tables`, `digits`, `DUAL_CONSTS`,
+        // `acc`, and `op` match `mul_base_dual_asm`'s sizes and alignments.
+        unsafe {
+            mul_base_dual_asm(
+                tables.as_ptr().cast(),
+                digits.as_ptr(),
+                &DUAL_CONSTS,
+                acc.0.as_mut_ptr(),
+                op.0.as_mut_ptr(),
+            );
         }
     }
 }

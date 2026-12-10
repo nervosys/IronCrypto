@@ -436,6 +436,12 @@ pub fn ct_p521_58_mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
     ic_ec::ct_probes::p521_58::mul_scalar(p, k)
 }
 
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_p521_digits6(bytes: &[u8; 66], digits: &mut [i8; 87]) {
+    ic_ec::ct_probes::p521_58::digits6(bytes, digits)
+}
+
 // X448's ladder on Ed448's field: the 448 steps, their conditional swaps on
 // the secret scalar's bits, and the final inversion.
 #[no_mangle]
@@ -534,6 +540,55 @@ mod x86_p521 {
     /// Requires BMI2 and ADX.
     #[no_mangle]
     pub unsafe fn ct_p521_adx_mul_scalar(pt: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::mul_scalar(pt, k) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_p521_adx_scan_affine(
+        out: &mut [u64; 18],
+        entries: &[[u64; 18]; 32],
+        masks: &[u64; 32],
+    ) {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::scan_affine(out, entries, masks) }
+    }
+}
+
+// x86-64: P-521's four-lane AVX-512 IFMA field multiplication (`mul4_asm`),
+// constant-time 16-entry AVX2 window select (`select_window`), and whole
+// variable-base scalar multiplication (`mul_scalar_impl`). Never run: requires
+// AVX2 / AVX-512 IFMA.
+#[cfg(target_arch = "x86_64")]
+mod x86_p521_ifma {
+    use ic_ec::ct_probes::p521_58::ifma as p;
+
+    /// # Safety
+    /// Requires AVX-512 IFMA.
+    #[no_mangle]
+    pub unsafe fn ct_p521_ifma_mul4(a: &p::Lanes11, b: &p::Lanes11, out: &mut p::Lanes11) {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::mul4(a, b, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX2.
+    #[no_mangle]
+    pub unsafe fn ct_p521_ifma_select(
+        table: &[p::Lanes11; 16],
+        digit: i8,
+        out: &mut p::Lanes11,
+    ) -> u64 {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::select(table, digit, out) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512 IFMA.
+    #[no_mangle]
+    pub unsafe fn ct_p521_ifma_mul_scalar(pt: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
         // SAFETY: never executed; compiled to be read.
         unsafe { p::mul_scalar(pt, k) }
     }
@@ -814,6 +869,19 @@ mod x86 {
     pub unsafe fn ct_ed25519_ifma_negate(n: &p::ifma::Lanes) -> p::ifma::Lanes {
         // SAFETY: never executed; compiled to be read.
         unsafe { p::ifma::negate(n) }
+    }
+
+    /// # Safety
+    /// Requires AVX-512 IFMA.
+    #[no_mangle]
+    pub unsafe fn ct_f51x4_mul_base_dual(
+        tables: &[[p::ifma::N4; 8]; 32],
+        digits: &[i8; 64],
+        acc: &mut p::ifma::Align64,
+        op: &mut p::ifma::Align64,
+    ) {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::ifma::mul_base_dual(tables, digits, acc, op) }
     }
 }
 

@@ -95,14 +95,19 @@ all of them.
   `gcm::tests::filling_the_powers_leaves_none_of_them_in_dead_stack`), and
   `ic-mlkem`'s release `stack_scrub` (exercising its 64 KiB deep release window
   on `keygen_deterministic`) into the `-- no_std residue, release` gate.
-- **`docs/FIPS.md` and `docs/CONSTANT_TIME.md`:** refreshed CAST counts
-  (`159` default / `96` approved-only), compiled-code CT probe counts
-  (`1,105` checks across 9 targets), vector/rule provenance for NIST EC key
-  generation and ML-DSA `PreparedVerifyingKey`/`PreparedSigningKey`, and
-  constant-time/residue documentation for Base64url, AVX2+BMI2 SHA-512/HMAC
-  (`hmac_outer_bmi2` and debug stack scrubs), ML-DSA `PreparedSigningKey` /
-  `finalize_xof_in_place`, NIST EC `generate`, P-521 fixed-base multiplication,
-  and `safegcd::invert_448`.
+- **`docs/FIPS.md`, `docs/CONSTANT_TIME.md`, and `scripts/check-ct.py`:**
+  refreshed CAST counts (`159` default / `96` approved-only), added six Wave 2/3
+  compiled-code CT probes (`ct_f51x4_mul_base_dual`, `ct_p521_ifma_mul4`,
+  `ct_p521_ifma_select`, `ct_p521_ifma_mul_scalar`, `ct_p521_adx_scan_affine`
+  also in `STACK_CLEAN`, and `ct_p521_digits6` on all 64-bit targets — bringing
+  the gate to `1,121` checks across 9 targets plus 5 x86-64 feature-build
+  checks), vector/rule provenance for NIST EC key generation and ML-DSA
+  `PreparedVerifyingKey`/`PreparedSigningKey`, and constant-time/residue
+  documentation for Base64url, AVX2+BMI2 SHA-512/HMAC (`hmac_outer_bmi2` and
+  debug stack scrubs), ML-DSA `PreparedSigningKey` / `finalize_xof_in_place`,
+  NIST EC `generate`, Wave 3 EC/IFMA kernels (`f51x4::mul_base_dual`,
+  `p521_58::ifma`, P-521 fixed-base scan/recoding, and `ed25519` half-size
+  verification), and `safegcd::invert_448`.
 
 ### Performance
 

@@ -593,6 +593,19 @@ pub mod probes {
         let r = unsafe { super::mul_scalar_unchecked(&p, k) };
         [r.x().0, r.y().0, r.z().0]
     }
+
+    /// Constant-time AVX2 masked scan over thirty-two 18-word (`AffinePoint<P521>`)
+    /// generator-table entries (`scan_avx2_18`).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[cfg(target_feature = "sse2")]
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn scan_affine(out: &mut [u64; 18], entries: &[[u64; 18]; 32], masks: &[u64; 32]) {
+        // SAFETY: the caller guarantees AVX2; `entries` and `masks` both have 32 items.
+        unsafe { super::scan_avx2_18(out, entries, masks) }
+    }
 }
 
 #[cfg(test)]

@@ -85,7 +85,7 @@ SYMBOLS += ED448
 P521_58 = tuple(
     f"ct_p521_58_{op}"
     for op in ("mul", "square", "double", "add_affine", "mul_scalar")
-)
+) + ("ct_p521_digits6",)
 SYMBOLS += P521_58
 # The generic curves' incomplete additions on P-256, each selecting its
 # result by two identity masks behind register barriers (`Point::add_unequal`,
@@ -151,6 +151,7 @@ X86_ONLY = (
     "ct_ed25519_fe64_scan", "ct_ed25519_fe64_madd_ext2_scan", "ct_ed25519_digits32",
     "ct_x25519_ifma_step", "ct_ed25519_ifma_select", "ct_ed25519_ifma_add",
     "ct_ed25519_ifma_double", "ct_ed25519_ifma_negate",
+    "ct_f51x4_mul_base_dual",
     # P-256's field multiplication and squaring on MULX/ADCX/ADOX, chosen at
     # run time where the CPU has BMI2 and ADX, and the point formulas that are
     # whole blocks of that assembly; the P-256 probes above, built without
@@ -359,9 +360,14 @@ X86_ONLY = (
     "ct_ed448_adx_double", "ct_ed448_adx_add",
     # P-521's doubling and mixed addition on MULX/ADX, each one straight-line
     # block over a workspace; the field's product and square, which push rbx
-    # and rbp; and the ECDH multiplication that runs the blocks.
+    # and rbp; the AVX2 affine generator-table scan; and the ECDH
+    # multiplication that runs the blocks.
     "ct_p521_adx_double", "ct_p521_adx_add_affine", "ct_p521_adx_mul",
-    "ct_p521_adx_sqr", "ct_p521_adx_mul_scalar",
+    "ct_p521_adx_sqr", "ct_p521_adx_mul_scalar", "ct_p521_adx_scan_affine",
+    # P-521's four-lane AVX-512 IFMA field multiplication, constant-time
+    # 16-entry AVX2 window selection, and full variable-base scalar
+    # multiplication.
+    "ct_p521_ifma_mul4", "ct_p521_ifma_select", "ct_p521_ifma_mul_scalar",
     # The vector-register clear (`ic_core::vregs::Wipe`) that ML-KEM holds
     # across each whole operation, constructed and dropped and nothing else.
     # Its paths are chosen from the cached CPUID answers; it is read by the
@@ -486,6 +492,39 @@ X86_EXCUSE_CEILINGS = {
     # zeroes the workspace before the first digit, at a constant offset from
     # rsp. Read on 2026-12-03, rustc 1.100.0.
     "ct_p521_adx_mul_scalar": {"counter loop": 8, "constant memset": 1},
+    # P-521's AVX2 generator-table affine scan (`scan_avx2_18`): one loop over
+    # the 32 18-word entries (`addq $144, %rax; cmpq $4608, %rax; jne`), the
+    # secret digit deciding only the masks; also STACK_CLEAN. Read on
+    # 2026-12-10, rustc 1.100.0.
+    "ct_p521_adx_scan_affine": {"counter loop": 1},
+    # P-521's canonical 87-digit 6-bit signed recoding (`digits6_p521`): the
+    # scalar's 66 bytes into words (`cmpq $66`) and the 86 six-bit windows
+    # (`addq $6, %rax; cmpq $516, %rax; jne`); the top digit and wipe of
+    # `Secret` are straight-line. Read on 2026-12-10, rustc 1.100.0.
+    "ct_p521_digits6": {"counter loop": 2},
+    # Curve25519's 8-lane AVX-512 IFMA dual-accumulator radix-16 basepoint
+    # kernel (`f51x4::mul_base_dual_asm`, `zmm0..zmm15` only): the inner
+    # 8-entry table scan (`dec; jnz`) and the outer 32-window pass (`dec; jnz`).
+    # Read on 2026-12-10, rustc 1.100.0.
+    "ct_f51x4_mul_base_dual": {"counter loop": 2},
+    # P-521's four-lane AVX-512 IFMA window select (`select_window`): the
+    # 16-entry AVX2 scan (`incq %rax; cmpq $16, %rax; jne`); conditional Y
+    # negation and `ScanMasks` are straight-line. (`ct_p521_ifma_mul4` is
+    # straight-line and needs no excuse.) Read on 2026-12-10, rustc 1.100.0.
+    "ct_p521_ifma_select": {"counter loop": 1},
+    # P-521's four-lane AVX-512 IFMA variable-base scalar multiplication
+    # (`p521_58::ifma::mul_scalar_impl`): eleven counter loops (in
+    # `mul_scalar_impl`: the scalar's 66 bytes, the 105 five-bit windows,
+    # `load_point`'s two 9-row `Fp::mul` products, and the 104 middle digits;
+    # one 9-limb carry-fold loop each in `double4` and `add4`; `select_window`'s
+    # 16-entry scan; `store_point`'s two 9-row `Fp::mul` products; and `Fp::mul`
+    # in the final complete addition), one constant memset (2112-byte `Scratch`),
+    # and twelve stack copies (5280-byte memset of `w[1..16]`, nine 352-byte
+    # `Lanes11` copies building `w`, and two 352-byte `*acc = *tmp` copies in
+    # `double5`). All stack wipes are unrolled straight-line volatile zero
+    # stores. Read on 2026-12-10, rustc 1.100.0.
+    "ct_p521_ifma_mul_scalar": {"counter loop": 11, "constant memset": 1,
+                                "stack copy": 12},
     # P-521's ECDH multiplication on the 58-bit field. Its own body: the
     # scalar's 66 bytes into words (`cmpq $66`), the recoding's 105 windows
     # (`cmpq $525` on the bit offset), and the digits (`decq %rbx; jne`
@@ -855,6 +894,10 @@ AARCH64_EXCUSE_CEILINGS = {
     # P-521's ECDH multiplication on the 58-bit field: X86_EXCUSE_CEILINGS'
     # seven loops, as they compile here.
     "ct_p521_58_mul_scalar": {"counter loop": 7},
+    # P-521's canonical 87-digit 6-bit signed recoding (`digits6_p521`): the
+    # scalar's 66 bytes into words (`cmp x11, #66; b.ne`) and the 86 six-bit
+    # windows (`b.ne`). Read on 2026-12-10, rustc 1.100.0.
+    "ct_p521_digits6": {"counter loop": 2},
     # The window reads into the caller's entry (NIST_64): each the loop over
     # the entries, `add x8, x8, #8; cmp x8, #128` (or `#256`); `b.ne`, x8
     # the mask offset from zero. Read on 2026-12-05, rustc 1.100.0.
@@ -3675,6 +3718,7 @@ STACK_CLEAN = (
     # `ct_p256_ifma_select` and `ct_p384_ifma_select`, pass the masks' address
     # to the out-of-line kernel, which this rule refuses on principle.)
     "ct_p256_scan_avx2", "ct_p256_ifma_scan", "ct_p384_ifma_scan",
+    "ct_p521_adx_scan_affine",
 )
 
 _X86_CALLEE_SAVED = frozenset({"b", "bp", "r12", "r13", "r14", "r15"})
