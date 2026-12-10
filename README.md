@@ -159,14 +159,31 @@ to one that still does not.
 
 ```toml
 [dependencies]
-ironcrypto = "0.8.0"
+ironcrypto = "0.9.0"
 ```
 
-The current release is **0.8.0**, published for all twenty-six crates on
-crates.io. It is **breaking** for code that called the per-CPU AES kernel
+The current release is **0.9.0**, published for all twenty-six crates on
+crates.io, and is backwards-compatible with 0.8.0. It adds the
+`MLKEM768-P256` hybrid KEM (`ic_hpke::mlkem768_p256`,
+draft-irtf-cfrg-concrete-hybrid-kems-04), extends `ic_hpke::pq`
+(draft-ietf-hpke-pq-05) with `MLKEM768-P256`, `ML-KEM-768` and `ML-KEM-512`
+plus HPKE PSK mode across all six post-quantum/hybrid suites, and adds
+RFC 9180 PSK, Auth and AuthPSK modes across the three DHKEM suites (`X25519`,
+`P-256`, `P-384`). It also adds FIPS 186-5 Appendix A.2.2 rejection-sampling
+key generation with pairwise consistency tests on all six NIST prime-curve
+types (`ic_ec`), `PreparedVerifyingKey` and `PreparedSigningKey` for
+ML-DSA-44/65/87 (`ic_mldsa`), constant-time Base64url (`ic_core::codec`,
+RFC 4648 section 5), `Zeroize for Json` and `parse_strict` (`ic_json`),
+release dead-stack residue gates in `scripts/check.sh`, Android API 36.1
+emulator verification across `x86_64` and translated `aarch64`, expanded
+compiled-code CT probes (`1,121` checks across 9 targets plus 5 feature
+builds), and broad x86-64/AVX2/AVX-512 IFMA/BMI2+ADX performance improvements
+across AES-GCM, ML-KEM, SHA-3/SHAKE, SHA-512, HMAC-SHA-512/384, X25519,
+Ed25519, Ed448/X448, and NIST P-256/P-384/P-521.
+**0.8.0** was **breaking** for code that called the per-CPU AES kernel
 modules `ic_cipher::aes::{portable, bitslice, x86, aarch64}` directly (now
 crate-private; use `ic_cipher::{Aes128, Aes192, Aes256}`), or matches
-`ic_ontology::Class` exhaustively (it gains `SignedMessage`). It adds
+`ic_ontology::Class` exhaustively (it gained `SignedMessage`). It added
 HPKE with post-quantum and hybrid KEMs (`ic_hpke::pq`, draft-ietf-hpke-pq-05,
 with `Suite::CNSA` over `MLKEM1024-P384` and the new `encrypt-to-public-key`
 intent), finite-field Diffie-Hellman over the RFC 3526 MODP groups
@@ -176,11 +193,11 @@ intent), finite-field Diffie-Hellman over the RFC 3526 MODP groups
 C2PA `sigTst2` support (`ic_pkix::tsp`, `ic_sig::tsp`, `ic_sig::cose`),
 allocation-free ML-DSA and signature-verification entry points
 (`*_streamed`), and in-place keying (`Mac::new_in`, `Aead::new_in`,
-`ic_core::WipedSlot`). It adds RSA CRT exponent blinding, widens dead-stack
+`ic_core::WipedSlot`). It added RSA CRT exponent blinding, widened dead-stack
 and register scrubbing (including the eight-block AVX2 ChaCha20 kernel,
 ML-KEM prepared keys, AES-GCM nonces, HMAC, SHA-2 and HPKE) and compiled-code
 constant-time coverage (whole NIST scalar multiplications, `PSTATE.DIT` on
-ARMv8 AES key setup, and rejecting vector sign-mask moves), and speeds up
+ARMv8 AES key setup, and rejecting vector sign-mask moves), and sped up
 x86-64 AES key expansion, AES-GCM key setup, SHA-256/512, stitched AVX2
 ChaCha20-Poly1305, P-384 signing, ML-DSA verification, and AVX-512 IFMA
 dual-CRT RSA-2048/3072/4096 private operations.
@@ -263,18 +280,18 @@ directly if you want a smaller graph:
 
 ```toml
 [dependencies]
-ic-cipher = "0.8.0"   # AES, ChaCha20, the AEADs
-ic-hash = "0.8.0"     # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
-ic-ec = "0.8.0"       # the NIST curves, X25519, Ed25519
-ic-hpke = "0.8.0"     # HPKE, RFC 9180
-ic-sig = "0.8.0"      # verify any signature over an X.509 public key
-ic-lms = "0.8.0"      # verify HSS/LMS hash-based signatures
-ic-xmss = "0.8.0"     # verify XMSS and XMSS^MT hash-based signatures
-ic-slhdsa = "0.8.0"   # SLH-DSA, FIPS 205
+ic-cipher = "0.9.0"   # AES, ChaCha20, the AEADs
+ic-hash = "0.9.0"     # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
+ic-ec = "0.9.0"       # the NIST curves, X25519, Ed25519
+ic-hpke = "0.9.0"     # HPKE, RFC 9180
+ic-sig = "0.9.0"      # verify any signature over an X.509 public key
+ic-lms = "0.9.0"      # verify HSS/LMS hash-based signatures
+ic-xmss = "0.9.0"     # verify XMSS and XMSS^MT hash-based signatures
+ic-slhdsa = "0.9.0"   # SLH-DSA, FIPS 205
 ```
 
 ```console
-$ cargo install ic-cli --version 0.8.0   # the `ic` CLI and MCP server
+$ cargo install ic-cli --version 0.9.0   # the `ic` CLI and MCP server
 ```
 
 **The facade was renamed in 0.2.8.** It was `iron-crypto`, imported as
@@ -351,7 +368,7 @@ one.
 
 | job | product | status |
 |---|---|---|
-| primitives | IronCrypto | public; 0.8.0 published, with the CNSA 2.0 defaults above |
+| primitives | IronCrypto | public; 0.9.0 published, with the CNSA 2.0 defaults above |
 | TLS servers and clients | [IronSocketLayer](https://github.com/nervosys/IronSocketLayer), or rustls with `ic_rustls::provider()` | IronSocketLayer: public repository, v0.8.0 tagged; SecP384r1MLKEM1024 in its `cnsa-2` and `post-quantum-hybrid` profiles, not in its default. `ic-rustls`: part of IronCrypto |
 | web stack | [SPINE](https://github.com/nervosys/SPINE) | public, v2.0.2; runs rustls with ring today and is being moved onto `ic-rustls`, CNSA 2.0 first |
 | SSH | IronSecureShell | private repository, in development |
@@ -359,9 +376,9 @@ one.
 | files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
 | PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
 | key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
-| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.8.0, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
-| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.8.0, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
-| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.8.0, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
+| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.9.0, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
+| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.9.0, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
+| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.9.0, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
 | browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
 | VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
 
@@ -881,20 +898,21 @@ measurements remain outstanding.
 
 ### Compiled-code checks
 
-`python scripts/check-ct.py` checks forty-four fixed-size probes on each of its five targets (x86-64 Linux,
-Cortex-M0, Cortex-M4, RISC-V and AArch64 Linux), seven more on AArch64 alone for
-its ARMv8 AES, `PMULL` GHASH, SHA-256 and SHA-512 backends, and seventy-five more
+`python scripts/check-ct.py` checks fifty-one fixed-size probes on each of its nine targets (x86-64 Linux and Android,
+Cortex-M0, Cortex-M4, RISC-V, and AArch64 Linux, Android, iOS and the iOS simulator), thirty-nine more on both 64-bit
+architectures, seven more on AArch64 alone for
+its ARMv8 AES, `PMULL` GHASH, SHA-256 and SHA-512 backends, and two hundred more
 on x86-64 alone for its
-Curve25519, P-256 and P-384 assembly, P-256's and P-384's AVX-512 IFMA point
-formulas, window reads and conversions, a prepared P-384 key's window read, the
+Curve25519, P-256, P-384 and P-521 assembly, AVX-512 IFMA point
+formulas, window reads and conversions (including 8-lane dual Ed25519 `mul_base` and 4-lane P-521 scalar multiplication), prepared key window reads, the
 MULX/ADX multiplications' doublings in place and per-digit additions, Ed25519's MULX/ADX table reads (and the AVX2 radix-32 read inside its additions, with its digit recoding) and X25519's doubling, its divsteps inversions, its
 AVX-512 ChaCha20 and AVX2 Poly1305 kernels, the short-message two-block AVX2 ChaCha20, radix-2^64 Poly1305 and SHA-NI HMAC-SHA256 kernels, RSA's table read and its
 MULX/ADX, AVX-512 IFMA and portable Montgomery products, RSA's whole
 AVX-512 IFMA exponentiation at 1024 and 2048 bits, the AES-NI and VAES-256
 AES-GCM loops, RSA's MULX/ADX squaring, its 1024-bit, 1536-bit and Karatsuba
-2048-bit kernels its AVX2 table reads, and the short-message ChaCha20, Poly1305 and
-HMAC-SHA256 kernels: **898 gating
-probe/target checks** over nine targets (247 on each of the two x86-64 targets, 68 on each of the four AArch64 targets, Linux, Android and the two iOS ones, and 44 on each of the three 32-bit targets). It rejects
+2048-bit kernels, its AVX2 table reads, and the short-message ChaCha20, Poly1305 and
+HMAC-SHA256 kernels: **1,121 gating
+probe/target checks** over nine targets (290 on each of the two x86-64 targets, 97 on each of the four AArch64 targets, Linux, Android and the two iOS ones, and 51 on each of the three 32-bit targets), plus 5 x86-64 feature-build checks. It rejects
 branches, integer division and calls it cannot follow in the selected core,
 ML-DSA, ML-KEM, Ed25519 scalar, Curve25519 and P-256 field and scalar operations. On the 32-bit targets the
 P-256 Montgomery loop stays rolled; its counter branches, and a constant-length
