@@ -88,6 +88,29 @@ all of them.
 
 ### Performance
 
+- **`ic_ec`: faster X25519 public-key derivation, Ed25519 signing and
+  verification, and P-521 ECDH.**
+  - **X25519 public key & Ed25519 signing:** added an 8-lane AVX-512 IFMA
+    dual-accumulator radix-16 basepoint multiplication (`f51x4::mul_base_dual`
+    in `zmm0..zmm15` backed by zero-allocation `.bss` `StaticWindows`),
+    stack-buffered short-input (`<= 256` B) one-shot `Sha512::digest` in
+    `ed25519::hash_to_scalar`, and round-0/round-9 specialization in
+    `fe64::inv` (`Fe64::invert`).
+  - **Ed25519 verification:** added Lehmer-accelerated half-size scalar
+    reduction modulo `8 * L` (requiring odd `v0` so cofactorless RFC 8032
+    torsion semantics on `R` and `A` stay exact, falling back to 256-bit
+    `double_mul` on rare inputs), static zero-allocation `2^128 * B` odd
+    multiples, 4-scalar ~128-bit `quad_mul` across IFMA (`vector`), ADX
+    (`fast`), and portable paths, IFMA `has_small_order`, and paired
+    decompression in `check_one_shot`.
+  - **P-521 ECDH (`p521_58::ifma`):** added constant-time four-lane AVX-512
+    IFMA variable-base scalar multiplication over 11x52-bit Mersenne-folded
+    limbs (`mul4_asm` in `ymm0..ymm15`, zero spills, out-of-line `sysv64`
+    point kernels), using three-round homogeneous projective doubling
+    (`dbl-2007-bl`) and four-round full projective addition (`add-1998-cmo-2`)
+    with AVX2 constant-time window scan, `ic_core::mcdt::Guard`,
+    `ic_core::vregs::Wipe`, and full stack buffer zeroization (keeping
+    `mul_scalar_bytes` out of line so `no_std` ECDSA residue stays clear).
 - **`ic_ec`: faster P-521 fixed-base multiplication, Ed448/X448 field
   inversion and verification, and P-256/P-384 ECDSA verification.**
   - **P-521 signing and public-key derivation:** added constant-time AVX2/SSE2
