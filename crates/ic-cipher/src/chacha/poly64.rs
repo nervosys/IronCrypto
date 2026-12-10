@@ -60,8 +60,6 @@
 //! the lengths, which are public. `ct_poly1305_short` in `scripts/ct-audit`
 //! holds the compiled code to that.
 
-use ic_core::Zeroize;
-
 /// The state: `h`, then `r0`, `r1` and `5 r1 / 4`, then `s`. Wiped on drop.
 ///
 /// Also the AEAD's state on its stitched AVX2 path
@@ -75,15 +73,72 @@ pub(crate) struct State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        self.h.zeroize();
-        self.r.zeroize();
-        self.s.zeroize();
+        for w in &mut self.h {
+            // SAFETY: `w` is a valid, aligned, uniquely-borrowed `u64` inside `self`.
+            unsafe { core::ptr::write_volatile(w, 0) };
+        }
+        for w in &mut self.r {
+            // SAFETY: as above.
+            unsafe { core::ptr::write_volatile(w, 0) };
+        }
+        for w in &mut self.s {
+            // SAFETY: as above.
+            unsafe { core::ptr::write_volatile(w, 0) };
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
 
 #[inline(always)]
 fn le64(b: &[u8]) -> u64 {
-    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+    debug_assert!(b.len() >= 8);
+    // SAFETY: callers only pass slices of at least 8 bytes (checked at call
+    // sites or guaranteed by `chunks_exact(16)` / fixed 32-byte key slices).
+    // An unaligned `u64` load prevents LLVM from splitting masked key loads
+    // into byte loads.
+    u64::from_le(unsafe { core::ptr::read_unaligned(b.as_ptr().cast::<u64>()) })
+}
+
+/// Load 1..=15 bytes as a zero-padded 128-bit little-endian block `(lo, hi)`.
+///
+/// Branches only on `rest.len()`, which is public. Fixed-width reads avoid
+/// calls to `memset`/`memcpy` for dynamic lengths while folding to
+/// straight-line loads when the length is a compile-time constant
+/// (`ct_poly1305_short`).
+#[inline(always)]
+fn load_partial(rest: &[u8]) -> (u64, u64) {
+    debug_assert!(!rest.is_empty() && rest.len() < 16);
+    #[inline(always)]
+    fn load_lt8(s: &[u8]) -> u64 {
+        let len = s.len();
+        let p = s.as_ptr();
+        let mut v = 0u64;
+        let mut off = 0usize;
+        if len & 4 != 0 {
+            // SAFETY: `len & 4 != 0` implies `len >= 4`, so 4 bytes at `p` are readable.
+            v = u32::from_le(unsafe { core::ptr::read_unaligned(p.cast::<u32>()) }) as u64;
+            off = 4;
+        }
+        if len & 2 != 0 {
+            // SAFETY: `off` is 0 or 4 and `len & 2 != 0`, so `off + 2 <= len`.
+            let w =
+                u16::from_le(unsafe { core::ptr::read_unaligned(p.add(off).cast::<u16>()) }) as u64;
+            v |= w << (off * 8);
+            off += 2;
+        }
+        if len & 1 != 0 {
+            // SAFETY: `off` is the sum of lower set bits above bit 0 and `len & 1 != 0`,
+            // so `off + 1 <= len`.
+            let b = unsafe { *p.add(off) } as u64;
+            v |= b << (off * 8);
+        }
+        v
+    }
+    if rest.len() >= 8 {
+        (le64(rest), load_lt8(&rest[8..]))
+    } else {
+        (load_lt8(rest), 0)
+    }
 }
 
 #[inline(always)]
@@ -92,6 +147,7 @@ fn mul(a: u64, b: u64) -> u128 {
 }
 
 impl State {
+    #[cfg(feature = "std")]
     #[inline(always)]
     pub(crate) fn new(key: &[u8; 32]) -> Self {
         // RFC 8439 section 2.5: clear the top four bits of bytes 3, 7, 11 and
@@ -110,72 +166,98 @@ impl State {
     pub(crate) fn block(&mut self, m0: u64, m1: u64) {
         let [r0, r1, s1] = self.r;
         let [h0, h1, h2] = self.h;
-
-        let t = h0 as u128 + m0 as u128;
-        let h0 = t as u64;
-        let t = h1 as u128 + m1 as u128 + (t >> 64);
-        let h1 = t as u64;
-        let h2 = h2 + (t >> 64) as u64 + 1;
-
-        let d0 = mul(h0, r0) + mul(h1, s1);
-        let d1 = mul(h0, r1) + mul(h1, r0) + (h2 * s1) as u128 + (d0 >> 64);
-        let d2 = h2 * r0 + (d1 >> 64) as u64;
-
-        // Fold what is at or above 2^130 back in, times five.
-        let c = (d2 >> 2) + (d2 & !3);
-        let t = d0 as u64 as u128 + c as u128;
-        let h0 = t as u64;
-        let t = d1 as u64 as u128 + (t >> 64);
-        self.h = [h0, t as u64, (d2 & 3) + (t >> 64) as u64];
+        let (h0, h1, h2) = step((h0, h1, h2), (r0, r1, s1), m0, m1);
+        self.h = [h0, h1, h2];
     }
 
     /// Absorb `data`, the last block zero-padded to sixteen bytes.
+    #[cfg(feature = "std")]
     #[inline(always)]
     pub(crate) fn padded(&mut self, data: &[u8]) {
-        let mut blocks = data.chunks_exact(16);
-        for b in &mut blocks {
-            self.block(le64(&b[..8]), le64(&b[8..]));
-        }
-        let rest = blocks.remainder();
-        if !rest.is_empty() {
-            let mut b = [0u8; 16];
-            b[..rest.len()].copy_from_slice(rest);
-            self.block(le64(&b[..8]), le64(&b[8..]));
-        }
+        let [r0, r1, s1] = self.r;
+        let [h0, h1, h2] = self.h;
+        let (h0, h1, h2) = absorb_padded((h0, h1, h2), (r0, r1, s1), data);
+        self.h = [h0, h1, h2];
     }
 
     /// `(h mod p + s) mod 2^128`, little-endian.
+    #[cfg(feature = "std")]
     #[inline(always)]
     pub(crate) fn finish(&self) -> [u8; 16] {
-        let [h0, h1, h2] = self.h;
-        // g = h + 5 - 2^130; if that did not borrow, h >= p and g is h mod p.
-        let t = h0 as u128 + 5;
-        let g0 = t as u64;
-        let t = h1 as u128 + (t >> 64);
-        let g1 = t as u64;
-        let g2 = h2 + (t >> 64) as u64;
-        let take_g = 0u64.wrapping_sub(g2 >> 2);
-        let h0 = (h0 & !take_g) | (g0 & take_g);
-        let h1 = (h1 & !take_g) | (g1 & take_g);
-
-        let t = h0 as u128 + self.s[0] as u128;
-        let t0 = t as u64;
-        let t1 = (h1 as u128 + self.s[1] as u128 + (t >> 64)) as u64;
-        let mut tag = [0u8; 16];
-        tag[..8].copy_from_slice(&t0.to_le_bytes());
-        tag[8..].copy_from_slice(&t1.to_le_bytes());
-        tag
+        finalize((self.h[0], self.h[1], self.h[2]), self.s[0], self.s[1])
     }
+}
+
+/// Register-resident one-shot step for [`aead_tag`]: same arithmetic as
+/// [`State::block`], kept in local variables so LLVM does not allocate a
+/// dummy stack frame solely to run [`State::drop`].
+#[inline(always)]
+fn step(h: (u64, u64, u64), r: (u64, u64, u64), m0: u64, m1: u64) -> (u64, u64, u64) {
+    let (h0, h1, h2) = h;
+    let (r0, r1, s1) = r;
+    let t = h0 as u128 + m0 as u128;
+    let h0 = t as u64;
+    let t = h1 as u128 + m1 as u128 + (t >> 64);
+    let h1 = t as u64;
+    let h2 = h2 + (t >> 64) as u64 + 1;
+
+    let d0 = mul(h0, r0) + mul(h1, s1);
+    let d1 = mul(h0, r1) + mul(h1, r0) + (h2 * s1) as u128 + (d0 >> 64);
+    let d2 = h2 * r0 + (d1 >> 64) as u64;
+
+    let c = (d2 >> 2) + (d2 & !3);
+    let t = d0 as u64 as u128 + c as u128;
+    let h0 = t as u64;
+    let t = d1 as u64 as u128 + (t >> 64);
+    (h0, t as u64, (d2 & 3) + (t >> 64) as u64)
+}
+
+#[inline(always)]
+fn absorb_padded(mut h: (u64, u64, u64), r: (u64, u64, u64), data: &[u8]) -> (u64, u64, u64) {
+    let mut blocks = data.chunks_exact(16);
+    for b in &mut blocks {
+        h = step(h, r, le64(&b[..8]), le64(&b[8..]));
+    }
+    let rest = blocks.remainder();
+    if !rest.is_empty() {
+        let (m0, m1) = load_partial(rest);
+        h = step(h, r, m0, m1);
+    }
+    h
+}
+
+#[inline(always)]
+fn finalize(h: (u64, u64, u64), s0: u64, s1: u64) -> [u8; 16] {
+    let (h0, h1, h2) = h;
+    // g = h + 5 - 2^130; if that did not borrow, h >= p and g is h mod p.
+    let t = h0 as u128 + 5;
+    let g0 = t as u64;
+    let t = h1 as u128 + (t >> 64);
+    let g1 = t as u64;
+    let g2 = h2 + (t >> 64) as u64;
+    let take_g = 0u64.wrapping_sub(g2 >> 2);
+    let h0 = (h0 & !take_g) | (g0 & take_g);
+    let h1 = (h1 & !take_g) | (g1 & take_g);
+
+    let t = h0 as u128 + s0 as u128;
+    let t0 = t as u64;
+    let t1 = (h1 as u128 + s1 as u128 + (t >> 64)) as u64;
+    let mut tag = [0u8; 16];
+    tag[..8].copy_from_slice(&t0.to_le_bytes());
+    tag[8..].copy_from_slice(&t1.to_le_bytes());
+    tag
 }
 
 /// The ChaCha20-Poly1305 tag (RFC 8439 section 2.8) under the one-time key
 /// `key`: Poly1305 over `aad`, padding, `ciphertext`, padding and the two
 /// lengths.
-#[inline]
+#[inline(always)]
 pub(crate) fn aead_tag(key: &[u8; 32], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
-    let mut st = State::new(key);
-    st.padded(aad);
-    st.padded(ciphertext);
-    st.block(aad.len() as u64, ciphertext.len() as u64);
-    st.finish()
+    let r0 = le64(&key[0..8]) & 0x0fff_fffc_0fff_ffff;
+    let r1 = le64(&key[8..16]) & 0x0fff_fffc_0fff_fffc;
+    let r = (r0, r1, r1 + (r1 >> 2));
+    let h = absorb_padded((0, 0, 0), r, aad);
+    let h = absorb_padded(h, r, ciphertext);
+    let h = step(h, r, aad.len() as u64, ciphertext.len() as u64);
+    finalize(h, le64(&key[16..24]), le64(&key[24..32]))
 }

@@ -491,66 +491,30 @@ unsafe fn xor_transposed(words: &[[u32; LANES]; 16], data: &mut [u8; STRIDE], ha
     }
 }
 
-/// One double round on two blocks side by side.
-///
-/// The other layout: each register holds one *row* of the 4x4 state, for two
-/// blocks, one in each 128-bit lane. The column round is then elementwise;
-/// the diagonal round rotates rows 1 to 3 by one, two and three words
-/// (`vpshufd`, within each lane), runs the same elementwise steps, and
-/// rotates them back. Six shuffles per double round, which the by-word
-/// layout above does not pay -- but this needs only four registers where
-/// that needs sixteen, and it produces two blocks rather than eight. For a
-/// message of a block or three that is the whole point: the eight-block
-/// kernel would compute five to seven blocks that nothing uses.
-///
-/// A macro rather than a function so that the intrinsics expand inside the
-/// caller's `#[target_feature(enable = "avx2")]`.
-macro_rules! double_round {
-    ($v:expr) => {{
-        macro_rules! steps {
-            () => {{
-                $v[0] = _mm256_add_epi32($v[0], $v[1]);
-                $v[3] = rotl(_mm256_xor_si256($v[3], $v[0]), 16);
-                $v[2] = _mm256_add_epi32($v[2], $v[3]);
-                $v[1] = rotl(_mm256_xor_si256($v[1], $v[2]), 12);
-                $v[0] = _mm256_add_epi32($v[0], $v[1]);
-                $v[3] = rotl(_mm256_xor_si256($v[3], $v[0]), 8);
-                $v[2] = _mm256_add_epi32($v[2], $v[3]);
-                $v[1] = rotl(_mm256_xor_si256($v[1], $v[2]), 7);
-            }};
-        }
-        // Columns.
-        steps!();
-        // Diagonals: word j of row i moves to column j - i, and back.
-        $v[1] = _mm256_shuffle_epi32($v[1], 0b00_11_10_01);
-        $v[2] = _mm256_shuffle_epi32($v[2], 0b01_00_11_10);
-        $v[3] = _mm256_shuffle_epi32($v[3], 0b10_01_00_11);
-        steps!();
-        $v[1] = _mm256_shuffle_epi32($v[1], 0b10_01_00_11);
-        $v[2] = _mm256_shuffle_epi32($v[2], 0b01_00_11_10);
-        $v[3] = _mm256_shuffle_epi32($v[3], 0b00_11_10_01);
-    }};
+/// Constants for the two- and four-block AVX2 short kernels (`pair` and
+/// `two_pairs`), grouped so one base pointer addresses all of them.
+#[repr(C, align(32))]
+struct PairConsts {
+    sigma: [u32; 4],
+    _pad: [u32; 4],
+    rot16: [u8; 32],
+    rot8: [u8; 32],
+    ctr_add: [u32; 16],
 }
 
-/// Store a finished pair of blocks, in block order: the low lanes of the
-/// four rows are the first block, the high lanes the second.
-///
-/// # Safety
-///
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-#[inline]
-unsafe fn store_pair(v: &[__m256i; 4], out: &mut [u8]) {
-    debug_assert!(out.len() >= 128);
-    let p = out.as_mut_ptr() as *mut __m256i;
-    // SAFETY: `out` holds at least 128 bytes, four unaligned 32-byte stores.
-    unsafe {
-        _mm256_storeu_si256(p, _mm256_permute2x128_si256(v[0], v[1], 0x20));
-        _mm256_storeu_si256(p.add(1), _mm256_permute2x128_si256(v[2], v[3], 0x20));
-        _mm256_storeu_si256(p.add(2), _mm256_permute2x128_si256(v[0], v[1], 0x31));
-        _mm256_storeu_si256(p.add(3), _mm256_permute2x128_si256(v[2], v[3], 0x31));
-    }
-}
+static PAIR_CONSTS: PairConsts = PairConsts {
+    sigma: [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574],
+    _pad: [0; 4],
+    rot16: [
+        2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9,
+        14, 15, 12, 13,
+    ],
+    rot8: [
+        3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10,
+        15, 12, 13, 14,
+    ],
+    ctr_add: [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0],
+};
 
 /// How many blocks [`short_blocks`] computes: two, or four.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -562,57 +526,158 @@ pub enum Pairs {
     Two,
 }
 
-/// The four starting rows of the pair of blocks at `counter` and
-/// `counter + 1`, one block in each 128-bit lane.
+/// One double round of [`pair`] on `ymm0`..`ymm3`, using `ymm4` as the shift
+/// scratch and `vpshufb` memory operands for the 16- and 8-bit rotates.
 ///
-/// # Safety
-///
-/// The CPU must support AVX2.
-#[target_feature(enable = "avx2")]
-#[inline]
-unsafe fn start(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> [__m256i; 4] {
-    let k = |i: usize| -> i32 {
-        u32::from_le_bytes([key[i * 4], key[i * 4 + 1], key[i * 4 + 2], key[i * 4 + 3]]) as i32
+/// Written in assembly rather than intrinsics: LLVM lowered the 16-bit
+/// `vpshufb` to `vpshuflw` + `vpshufhw` (two dependent shuffles per round) and
+/// spilled callee-saved `xmm6`..`xmm11` on Windows; this fits in the six
+/// caller-saved `ymm0`..`ymm5`.
+macro_rules! pair_double_round {
+    () => {
+        concat!(
+            // Column round.
+            "vpaddd ymm0, ymm0, ymm1\n",
+            "vpxor ymm3, ymm3, ymm0\n",
+            "vpshufb ymm3, ymm3, ymmword ptr [{c} + 32]\n",
+            "vpaddd ymm2, ymm2, ymm3\n",
+            "vpxor ymm1, ymm1, ymm2\n",
+            "vpsrld ymm4, ymm1, 20\n",
+            "vpslld ymm1, ymm1, 12\n",
+            "vpor ymm1, ymm1, ymm4\n",
+            "vpaddd ymm0, ymm0, ymm1\n",
+            "vpxor ymm3, ymm3, ymm0\n",
+            "vpshufb ymm3, ymm3, ymmword ptr [{c} + 64]\n",
+            "vpaddd ymm2, ymm2, ymm3\n",
+            "vpxor ymm1, ymm1, ymm2\n",
+            "vpsrld ymm4, ymm1, 25\n",
+            "vpslld ymm1, ymm1, 7\n",
+            "vpor ymm1, ymm1, ymm4\n",
+            // Diagonal shuffle.
+            "vpshufd ymm1, ymm1, 0x39\n",
+            "vpshufd ymm2, ymm2, 0x4e\n",
+            "vpshufd ymm3, ymm3, 0x93\n",
+            // Diagonal round.
+            "vpaddd ymm0, ymm0, ymm1\n",
+            "vpxor ymm3, ymm3, ymm0\n",
+            "vpshufb ymm3, ymm3, ymmword ptr [{c} + 32]\n",
+            "vpaddd ymm2, ymm2, ymm3\n",
+            "vpxor ymm1, ymm1, ymm2\n",
+            "vpsrld ymm4, ymm1, 20\n",
+            "vpslld ymm1, ymm1, 12\n",
+            "vpor ymm1, ymm1, ymm4\n",
+            "vpaddd ymm0, ymm0, ymm1\n",
+            "vpxor ymm3, ymm3, ymm0\n",
+            "vpshufb ymm3, ymm3, ymmword ptr [{c} + 64]\n",
+            "vpaddd ymm2, ymm2, ymm3\n",
+            "vpxor ymm1, ymm1, ymm2\n",
+            "vpsrld ymm4, ymm1, 25\n",
+            "vpslld ymm1, ymm1, 7\n",
+            "vpor ymm1, ymm1, ymm4\n",
+            // Unshuffle.
+            "vpshufd ymm1, ymm1, 0x93\n",
+            "vpshufd ymm2, ymm2, 0x4e\n",
+            "vpshufd ymm3, ymm3, 0x39\n",
+        )
     };
-    let n = |i: usize| -> i32 {
-        u32::from_le_bytes([
-            nonce[i * 4],
-            nonce[i * 4 + 1],
-            nonce[i * 4 + 2],
-            nonce[i * 4 + 3],
-        ]) as i32
+}
+
+/// One double round of [`two_pairs`]: pair A in `ymm0`..`ymm3` (temp `ymm4`)
+/// interleaved instruction by instruction with pair B in `ymm6`..`ymm9` (temp
+/// `ymm5`), with `rot16` in `ymm12` and `rot8` in `ymm13`. Interleaving in
+/// assembly keeps the compiler from serialising the two pairs.
+macro_rules! two_pairs_double_round {
+    () => {
+        concat!(
+            // Column round.
+            "vpaddd ymm0, ymm0, ymm1\n",
+            "vpaddd ymm6, ymm6, ymm7\n",
+            "vpxor ymm3, ymm3, ymm0\n",
+            "vpxor ymm9, ymm9, ymm6\n",
+            "vpshufb ymm3, ymm3, ymm12\n",
+            "vpshufb ymm9, ymm9, ymm12\n",
+            "vpaddd ymm2, ymm2, ymm3\n",
+            "vpaddd ymm8, ymm8, ymm9\n",
+            "vpxor ymm1, ymm1, ymm2\n",
+            "vpxor ymm7, ymm7, ymm8\n",
+            "vpsrld ymm4, ymm1, 20\n",
+            "vpsrld ymm5, ymm7, 20\n",
+            "vpslld ymm1, ymm1, 12\n",
+            "vpslld ymm7, ymm7, 12\n",
+            "vpor ymm1, ymm1, ymm4\n",
+            "vpor ymm7, ymm7, ymm5\n",
+            "vpaddd ymm0, ymm0, ymm1\n",
+            "vpaddd ymm6, ymm6, ymm7\n",
+            "vpxor ymm3, ymm3, ymm0\n",
+            "vpxor ymm9, ymm9, ymm6\n",
+            "vpshufb ymm3, ymm3, ymm13\n",
+            "vpshufb ymm9, ymm9, ymm13\n",
+            "vpaddd ymm2, ymm2, ymm3\n",
+            "vpaddd ymm8, ymm8, ymm9\n",
+            "vpxor ymm1, ymm1, ymm2\n",
+            "vpxor ymm7, ymm7, ymm8\n",
+            "vpsrld ymm4, ymm1, 25\n",
+            "vpsrld ymm5, ymm7, 25\n",
+            "vpslld ymm1, ymm1, 7\n",
+            "vpslld ymm7, ymm7, 7\n",
+            "vpor ymm1, ymm1, ymm4\n",
+            "vpor ymm7, ymm7, ymm5\n",
+            // Diagonal shuffle.
+            "vpshufd ymm1, ymm1, 0x39\n",
+            "vpshufd ymm7, ymm7, 0x39\n",
+            "vpshufd ymm2, ymm2, 0x4e\n",
+            "vpshufd ymm8, ymm8, 0x4e\n",
+            "vpshufd ymm3, ymm3, 0x93\n",
+            "vpshufd ymm9, ymm9, 0x93\n",
+            // Diagonal round.
+            "vpaddd ymm0, ymm0, ymm1\n",
+            "vpaddd ymm6, ymm6, ymm7\n",
+            "vpxor ymm3, ymm3, ymm0\n",
+            "vpxor ymm9, ymm9, ymm6\n",
+            "vpshufb ymm3, ymm3, ymm12\n",
+            "vpshufb ymm9, ymm9, ymm12\n",
+            "vpaddd ymm2, ymm2, ymm3\n",
+            "vpaddd ymm8, ymm8, ymm9\n",
+            "vpxor ymm1, ymm1, ymm2\n",
+            "vpxor ymm7, ymm7, ymm8\n",
+            "vpsrld ymm4, ymm1, 20\n",
+            "vpsrld ymm5, ymm7, 20\n",
+            "vpslld ymm1, ymm1, 12\n",
+            "vpslld ymm7, ymm7, 12\n",
+            "vpor ymm1, ymm1, ymm4\n",
+            "vpor ymm7, ymm7, ymm5\n",
+            "vpaddd ymm0, ymm0, ymm1\n",
+            "vpaddd ymm6, ymm6, ymm7\n",
+            "vpxor ymm3, ymm3, ymm0\n",
+            "vpxor ymm9, ymm9, ymm6\n",
+            "vpshufb ymm3, ymm3, ymm13\n",
+            "vpshufb ymm9, ymm9, ymm13\n",
+            "vpaddd ymm2, ymm2, ymm3\n",
+            "vpaddd ymm8, ymm8, ymm9\n",
+            "vpxor ymm1, ymm1, ymm2\n",
+            "vpxor ymm7, ymm7, ymm8\n",
+            "vpsrld ymm4, ymm1, 25\n",
+            "vpsrld ymm5, ymm7, 25\n",
+            "vpslld ymm1, ymm1, 7\n",
+            "vpslld ymm7, ymm7, 7\n",
+            "vpor ymm1, ymm1, ymm4\n",
+            "vpor ymm7, ymm7, ymm5\n",
+            // Unshuffle.
+            "vpshufd ymm1, ymm1, 0x93\n",
+            "vpshufd ymm7, ymm7, 0x93\n",
+            "vpshufd ymm2, ymm2, 0x4e\n",
+            "vpshufd ymm8, ymm8, 0x4e\n",
+            "vpshufd ymm3, ymm3, 0x39\n",
+            "vpshufd ymm9, ymm9, 0x39\n",
+        )
     };
-    [
-        _mm256_setr_epi32(
-            0x6170_7865,
-            0x3320_646e,
-            0x7962_2d32,
-            0x6b20_6574,
-            0x6170_7865,
-            0x3320_646e,
-            0x7962_2d32,
-            0x6b20_6574,
-        ),
-        _mm256_setr_epi32(k(0), k(1), k(2), k(3), k(0), k(1), k(2), k(3)),
-        _mm256_setr_epi32(k(4), k(5), k(6), k(7), k(4), k(5), k(6), k(7)),
-        _mm256_setr_epi32(
-            counter as i32,
-            n(0),
-            n(1),
-            n(2),
-            counter.wrapping_add(1) as i32,
-            n(0),
-            n(1),
-            n(2),
-        ),
-    ]
 }
 
 /// Ten times, written out: the twenty rounds with no loop, so the kernels
 /// below are straight-line code with no branch at all.
-macro_rules! ten {
-    ($($e:tt)*) => {
-        $($e)* $($e)* $($e)* $($e)* $($e)* $($e)* $($e)* $($e)* $($e)* $($e)*
+macro_rules! ten_str {
+    ($s:expr) => {
+        concat!($s, $s, $s, $s, $s, $s, $s, $s, $s, $s)
     };
 }
 
@@ -623,41 +688,237 @@ macro_rules! ten {
 /// The CPU must support AVX2.
 #[target_feature(enable = "avx2")]
 pub unsafe fn pair(key: &[u8; 32], nonce: &[u8; 12], counter: u32, out: &mut [u8; 128]) {
-    // SAFETY: AVX2, as the caller guarantees.
-    let a0 = unsafe { start(key, nonce, counter) };
-    let mut a = a0;
-    ten! { double_round!(a); }
-    for (x, s) in a.iter_mut().zip(a0) {
-        *x = _mm256_add_epi32(*x, s);
+    // SAFETY: the caller guarantees AVX2. `key` is 32 bytes, `nonce` is 12
+    // bytes, `out` is 128 writable bytes, and `PAIR_CONSTS` is 32-byte aligned
+    // static data. Only `ymm0`..`ymm5` are written and all six are declared
+    // clobbered; no stack is touched.
+    unsafe {
+        core::arch::asm!(
+            "mov {t:e}, dword ptr [{n}]",
+            "shl {t}, 32",
+            "or {t}, {ctr}",
+            "vmovq xmm3, {t}",
+            "vpinsrq xmm3, xmm3, qword ptr [{n} + 4], 1",
+            "vinserti128 ymm3, ymm3, xmm3, 1",
+            "vpaddd ymm3, ymm3, ymmword ptr [{c} + 96]",
+            "vmovdqa ymm5, ymm3",
+            "vbroadcasti128 ymm0, xmmword ptr [{c}]",
+            "vbroadcasti128 ymm1, xmmword ptr [{k}]",
+            "vbroadcasti128 ymm2, xmmword ptr [{k} + 16]",
+            ten_str!(pair_double_round!()),
+            "vbroadcasti128 ymm4, xmmword ptr [{c}]",
+            "vpaddd ymm0, ymm0, ymm4",
+            "vbroadcasti128 ymm4, xmmword ptr [{k}]",
+            "vpaddd ymm1, ymm1, ymm4",
+            "vbroadcasti128 ymm4, xmmword ptr [{k} + 16]",
+            "vpaddd ymm2, ymm2, ymm4",
+            "vpaddd ymm3, ymm3, ymm5",
+            "vperm2i128 ymm4, ymm0, ymm1, 0x20",
+            "vperm2i128 ymm5, ymm2, ymm3, 0x20",
+            "vmovdqu ymmword ptr [{out}], ymm4",
+            "vmovdqu ymmword ptr [{out} + 32], ymm5",
+            "vperm2i128 ymm4, ymm0, ymm1, 0x31",
+            "vperm2i128 ymm5, ymm2, ymm3, 0x31",
+            "vmovdqu ymmword ptr [{out} + 64], ymm4",
+            "vmovdqu ymmword ptr [{out} + 96], ymm5",
+            k = in(reg) key.as_ptr(),
+            n = in(reg) nonce.as_ptr(),
+            ctr = in(reg) u64::from(counter),
+            out = in(reg) out.as_mut_ptr(),
+            c = in(reg) &PAIR_CONSTS as *const PairConsts,
+            t = out(reg) _,
+            out("xmm0") _, out("xmm1") _, out("xmm2") _,
+            out("xmm3") _, out("xmm4") _, out("xmm5") _,
+            options(nostack),
+        );
     }
-    // SAFETY: AVX2 is enabled here; `out` is 128 bytes.
-    unsafe { store_pair(&a, out) };
 }
 
 /// Blocks `counter` to `counter + 3`, in order, into `out`: two independent
-/// pairs, a double round of each in turn, which the CPU overlaps.
+/// pairs, interleaved instruction by instruction so the CPU overlaps both.
 ///
 /// # Safety
 ///
 /// The CPU must support AVX2.
 #[target_feature(enable = "avx2")]
 pub unsafe fn two_pairs(key: &[u8; 32], nonce: &[u8; 12], counter: u32, out: &mut [u8; 256]) {
-    // SAFETY: AVX2, as the caller guarantees.
-    let a0 = unsafe { start(key, nonce, counter) };
-    // SAFETY: as above.
-    let b0 = unsafe { start(key, nonce, counter.wrapping_add(2)) };
-    let (mut a, mut b) = (a0, b0);
-    ten! { double_round!(a); double_round!(b); }
-    for (x, s) in a.iter_mut().zip(a0) {
-        *x = _mm256_add_epi32(*x, s);
-    }
-    for (x, s) in b.iter_mut().zip(b0) {
-        *x = _mm256_add_epi32(*x, s);
-    }
-    // SAFETY: AVX2 is enabled here; each half of `out` is 128 bytes.
+    // SAFETY: the caller guarantees AVX2. `key` is 32 bytes, `nonce` is 12
+    // bytes, `out` is 256 writable bytes, and `PAIR_CONSTS` is 32-byte aligned
+    // static data. Only `ymm0`..`ymm13` are written and all fourteen are
+    // declared clobbered; no stack is touched.
     unsafe {
-        store_pair(&a, &mut out[..128]);
-        store_pair(&b, &mut out[128..]);
+        core::arch::asm!(
+            "mov {t:e}, dword ptr [{n}]",
+            "shl {t}, 32",
+            "or {t}, {ctr}",
+            "vmovq xmm3, {t}",
+            "vpinsrq xmm3, xmm3, qword ptr [{n} + 4], 1",
+            "vinserti128 ymm3, ymm3, xmm3, 1",
+            "vpaddd ymm9, ymm3, ymmword ptr [{c} + 128]",
+            "vpaddd ymm3, ymm3, ymmword ptr [{c} + 96]",
+            "vmovdqa ymm10, ymm3",
+            "vmovdqa ymm11, ymm9",
+            "vbroadcasti128 ymm0, xmmword ptr [{c}]",
+            "vbroadcasti128 ymm1, xmmword ptr [{k}]",
+            "vbroadcasti128 ymm2, xmmword ptr [{k} + 16]",
+            "vmovdqa ymm6, ymm0",
+            "vmovdqa ymm7, ymm1",
+            "vmovdqa ymm8, ymm2",
+            "vmovdqa ymm12, ymmword ptr [{c} + 32]",
+            "vmovdqa ymm13, ymmword ptr [{c} + 64]",
+            ten_str!(two_pairs_double_round!()),
+            "vbroadcasti128 ymm4, xmmword ptr [{c}]",
+            "vpaddd ymm0, ymm0, ymm4",
+            "vpaddd ymm6, ymm6, ymm4",
+            "vbroadcasti128 ymm4, xmmword ptr [{k}]",
+            "vpaddd ymm1, ymm1, ymm4",
+            "vpaddd ymm7, ymm7, ymm4",
+            "vbroadcasti128 ymm4, xmmword ptr [{k} + 16]",
+            "vpaddd ymm2, ymm2, ymm4",
+            "vpaddd ymm8, ymm8, ymm4",
+            "vpaddd ymm3, ymm3, ymm10",
+            "vpaddd ymm9, ymm9, ymm11",
+            "vperm2i128 ymm4, ymm0, ymm1, 0x20",
+            "vperm2i128 ymm5, ymm2, ymm3, 0x20",
+            "vmovdqu ymmword ptr [{out}], ymm4",
+            "vmovdqu ymmword ptr [{out} + 32], ymm5",
+            "vperm2i128 ymm4, ymm0, ymm1, 0x31",
+            "vperm2i128 ymm5, ymm2, ymm3, 0x31",
+            "vmovdqu ymmword ptr [{out} + 64], ymm4",
+            "vmovdqu ymmword ptr [{out} + 96], ymm5",
+            "vperm2i128 ymm4, ymm6, ymm7, 0x20",
+            "vperm2i128 ymm5, ymm8, ymm9, 0x20",
+            "vmovdqu ymmword ptr [{out} + 128], ymm4",
+            "vmovdqu ymmword ptr [{out} + 160], ymm5",
+            "vperm2i128 ymm4, ymm6, ymm7, 0x31",
+            "vperm2i128 ymm5, ymm8, ymm9, 0x31",
+            "vmovdqu ymmword ptr [{out} + 192], ymm4",
+            "vmovdqu ymmword ptr [{out} + 224], ymm5",
+            k = in(reg) key.as_ptr(),
+            n = in(reg) nonce.as_ptr(),
+            ctr = in(reg) u64::from(counter),
+            out = in(reg) out.as_mut_ptr(),
+            c = in(reg) &PAIR_CONSTS as *const PairConsts,
+            t = out(reg) _,
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _,
+            out("xmm4") _, out("xmm5") _, out("xmm6") _, out("xmm7") _,
+            out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _,
+            out("xmm12") _, out("xmm13") _,
+            options(nostack),
+        );
+    }
+}
+
+/// Blocks 0 and 1 for the short AEAD path on AVX2: writes the 32-byte Poly1305
+/// key (first half of block 0) to `poly_key` and either XORs block 1 directly
+/// into `data64` (when `xor_data` is true) or writes block 1 to `block1`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2. `poly_key` must be valid for 32 writable bytes,
+/// and `block1` must be valid for 64 writable (and, when `XOR_IN_PLACE`,
+/// readable) bytes.
+#[cfg(feature = "std")]
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+pub unsafe fn short_pair_aead<const XOR_IN_PLACE: bool>(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    poly_key: &mut [u8; 32],
+    block1: &mut [u8; 64],
+) {
+    if XOR_IN_PLACE {
+        // SAFETY: the caller guarantees AVX2. `key` is 32 bytes, `nonce` is 12
+        // bytes, `poly_key` is 32 writable bytes, `block1` is 64 readable and
+        // writable bytes, and `PAIR_CONSTS` is 32-byte aligned static data.
+        // Only `ymm0`..`ymm5` are written and all six are declared clobbered;
+        // no stack is touched.
+        unsafe {
+            core::arch::asm!(
+                "mov {t:e}, dword ptr [{n}]",
+                "shl {t}, 32",
+                "vmovq xmm3, {t}",
+                "vpinsrq xmm3, xmm3, qword ptr [{n} + 4], 1",
+                "vinserti128 ymm3, ymm3, xmm3, 1",
+                "vpaddd ymm3, ymm3, ymmword ptr [{c} + 96]",
+                "vmovdqa ymm5, ymm3",
+                "vbroadcasti128 ymm0, xmmword ptr [{c}]",
+                "vbroadcasti128 ymm1, xmmword ptr [{k}]",
+                "vbroadcasti128 ymm2, xmmword ptr [{k} + 16]",
+                "mov {t:e}, 10",
+                "2:",
+                pair_double_round!(),
+                "dec {t:e}",
+                "jnz 2b",
+                "vbroadcasti128 ymm4, xmmword ptr [{c}]",
+                "vpaddd ymm0, ymm0, ymm4",
+                "vbroadcasti128 ymm4, xmmword ptr [{k}]",
+                "vpaddd ymm1, ymm1, ymm4",
+                "vbroadcasti128 ymm4, xmmword ptr [{k} + 16]",
+                "vpaddd ymm2, ymm2, ymm4",
+                "vpaddd ymm3, ymm3, ymm5",
+                "vmovdqu xmmword ptr [{pk}], xmm0",
+                "vmovdqu xmmword ptr [{pk} + 16], xmm1",
+                "vperm2i128 ymm4, ymm0, ymm1, 0x31",
+                "vperm2i128 ymm5, ymm2, ymm3, 0x31",
+                "vpxor ymm4, ymm4, ymmword ptr [{b1}]",
+                "vpxor ymm5, ymm5, ymmword ptr [{b1} + 32]",
+                "vmovdqu ymmword ptr [{b1}], ymm4",
+                "vmovdqu ymmword ptr [{b1} + 32], ymm5",
+                k = in(reg) key.as_ptr(),
+                n = in(reg) nonce.as_ptr(),
+                pk = in(reg) poly_key.as_mut_ptr(),
+                b1 = in(reg) block1.as_mut_ptr(),
+                c = in(reg) &PAIR_CONSTS as *const PairConsts,
+                t = out(reg) _,
+                out("xmm0") _, out("xmm1") _, out("xmm2") _,
+                out("xmm3") _, out("xmm4") _, out("xmm5") _,
+                options(nostack),
+            );
+        }
+    } else {
+        // SAFETY: as above; `block1` is 64 writable bytes.
+        unsafe {
+            core::arch::asm!(
+                "mov {t:e}, dword ptr [{n}]",
+                "shl {t}, 32",
+                "vmovq xmm3, {t}",
+                "vpinsrq xmm3, xmm3, qword ptr [{n} + 4], 1",
+                "vinserti128 ymm3, ymm3, xmm3, 1",
+                "vpaddd ymm3, ymm3, ymmword ptr [{c} + 96]",
+                "vmovdqa ymm5, ymm3",
+                "vbroadcasti128 ymm0, xmmword ptr [{c}]",
+                "vbroadcasti128 ymm1, xmmword ptr [{k}]",
+                "vbroadcasti128 ymm2, xmmword ptr [{k} + 16]",
+                "mov {t:e}, 10",
+                "2:",
+                pair_double_round!(),
+                "dec {t:e}",
+                "jnz 2b",
+                "vbroadcasti128 ymm4, xmmword ptr [{c}]",
+                "vpaddd ymm0, ymm0, ymm4",
+                "vbroadcasti128 ymm4, xmmword ptr [{k}]",
+                "vpaddd ymm1, ymm1, ymm4",
+                "vbroadcasti128 ymm4, xmmword ptr [{k} + 16]",
+                "vpaddd ymm2, ymm2, ymm4",
+                "vpaddd ymm3, ymm3, ymm5",
+                "vmovdqu xmmword ptr [{pk}], xmm0",
+                "vmovdqu xmmword ptr [{pk} + 16], xmm1",
+                "vperm2i128 ymm4, ymm0, ymm1, 0x31",
+                "vperm2i128 ymm5, ymm2, ymm3, 0x31",
+                "vmovdqu ymmword ptr [{b1}], ymm4",
+                "vmovdqu ymmword ptr [{b1} + 32], ymm5",
+                k = in(reg) key.as_ptr(),
+                n = in(reg) nonce.as_ptr(),
+                pk = in(reg) poly_key.as_mut_ptr(),
+                b1 = in(reg) block1.as_mut_ptr(),
+                c = in(reg) &PAIR_CONSTS as *const PairConsts,
+                t = out(reg) _,
+                out("xmm0") _, out("xmm1") _, out("xmm2") _,
+                out("xmm3") _, out("xmm4") _, out("xmm5") _,
+                options(nostack),
+            );
+        }
     }
 }
 

@@ -161,6 +161,50 @@ fn zmm_available() -> bool {
     !cfg!(ic_no_avx512) && cached_detect!("avx512f")
 }
 
+/// Whether this CPU has AVX2, BMI2 and ADX, enabling `mulx`/`adcx`/`adox`
+/// in the short path's radix-2^64 Poly1305 and VEX prologue/XORs.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[inline(always)]
+fn avx2_bmi2_adx() -> bool {
+    #[cold]
+    #[inline(never)]
+    fn init(slot: &core::sync::atomic::AtomicU8) -> bool {
+        let have = std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("bmi2")
+            && std::is_x86_feature_detected!("adx");
+        slot.store(u8::from(!have) + 1, core::sync::atomic::Ordering::Relaxed);
+        have
+    }
+    static CACHED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    match CACHED.load(core::sync::atomic::Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => init(&CACHED),
+    }
+}
+
+/// Whether this CPU has AVX-512F and AVX-512VL, which the two-block `vprold`
+/// short kernel uses on 256-bit registers.
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[inline(always)]
+fn avx512vl() -> bool {
+    #[cold]
+    #[inline(never)]
+    fn init(slot: &core::sync::atomic::AtomicU8) -> bool {
+        let have = !cfg!(ic_no_avx512)
+            && std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512vl");
+        slot.store(u8::from(!have) + 1, core::sync::atomic::Ordering::Relaxed);
+        have
+    }
+    static CACHED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    match CACHED.load(core::sync::atomic::Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => init(&CACHED),
+    }
+}
+
 /// Whether this CPU has AVX-512F and AVX-512 IFMA, which the eight-lane
 /// Poly1305 needs.
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
@@ -914,31 +958,236 @@ impl ChaCha20Poly1305 {
         Ok(m.finalize())
     }
 
-    /// Seal or open a message of at most [`SHORT_MAX`] bytes in one call of
-    /// the two-block kernel: blocks 0 and 1, or 0 to 3, block 0 the Poly1305
-    /// key and the rest the message's keystream. Opening checks the tag over
-    /// the ciphertext before the keystream touches it, as the long path does.
-    ///
-    /// Out of line: inlined into `seal_detached`, it cost the long path about
-    /// two percent at 1 KiB (rdtsc, minimum of many, against the build
-    /// without it), and out of line nothing measurable at either length.
+    /// XOR `src[..dst.len()]` into `dst` in 64-bit words and a byte tail.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline(always)]
+    fn xor_slice(dst: &mut [u8], src: &[u8]) {
+        debug_assert!(src.len() >= dst.len());
+        let len = dst.len();
+        let dp = dst.as_mut_ptr();
+        let sp = src.as_ptr();
+        let mut i = 0usize;
+        while i + 8 <= len {
+            // SAFETY: `i + 8 <= len <= src.len()`, so both 8-byte unaligned
+            // accesses lie inside `dst` and `src`.
+            unsafe {
+                let a = core::ptr::read_unaligned(dp.add(i).cast::<u64>());
+                let b = core::ptr::read_unaligned(sp.add(i).cast::<u64>());
+                core::ptr::write_unaligned(dp.add(i).cast::<u64>(), a ^ b);
+            }
+            i += 8;
+        }
+        while i < len {
+            // SAFETY: `i < len <= src.len()`.
+            unsafe { *dp.add(i) ^= *sp.add(i) };
+            i += 1;
+        }
+    }
+
+    /// Seal a message of at most 64 bytes on AVX2 + BMI2 + ADX: compiles the
+    /// inlined `poly64` with `mulx`/`adcx`/`adox` and avoids legacy SSE/VEX
+    /// transitions. For an exact 64-byte payload, block 1 is XORed directly in
+    /// vector registers so only the 32-byte Poly1305 key touches the wiped
+    /// stack buffer.
     ///
     /// # Safety
     ///
-    /// The CPU must support AVX2.
+    /// The CPU must support AVX2, BMI2 and ADX.
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
     #[inline(never)]
-    unsafe fn short(
+    #[target_feature(enable = "avx2,bmi2,adx")]
+    unsafe fn short_seal_pair_bmi2(
         &self,
         nonce: &[u8; 12],
         aad: &[u8],
         in_out: &mut [u8],
         tag: &mut [u8; 16],
-        seal: bool,
+    ) -> Result<()> {
+        debug_assert!(in_out.len() <= 64);
+        let _wipe = ic_core::vregs::Wipe::new();
+        if let Ok(block) = <&mut [u8; 64]>::try_from(&mut *in_out) {
+            let mut pk = Scratch::new(scratch::PolyKeyBuf::zeroed());
+            if avx512vl() {
+                // SAFETY: `avx512vl()` confirmed AVX-512F and AVX-512VL.
+                unsafe { zmm::short_pair_vl::<true>(&self.key, nonce, &mut pk.poly_key, block) };
+            } else {
+                // SAFETY: AVX2 is enabled on this function.
+                unsafe { avx2::short_pair_aead::<true>(&self.key, nonce, &mut pk.poly_key, block) };
+            }
+            *tag = tag_under(&pk.poly_key, aad, block)?;
+            return Ok(());
+        }
+        let mut buf = Scratch::new(scratch::PairBuf::zeroed());
+        let b = &mut *buf;
+        if avx512vl() {
+            // SAFETY: `avx512vl()` confirmed AVX-512F and AVX-512VL.
+            unsafe {
+                zmm::short_pair_vl::<false>(&self.key, nonce, &mut b.poly_key, &mut b.stream)
+            };
+        } else {
+            // SAFETY: AVX2 is enabled on this function.
+            unsafe {
+                avx2::short_pair_aead::<false>(&self.key, nonce, &mut b.poly_key, &mut b.stream)
+            };
+        }
+        Self::xor_slice(in_out, &b.stream);
+        *tag = tag_under(&b.poly_key, aad, in_out)?;
+        Ok(())
+    }
+
+    /// Seal a message of 65..=192 bytes on AVX2 + BMI2 + ADX using blocks
+    /// 0..=3 in one call.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2, BMI2 and ADX.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline(never)]
+    #[target_feature(enable = "avx2,bmi2,adx")]
+    unsafe fn short_seal_quad_bmi2(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &mut [u8; 16],
+    ) -> Result<()> {
+        debug_assert!(in_out.len() > 64 && in_out.len() <= SHORT_MAX);
+        let _wipe = ic_core::vregs::Wipe::new();
+        if zmm_available() {
+            let mut buf = Scratch::new(scratch::QuadBuf::zeroed());
+            let b = &mut *buf;
+            // SAFETY: `zmm_available()` confirmed AVX-512F.
+            unsafe { zmm::short_quad(&self.key, nonce, &mut b.poly_key, &mut b.stream) };
+            Self::xor_slice(in_out, &b.stream);
+            *tag = tag_under(&b.poly_key, aad, in_out)?;
+            return Ok(());
+        }
+        let mut ks = Scratch::new([0u8; 256]);
+        // SAFETY: AVX2 is enabled on this function.
+        unsafe { avx2::two_pairs(&self.key, nonce, 0, &mut ks) };
+        let (head, stream) = ks.split_at(64);
+        let pk: &[u8; 32] = match head.first_chunk::<32>() {
+            Some(p) => p,
+            None => return Err(ic_core::err!(InvalidLength, "chacha20-poly1305")),
+        };
+        Self::xor_slice(in_out, stream);
+        *tag = tag_under(pk, aad, in_out)?;
+        Ok(())
+    }
+
+    /// Open a message of at most 64 bytes on AVX2 + BMI2 + ADX: checks the tag
+    /// over the ciphertext before the keystream touches `in_out`, and wipes
+    /// `in_out` on mismatch.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2, BMI2 and ADX.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline(never)]
+    #[target_feature(enable = "avx2,bmi2,adx")]
+    unsafe fn short_open_pair_bmi2(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &[u8; 16],
+    ) -> Result<()> {
+        debug_assert!(in_out.len() <= 64);
+        let _wipe = ic_core::vregs::Wipe::new();
+        let mut buf = Scratch::new(scratch::PairBuf::zeroed());
+        let b = &mut *buf;
+        if avx512vl() {
+            // SAFETY: `avx512vl()` confirmed AVX-512F and AVX-512VL.
+            unsafe {
+                zmm::short_pair_vl::<false>(&self.key, nonce, &mut b.poly_key, &mut b.stream)
+            };
+        } else {
+            // SAFETY: AVX2 is enabled on this function.
+            unsafe {
+                avx2::short_pair_aead::<false>(&self.key, nonce, &mut b.poly_key, &mut b.stream)
+            };
+        }
+        let expected = tag_under(&b.poly_key, aad, in_out)?;
+        if ic_core::ct::verify(&expected, tag) {
+            if let Ok(block) = <&mut [u8; 64]>::try_from(&mut *in_out) {
+                for (d, k) in block.iter_mut().zip(b.stream.iter()) {
+                    *d ^= *k;
+                }
+            } else {
+                Self::xor_slice(in_out, &b.stream);
+            }
+            Ok(())
+        } else {
+            in_out.zeroize();
+            Err(ic_core::err!(AuthenticationFailed, "chacha20-poly1305"))
+        }
+    }
+
+    /// Open a message of 65..=192 bytes on AVX2 + BMI2 + ADX using blocks
+    /// 0..=3 in one call.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2, BMI2 and ADX.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[inline(never)]
+    #[target_feature(enable = "avx2,bmi2,adx")]
+    unsafe fn short_open_quad_bmi2(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &[u8; 16],
+    ) -> Result<()> {
+        debug_assert!(in_out.len() > 64 && in_out.len() <= SHORT_MAX);
+        let _wipe = ic_core::vregs::Wipe::new();
+        if zmm_available() {
+            let mut buf = Scratch::new(scratch::QuadBuf::zeroed());
+            let b = &mut *buf;
+            // SAFETY: `zmm_available()` confirmed AVX-512F.
+            unsafe { zmm::short_quad(&self.key, nonce, &mut b.poly_key, &mut b.stream) };
+            let expected = tag_under(&b.poly_key, aad, in_out)?;
+            if ic_core::ct::verify(&expected, tag) {
+                Self::xor_slice(in_out, &b.stream);
+                return Ok(());
+            }
+            in_out.zeroize();
+            return Err(ic_core::err!(AuthenticationFailed, "chacha20-poly1305"));
+        }
+        let mut ks = Scratch::new([0u8; 256]);
+        // SAFETY: AVX2 is enabled on this function.
+        unsafe { avx2::two_pairs(&self.key, nonce, 0, &mut ks) };
+        let (head, stream) = ks.split_at(64);
+        let pk: &[u8; 32] = match head.first_chunk::<32>() {
+            Some(p) => p,
+            None => return Err(ic_core::err!(InvalidLength, "chacha20-poly1305")),
+        };
+        let expected = tag_under(pk, aad, in_out)?;
+        if ic_core::ct::verify(&expected, tag) {
+            Self::xor_slice(in_out, stream);
+            Ok(())
+        } else {
+            in_out.zeroize();
+            Err(ic_core::err!(AuthenticationFailed, "chacha20-poly1305"))
+        }
+    }
+
+    /// Fallback short seal for AVX2 CPUs without BMI2/ADX (e.g. Haswell).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[cold]
+    #[inline(never)]
+    unsafe fn short_seal_avx2(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &mut [u8; 16],
     ) -> Result<()> {
         debug_assert!(in_out.len() <= SHORT_MAX);
-        // The pair kernel leaves keystream, the one-time Poly1305 key among
-        // it, in vector registers; cleared on every way out.
         let _wipe = ic_core::vregs::Wipe::new();
         let pairs = if in_out.len() <= 64 {
             avx2::Pairs::One
@@ -949,31 +1198,53 @@ impl ChaCha20Poly1305 {
         // SAFETY: AVX2, as the caller guarantees.
         unsafe { avx2::short_blocks(&self.key, nonce, 0, pairs, &mut ks) };
         let (head, stream) = ks.split_at(64);
-        let mut poly_key = Scratch::new([0u8; 32]);
-        poly_key.copy_from_slice(&head[..32]);
-        let result = if seal {
-            for (d, k) in in_out.iter_mut().zip(stream) {
-                *d ^= k;
-            }
-            tag_under(&poly_key, aad, in_out).map(|t| *tag = t)
-        } else {
-            match tag_under(&poly_key, aad, in_out) {
-                Ok(expected) if ic_core::ct::verify(&expected, tag) => {
-                    for (d, k) in in_out.iter_mut().zip(stream) {
-                        *d ^= k;
-                    }
-                    Ok(())
-                }
-                Ok(_) => {
-                    in_out.zeroize();
-                    Err(ic_core::err!(AuthenticationFailed, "chacha20-poly1305"))
-                }
-                Err(e) => Err(e),
-            }
+        let pk: &[u8; 32] = match head.first_chunk::<32>() {
+            Some(p) => p,
+            None => return Err(ic_core::err!(InvalidLength, "chacha20-poly1305")),
         };
-        // `ks` and `poly_key` are wiped as they drop here, on this return and
-        // on any other.
-        result
+        Self::xor_slice(in_out, stream);
+        *tag = tag_under(pk, aad, in_out)?;
+        Ok(())
+    }
+
+    /// Fallback short open for AVX2 CPUs without BMI2/ADX.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[cold]
+    #[inline(never)]
+    unsafe fn short_open_avx2(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &[u8; 16],
+    ) -> Result<()> {
+        debug_assert!(in_out.len() <= SHORT_MAX);
+        let _wipe = ic_core::vregs::Wipe::new();
+        let pairs = if in_out.len() <= 64 {
+            avx2::Pairs::One
+        } else {
+            avx2::Pairs::Two
+        };
+        let mut ks = Scratch::new([0u8; 256]);
+        // SAFETY: AVX2, as the caller guarantees.
+        unsafe { avx2::short_blocks(&self.key, nonce, 0, pairs, &mut ks) };
+        let (head, stream) = ks.split_at(64);
+        let pk: &[u8; 32] = match head.first_chunk::<32>() {
+            Some(p) => p,
+            None => return Err(ic_core::err!(InvalidLength, "chacha20-poly1305")),
+        };
+        let expected = tag_under(pk, aad, in_out)?;
+        if ic_core::ct::verify(&expected, tag) {
+            Self::xor_slice(in_out, stream);
+            Ok(())
+        } else {
+            in_out.zeroize();
+            Err(ic_core::err!(AuthenticationFailed, "chacha20-poly1305"))
+        }
     }
 }
 
@@ -1290,11 +1561,18 @@ const POLY64_MAX: usize = 256;
 /// For the short path, whose key comes out of the same kernel call as its
 /// keystream.
 #[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[inline(always)]
 fn tag_under(poly_key: &[u8; 32], aad: &[u8], ciphertext: &[u8]) -> Result<[u8; 16]> {
     if aad.len().saturating_add(ciphertext.len()) <= POLY64_MAX {
         return Ok(poly64::aead_tag(poly_key, aad, ciphertext));
     }
+    tag_under_long(poly_key, aad, ciphertext)
+}
 
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
+#[cold]
+#[inline(never)]
+fn tag_under_long(poly_key: &[u8; 32], aad: &[u8], ciphertext: &[u8]) -> Result<[u8; 16]> {
     let mut m = Poly1305::new(poly_key)?;
     m.update(aad);
     m.update(&[0u8; 16][..(16 - aad.len() % 16) % 16]);
@@ -1350,11 +1628,19 @@ impl Aead for ChaCha20Poly1305 {
             let n: &[u8; 12] = nonce
                 .try_into()
                 .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 nonce"))?;
-            let mut t = [0u8; 16];
+            let t: &mut [u8; 16] = tag
+                .try_into()
+                .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 tag buffer"))?;
+            if avx2_bmi2_adx() {
+                if in_out.len() <= 64 {
+                    // SAFETY: `avx2_bmi2_adx()` confirmed AVX2, BMI2 and ADX.
+                    return unsafe { self.short_seal_pair_bmi2(n, aad, in_out, t) };
+                }
+                // SAFETY: `avx2_bmi2_adx()` confirmed AVX2, BMI2 and ADX.
+                return unsafe { self.short_seal_quad_bmi2(n, aad, in_out, t) };
+            }
             // SAFETY: `avx2()` confirmed AVX2.
-            unsafe { self.short(n, aad, in_out, &mut t, true)? };
-            tag.copy_from_slice(&t);
-            return Ok(());
+            return unsafe { self.short_seal_avx2(n, aad, in_out, t) };
         }
         #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if !in_out.len().is_multiple_of(zmm::STRIDE) && best_backend() == Backend::Zmm {
@@ -1398,10 +1684,19 @@ impl Aead for ChaCha20Poly1305 {
             let n: &[u8; 12] = nonce
                 .try_into()
                 .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 nonce"))?;
-            let mut t = [0u8; 16];
-            t.copy_from_slice(tag);
+            let t: &[u8; 16] = tag
+                .try_into()
+                .map_err(|_| ic_core::err!(InvalidLength, "chacha20-poly1305 tag"))?;
+            if avx2_bmi2_adx() {
+                if in_out.len() <= 64 {
+                    // SAFETY: `avx2_bmi2_adx()` confirmed AVX2, BMI2 and ADX.
+                    return unsafe { self.short_open_pair_bmi2(n, aad, in_out, t) };
+                }
+                // SAFETY: `avx2_bmi2_adx()` confirmed AVX2, BMI2 and ADX.
+                return unsafe { self.short_open_quad_bmi2(n, aad, in_out, t) };
+            }
             // SAFETY: `avx2()` confirmed AVX2.
-            return unsafe { self.short(n, aad, in_out, &mut t, false) };
+            return unsafe { self.short_open_avx2(n, aad, in_out, t) };
         }
         #[cfg(all(target_arch = "x86_64", feature = "std"))]
         if !in_out.len().is_multiple_of(zmm::STRIDE) && best_backend() == Backend::Zmm {
@@ -1897,14 +2192,26 @@ mod tests {
         }
         let c = ChaCha20Poly1305::new(&[7u8; 32]).unwrap();
         let nonce = [3u8; 12];
-        let mut buf = [5u8; 40];
-        let mut tag = [0u8; 16];
-        probe::reset();
-        c.seal_detached(&nonce, b"aad", &mut buf, &mut tag).unwrap();
-        assert_eq!(probe::snapshot(), (2, 0), "seal: keystream and poly key");
-        probe::reset();
-        c.open_detached(&nonce, b"aad", &mut buf, &tag).unwrap();
-        assert_eq!(probe::snapshot(), (2, 0), "open: keystream and poly key");
+        for len in [40usize, 64, 128] {
+            let mut buf = std::vec![5u8; len];
+            let mut tag = [0u8; 16];
+            probe::reset();
+            c.seal_detached(&nonce, b"aad", &mut buf, &mut tag).unwrap();
+            assert_eq!(probe::snapshot(), (1, 0), "seal ({len} B): scratch wiped");
+            let mut forged = tag;
+            forged[0] ^= 1;
+            let mut copy = buf.clone();
+            probe::reset();
+            assert!(c.open_detached(&nonce, b"aad", &mut copy, &forged).is_err());
+            assert_eq!(
+                probe::snapshot(),
+                (1, 0),
+                "refused open ({len} B): scratch wiped"
+            );
+            probe::reset();
+            c.open_detached(&nonce, b"aad", &mut buf, &tag).unwrap();
+            assert_eq!(probe::snapshot(), (1, 0), "open ({len} B): scratch wiped");
+        }
     }
 
     /// The eight-block AVX2 kernel stores each group's keystream word by
