@@ -4474,7 +4474,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
     },
     Entry {
         id: "cose-sign1",
-        name: "COSE_Sign1 (RFC 9052): ES256/384/512, PS256/384/512, EdDSA",
+        name: "COSE_Sign1 (RFC 9052): ES256/384/512, PS256/384/512, EdDSA, ML-DSA-44/65/87",
         aliases: &["cose", "cose-sign1-tagged", "c2pa-signature"],
         summary: "A signed message in CBOR: one signature over a payload, carried or detached, \
                   with the signer's certificate chain in x5chain. The envelope C2PA manifests \
@@ -4483,11 +4483,12 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         family: "COSE",
         purposes: &[Purpose::Authentication, Purpose::NonRepudiation, Purpose::Integrity],
         // The default, ES384. The others: ES256 and Ed25519 128, ES512 256,
-        // PS* 112 at 2048 bits; the key, not the message, decides which.
+        // PS* 112 at 2048 bits, ML-DSA-44/65/87 at NIST categories 2/3/5;
+        // the key, not the message, decides which.
         strength: Strength::classical_only(192),
         fips: FipsStatus::Approved,
         status: ImplStatus::Available,
-        standards: &["RFC 9052", "RFC 9053", "RFC 8230", "RFC 9360", "RFC 9864", "RFC 8949"],
+        standards: &["RFC 9052", "RFC 9053", "RFC 8230", "RFC 9360", "RFC 9864", "RFC 9964", "RFC 8949"],
         params: &NO_PARAMS,
         constraints: &[
             Constraint {
@@ -4524,6 +4525,9 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "rsa-pss-sha384" },
             Edge { relation: Relation::BuiltOn, target: "rsa-pss-sha512" },
             Edge { relation: Relation::BuiltOn, target: "ed25519" },
+            Edge { relation: Relation::BuiltOn, target: "ml-dsa-44" },
+            Edge { relation: Relation::BuiltOn, target: "ml-dsa-65" },
+            Edge { relation: Relation::BuiltOn, target: "ml-dsa-87" },
         ],
         performance: Performance::Fast,
         rust_path: "ic_sig::cose",
@@ -4533,16 +4537,19 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 or in a device signs the same way; Sign1Builder adds headers under integer or \
                 text labels, such as C2PA's sigTst2. Defaults to ES384, CNSA's curve and \
                 hash. ECDSA is r || s per RFC 9053, PSS salts are the hash length per RFC \
-                8230, EdDSA (-8) means Ed25519 here, and RFC 9864's Ed25519 (-19) is read and \
-                written. Messages are written in RFC 8949 core deterministic CBOR; the \
+                8230, EdDSA (-8) means Ed25519 here, RFC 9864's Ed25519 (-19) is read and \
+                written, and RFC 9964's ML-DSA-44 (-48), ML-DSA-65 (-49) and ML-DSA-87 (-50) \
+                sign and verify pure FIPS 204 ML-DSA with an empty context string and raw \
+                signature bytes. Messages are written in RFC 8949 core deterministic CBOR; the \
                 reader takes any well-formed CBOR without indefinite lengths, since the \
                 protected header is hashed as received, unless VerifyOptions asks for \
                 canonical encoding. It refuses duplicate labels however written, an \
                 unprotected alg, an alg the key is not for, and crit labels it does not \
-                understand. Checked against RFC 9052 appendix C.2.1 and \
-                against messages a second implementation wrote with pyca cryptography \
-                (scripts/gen_cose_vectors.py), Ed25519 byte for byte. In an approved-only \
-                build the ES and PS algorithms remain and EdDSA is refused.",
+                understand. Checked against RFC 9052 appendix C.2.1, against messages a second \
+                implementation wrote with pyca cryptography (scripts/gen_cose_vectors.py), \
+                Ed25519 byte for byte, and against hand-built deterministic RFC 9964 ML-DSA \
+                COSE_Sign1 envelopes. In an approved-only build the ES, PS and ML-DSA \
+                algorithms remain and EdDSA/Ed25519 are refused.",
     },
     Entry {
         id: "rfc3161-tst",
@@ -5409,6 +5416,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "ml-kem-1024" },
             Edge { relation: Relation::BuiltOn, target: "ecdh-p384" },
             Edge { relation: Relation::BuiltOn, target: "sha3-256" },
+            Edge { relation: Relation::BuiltOn, target: "shake128" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
@@ -5457,6 +5465,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         ],
         edges: &[
             Edge { relation: Relation::BuiltOn, target: "ml-kem-1024" },
+            Edge { relation: Relation::BuiltOn, target: "shake128" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
@@ -5505,6 +5514,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
             Edge { relation: Relation::BuiltOn, target: "x25519" },
             Edge { relation: Relation::BuiltOn, target: "sha3-256" },
+            Edge { relation: Relation::BuiltOn, target: "shake128" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
@@ -5523,10 +5533,10 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 KEM is ic_hpke::xwing (draft-connolly-cfrg-xwing-kem-11) unchanged; the private \
                 key is its 32-byte seed, from SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \
                 \"\", 32). Checked end to end against the draft's appendix A.5 (HKDF-SHA256, \
-                ChaCha20-Poly1305), and A.12's KEM half (its KDF is SHAKE128, which this \
-                library does not offer as an HPKE KDF). The CAST is A.5's first encryption. \
-                Category 3 and outside CNSA 2.0, as X-Wing is; not approved-mode, since X25519 \
-                is not.",
+                ChaCha20-Poly1305) and appendix A.12 (one-stage SHAKE256, ChaCha20-Poly1305): all \
+                ten encryptions and all five exports each. The CAST checks both A.5's and A.12's \
+                first encryption. Category 3 and outside CNSA 2.0, as X-Wing is; not \
+                approved-mode, since X25519 is not.",
     },
     Entry {
         id: "hpke-mlkem768-p256",
@@ -5554,6 +5564,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
             Edge { relation: Relation::BuiltOn, target: "ecdh-p256" },
             Edge { relation: Relation::BuiltOn, target: "sha3-256" },
+            Edge { relation: Relation::BuiltOn, target: "shake128" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
@@ -5571,10 +5582,11 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 0x0050 is IANA's assignment. The KEM is ic_hpke::mlkem768_p256 unchanged; HPKE \
                 adds DeriveKeyPair, SHAKE256.LabeledDerive(ikm, \"DeriveKeyPair\", \"\", 32). \
                 The private key is the 32-byte seed. Checked end to end against the draft's \
-                appendix A.4 (HKDF-SHA256, AES-128-GCM), and A.11's KEM half (its KDF is \
-                SHAKE128), plus PSK mode against an independent RFC 9180 transcription. The \
-                CAST is A.4's first encryption. Category 3 and outside CNSA 2.0; prefer \
-                hpke-mlkem1024-p384 where category 5 fits. Not approved-mode.",
+                appendix A.4 (HKDF-SHA256, AES-128-GCM) and appendix A.11 (one-stage SHAKE128, \
+                AES-256-GCM): all ten encryptions and all five exports each, plus PSK mode \
+                against independent RFC 9180 and draft-ietf-hpke-hpke-06 transcriptions. The \
+                CAST checks both A.4's and A.11's first encryption. Category 3 and outside CNSA \
+                2.0; prefer hpke-mlkem1024-p384 where category 5 fits. Not approved-mode.",
     },
     Entry {
         id: "hpke-ml-kem-768",
@@ -5600,6 +5612,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         ],
         edges: &[
             Edge { relation: Relation::BuiltOn, target: "ml-kem-768" },
+            Edge { relation: Relation::BuiltOn, target: "shake128" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
@@ -5645,6 +5658,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         ],
         edges: &[
             Edge { relation: Relation::BuiltOn, target: "ml-kem-512" },
+            Edge { relation: Relation::BuiltOn, target: "shake128" },
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },

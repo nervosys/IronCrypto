@@ -1543,6 +1543,10 @@ mod tests {
         assert_eq!(
             hit,
             [
+                // COSE_Sign1 supports RFC 9964 ML-DSA-44/65/87 alongside
+                // ECDSA, RSA-PSS and Ed25519; a lattice break reaches it for
+                // ML-DSA signatures while leaving its other algorithms intact.
+                "cose-sign1",
                 // ic-ratchet keys every message from ML-KEM-1024 and a curve
                 // (P-384 or X25519) together; a lattice break leaves the
                 // curve half standing. HPKE with the post-quantum KEMs is

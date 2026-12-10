@@ -31,7 +31,46 @@ No existing rule or existing symbol's ceiling was widened or modified;
   misreporting vector destinations as GPR or NZCV-flag writes. Tested both
   ways in `scripts/test-check-ct.py`.
 
+### Added
+
+- **`ic_hpke`: one-stage SHAKE128 (`0x0010`) and SHAKE256 (`0x0011`) KDFs (`draft-ietf-hpke-hpke-06`).**
+  - Added `Kdf::Shake128` (`Nh = 32`, `max_export_len = 65_535`) and
+    `Kdf::Shake256` (`Nh = 64`, `max_export_len = 65_535`), plus
+    `Kdf::is_one_stage()` and `Kdf::max_export_len()`, across Base and PSK
+    modes and `Context::export`.
+  - Streamed, allocation-free `LabeledDerive` and `CombineSecrets_OneStage`
+    over `ic_hash::{Shake128, Shake256}` enforce `u16::MAX` bounds on every
+    `lengthPrefixed` input and export length, scrub dead Keccak frames via
+    `stack_scrub::<2048>()`, key the AEAD in place, and wipe vector registers
+    in `pq::in_slot`.
+  - Verified end to end against `draft-ietf-hpke-pq-05` Appendices A.11
+    (`MLKEM768-P256`, `SHAKE128`, `AES-256-GCM`) and A.12 (`X-Wing`,
+    `SHAKE256`, `ChaCha20-Poly1305`) — all 10 encryptions and 5 exports each
+    plus `base_nonce` and `exporter_secret` — extended `HpkeMlKem768P256` and
+    `HpkeXWing` self-tests with A.11/A.12 first encryptions, and verified PSK
+    mode against independent `draft-ietf-hpke-hpke-06` transcriptions plus
+    release `stack_scrub` and `no_std_residue` suites. TurboSHAKE
+    (`0x0012`/`0x0013`) and Export-Only AEAD (`0xFFFF`) remain unimplemented.
+- **`ic_sig::cose`: RFC 9964 ML-DSA `COSE_Sign1` algorithms (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`).**
+  - Added `Algorithm::MlDsa44` (`-48`), `Algorithm::MlDsa65` (`-49`), and
+    `Algorithm::MlDsa87` (`-50`) for FIPS 204 pure ML-DSA with empty context
+    (`b""`) and raw signature bytes over RFC 9052 `Sig_structure`, available in
+    both default and `ic_approved_only` builds (`Algorithm::DEFAULT` remains
+    `Es384`).
+  - Extended `cose::self_test()` with a deterministic ML-DSA-44 round-trip and
+    modified-external-AAD refusal alongside RFC 9052 Appendix C.2.1; added
+    hand-built deterministic CBOR wire-format verification, empty-context
+    enforcement, cross-parameter/cross-family key refusal, and signature
+    tampering/wrong-length tests across all three parameter sets; registered
+    `RFC 9964` in `ic-ontology`.
+
 ### Changed
+
+- **Compiler warning hygiene (`ic-ec`, `ic-kdf`, `ic-mldsa`, `ic-sig`):**
+  eliminated all remaining non-manifest compiler warnings across `no_std` tests
+  and `ct-probes` builds (`ic-mldsa/src/lanes.rs`, `ic-sig/tests/no_alloc.rs`,
+  `ic-kdf/src/argon2/avx2.rs`, `ic-ec/src/{fe64/edwards,f51x4,p384}.rs`)
+  without changing runtime behavior or compiled CT probe output.
 
 - **Compiled-code CT probes (`scripts/check-ct.py`, `docs/CONSTANT_TIME.md`,
   `docs/FIPS.md`, `docs/PLATFORMS.md`):** added 34 probes since 0.9.0 (+5

@@ -2128,6 +2128,21 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "RFC 9964",
+        title: "ML-DSA for JSON Object Signing and Encryption (JOSE) and CBOR Object Signing and \
+                Encryption (COSE)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2026,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc9964",
+        summary: "COSE and JOSE algorithm identifiers for FIPS 204 pure ML-DSA with an empty \
+                  context string: ML-DSA-44 (-48), ML-DSA-65 (-49) and ML-DSA-87 (-50), carrying \
+                  raw FIPS 204 signature bytes over the COSE Sig_structure.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "RFC 8949",
         title: "Concise Binary Object Representation (CBOR)",
         body: Body::Ietf,
@@ -2347,8 +2362,9 @@ pub static STANDARDS: &[Standard] = &[
                   and X-Wing, each taken as its own document defines it, with DeriveKeyPair by \
                   SHAKE256 LabeledDerive and keys and encapsulations serialized as themselves. \
                   A working-group Internet-Draft, not yet an RFC. Appendix A carries the \
-                  vectors this library is checked against (A.3, A.5, A.6, and A.13's KEM half), \
-                  also in its repository at tag draft-ietf-hpke-pq-05.",
+                  vectors this library is checked against (A.1 through A.6, A.11 and A.12 end to \
+                  end, and A.13's KEM half), also in its repository at tag \
+                  draft-ietf-hpke-pq-05.",
         requirements: &NO_REQS,
     },
     Standard {
@@ -2361,10 +2377,10 @@ pub static STANDARDS: &[Standard] = &[
         superseded_by: &[],
         url: "https://datatracker.ietf.org/doc/draft-ietf-hpke-hpke/06/",
         summary: "The revision of RFC 9180, an Internet-Draft in the RFC Editor's queue, not yet \
-                  an RFC. Cited here for section 4.4's LabeledDerive, the single-stage \
-                  derivation the post-quantum KEMs' DeriveKeyPair uses; RFC 9180's two-stage key \
-                  schedule is unchanged for the HKDF suites. Its SHAKE and TurboSHAKE KDFs are \
-                  not implemented.",
+                  an RFC. Cited here for section 4.4's LabeledDerive and the one-stage key \
+                  schedule and exporter for SHAKE128 (0x0010) and SHAKE256 (0x0011); RFC 9180's \
+                  two-stage key schedule is unchanged for the HKDF suites. Its TurboSHAKE KDFs \
+                  (0x0012, 0x0013) and export-only AEAD (0xFFFF) are not implemented.",
         requirements: &NO_REQS,
     },
     Standard {
