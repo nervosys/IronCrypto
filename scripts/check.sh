@@ -153,26 +153,39 @@ done
 # optimised, for the SHA-NI finish; the ic-hpke one checks a setup only
 # optimised. The AES-GCM nonce ones run only optimised: in ic-kdf, whose
 # tests without std keep ic-cipher without it, the portable path, and with
-# std the AES-NI path, whose fused kernels ic-cipher's own test checks.
-# ECDSA signing, scalar decoding and SHA-2's one-shot digest run only
-# optimised, with and without std ("Residue follow-ups"); the ic-rsa one
-# with std too, for the IFMA exponentiation ("RSA keys built in place").
+# std the AES-NI path, whose fused kernels, in-place key expansion and lazy
+# GHASH power fills ic-cipher's own release tests check. ECDSA signing and
+# key generation, scalar decoding, SHA-2/SHA-3/SHAKE one-shot digests,
+# HMAC-SHA-2 one-shot/in-place paths (portable and AVX2+BMI2), and ML-DSA
+# PreparedSigningKey construction/signing run optimised, with and without
+# std ("Residue follow-ups", "AVX2+BMI2 SHA-512/384 and HMAC-SHA-512/384
+# residue", "ML-DSA PreparedSigningKey hygiene and zero-move SHAKE
+# finalization"); the ic-rsa one with std too, for the IFMA exponentiation
+# ("RSA keys built in place"), and ic-mlkem's stack_scrub in release for
+# its 64 KiB deep release window on keygen_deterministic.
 echo "-- no_std residue, release"
 cargo test --release -p ic-hash --no-default-features --test no_std_residue
 cargo test --release -p ic-hash --test no_std_residue
+cargo test --release -p ic-mac --no-default-features --test no_std_residue
+cargo test --release -p ic-mac --test no_std_residue
 cargo test --release -p ic-ec --no-default-features --test ecdsa_residue
 cargo test --release -p ic-ec --test ecdsa_residue
 cargo test --release -p ic-ec --no-default-features --lib -- decoding_a_scalar_leaves
 cargo test --release -p ic-ec --lib -- decoding_a_scalar_leaves
 cargo test --release -p ic-kdf --no-default-features --test gcm_nonce_residue
 cargo test --release -p ic-kdf --test gcm_nonce_residue
+cargo test --release -p ic-cipher --lib -- aes::tests::keying_in_place_leaves_no_round_key_in_dead_stack
 cargo test --release -p ic-cipher --lib -- gcm::tests::no_path_leaves_the_nonce_in_dead_stack
+cargo test --release -p ic-cipher --lib -- gcm::tests::filling_the_powers_leaves_none_of_them_in_dead_stack
 cargo test --release -p ic-cipher --lib -- chacha::tests::the_stitched_path_leaves_no_poly1305_key_in_dead_stack
 cargo test --release -p ic-cipher --lib -- chacha::tests::the_avx2_keystream_leaves_no_key_in_dead_stack
 cargo test --release -p ic-ec --no-default-features --test no_std_residue
 cargo test --release -p ic-hpke --no-default-features --test no_std_residue
 cargo test --release -p ic-kdf --no-default-features --test no_std_residue
 cargo test --release -p ic-kdf --test no_std_residue
+cargo test --release -p ic-mldsa --no-default-features --test no_std_residue
+cargo test --release -p ic-mldsa --test no_std_residue
+cargo test --release -p ic-mlkem --test stack_scrub
 cargo test --release -p ic-rsa --no-default-features --test no_std_residue
 cargo test --release -p ic-rsa --test no_std_residue
 

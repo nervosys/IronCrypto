@@ -236,8 +236,11 @@ rustdocflags = ["--cfg", "ic_approved_only"]
 - **Every algorithm approved mode does not permit is left out of the build**:
   ChaCha20-Poly1305, XChaCha20-Poly1305, chacha20-poly1305@openssh.com,
   Poly1305, AES-GCM-SIV, AES-SIV, AES-OCB3, Shamir sharing, BLAKE2b, BLAKE2s, BLAKE3, Argon2, scrypt, bcrypt, yescrypt,
-  passphrase sealing, `ic_kdf::password`, X25519, Ed25519, hashing to P-256,
-  the OPRF, OPAQUE, HPKE, and ECDSA and ECDH on secp256k1 and on brainpoolP256r1,
+  passphrase sealing, `ic_kdf::password`, X25519, X448, Ed25519, Ed448,
+  hashing to P-256, the OPRF, OPAQUE, HPKE (classical and PQ/hybrid suites),
+  FrodoKEM-1344, X-Wing, MLKEM768-P256, MLKEM1024-P384, the three-way hybrid
+  `ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384`, Composite ML-KEM, Composite
+  ML-DSA, `ic-ratchet`, and ECDSA and ECDH on secp256k1 and on brainpoolP256r1,
   P384r1 and P512r1. A call to one does not compile. The documentation
   of the `ironcrypto` crate carries three examples that compile in the default
   build and are `compile_fail` in this one, and the documentation tests run
@@ -251,8 +254,8 @@ rustdocflags = ["--cfg", "ic_approved_only"]
   answers ECDH and ECDSA on P-256. An entry that is
   not approved takes its status from one constant, and a test that runs only
   in this build fails if any entry not approved still says `available`.
-- **The self-tests agree.** The CAST table drops the same twenty-one entries:
-  64 tests rather than 85, with an integrity tag of its own. A test checks that
+- **The self-tests agree.** The CAST table drops the same sixty-three entries:
+  96 tests rather than 159, with an integrity tag of its own. A test checks that
   a row is behind the cfg exactly when the ontology says its algorithm is not
   approved.
 - **`ic_fips::check`** refuses those algorithms with `NotApprovedInFipsMode`,
@@ -342,9 +345,10 @@ validates the module; the code is there, and the status is one line per entry.
 
 ### Cryptographic algorithm self-tests
 
-85 known-answer tests, one per implemented algorithm except six variants whose
-computation another test covers (listed in `selftest.rs`), run by `initialize()` and
-individually addressable:
+159 known-answer tests in the default build (96 under `--cfg ic_approved_only`),
+one per implemented algorithm except six variants whose computation another test
+covers (listed in `selftest.rs`), run by `initialize()` and individually
+addressable:
 
 ```console
 $ ic selftest
@@ -357,7 +361,7 @@ $ ic selftest
   PASS ecdh-p384
   PASS ecdsa-p384-sha384
 
-75 passed, 0 failed; integrity check passed
+159 passed, 0 failed; integrity check passed
 ```
 
 Each test is the algorithm's own `SelfTest::self_test()` — the same code path
@@ -465,6 +469,7 @@ of unknown origin would conceal that gap rather than close it.
 | SSH KDF, NIST CAVP SP 800-135 (`ic_kdf::ssh`) | NIST CAVP component test `ssh.zip` from https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/components/800-135testvectors/ssh.zip (SHA-256 `d6d38f8e8d55c6b85e6c9e282560756125bdc7cc6bc8c5fd5fa0bf0e9b98e099`, downloaded 2026-12-03; CAVS 14.1, generated 2012-09-27): `ssh.rsp`, copied unchanged to `testvectors/sources/nist-cavp-kdf135/` (per-file SHA-256 in `SHA256SUMS`). Every record: 20 for each of SHA-224, SHA-256, SHA-384 and SHA-512 (shared secrets of 1024 and 2048 bits), all six keys of each (letters A to F), 480 keys matched in `ironcrypto/tests/cavp.rs`. NIST gives `K` as an `mpint` with its length prefix, which is the form `derive` takes. No SHA-2 key there is longer than one digest, so none reaches the extension of RFC 4253 section 7.2. The 20 SHA-1 records do: their 192-bit encryption keys are one SHA-1 digest and four bytes of K_2. This library has no SHA-1, so `ic_kdf::ssh`'s unit tests run all 120 SHA-1 keys through the same generic derivation over a test-only SHA-1 transcribed from FIPS 180-4 section 6.1, whose correctness the 100 single-digest keys among them establish; the 20 extended keys match. Those extended keys reach K_2 only, and K_2, the hash of K, H and K_1, is the same whether later blocks hash every earlier block or only the last, so NIST's values cannot tell the two apart: an extension that hashes only K, H and the last block passed all 120 SHA-1 keys and the CAVP test when tried. What catches it is an in-test transcription of section 7.2 over `ic_hash`, under SHA-224, -256, -384 and -512, to three blocks and part of a fourth. The CAST is SHA-256, 1024-bit, COUNT 0, key C. Hashing H before K, swapping the letters C and D, and hashing the letter after the session identifier each fail the CAVP test, the SHA-1 test, the transcription and the CAST |
 | ANSI X9.63 KDF, NIST CAVP SP 800-135 (`ic_kdf::x963`) | NIST CAVP component test `ansx963_2001.zip` from https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/components/800-135testvectors/ansx963_2001.zip (SHA-256 `6aa7c067660f388fd2418c010bf592ed856a50761e4acf384bc7e0db3f20d161`, downloaded 2026-12-03; CAVS 12.0, generated 2012-03-19): `ansx963_2001.rsp`, copied unchanged to `testvectors/sources/nist-cavp-kdf135/`. Every record: 20 for each of SHA-224, SHA-256, SHA-384 and SHA-512, ten deriving 128 bits with an empty SharedInfo (one block) and ten deriving 1024 bits under a 128-bit SharedInfo (five blocks under SHA-224, four, three, and two under SHA-512, so the counter runs to 5); the SHA-512 group with SharedInfo has a 521-bit Z. 80 matched in `ironcrypto/tests/cavp.rs`; the 20 SHA-1 records are counted, as this library has no SHA-1. The unit tests also hold every hash to an in-test transcription of SP 800-135 section 4.1 over `ic_hash`. The CAST is SHA-256 with SharedInfo, COUNT 0, four blocks. A counter starting at 0, a little-endian counter, and SharedInfo hashed before the counter each fail the CAVP test, the transcription and the CAST. The bound of hashlen times (2^32 - 1) bytes is checked by `derive` and not exercised: no buffer that long can be allocated in a test |
 | ML-DSA-44, -65 and -87, Project Wycheproof (`ic_mldsa`) | C2SP/wycheproof `testvectors_v1/` at commit 12fd3aaf33eb5fa1f52e026912ee00c054f9d984 (2026-10-06, the commit pinned above), downloaded from raw.githubusercontent.com on 2026-12-02 and copied unchanged to `testvectors/sources/wycheproof/`, each SHA-256 in `testvectors/sources/SHA256SUMS`: `mldsa_44_verify_test.json` `0ca1b5df4575263e29b31fae7569a3da41df9a3b6fee56720a992d0cd1153b68`, `mldsa_65_verify_test.json` `49ac366d76115eab56b7116f10d06e288e6f23fe6cfb90b26bfb2d731a8d1e02`, `mldsa_87_verify_test.json` `e9e04216d4217265a5affba2568476d35742dbd8ffc9d4c23b3441334a08a224`, `mldsa_44_sign_seed_test.json` `b29b0dcca2e52c988e1b9c06f8b521889ffbaadfc6a9dbf52f0f0f8f4c5b6b92`, `mldsa_65_sign_seed_test.json` `d72e9c2f514c9f7490c33785ae0027d942ba2c45a9b8ebfc8fb1802b4913bf38`, `mldsa_87_sign_seed_test.json` `e83c292318134faa6af777e86c619c4643e2705dba91dfa5adcd1fddfd4f40ce`, `mldsa_44_sign_noseed_test.json` `ee55e18b1944db496b2539d3884dfacc04a96db21bcec239063df5e4cd1ee6cb`, `mldsa_65_sign_noseed_test.json` `8587a53e7e3ca20b006b661316b89c762acdecf3fa902746b01cbc09fe14130d`, `mldsa_87_sign_noseed_test.json` `bd4c997f1fb90d985dbcca9a5ab52cef1f5c22d2cc0ba332d8dbe68703a5b40d`. Run by `ironcrypto/tests/wycheproof_mldsa.rs`. **Verify**: 631 cases, 227 valid accepted and 383 invalid refused; 21 with a public key or signature of the wrong length cannot reach the fixed-size API and are checked to be invalid. **Sign**: the 103 seeded key pairs are generated and match the group's public key; 233 signatures from a seed and 178 from a semi-expanded key are reproduced byte for byte, deterministic or hedged with the case's `rnd`, and verified; 6 contexts over 255 bytes are refused; 15 private keys of the wrong length cannot reach the API and are invalid; each of the 411 valid cases that give a message also gives mu, and `mu(pk, msg, ctx)` equals it and `verify_mu` accepts the signature; the 69 cases that give only mu (flagged `Internal`) are signed through `sign_mu`, reproduced byte for byte, and verified through `verify_mu`. **Out-of-range keys**: the six `sign_noseed` cases flagged `InvalidPrivateKey` (tcIds 52 and 53 of ML-DSA-44, 56 and 57 of -65, 47 and 48 of -87) are semi-expanded keys whose `s1` or `s2` has a coefficient outside [-eta, eta], and are refused. They were signed, and each signature verified, when the test was first run: `skDecode` maps any field to `eta - x`, and nothing checked the range. Signing now checks it before anything else (`secrets_in_range`, branch-free), and `out_of_range_secrets_are_refused_at_the_boundary` in `ic_mldsa` checks the encodings `2 * eta` (accepted) and `2 * eta + 1` (refused) in `s1` and `s2` for every parameter set. Such a key could reach `sign` only through `ic_mldsa` directly: `ic_sig`'s signer refuses an ML-DSA private key without its seed. Changing one digit of a signature in `mldsa_65_sign_seed_test.json`, and turning the first valid case of `mldsa_87_verify_test.json` to invalid, each fail the test. Not a standard: cases built to catch mistakes |
+| ML-DSA prepared keys (`ic_mldsa::{sign44, sign, sign87}::{PreparedVerifyingKey, PreparedSigningKey}`) | No new vectors: checked against the NIST ACVP and Project Wycheproof suites above in both held (`new`, caching NTT matrix `A` under `std`) and streamed (`new_streamed`, zero allocation) forms. **`PreparedVerifyingKey`**: `ironcrypto/tests/vectors.rs` runs all 270 ACVP `ml-dsa-mu.json` internal/external-mu cases through both forms, and `ironcrypto/tests/wycheproof_mldsa.rs` runs all 631 Wycheproof verify cases and all sign-file `verify`, `mu` and `verify_mu` checks across ML-DSA-44, -65 and -87. **`PreparedSigningKey`**: `crates/ic-mldsa/tests/prepared_signing_vectors.rs` reproduces byte for byte every ACVP `ml-dsa-{44,65,87}-siggen.json` pure deterministic and hedged signature (90 cases), every ACVP `ml-dsa-mu.json` `sign-mu` signature (180 cases), and every case in all six Wycheproof `mldsa_{44,65,87}_sign_{seed,noseed}_test.json` files through both `new` and `new_streamed`, refusing wrong-length keys (`InvalidLength`), the six `InvalidPrivateKey` out-of-range `s1`/`s2` keys (`MalformedEncoding`, checked in constant time), and contexts over 255 bytes (`InvalidParameter`). Unit tests (`prepared_signing_matches_unprepared_byte_for_byte`) additionally compare `sign`, `sign_deterministic`, `sign_prehash` (SHA-256, -384, -512) and `sign_mu` byte for byte against the unprepared functions; `ic-mldsa/tests/no_alloc.rs` asserts zero per-call heap allocations; `prepared_signing_error_state.rs` and `ironcrypto/tests/error_state.rs` verify refusal in `ModuleErrorState`; and `ic-mldsa/tests/no_std_residue.rs` checks `Drop` wiping, dead-stack residue and `std` stack scrubbing |
 | XChaCha20-Poly1305 | draft-irtf-cfrg-xchacha-03, fetched from ietf.org on 2026-10-12 (SHA-256 `fa796b50265eeee383d40e82fed880267c7835e1b3d64c50c4f06162adaa1cfd`): the HChaCha20 subkey of section 2.2.1; the XChaCha20 keystream of appendix A.3.2 at block counters 0 and 1; and the AEAD of appendix A.3.1, its one-time Poly1305 key as well as its ciphertext and tag, which is also the CAST. The draft expired in 2020 without becoming an RFC and is not normative; the ontology records it as informational. Also Project Wycheproof's `xchacha20_poly1305_test.json` at the commit pinned above: 246 valid accepted, 60 invalid refused, 9 nonces that are not 24 bytes refused. The vectors vary every nonce byte at once, so a test changes one byte of each half and requires the ciphertext to change. Taking the subkey's second half from the third row instead of the fourth, adding the input back after the rounds, reading the HChaCha20 nonce big-endian, taking the inner nonce from bytes 12 to 20, and a non-zero four-byte prefix each fail both the draft's vectors and Wycheproof's |
 | chacha20-poly1305@openssh.com (`ic_cipher::openssh::ChaCha20Poly1305`) | No standard vectors exist: OpenSSH's `PROTOCOL.chacha20poly1305` (revision 1.5, 2020-02-21, read at openssh-portable commit `0001576a096f788d40c2c0a39121cff51bf961ad`, SHA-256 `360c459325d5b5b683b6ddaf26a5a45af2dbf32eef95cdefe83dd25a40e34e5e`; removed by commit `6ebd472c` on 2025-08-05 in favour of the draft) carries none. Three kinds of evidence instead. (1) The worked example of draft-ietf-sshm-chacha20-poly1305-04 Appendix A, by OpenSSH's and PuTTY's maintainers, from https://www.ietf.org/archive/id/draft-ietf-sshm-chacha20-poly1305-04.txt (SHA-256 `a8aa91696db885d22c0a64541c295f7c547fc8d025c0eca0045823266ada1de1`, fetched 2026-12-03): the key, sequence number 7 and the 76-byte packet in, the encrypted length (Figure 8) and the 92 bytes on the wire (Figure 18) out, then opened; the hex was extracted from the text by script, not retyped. It is the CAST. One example, one length, one sequence number: what its bytes do not vary is covered by (2) and (3). (2) An independent transcription in the test of djb's ChaCha20 block function (RFC 8439 sections 2.1 to 2.3, with djb's 64-bit counter and 64-bit nonce), which reproduces the draft's input matrix (Figure 6) and its output matrices for the length block, both payload blocks and the MAC key block (Figures 7, 10 and 15), and then the construction step by step from OpenSSH's text, compared with `seal` at seven sequence numbers (0 to 2^32 - 1) and eight packet lengths (4 to 35 000 bytes). Poly1305 in the transcription is the library's, which RFC 8439's and Wycheproof's vectors check on their own. (3) The equivalence the module rests on: djb's block at counter c and nonce seq_be64 equals RFC 8439's at counter c and nonce of four zero bytes and then seq_be64 for c up to 2^32 - 1, and differs at 2^32, where `chacha20_xor` refuses to go. Live interop with OpenSSH is the protocol layer's (IronSecureShell); this machine has OpenSSH_for_Windows_9.5p2, which offers the cipher. Swapping the two key halves, taking the Poly1305 key from the length key, encrypting the payload from block 0, computing the tag over the plaintext, leaving the encrypted length out of the tag, writing the sequence number little-endian, and putting it in the counter's high word instead of the nonce's last eight bytes each fail the worked example, the transcription and the CAST; the last two fail the equivalence test too. A tag compared with `!=` instead of `ic_core::ct::verify` passes every test, as a timing difference would; `ic lint` flags it (`no-tag-equality`, critical). Not approved: an approved-only build leaves it out |
 | BLAKE2b | RFC 7693 Appendix A, and the Appendix E self-test, which hashes unkeyed and keyed BLAKE2b at four output lengths over six input lengths and compares the hash of the results with `blake2b_res` |
@@ -490,6 +495,7 @@ of unknown origin would conceal that gap rather than close it.
 | P-521 domain parameters | the base point satisfies the curve equation and `[n]G` is the identity, both checked in-test; a mistyped digit in `b`, `Gx`, `Gy` or `n` fails one of the two |
 | ECDSA P-521 | NIST ACVP `DetECDSA-SigGen-FIPS186-5` and `ECDSA-SigVer-FIPS186-5`, from the pinned commit (usnistgov/ACVP-Server 975de31eb83d), converted by `scripts/gen_acvp_sig_vectors.py`, which checks each file against a pinned digest: 11 signing cases with SHA-512, each giving the private key, the public key derived from it and the signature deterministic ECDSA must produce, and 14 verification cases with NIST's verdicts. Until 2026-10-09 this curve had no published value; it was right, and every case passed unchanged. Also cross-checked against an independent RFC 6979 implementation written from the specification text. Published NIST values |
 | ECDSA P-256, P-384 and P-521, NIST's cases | the same two ACVP files, in `testvectors/acvp-ecdsa.json`: 206 cases. Signing under each curve's own hash is compared byte for byte, 11 cases a curve; the signatures NIST made under the other hashes this library has that are wide enough for the curve -- SHA-384, SHA-512, SHA-512/256 and the SHA-3 functions -- are verified through `verify_prehash`, 110 cases; and 63 verification cases carry NIST's verdict, 54 of them invalid by a changed message, key, `r` or `s`, or a zeroed `r` or `s`. Half of NIST's signing file is not used: the groups marked `conformance: SP800-106` sign a randomized message, which is not implemented, and converting them by mistake at first made a correct signer look wrong until two independent RFC 6979 computations agreed with NIST's plain groups and not with those. P-384 has no verification case under SHA-384 in NIST's sample. Making the nonce derivation's second round use the wrong byte, and taking one HMAC block where P-521 needs two, each fail these. **One mutation does not**: removing the verifier's explicit check that `r` and `s` are not zero changes nothing -- NIST's zeroed cases, and a test added for both zero at once, are still refused by the arithmetic after it. That check is held by no test and cannot be: nothing reaches past it. Published NIST values |
+| ECDSA and ECDH key generation on P-256, P-384 and P-521 (`ic_ec::{EcdsaP256Sha256, EcdsaP384Sha384, EcdsaP521Sha512, EcdhP256, EcdhP384, EcdhP521}::generate`) | No published KAT vectors apply directly to rejection-sampling key generation (which draws from the caller's `RandomSource`); checked against the rules of FIPS 186-5 Appendix A.2.2 / SP 800-56A §5.6.1.2.2 and FIPS 140-3 §10.3.A.2. In `ic-ec/src/nist/ecdh.rs` (`ecdh_generate_rejection_sampling_and_pct`, `p521_generate_masks_top_seven_unused_bits`) and `ic-ec/src/nist/ecdsa.rs` (`ecdsa_generate_rejection_sampling_and_pct`, `p521_ecdsa_generate_masks_top_seven_unused_bits`), a scripted `RandomSource` verifies rejection of `0`, `n`, `n + 1` and `0xff..ff`, acceptance at boundaries `1` and `n - 1`, masking of P-521's seven unused top bits (`0xfe -> 0x00`, `0xff -> 0x01`), `EntropyFailure` after 64 consecutive rejected draws or on RNG error with both output buffers wiped and without tripping the module error state, `InvalidLength` refusal without drawing from the RNG, and the pairwise consistency test (deterministic RFC 6979 sign and verify for ECDSA; public-key recomputation and constant-time comparison for ECDH) accepting matching pairs and rejecting mismatched or bit-flipped public keys with `SelfTestFailed`. `ic-ec/tests/keygen_error_state.rs` verifies all six methods refuse with `ModuleErrorState` without calling the RNG once the module enters its error state; `ic-ec/tests/ecdsa_residue.rs` (`generate_leaves_no_key_or_rejected_candidate`) and `ic-ec/tests/stack_scrub.rs` verify dead-stack hygiene and stack scrubbing |
 | secp256k1 and brainpoolP256r1, P384r1 and P512r1 domain parameters (`ic_ec::secp256k1`, `ic_ec::brainpool`) | Written by `scripts` from the documents' own text, not typed: SEC 2 v2.0 section 2.4.1 (https://www.secg.org/sec2-v2.pdf, fetched 2026-12-01) and RFC 5639 sections 3.4, 3.6 and 3.7 (the r1 curves only). Each curve's tests check that the base point satisfies the curve equation, that `(n - 1)G = -G`, that `p = 3 mod 4` and that `n` is above `2^(bits - 1)`, which the generic scalar multiplication's incomplete additions rely on; a mistyped digit in `b`, `Gx`, `Gy` or `n` fails them and the known-answer tests. Changing one limb of brainpoolP256r1's `b` fails six unit tests and every Wycheproof and RFC 7027 test |
 | ECDH on brainpoolP256r1, P384r1 and P512r1 | RFC 7027 Appendix A (https://www.rfc-editor.org/rfc/rfc7027, fetched 2026-12-01), both parties' private keys, public keys and the shared x-coordinate, transcribed from the RFC text by script into `crates/ic-ec/tests/data/rfc7027_brainpool_ecdh.json`, and the self-tests use them. Also C2SP Wycheproof `testvectors_v1` (commit c0cfeee0654850a5f407628a00381e6e685227cd of `main`, fetched 2026-12-01), the unmodified `ecdh_brainpoolP{256,384,512}r1_test.json` in `crates/ic-ec/tests/data/`, run by `tests/weierstrass_wycheproof.rs`: 804, 936 and 794 cases, every one run and accounted for. The peer's key is an X.509 SubjectPublicKeyInfo there, which the library does not parse (it takes a SEC1 point), so a strict DER reader in the test extracts the point; 160 to 162 cases a file are `InvalidAsn` and are refused by that reader (counted, never valid), and the cases naming another curve or giving explicit parameters (`WrongCurve`, `UnnamedCurve`) are run and counted by whether the point was accepted, since a bare point carries no curve identity. Every valid case (517, 641, 511) is accepted with the right secret, also through `PreparedPublicKey`; every invalid case that names this curve is refused, the `InvalidCurveAttack` and modified-point cases among them, which fail when the on-curve check is removed |
 | ECDH on secp256k1 | C2SP Wycheproof `ecdh_secp256k1_test.json` (the same commit), 752 cases, accounted for as above: 473 valid, all accepted with the right secret. The ECDH self-test is its test 1 |
@@ -564,11 +570,12 @@ so its name cannot imply more than it delivers.
 
 ## Compiled-code regression gate
 
-`scripts/check-ct.py` gates 898 probe/target checks over the actual
-implementations with fat LTO: 44 fixed-parameter probes on each of nine targets
+`scripts/check-ct.py` gates 1,105 probe/target checks over the actual
+implementations with fat LTO: 51 fixed-parameter probes on each of nine targets
 (x86-64 Linux and Android, Cortex-M0, Cortex-M4, 32-bit RISC-V, and AArch64
-Linux, Android, iOS and the iOS simulator), 203 more on each x86-64 target and
-24 more on each AArch64 target.
+Linux, Android, iOS and the iOS simulator), 38 more on both 64-bit
+architectures, 195 more on each x86-64 target (284 per x86-64 target), and 7
+more on each AArch64 target (96 per AArch64 target; 51 per 32-bit target).
 The first run caught secret-dependent branches in ML-DSA's rounding masks and
 ML-KEM compression, despite their arithmetic-only source. Input and output
 barriers now prevent those transformations in the tested builds. Removing the
@@ -617,28 +624,31 @@ In rough order of effort:
    would have to accept the second or see it closed.
 7. **Continuous health tests on the DRBGs** and pairwise-consistency tests on
    every generated key pair. ML-KEM, ML-DSA and RSA key generation check their
-   pairs, and so does HPKE's `KeyPair::generate` for both KEMs, by computing
-   the public key from the private key a second time and comparing -- the
-   test for a key-agreement key, which has no second operation to apply in
-   turn. That description of the test is from memory of SP 800-56A Rev. 3
-   section 5.6.2.1.4 and was not re-read for this change. Three things are
-   still untested. The ephemeral key `setup_sender` makes for each message is
-   not, by decision: it would add a third scalar multiplication to the two a
-   sender performs. SLH-DSA's `keygen_internal`, the interface that takes its
-   seeds as arguments, is not; `keygen` is, by a signature made and verified,
-   which is most of what it now costs. Measured here in an optimised build,
-   two to five runs a set, it takes nine to thirty-six times what generating
-   the key alone does: from about 10 ms for SLH-DSA-SHA2-128f to about 2 s
-   for the SHAKE small-signature sets. It also holds that signature on the
-   stack, 7,856 to 49,856 bytes. And the curve crates have no key generation
-   to test -- a caller draws the scalar and asks for its public key. A failed
-   test withholds the key, returns `SelfTestFailed` (or `false`, from ML-DSA),
-   and puts the module into its error state: the test's input is the module's
-   own output, so a failure is the module disagreeing with itself and not
-   something a peer can cause. Each test function is shown rejecting a
-   mismatched pair, and `ic_core::module::conditional_self_test` is shown
-   entering the state on a failure; that each key generator passes its test
-   through it is by reading, since making a real key generation fail would
+   pairs, `ic-ec`'s `generate` checks all six approved NIST prime-curve types
+   (`EcdsaP256Sha256`, `EcdsaP384Sha384`, `EcdsaP521Sha512` via deterministic
+   RFC 6979 sign and verify; `EcdhP256`, `EcdhP384`, `EcdhP521` via public-key
+   recomputation and constant-time comparison, FIPS 140-3 §10.3.A.2), and so
+   does HPKE's `KeyPair::generate` across its classical and PQ/hybrid KEMs
+   (computing the public key from the private key a second time and comparing
+   for DHKEMs, or encapsulating and decapsulating for `pq::KeyPair`). Three
+   things remain untested. The ephemeral key `setup_sender` makes for each
+   message is not, by decision: it would add a third scalar multiplication to
+   the two a sender performs. SLH-DSA's `keygen_internal`, the interface that
+   takes its seeds as arguments, is not; `keygen` is, by a signature made and
+   verified, which is most of what it now costs. Measured here in an optimised
+   build, two to five runs a set, it takes nine to thirty-six times what
+   generating the key alone does: from about 10 ms for SLH-DSA-SHA2-128f to
+   about 2 s for the SHAKE small-signature sets. It also holds that signature
+   on the stack, 7,856 to 49,856 bytes. And the non-approved curves (X25519,
+   X448, Ed25519, Ed448, secp256k1 and the Brainpool r1 curves) have no key
+   generation API to test -- a caller draws the key or seed and asks for its
+   public key. A failed test withholds the key, returns `SelfTestFailed` (or
+   `false`, from ML-DSA), and puts the module into its error state: the test's
+   input is the module's own output, so a failure is the module disagreeing
+   with itself and not something a peer can cause. Each test function is shown
+   rejecting a mismatched pair, and `ic_core::module::conditional_self_test` is
+   shown entering the state on a failure; that each key generator passes its
+   test through it is by reading, since making a real key generation fail would
    need a fault injected into it.
 
 ECDSA and ECDH are already implemented and vector-tested over P-256, P-384
