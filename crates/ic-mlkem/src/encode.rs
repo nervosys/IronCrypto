@@ -83,16 +83,114 @@ pub fn decompress(y: u16, d: u32) -> i16 {
 /// division and a remainder per bit -- about a microsecond per polynomial,
 /// twice an NTT. Only the low `d` bits of each coefficient are kept, as
 /// before.
+#[allow(unsafe_code)]
+#[inline]
 pub fn byte_encode(p: &Poly, d: u32, out: &mut [u8]) {
     debug_assert_eq!(out.len(), 32 * d as usize);
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if d != 1 && crate::poly::avx2() {
+        // SAFETY: `avx2()` is the feature test `avx2::byte_encode` requires.
+        if unsafe { crate::avx2::byte_encode(&p.c, d, out) } {
+            return;
+        }
+    }
+    byte_encode_scalar(p, d, out);
+}
+
+#[inline]
+fn byte_encode_scalar(p: &Poly, d: u32, out: &mut [u8]) {
     match d {
-        1 => encode_groups::<1>(p, out),
-        4 => encode_groups::<4>(p, out),
-        5 => encode_groups::<5>(p, out),
-        10 => encode_groups::<10>(p, out),
-        11 => encode_groups::<11>(p, out),
+        1 => encode_one(p, out),
+        4 => encode_four(p, out),
+        5 => encode_five(p, out),
+        10 => encode_ten(p, out),
+        11 => encode_eleven(p, out),
         12 => encode_twelve(p, out),
         _ => encode_bits(p, d, out),
+    }
+}
+
+/// `ByteEncode_1`: pack 256 one-bit fields into 32 bytes.
+fn encode_one(p: &Poly, out: &mut [u8]) {
+    for (group, byte) in p.c.chunks_exact(8).zip(out.iter_mut()) {
+        *byte = ((group[0] as u8) & 1)
+            | (((group[1] as u8) & 1) << 1)
+            | (((group[2] as u8) & 1) << 2)
+            | (((group[3] as u8) & 1) << 3)
+            | (((group[4] as u8) & 1) << 4)
+            | (((group[5] as u8) & 1) << 5)
+            | (((group[6] as u8) & 1) << 6)
+            | (((group[7] as u8) & 1) << 7);
+    }
+}
+
+/// `ByteEncode_4`: pack 256 four-bit fields into 128 bytes.
+fn encode_four(p: &Poly, out: &mut [u8]) {
+    for (group, bytes) in p.c.chunks_exact(8).zip(out.chunks_exact_mut(4)) {
+        let w = u32::from((group[0] as u16) & 0x0f)
+            | (u32::from((group[1] as u16) & 0x0f) << 4)
+            | (u32::from((group[2] as u16) & 0x0f) << 8)
+            | (u32::from((group[3] as u16) & 0x0f) << 12)
+            | (u32::from((group[4] as u16) & 0x0f) << 16)
+            | (u32::from((group[5] as u16) & 0x0f) << 20)
+            | (u32::from((group[6] as u16) & 0x0f) << 24)
+            | (u32::from((group[7] as u16) & 0x0f) << 28);
+        bytes.copy_from_slice(&w.to_le_bytes());
+    }
+}
+
+/// `ByteEncode_5`: pack 256 five-bit fields into 160 bytes.
+fn encode_five(p: &Poly, out: &mut [u8]) {
+    for (group, bytes) in p.c.chunks_exact(8).zip(out.chunks_exact_mut(5)) {
+        let w = u64::from((group[0] as u16) & 0x1f)
+            | (u64::from((group[1] as u16) & 0x1f) << 5)
+            | (u64::from((group[2] as u16) & 0x1f) << 10)
+            | (u64::from((group[3] as u16) & 0x1f) << 15)
+            | (u64::from((group[4] as u16) & 0x1f) << 20)
+            | (u64::from((group[5] as u16) & 0x1f) << 25)
+            | (u64::from((group[6] as u16) & 0x1f) << 30)
+            | (u64::from((group[7] as u16) & 0x1f) << 35);
+        bytes[..4].copy_from_slice(&(w as u32).to_le_bytes());
+        bytes[4] = (w >> 32) as u8;
+    }
+}
+
+/// `ByteEncode_10`: pack 256 ten-bit fields into 320 bytes, eight coefficients
+/// (ten bytes) at a time using 64- and 16-bit shifts.
+fn encode_ten(p: &Poly, out: &mut [u8]) {
+    for (group, bytes) in p.c.chunks_exact(8).zip(out.chunks_exact_mut(10)) {
+        let t0 = u64::from((group[0] as u16) & 0x03ff);
+        let t1 = u64::from((group[1] as u16) & 0x03ff);
+        let t2 = u64::from((group[2] as u16) & 0x03ff);
+        let t3 = u64::from((group[3] as u16) & 0x03ff);
+        let t4 = u64::from((group[4] as u16) & 0x03ff);
+        let t5 = u64::from((group[5] as u16) & 0x03ff);
+        let t6 = u64::from((group[6] as u16) & 0x03ff);
+        let t7 = u64::from((group[7] as u16) & 0x03ff);
+        let lo = t0 | (t1 << 10) | (t2 << 20) | (t3 << 30) | (t4 << 40) | (t5 << 50) | (t6 << 60);
+        let hi = ((t6 >> 4) | (t7 << 6)) as u16;
+        bytes[..8].copy_from_slice(&lo.to_le_bytes());
+        bytes[8..].copy_from_slice(&hi.to_le_bytes());
+    }
+}
+
+/// `ByteEncode_11`: pack 256 eleven-bit fields into 352 bytes, eight
+/// coefficients (eleven bytes) at a time using 64- and 32-bit shifts.
+fn encode_eleven(p: &Poly, out: &mut [u8]) {
+    for (group, bytes) in p.c.chunks_exact(8).zip(out.chunks_exact_mut(11)) {
+        let t0 = u64::from((group[0] as u16) & 0x07ff);
+        let t1 = u64::from((group[1] as u16) & 0x07ff);
+        let t2 = u64::from((group[2] as u16) & 0x07ff);
+        let t3 = u64::from((group[3] as u16) & 0x07ff);
+        let t4 = u64::from((group[4] as u16) & 0x07ff);
+        let t5 = u64::from((group[5] as u16) & 0x07ff);
+        let t6 = u64::from((group[6] as u16) & 0x07ff);
+        let t7 = u64::from((group[7] as u16) & 0x07ff);
+        let lo = t0 | (t1 << 11) | (t2 << 22) | (t3 << 33) | (t4 << 44) | (t5 << 55);
+        let hi = ((t5 >> 9) | (t6 << 2) | (t7 << 13)) as u32;
+        bytes[..8].copy_from_slice(&lo.to_le_bytes());
+        bytes[8..10].copy_from_slice(&(hi as u16).to_le_bytes());
+        bytes[10] = (hi >> 16) as u8;
     }
 }
 
@@ -119,6 +217,7 @@ fn encode_twelve(p: &Poly, out: &mut [u8]) {
     }
 }
 
+#[cfg(test)]
 fn encode_groups<const D: usize>(p: &Poly, out: &mut [u8]) {
     for (group, bytes) in p.c.chunks_exact(8).zip(out.chunks_exact_mut(D)) {
         let mut eight = [0i16; 8];
@@ -173,6 +272,8 @@ pub fn unpack8<const D: usize>(bytes: &[u8; 16]) -> [u16; 8] {
 }
 
 /// The width-generic form, for the widths ML-KEM never packs at.
+#[cold]
+#[inline(never)]
 fn encode_bits(p: &Poly, d: u32, out: &mut [u8]) {
     let mask = (1u32 << d) - 1;
     let mut acc = 0u32;
@@ -321,6 +422,7 @@ pub fn reduce_12(x: u16) -> i16 {
 /// With AVX2 the compression runs eight coefficients to a register by the
 /// same arithmetic as [`compress`]; see `crate::avx2::compress`.
 #[allow(unsafe_code)]
+#[inline]
 pub fn compress_encode(p: &Poly, d: u32, out: &mut [u8]) {
     let mut compressed = Poly::ZERO;
     #[cfg(all(target_arch = "x86_64", feature = "std"))]
@@ -342,7 +444,21 @@ fn compress_poly(p: &Poly, d: u32, out: &mut Poly) {
 }
 
 /// Unpack and decompress.
+#[allow(unsafe_code)]
+#[inline]
 pub fn decode_decompress(data: &[u8], d: u32, out: &mut Poly) {
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    if crate::poly::avx2() {
+        // SAFETY: `avx2()` is the feature test `avx2::decode_decompress` requires.
+        if unsafe { crate::avx2::decode_decompress(data, d, &mut out.c) } {
+            return;
+        }
+    }
+    decode_decompress_scalar(data, d, out);
+}
+
+/// Scalar [`decode_decompress`].
+fn decode_decompress_scalar(data: &[u8], d: u32, out: &mut Poly) {
     byte_decode(data, d, out);
     for c in out.c.iter_mut() {
         *c = decompress(*c as u16, d);
@@ -784,6 +900,106 @@ mod tests {
             decode_decompress(&packed, d, &mut back);
             for (i, c) in back.c.iter().enumerate() {
                 assert_eq!(*c, decompress(compress(p.c[i], d), d), "index {i}");
+            }
+        }
+    }
+
+    /// The AVX2 fused `decode_decompress` against the scalar path at every
+    /// width ML-KEM uses (`1, 4, 5, 10, 11`), over every `d`-bit field value
+    /// (`0..2^d`) in rotating lane positions plus all-zero, all-one, and random
+    /// byte patterns.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_avx2_decode_decompress_matches_the_scalar_one_everywhere() {
+        if !crate::poly::avx2() {
+            println!("no AVX2 on this CPU; the vector decode_decompress was not exercised");
+            return;
+        }
+        let mut rng = Rng(0xdec0_de00_55aa_1234);
+        let mut checked = 0;
+        for d in [1u32, 4, 5, 10, 11] {
+            let limit = 1usize << d;
+            // Cover every field value `0..2^d` across every lane position.
+            for base in (0..limit.max(N)).step_by(N) {
+                let mut p = Poly::ZERO;
+                for (i, c) in p.c.iter_mut().enumerate() {
+                    *c = ((base + i * 13) % limit) as i16;
+                }
+                let mut packed = vec![0u8; encoded_len(d)];
+                byte_encode(&p, d, &mut packed);
+                let mut want = Poly::ZERO;
+                decode_decompress_scalar(&packed, d, &mut want);
+                let mut got = Poly::ZERO;
+                // SAFETY: guarded by `avx2()` above.
+                #[allow(unsafe_code)]
+                let handled = unsafe { crate::avx2::decode_decompress(&packed, d, &mut got.c) };
+                assert!(handled, "avx2::decode_decompress did not handle d={d}");
+                assert_eq!(got, want, "decode_decompress at d={d}, base={base}");
+                checked += 1;
+            }
+            // All-zero, all-one, alternating, and 16 random buffers.
+            for pattern in [0x00u8, 0xff, 0x55, 0xaa] {
+                let buf = vec![pattern; encoded_len(d)];
+                let mut want = Poly::ZERO;
+                decode_decompress_scalar(&buf, d, &mut want);
+                let mut got = Poly::ZERO;
+                // SAFETY: guarded by `avx2()` above.
+                #[allow(unsafe_code)]
+                let handled = unsafe { crate::avx2::decode_decompress(&buf, d, &mut got.c) };
+                assert!(handled);
+                assert_eq!(
+                    got, want,
+                    "decode_decompress at d={d}, pattern={pattern:#x}"
+                );
+                checked += 1;
+            }
+            for r in 0..16 {
+                let buf: Vec<u8> = (0..encoded_len(d)).map(|_| rng.next() as u8).collect();
+                let mut want = Poly::ZERO;
+                decode_decompress_scalar(&buf, d, &mut want);
+                let mut got = Poly::ZERO;
+                // SAFETY: guarded by `avx2()` above.
+                #[allow(unsafe_code)]
+                let handled = unsafe { crate::avx2::decode_decompress(&buf, d, &mut got.c) };
+                assert!(handled);
+                assert_eq!(got, want, "decode_decompress at d={d}, random={r}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 5 * 21, "comparison did not run enough cases");
+    }
+
+    /// The AVX2 `byte_encode` against `byte_encode_scalar` and `reference_encode`
+    /// for every width it handles (`4, 5, 10, 11, 12`), including high bits above
+    /// `d` that must be ignored.
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn the_avx2_byte_encode_matches_the_scalar_one_everywhere() {
+        if !crate::poly::avx2() {
+            println!("no AVX2 on this CPU; the vector byte_encode was not exercised");
+            return;
+        }
+        let mut rng = Rng(0xe0c0_de00_1337_cafe);
+        let edge = [0i16, 1, -1, Q - 1, Q, 4095, i16::MIN, i16::MAX];
+        for d in [4u32, 5, 10, 11, 12] {
+            for round in 0..16 {
+                let p = Poly {
+                    c: core::array::from_fn(|i| {
+                        if round == 0 {
+                            edge[i % edge.len()]
+                        } else {
+                            rng.next() as i16
+                        }
+                    }),
+                };
+                let mut want = vec![0u8; encoded_len(d)];
+                let mut got = vec![0u8; encoded_len(d)];
+                byte_encode_scalar(&p, d, &mut want);
+                // SAFETY: guarded by `avx2()` above.
+                #[allow(unsafe_code)]
+                let handled = unsafe { crate::avx2::byte_encode(&p.c, d, &mut got) };
+                assert!(handled, "avx2::byte_encode did not handle d={d}");
+                assert_eq!(got, want, "avx2::byte_encode at d={d}, round={round}");
             }
         }
     }

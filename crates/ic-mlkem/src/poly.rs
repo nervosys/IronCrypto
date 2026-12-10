@@ -253,6 +253,19 @@ impl Poly {
         self.add_assign_portable(other);
     }
 
+    /// Coefficient-wise subtraction, in place: [`Poly::sub`] without a second
+    /// 512-byte polynomial for the result.
+    #[allow(unsafe_code)]
+    pub(crate) fn sub_assign(&mut self, other: &Poly) {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if avx2() {
+            // SAFETY: `avx2()` is the feature test `avx2::sub_assign` requires.
+            unsafe { crate::avx2::sub_assign(&mut self.c, &other.c) };
+            return;
+        }
+        self.sub_assign_portable(other);
+    }
+
     /// Bring every coefficient into `[0, q)`.
     #[allow(unsafe_code)]
     pub fn normalize(&mut self) {
@@ -281,6 +294,13 @@ impl Poly {
     pub(crate) fn add_assign_portable(&mut self, other: &Poly) {
         for i in 0..N {
             self.c[i] += other.c[i];
+        }
+    }
+
+    /// [`Poly::sub_assign`], one coefficient at a time.
+    pub(crate) fn sub_assign_portable(&mut self, other: &Poly) {
+        for i in 0..N {
+            self.c[i] -= other.c[i];
         }
     }
 
@@ -621,7 +641,7 @@ mod tests {
             assert_eq!(got, want, "to_mont, chunk {chunk}");
         }
 
-        // Addition, on sums that stay inside sixteen bits as the scheme's do.
+        // Addition and subtraction, on sums that stay inside sixteen bits as the scheme's do.
         for (n, p) in inputs.iter().enumerate() {
             let other = &inputs[(n * 5 + 1) % inputs.len()];
             let mut want = *p;
@@ -634,6 +654,17 @@ mod tests {
                 crate::avx2::add_assign(&mut got.c, &other.c)
             };
             assert_eq!(got, want, "add_assign, input {n}");
+
+            let mut want = *p;
+            want.sub_assign_portable(other);
+            let mut got = *p;
+            // SAFETY: `avx2()` was checked at the top of this test, which returns early
+            // without it.
+            #[allow(unsafe_code)]
+            unsafe {
+                crate::avx2::sub_assign(&mut got.c, &other.c)
+            };
+            assert_eq!(got, want, "sub_assign, input {n}");
         }
     }
 

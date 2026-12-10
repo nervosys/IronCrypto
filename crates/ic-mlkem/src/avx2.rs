@@ -192,6 +192,507 @@ pub(crate) unsafe fn add_assign(a: &mut [i16; N], b: &[i16; N]) {
     unsafe { k::add_assign(a.as_mut_ptr(), b.as_ptr()) };
 }
 
+/// `Poly::sub_assign`: `a -= b`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+pub(crate) unsafe fn sub_assign(a: &mut [i16; N], b: &[i16; N]) {
+    for i in (0..N).step_by(16) {
+        // SAFETY: `i + 16 <= N`, so 32-byte unaligned loads and stores stay
+        // within `a` and `b`.
+        unsafe {
+            let va = _mm256_loadu_si256(a.as_ptr().add(i).cast());
+            let vb = _mm256_loadu_si256(b.as_ptr().add(i).cast());
+            _mm256_storeu_si256(a.as_mut_ptr().add(i).cast(), _mm256_sub_epi16(va, vb));
+        }
+    }
+}
+
+/// Fused `ByteDecode_d` + `Decompress_d` for the widths ML-KEM decompresses
+/// (`d` in `{1, 4, 5, 10, 11}`). Returns `false` for any other width or
+/// mismatched slice length so the caller falls back to scalar.
+///
+/// Constant time: pure integer AVX2 with no secret-dependent branches or
+/// table lookups. For `d` in `{4, 5, 10, 11}`, shifting each `d`-bit field
+/// `y` left by `15 - d` keeps it in `[0, 32767]` so `vpmulhrsw(y << (15 - d), q)`
+/// computes `((y * q * 2^(15 - d) + 2^14) >> 15) = ((y * q + 2^(d - 1)) >> d)`,
+/// bit-identical to `crate::encode::decompress(y, d)` for every `y < 2^d`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[inline]
+pub(crate) unsafe fn decode_decompress(data: &[u8], d: u32, out: &mut [i16; N]) -> bool {
+    match d {
+        1 => {
+            if let Ok(bytes) = <&[u8; 32]>::try_from(data) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { decode_decompress_1(bytes, out) };
+                return true;
+            }
+        }
+        4 => {
+            if let Ok(bytes) = <&[u8; 128]>::try_from(data) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { decode_decompress_4(bytes, out) };
+                return true;
+            }
+        }
+        5 => {
+            if let Ok(bytes) = <&[u8; 160]>::try_from(data) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { decode_decompress_5(bytes, out) };
+                return true;
+            }
+        }
+        10 => {
+            if let Ok(bytes) = <&[u8; 320]>::try_from(data) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { decode_decompress_10(bytes, out) };
+                return true;
+            }
+        }
+        11 => {
+            if let Ok(bytes) = <&[u8; 352]>::try_from(data) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { decode_decompress_11(bytes, out) };
+                return true;
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+/// `Decompress_1(ByteDecode_1(bytes))`: each bit `b` becomes `b * ((q + 1) / 2)`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn decode_decompress_1(bytes: &[u8; 32], out: &mut [i16; N]) {
+    let bit_masks = _mm256_setr_epi16(
+        1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, -32768,
+    );
+    let half_q = _mm256_set1_epi16((Q + 1) / 2);
+    for i in 0..16 {
+        let word = u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]) as i16;
+        let v = _mm256_set1_epi16(word);
+        let eq = _mm256_cmpeq_epi16(_mm256_and_si256(v, bit_masks), bit_masks);
+        let res = _mm256_and_si256(eq, half_q);
+        // SAFETY: `16 * i + 16 <= N`, so the 32-byte unaligned store is in bounds.
+        unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(16 * i).cast(), res) };
+    }
+}
+
+/// `Decompress_4(ByteDecode_4(bytes))`, 16 coefficients per iteration.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn decode_decompress_4(bytes: &[u8; 128], out: &mut [i16; N]) {
+    let mask = _mm256_set1_epi16(0x7800);
+    let q = _mm256_set1_epi16(Q);
+    for i in 0..16 {
+        // SAFETY: `8 * i + 8 <= 128`, so the 8-byte unaligned load is in bounds.
+        let lo = unsafe { _mm_loadl_epi64(bytes.as_ptr().add(8 * i).cast()) };
+        let dup = _mm_unpacklo_epi8(lo, lo);
+        let w = _mm256_cvtepu8_epi16(dup);
+        let even = _mm256_slli_epi16::<11>(w);
+        let odd = _mm256_slli_epi16::<7>(w);
+        let a = _mm256_and_si256(_mm256_blend_epi16::<0xaa>(even, odd), mask);
+        let res = _mm256_mulhrs_epi16(a, q);
+        // SAFETY: `16 * i + 16 <= N`, so the 32-byte unaligned store is in bounds.
+        unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(16 * i).cast(), res) };
+    }
+}
+
+/// `Decompress_5(ByteDecode_5(bytes))`, 32 coefficients (20 bytes) per iteration.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn decode_decompress_5(bytes: &[u8; 160], out: &mut [i16; N]) {
+    const SHUF_A: [i8; 32] = [
+        0, 1, 0, 1, 1, 2, 1, 2, 2, 3, 3, 4, 3, 4, 4, -1, //
+        5, 6, 5, 6, 6, 7, 6, 7, 7, 8, 8, 9, 8, 9, 9, -1,
+    ];
+    const SHUF_B: [i8; 32] = [
+        6, 7, 6, 7, 7, 8, 7, 8, 8, 9, 9, 10, 9, 10, 10, -1, //
+        11, 12, 11, 12, 12, 13, 12, 13, 13, 14, 14, 15, 14, 15, 15, -1,
+    ];
+    // SAFETY: `SHUF_A` and `SHUF_B` are 32-byte arrays; unaligned loads stay in bounds.
+    let (shuf_a, shuf_b) = unsafe {
+        (
+            _mm256_loadu_si256(SHUF_A.as_ptr().cast()),
+            _mm256_loadu_si256(SHUF_B.as_ptr().cast()),
+        )
+    };
+    let mul = _mm256_setr_epi16(
+        1024, 32, 256, 8, 64, 512, 16, 128, 1024, 32, 256, 8, 64, 512, 16, 128,
+    );
+    let mask = _mm256_set1_epi16(0x7c00);
+    let q = _mm256_set1_epi16(Q);
+    for g in 0..8 {
+        let pos = 20 * g;
+        // SAFETY: `g <= 7`, so `pos <= 140`; both 16-byte loads (`pos..pos+16`
+        // and `pos+4..pos+20`) lie inside `bytes` (160 bytes).
+        let (lo16, hi16) = unsafe {
+            (
+                _mm_loadu_si128(bytes.as_ptr().add(pos).cast()),
+                _mm_loadu_si128(bytes.as_ptr().add(pos + 4).cast()),
+            )
+        };
+        let v0 = _mm256_broadcastsi128_si256(lo16);
+        let a0 = _mm256_and_si256(
+            _mm256_mullo_epi16(_mm256_shuffle_epi8(v0, shuf_a), mul),
+            mask,
+        );
+        let r0 = _mm256_mulhrs_epi16(a0, q);
+
+        let v1 = _mm256_broadcastsi128_si256(hi16);
+        let a1 = _mm256_and_si256(
+            _mm256_mullo_epi16(_mm256_shuffle_epi8(v1, shuf_b), mul),
+            mask,
+        );
+        let r1 = _mm256_mulhrs_epi16(a1, q);
+
+        // SAFETY: `32 * g + 32 <= N`, so both 32-byte stores are in bounds.
+        unsafe {
+            _mm256_storeu_si256(out.as_mut_ptr().add(32 * g).cast(), r0);
+            _mm256_storeu_si256(out.as_mut_ptr().add(32 * g + 16).cast(), r1);
+        }
+    }
+}
+
+/// `Decompress_10(ByteDecode_10(bytes))`, 16 coefficients (20 bytes) per iteration.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn decode_decompress_10(bytes: &[u8; 320], out: &mut [i16; N]) {
+    const SHUF: [i8; 32] = [
+        0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 6, 7, 7, 8, 8, 9, //
+        6, 7, 7, 8, 8, 9, 9, 10, 11, 12, 12, 13, 13, 14, 14, 15,
+    ];
+    // SAFETY: `SHUF` is a 32-byte array.
+    let shuf = unsafe { _mm256_loadu_si256(SHUF.as_ptr().cast()) };
+    let mul = _mm256_setr_epi16(64, 16, 4, 1, 64, 16, 4, 1, 64, 16, 4, 1, 64, 16, 4, 1);
+    let mask = _mm256_set1_epi16(-64i16); // 0xffc0
+    let q = _mm256_set1_epi16(Q);
+    for i in 0..16 {
+        let pos = 20 * i;
+        // SAFETY: `i <= 15`, so `pos <= 300`; both 16-byte loads (`pos..pos+16`
+        // and `pos+4..pos+20`) lie inside `bytes` (320 bytes).
+        let (lo16, hi16) = unsafe {
+            (
+                _mm_loadu_si128(bytes.as_ptr().add(pos).cast()),
+                _mm_loadu_si128(bytes.as_ptr().add(pos + 4).cast()),
+            )
+        };
+        let v = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(lo16), hi16);
+        let w = _mm256_shuffle_epi8(v, shuf);
+        let t = _mm256_and_si256(_mm256_mullo_epi16(w, mul), mask);
+        let a = _mm256_srli_epi16::<1>(t);
+        let res = _mm256_mulhrs_epi16(a, q);
+        // SAFETY: `16 * i + 16 <= N`, so the 32-byte store is in bounds.
+        unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(16 * i).cast(), res) };
+    }
+}
+
+/// `Decompress_11(ByteDecode_11(bytes))`, 16 coefficients (22 bytes) per iteration.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn decode_decompress_11(bytes: &[u8; 352], out: &mut [i16; N]) {
+    const SHUF_A: [i8; 32] = [
+        0, 1, 2, -1, 1, 2, 3, -1, 2, 3, 4, -1, 4, 5, 6, -1, //
+        5, 6, 7, -1, 6, 7, 8, -1, 8, 9, 10, -1, 9, 10, -1, -1,
+    ];
+    const SHUF_B: [i8; 32] = [
+        5, 6, 7, -1, 6, 7, 8, -1, 7, 8, 9, -1, 9, 10, 11, -1, //
+        10, 11, 12, -1, 11, 12, 13, -1, 13, 14, 15, -1, 14, 15, -1, -1,
+    ];
+    // SAFETY: `SHUF_A` and `SHUF_B` are 32-byte arrays.
+    let (shuf_a, shuf_b) = unsafe {
+        (
+            _mm256_loadu_si256(SHUF_A.as_ptr().cast()),
+            _mm256_loadu_si256(SHUF_B.as_ptr().cast()),
+        )
+    };
+    let shifts = _mm256_setr_epi32(0, 3, 6, 1, 4, 7, 2, 5);
+    let mask11 = _mm256_set1_epi32(0x7ff);
+    let q = _mm256_set1_epi16(Q);
+    for i in 0..16 {
+        let pos = 22 * i;
+        // SAFETY: `i <= 15`, so `pos <= 330`; both 16-byte loads (`pos..pos+16`
+        // and `pos+6..pos+22`) lie inside `bytes` (352 bytes).
+        let (lo16, hi16) = unsafe {
+            (
+                _mm_loadu_si128(bytes.as_ptr().add(pos).cast()),
+                _mm_loadu_si128(bytes.as_ptr().add(pos + 6).cast()),
+            )
+        };
+        let v0 = _mm256_broadcastsi128_si256(lo16);
+        let y0 = _mm256_and_si256(
+            _mm256_srlv_epi32(_mm256_shuffle_epi8(v0, shuf_a), shifts),
+            mask11,
+        );
+        let a0 = _mm256_slli_epi32::<4>(y0);
+
+        let v1 = _mm256_broadcastsi128_si256(hi16);
+        let y1 = _mm256_and_si256(
+            _mm256_srlv_epi32(_mm256_shuffle_epi8(v1, shuf_b), shifts),
+            mask11,
+        );
+        let a1 = _mm256_slli_epi32::<4>(y1);
+
+        let a = _mm256_permute4x64_epi64::<0xd8>(_mm256_packs_epi32(a0, a1));
+        let res = _mm256_mulhrs_epi16(a, q);
+        // SAFETY: `16 * i + 16 <= N`, so the 32-byte store is in bounds.
+        unsafe { _mm256_storeu_si256(out.as_mut_ptr().add(16 * i).cast(), res) };
+    }
+}
+
+/// Bit-packing `ByteEncode_d` for `d` in `{4, 5, 10, 11, 12}` using pure
+/// bitwise integer AVX2 instructions (no multiplies, no sign-mask moves, no
+/// secret-dependent branches or tables). Returns `false` for other widths or
+/// mismatched slice lengths.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[inline]
+pub(crate) unsafe fn byte_encode(c: &[i16; N], d: u32, out: &mut [u8]) -> bool {
+    match d {
+        4 => {
+            if let Ok(dst) = <&mut [u8; 128]>::try_from(out) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { encode_4(c, dst) };
+                return true;
+            }
+        }
+        5 => {
+            if let Ok(dst) = <&mut [u8; 160]>::try_from(out) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { encode_5(c, dst) };
+                return true;
+            }
+        }
+        10 => {
+            if let Ok(dst) = <&mut [u8; 320]>::try_from(out) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { encode_10(c, dst) };
+                return true;
+            }
+        }
+        11 => {
+            if let Ok(dst) = <&mut [u8; 352]>::try_from(out) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { encode_11(c, dst) };
+                return true;
+            }
+        }
+        12 => {
+            if let Ok(dst) = <&mut [u8; 384]>::try_from(out) {
+                // SAFETY: AVX2, as the caller guarantees.
+                unsafe { encode_12(c, dst) };
+                return true;
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+/// `ByteEncode_4` on AVX2: 16 coefficients -> 8 bytes per iteration.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn encode_4(c: &[i16; N], out: &mut [u8; 128]) {
+    const SHUF: [i8; 32] = [
+        0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, //
+        0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    ];
+    // SAFETY: `SHUF` is a 32-byte array.
+    let shuf = unsafe { _mm256_loadu_si256(SHUF.as_ptr().cast()) };
+    let mask_lo = _mm256_set1_epi32(0x0000_000f);
+    let mask_hi = _mm256_set1_epi32(0x0000_00f0);
+    for i in 0..16 {
+        // SAFETY: `16 * i + 16 <= N`, so the 32-byte unaligned load is in bounds.
+        let v = unsafe { _mm256_loadu_si256(c.as_ptr().add(16 * i).cast()) };
+        let p = _mm256_or_si256(
+            _mm256_and_si256(v, mask_lo),
+            _mm256_and_si256(_mm256_srli_epi32::<12>(v), mask_hi),
+        );
+        let packed = _mm256_shuffle_epi8(p, shuf);
+        let lo = _mm_cvtsi128_si32(_mm256_castsi256_si128(packed)) as u32;
+        let hi = _mm_cvtsi128_si32(_mm256_extracti128_si256::<1>(packed)) as u32;
+        out[8 * i..8 * i + 4].copy_from_slice(&lo.to_le_bytes());
+        out[8 * i + 4..8 * i + 8].copy_from_slice(&hi.to_le_bytes());
+    }
+}
+
+/// `ByteEncode_5` on AVX2: 16 coefficients -> 10 bytes per iteration.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn encode_5(c: &[i16; N], out: &mut [u8; 160]) {
+    let mask_lo = _mm256_set1_epi32(0x0000_001f);
+    let mask_hi = _mm256_set1_epi32(0x0000_03e0);
+    let lo32 = _mm256_set1_epi64x(0xffff_ffff);
+    for i in 0..16 {
+        // SAFETY: `16 * i + 16 <= N`, so the 32-byte unaligned load is in bounds.
+        let v = unsafe { _mm256_loadu_si256(c.as_ptr().add(16 * i).cast()) };
+        let p = _mm256_or_si256(
+            _mm256_and_si256(v, mask_lo),
+            _mm256_and_si256(_mm256_srli_epi32::<11>(v), mask_hi),
+        );
+        let q = _mm256_or_si256(
+            _mm256_and_si256(p, lo32),
+            _mm256_slli_epi64::<10>(_mm256_srli_epi64::<32>(p)),
+        );
+        let hi_q = _mm256_srli_si256::<8>(q);
+        let combined = _mm256_or_si256(q, _mm256_slli_epi64::<20>(hi_q));
+        let w0 = _mm256_extract_epi64::<0>(combined) as u64;
+        let w1 = _mm256_extract_epi64::<2>(combined) as u64;
+        let lo8 = w0 | (w1 << 40);
+        let hi2 = (w1 >> 24) as u16;
+        out[10 * i..10 * i + 8].copy_from_slice(&lo8.to_le_bytes());
+        out[10 * i + 8..10 * i + 10].copy_from_slice(&hi2.to_le_bytes());
+    }
+}
+
+/// `ByteEncode_10` on AVX2: 16 coefficients -> 20 bytes per iteration.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn encode_10(c: &[i16; N], out: &mut [u8; 320]) {
+    const SHUF: [i8; 32] = [
+        0, 1, 2, 3, 4, 8, 9, 10, 11, 12, -1, -1, -1, -1, -1, -1, //
+        0, 1, 2, 3, 4, 8, 9, 10, 11, 12, -1, -1, -1, -1, -1, -1,
+    ];
+    // SAFETY: `SHUF` is a 32-byte array.
+    let shuf = unsafe { _mm256_loadu_si256(SHUF.as_ptr().cast()) };
+    let mask_lo = _mm256_set1_epi32(0x0000_03ff);
+    let mask_hi = _mm256_set1_epi32(0x000f_fc00);
+    let lo32 = _mm256_set1_epi64x(0xffff_ffff);
+    for i in 0..16 {
+        // SAFETY: `16 * i + 16 <= N`, so the 32-byte unaligned load is in bounds.
+        let v = unsafe { _mm256_loadu_si256(c.as_ptr().add(16 * i).cast()) };
+        let p = _mm256_or_si256(
+            _mm256_and_si256(v, mask_lo),
+            _mm256_and_si256(_mm256_srli_epi32::<6>(v), mask_hi),
+        );
+        let q = _mm256_or_si256(
+            _mm256_and_si256(p, lo32),
+            _mm256_slli_epi64::<20>(_mm256_srli_epi64::<32>(p)),
+        );
+        let packed = _mm256_shuffle_epi8(q, shuf);
+        let lo128 = _mm256_castsi256_si128(packed);
+        let hi128 = _mm256_extracti128_si256::<1>(packed);
+        let pos = 20 * i;
+        out[pos..pos + 8].copy_from_slice(&(_mm_cvtsi128_si64(lo128) as u64).to_le_bytes());
+        out[pos + 8..pos + 10]
+            .copy_from_slice(&(_mm_extract_epi16::<4>(lo128) as u16).to_le_bytes());
+        out[pos + 10..pos + 18].copy_from_slice(&(_mm_cvtsi128_si64(hi128) as u64).to_le_bytes());
+        out[pos + 18..pos + 20]
+            .copy_from_slice(&(_mm_extract_epi16::<4>(hi128) as u16).to_le_bytes());
+    }
+}
+
+/// `ByteEncode_11` on AVX2: 16 coefficients -> 22 bytes per iteration.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn encode_11(c: &[i16; N], out: &mut [u8; 352]) {
+    let mask_lo = _mm256_set1_epi32(0x0000_07ff);
+    let mask_hi = _mm256_set1_epi32(0x003f_f800);
+    let lo32 = _mm256_set1_epi64x(0xffff_ffff);
+    for i in 0..16 {
+        // SAFETY: `16 * i + 16 <= N`, so the 32-byte unaligned load is in bounds.
+        let v = unsafe { _mm256_loadu_si256(c.as_ptr().add(16 * i).cast()) };
+        let p = _mm256_or_si256(
+            _mm256_and_si256(v, mask_lo),
+            _mm256_and_si256(_mm256_srli_epi32::<5>(v), mask_hi),
+        );
+        let q = _mm256_or_si256(
+            _mm256_and_si256(p, lo32),
+            _mm256_slli_epi64::<22>(_mm256_srli_epi64::<32>(p)),
+        );
+        let q0 = _mm256_extract_epi64::<0>(q) as u64;
+        let q1 = _mm256_extract_epi64::<1>(q) as u64;
+        let q2 = _mm256_extract_epi64::<2>(q) as u64;
+        let q3 = _mm256_extract_epi64::<3>(q) as u64;
+        let lo0 = q0 | (q1 << 44);
+        let hi0 = (q1 >> 20) as u32;
+        let lo1 = q2 | (q3 << 44);
+        let hi1 = (q3 >> 20) as u32;
+        let pos = 22 * i;
+        out[pos..pos + 8].copy_from_slice(&lo0.to_le_bytes());
+        out[pos + 8..pos + 10].copy_from_slice(&(hi0 as u16).to_le_bytes());
+        out[pos + 10] = (hi0 >> 16) as u8;
+        out[pos + 11..pos + 19].copy_from_slice(&lo1.to_le_bytes());
+        out[pos + 19..pos + 21].copy_from_slice(&(hi1 as u16).to_le_bytes());
+        out[pos + 21] = (hi1 >> 16) as u8;
+    }
+}
+
+/// `ByteEncode_12` on AVX2: 16 coefficients -> 24 bytes per iteration.
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
+#[target_feature(enable = "avx2")]
+unsafe fn encode_12(c: &[i16; N], out: &mut [u8; 384]) {
+    const SHUF: [i8; 32] = [
+        0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, -1, -1, -1, -1, //
+        0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, -1, -1, -1, -1,
+    ];
+    // SAFETY: `SHUF` is a 32-byte array.
+    let shuf = unsafe { _mm256_loadu_si256(SHUF.as_ptr().cast()) };
+    let mask_lo = _mm256_set1_epi32(0x0000_0fff);
+    let mask_hi = _mm256_set1_epi32(0x00ff_f000);
+    let lo32 = _mm256_set1_epi64x(0xffff_ffff);
+    for i in 0..16 {
+        // SAFETY: `16 * i + 16 <= N`, so the 32-byte unaligned load is in bounds.
+        let v = unsafe { _mm256_loadu_si256(c.as_ptr().add(16 * i).cast()) };
+        let p = _mm256_or_si256(
+            _mm256_and_si256(v, mask_lo),
+            _mm256_and_si256(_mm256_srli_epi32::<4>(v), mask_hi),
+        );
+        let q = _mm256_or_si256(
+            _mm256_and_si256(p, lo32),
+            _mm256_slli_epi64::<24>(_mm256_srli_epi64::<32>(p)),
+        );
+        let packed = _mm256_shuffle_epi8(q, shuf);
+        let lo128 = _mm256_castsi256_si128(packed);
+        let hi128 = _mm256_extracti128_si256::<1>(packed);
+        let pos = 24 * i;
+        out[pos..pos + 8].copy_from_slice(&(_mm_cvtsi128_si64(lo128) as u64).to_le_bytes());
+        out[pos + 8..pos + 12]
+            .copy_from_slice(&(_mm_extract_epi32::<2>(lo128) as u32).to_le_bytes());
+        out[pos + 12..pos + 20].copy_from_slice(&(_mm_cvtsi128_si64(hi128) as u64).to_le_bytes());
+        out[pos + 20..pos + 24]
+            .copy_from_slice(&(_mm_extract_epi32::<2>(hi128) as u32).to_le_bytes());
+    }
+}
+
 /// `Poly::reduce`: Barrett-reduce every coefficient.
 ///
 /// # Safety

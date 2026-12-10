@@ -89,37 +89,13 @@ pub(crate) enum Task<'a> {
 }
 
 impl Task<'_> {
-    fn rate(&self) -> usize {
-        match self {
-            Task::Uniform { .. } => RATE_128,
-            Task::Hash { .. } | Task::Noise { .. } => RATE_256,
-        }
-    }
-
-    fn domain(&self) -> u8 {
-        match self {
-            Task::Hash { domain, .. } => *domain,
-            Task::Uniform { .. } | Task::Noise { .. } => 0x1f,
-        }
-    }
-
-    /// The input, as up to two pieces.
-    fn parts(&self) -> [&[u8]; 2] {
-        match self {
-            Task::Hash { parts, .. } => *parts,
-            Task::Uniform { rho, index, .. } => [&rho[..], &index[..]],
-            Task::Noise { seed, nonce, .. } => [&seed[..], core::slice::from_ref(nonce)],
-        }
-    }
-
-    fn input_len(&self) -> usize {
-        self.parts().iter().map(|p| p.len()).sum()
-    }
-
     /// Blocks to absorb: every full block, then one holding the remainder
     /// and the padding.
     fn blocks(&self) -> usize {
-        self.input_len() / self.rate() + 1
+        match self {
+            Task::Uniform { .. } | Task::Noise { .. } => 1,
+            Task::Hash { parts, .. } => (parts[0].len() + parts[1].len()) / RATE_256 + 1,
+        }
     }
 }
 
@@ -139,32 +115,47 @@ struct Lane {
 
 /// Xor block `b` of `task`'s padded input into lane `s`.
 fn absorb_block(x: &mut impl Sponges, s: usize, task: &Task<'_>, b: usize, blocks: usize) {
-    let rate = task.rate();
-    let start = b * rate;
-    let end = start + rate;
-    let mut offset = 0;
-    for part in task.parts() {
-        // The overlap of this part, at [offset, offset + len), with the block.
-        let lo = offset.max(start);
-        let hi = (offset + part.len()).min(end);
-        if lo < hi {
-            x.xor_lane(s, lo - start, &part[lo - offset..hi - offset]);
+    match *task {
+        Task::Uniform { rho, index, .. } => {
+            x.xor_lane(s, 0, rho);
+            x.xor_lane(s, 32, &[index[0], index[1], 0x1f]);
+            x.xor_lane(s, RATE_128 - 1, &[0x80]);
         }
-        offset += part.len();
-    }
-    if b + 1 == blocks {
-        x.xor_lane(s, task.input_len() - start, &[task.domain()]);
-        x.xor_lane(s, rate - 1, &[0x80]);
+        Task::Noise { seed, nonce, .. } => {
+            x.xor_lane(s, 0, seed);
+            x.xor_lane(s, 32, &[nonce, 0x1f]);
+            x.xor_lane(s, RATE_256 - 1, &[0x80]);
+        }
+        Task::Hash { parts, domain, .. } => {
+            let start = b * RATE_256;
+            let end = start + RATE_256;
+            let mut offset = 0;
+            for part in parts {
+                // The overlap of this part, at [offset, offset + len), with the block.
+                let lo = offset.max(start);
+                let hi = (offset + part.len()).min(end);
+                if lo < hi {
+                    x.xor_lane(s, lo - start, &part[lo - offset..hi - offset]);
+                }
+                offset += part.len();
+            }
+            if b + 1 == blocks {
+                x.xor_lane(s, offset - start, &[domain]);
+                x.xor_lane(s, RATE_256 - 1, &[0x80]);
+            }
+        }
     }
 }
 
 /// Take what `lane`'s task needs from the block lane `s` has just produced.
 /// Returns whether the task is complete.
+#[allow(clippy::too_many_arguments)]
 fn squeeze_block(
     x: &impl Sponges,
     s: usize,
     task: &Task<'_>,
     lane: &mut Lane,
+    block: &mut [u8; RATE_128],
     prf: &mut [u8; 192],
     polys: &mut [Poly],
     hashes: &mut [[u8; 32]],
@@ -177,11 +168,10 @@ fn squeeze_block(
             true
         }
         Task::Uniform { slot, .. } => {
-            let mut block = [0u8; RATE_128];
-            x.read_lane(s, 0, &mut block);
+            x.read_lane(s, 0, block);
             match polys.get_mut(slot) {
                 Some(out) => {
-                    lane.filled = rej_uniform(out, lane.filled, &block);
+                    lane.filled = rej_uniform(out, lane.filled, block);
                     lane.filled >= N
                 }
                 None => true,
@@ -294,8 +284,11 @@ fn schedule<X: Sponges, const W: usize>(
 ) {
     let mut lanes: [Option<Lane>; W] = [None; W];
     // Each lane's noise PRF output, gathered across blocks; cleared before
-    // returning, since it is the secret the noise is sampled from.
+    // returning when any noise task ran, since it is the secret the noise is
+    // sampled from.
+    let has_noise = tasks.iter().any(|t| matches!(t, Task::Noise { .. }));
     let mut prf = [[0u8; 192]; W];
+    let mut block = [0u8; RATE_128];
     let mut next = 0;
     loop {
         for (s, slot) in lanes.iter_mut().enumerate() {
@@ -306,7 +299,9 @@ fn schedule<X: Sponges, const W: usize>(
                             break;
                         };
                         let blocks = task.blocks();
-                        x.reset_lane(s);
+                        if next >= W {
+                            x.reset_lane(s);
+                        }
                         absorb_block(&mut x, s, task, 0, blocks);
                         *slot = Some(Lane {
                             task: next,
@@ -327,7 +322,8 @@ fn schedule<X: Sponges, const W: usize>(
                         }
                         // The permutation since the last visit produced a
                         // block of output.
-                        if squeeze_block(&x, s, task, lane, &mut prf[s], polys, hashes) {
+                        if squeeze_block(&x, s, task, lane, &mut block, &mut prf[s], polys, hashes)
+                        {
                             // Done: the lane is free for the next task now,
                             // in this same step.
                             *slot = None;
@@ -343,9 +339,448 @@ fn schedule<X: Sponges, const W: usize>(
         }
         x.permute();
     }
-    for p in prf.iter_mut() {
-        p.zeroize();
+    if has_noise {
+        for p in prf.iter_mut() {
+            p.zeroize();
+        }
     }
+}
+
+/// Xor `PRF(seed, nonce)` padded for SHAKE256 into `lane`.
+#[inline]
+fn absorb_prf(x: &mut impl Sponges, lane: usize, seed: &[u8; 32], nonce: u8) {
+    x.xor_lane(lane, 0, seed);
+    x.xor_lane(lane, 32, &[nonce, 0x1f]);
+    x.xor_lane(lane, RATE_256 - 1, &[0x80]);
+}
+
+/// Xor `SampleNTT(rho || i || j)` (transposed `A^T[i][j]`) padded for SHAKE128
+/// into `lane`.
+#[inline]
+fn absorb_uniform_transposed<const K: usize>(
+    x: &mut impl Sponges,
+    lane: usize,
+    rho: &[u8; 32],
+    entry: usize,
+) {
+    x.xor_lane(lane, 0, rho);
+    x.xor_lane(lane, 32, &[(entry / K) as u8, (entry % K) as u8, 0x1f]);
+    x.xor_lane(lane, RATE_128 - 1, &[0x80]);
+}
+
+/// Expand `A^T` (`K * K` polynomials) and compute `H(ek) = SHA3-256(ek)` in
+/// one specialised Keccak schedule without secret PRF buffers or generic task
+/// dispatch.
+///
+/// Everything processed here (`ek`, `rho`, `A^T`, `H(ek)`) is public.
+pub(crate) fn transposed_matrix_and_hash<const K: usize>(
+    ek: &[u8],
+    rho: &[u8; 32],
+    at: &mut [Poly],
+    hash_out: &mut [u8; 32],
+) {
+    debug_assert_eq!(at.len(), K * K);
+    #[cfg(test)]
+    if WIDTH_FOUR.with(|w| w.get()) {
+        transposed_matrix_and_hash_with::<_, 4, K>(KeccakX4::zeroed(), ek, rho, at, hash_out);
+        return;
+    }
+    // For K = 4 (16 entries + 12-block H(ek)), 8 lanes finish in 12 permutations
+    // instead of ~16 on 4 lanes. For K = 2, 3, 4 lanes already finish in H(ek)'s
+    // 6 or 9 permutations with lower per-permutation latency.
+    if K == 4 && KeccakX8::is_available() {
+        transposed_matrix_and_hash_with::<_, 8, K>(KeccakX8::zeroed(), ek, rho, at, hash_out);
+    } else {
+        transposed_matrix_and_hash_with::<_, 4, K>(KeccakX4::zeroed(), ek, rho, at, hash_out);
+    }
+}
+
+#[inline(never)]
+fn transposed_matrix_and_hash_with<X: Sponges, const W: usize, const K: usize>(
+    mut x: X,
+    ek: &[u8],
+    rho: &[u8; 32],
+    at: &mut [Poly],
+    hash_out: &mut [u8; 32],
+) {
+    let kk = K * K;
+    let hash_blocks = ek.len() / RATE_256 + 1;
+    let mut block = [0u8; RATE_128];
+
+    // Lane 0 absorbs `H(ek)` first; lanes 1..W start the first `W - 1` entries
+    // of `A^T`. Every lane begins zeroed, so no `reset_lane` is needed here.
+    absorb_hash_block(&mut x, 0, ek, 0, hash_blocks);
+    let mut hash_absorbed = 1usize;
+
+    let mut entry = [usize::MAX; W];
+    let mut filled = [0usize; W];
+    let mut next = 0usize;
+    let mut active = 0usize;
+    for (lane, slot) in entry.iter_mut().enumerate().skip(1) {
+        if next < kk {
+            absorb_uniform_transposed::<K>(&mut x, lane, rho, next);
+            *slot = next;
+            next += 1;
+            active += 1;
+        }
+    }
+
+    loop {
+        x.permute();
+
+        // Advance lane 0 (`H(ek)`, then any leftover matrix entry if `H(ek)`
+        // finished first, as on K = 4 with 4 lanes).
+        if hash_absorbed < hash_blocks {
+            absorb_hash_block(&mut x, 0, ek, hash_absorbed, hash_blocks);
+            hash_absorbed += 1;
+        } else if hash_absorbed == hash_blocks {
+            x.read_lane(0, 0, hash_out);
+            hash_absorbed = usize::MAX;
+            if next < kk {
+                x.reset_lane(0);
+                absorb_uniform_transposed::<K>(&mut x, 0, rho, next);
+                entry[0] = next;
+                filled[0] = 0;
+                next += 1;
+                active += 1;
+            }
+        } else if entry[0] != usize::MAX {
+            x.read_lane(0, 0, &mut block);
+            let f = rej_uniform(&mut at[entry[0]], filled[0], &block);
+            if f >= N {
+                if next < kk {
+                    x.reset_lane(0);
+                    absorb_uniform_transposed::<K>(&mut x, 0, rho, next);
+                    entry[0] = next;
+                    filled[0] = 0;
+                    next += 1;
+                } else {
+                    entry[0] = usize::MAX;
+                    active -= 1;
+                }
+            } else {
+                filled[0] = f;
+            }
+        }
+
+        // Advance the matrix-sampling lanes `1..W`.
+        for lane in 1..W {
+            let slot = entry[lane];
+            if slot == usize::MAX {
+                continue;
+            }
+            x.read_lane(lane, 0, &mut block);
+            let f = rej_uniform(&mut at[slot], filled[lane], &block);
+            if f >= N {
+                if next < kk {
+                    x.reset_lane(lane);
+                    absorb_uniform_transposed::<K>(&mut x, lane, rho, next);
+                    entry[lane] = next;
+                    filled[lane] = 0;
+                    next += 1;
+                } else {
+                    entry[lane] = usize::MAX;
+                    active -= 1;
+                }
+            } else {
+                filled[lane] = f;
+            }
+        }
+
+        if hash_absorbed == usize::MAX && active == 0 {
+            break;
+        }
+    }
+}
+
+/// Lockstep constant-time sampling of the `2 * K + 1` encryption noise
+/// polynomials for coins `r`: `y` (`0..K`, width `eta1`), `e1` (`K..2*K`,
+/// width `eta2`), and `e2` (`2*K`, width `eta2`).
+///
+/// Uses a single 128-byte PRF scratch buffer for `(eta1, eta2) = (2, 2)`
+/// (ML-KEM-768 and ML-KEM-1024), wiped before returning, with zero dynamic
+/// scheduling overhead.
+pub(crate) fn encryption_noise<const K: usize>(
+    r: &[u8; 32],
+    eta1: usize,
+    eta2: usize,
+    noise: &mut [Poly],
+) {
+    debug_assert_eq!(noise.len(), 2 * K + 1);
+    #[cfg(test)]
+    let force_four = WIDTH_FOUR.with(|w| w.get());
+    #[cfg(not(test))]
+    let force_four = false;
+
+    if !force_four && KeccakX8::is_available() {
+        encryption_noise_with::<_, 8, K>(KeccakX8::zeroed(), r, eta1, eta2, noise);
+    } else {
+        encryption_noise_with::<_, 4, K>(KeccakX4::zeroed(), r, eta1, eta2, noise);
+    }
+}
+
+#[inline(never)]
+fn encryption_noise_with<X: Sponges, const W: usize, const K: usize>(
+    mut x: X,
+    r: &[u8; 32],
+    eta1: usize,
+    eta2: usize,
+    noise: &mut [Poly],
+) {
+    if eta1 == 2 && eta2 == 2 {
+        let total = 2 * K + 1;
+        let mut buf = [0u8; 128];
+        let mut base = 0usize;
+        while base < total {
+            let count = (total - base).min(W);
+            for lane in 0..count {
+                if base > 0 {
+                    x.reset_lane(lane);
+                }
+                absorb_prf(&mut x, lane, r, (base + lane) as u8);
+            }
+            x.permute();
+            for lane in 0..count {
+                x.read_lane(lane, 0, &mut buf);
+                sample_poly_cbd(2, &buf, &mut noise[base + lane]);
+            }
+            base += count;
+        }
+        buf.zeroize();
+        return;
+    }
+
+    if K == 2 && eta1 == 3 && eta2 == 2 {
+        let mut prf3 = [[0u8; 192]; 2];
+        let mut buf = [0u8; 128];
+        if W >= 5 {
+            // ML-KEM-512 on 8 lanes: all 5 streams fit in one wave, 2 perms total.
+            for lane in 0..5 {
+                absorb_prf(&mut x, lane, r, lane as u8);
+            }
+            x.permute();
+            x.read_lane(0, 0, &mut prf3[0][..RATE_256]);
+            x.read_lane(1, 0, &mut prf3[1][..RATE_256]);
+            for (lane, dst) in noise.iter_mut().enumerate().take(5).skip(2) {
+                x.read_lane(lane, 0, &mut buf);
+                sample_poly_cbd(2, &buf, dst);
+            }
+            x.permute();
+            x.read_lane(0, 0, &mut prf3[0][RATE_256..]);
+            x.read_lane(1, 0, &mut prf3[1][RATE_256..]);
+            sample_poly_cbd(3, &prf3[0], &mut noise[0]);
+            sample_poly_cbd(3, &prf3[1], &mut noise[1]);
+        } else {
+            // ML-KEM-512 on 4 lanes: nonces 0..4 in perm 0, nonce 4 joins
+            // nonces 0, 1's second squeeze in perm 1 (2 perms total).
+            for lane in 0..4 {
+                absorb_prf(&mut x, lane, r, lane as u8);
+            }
+            x.permute();
+            x.read_lane(0, 0, &mut prf3[0][..RATE_256]);
+            x.read_lane(1, 0, &mut prf3[1][..RATE_256]);
+            for (lane, dst) in noise.iter_mut().enumerate().take(4).skip(2) {
+                x.read_lane(lane, 0, &mut buf);
+                sample_poly_cbd(2, &buf, dst);
+            }
+            x.reset_lane(2);
+            absorb_prf(&mut x, 2, r, 4);
+            x.permute();
+            x.read_lane(0, 0, &mut prf3[0][RATE_256..]);
+            x.read_lane(1, 0, &mut prf3[1][RATE_256..]);
+            sample_poly_cbd(3, &prf3[0], &mut noise[0]);
+            sample_poly_cbd(3, &prf3[1], &mut noise[1]);
+            x.read_lane(2, 0, &mut buf);
+            sample_poly_cbd(2, &buf, &mut noise[4]);
+        }
+        buf.zeroize();
+        prf3[0].zeroize();
+        prf3[1].zeroize();
+        return;
+    }
+
+    // Generic fallback (unused by ML-KEM-512/768/1024).
+    let mut tasks = [Task::Noise {
+        seed: r,
+        nonce: 0,
+        eta: eta2,
+        slot: 0,
+    }; 9];
+    for (n, t) in tasks.iter_mut().enumerate().take(2 * K + 1) {
+        *t = Task::Noise {
+            seed: r,
+            nonce: n as u8,
+            eta: if n < K { eta1 } else { eta2 },
+            slot: n,
+        };
+    }
+    schedule::<_, W>(x, &tasks[..2 * K + 1], noise, &mut []);
+}
+
+/// Xor block `block` of `z || ct` padded for SHAKE256 (`0x1f` / `0x80`) into
+/// lane 0 of `x`. Requires `ct.len() >= RATE_256 - 32` (every ML-KEM ciphertext
+/// is at least 768 bytes).
+#[inline]
+fn absorb_j_block(x: &mut KeccakX4, block: usize, z: &[u8; 32], ct: &[u8], total_blocks: usize) {
+    if block == 0 {
+        x.xor_lane(0, 0, z);
+        x.xor_lane(0, 32, &ct[..RATE_256 - 32]);
+    } else {
+        let ct_start = block * RATE_256 - 32;
+        let ct_end = (ct_start + RATE_256).min(ct.len());
+        if ct_start < ct_end {
+            x.xor_lane(0, 0, &ct[ct_start..ct_end]);
+        }
+        if block + 1 == total_blocks {
+            x.xor_lane(0, ct.len() - ct_start, &[0x1f]);
+            x.xor_lane(0, RATE_256 - 1, &[0x80]);
+        }
+    }
+}
+
+/// Lockstep constant-time schedule for prepared decapsulation: computes
+/// `J(z || ct)` on lane 0 of [`KeccakX4`] while lanes 1..4 sample all
+/// `2 * K + 1` re-encryption noise polynomials during the first three
+/// permutations.
+///
+/// Every ML-KEM parameter set has `J(z || ct)` spanning 6, 9, or 12
+/// permutations while all `2 * K + 1` noise streams finish in 3 permutations
+/// on lanes 1..4, so four lanes always match the minimum permutation count
+/// with lower per-permutation latency than eight lanes.
+#[inline(never)]
+pub(crate) fn noise_and_j<const K: usize>(
+    r: &[u8; 32],
+    eta1: usize,
+    eta2: usize,
+    z: &[u8; 32],
+    ct: &[u8],
+    noise: &mut [Poly],
+    reject_out: &mut [u8; 32],
+) {
+    debug_assert_eq!(noise.len(), 2 * K + 1);
+    debug_assert!(ct.len() >= RATE_256 - 32);
+    let total_blocks = (32 + ct.len()) / RATE_256 + 1;
+    let mut x = KeccakX4::zeroed();
+
+    if eta1 == 2 && eta2 == 2 && (2 * K + 1) <= 9 {
+        let total_noise = 2 * K + 1;
+        let mut buf = [0u8; 128];
+
+        // Wave 0 (J block 0 + noise 0..3).
+        absorb_j_block(&mut x, 0, z, ct, total_blocks);
+        for s in 0..3 {
+            absorb_prf(&mut x, s + 1, r, s as u8);
+        }
+        x.permute();
+        for (s, dst) in noise.iter_mut().enumerate().take(3) {
+            x.read_lane(s + 1, 0, &mut buf);
+            sample_poly_cbd(2, &buf, dst);
+        }
+
+        // Wave 1 (J block 1 + noise 3..6).
+        absorb_j_block(&mut x, 1, z, ct, total_blocks);
+        for s in 0..3 {
+            x.reset_lane(s + 1);
+            absorb_prf(&mut x, s + 1, r, (3 + s) as u8);
+        }
+        x.permute();
+        for s in 0..3 {
+            x.read_lane(s + 1, 0, &mut buf);
+            sample_poly_cbd(2, &buf, &mut noise[3 + s]);
+        }
+
+        // Wave 2 (J block 2 + remaining noise 6..total_noise).
+        let rem = total_noise - 6;
+        absorb_j_block(&mut x, 2, z, ct, total_blocks);
+        for s in 0..rem {
+            x.reset_lane(s + 1);
+            absorb_prf(&mut x, s + 1, r, (6 + s) as u8);
+        }
+        x.permute();
+        for s in 0..rem {
+            x.read_lane(s + 1, 0, &mut buf);
+            sample_poly_cbd(2, &buf, &mut noise[6 + s]);
+        }
+
+        // Remaining J(z || ct) blocks on lane 0 alone.
+        for b in 3..total_blocks {
+            absorb_j_block(&mut x, b, z, ct, total_blocks);
+            x.permute();
+        }
+        x.read_lane(0, 0, reject_out);
+        buf.zeroize();
+        return;
+    }
+
+    if K == 2 && eta1 == 3 && eta2 == 2 {
+        let mut prf3 = [[0u8; 192]; 2];
+        let mut buf = [0u8; 128];
+
+        // Perm 0: J block 0 on lane 0; nonces 0, 1 (eta=3) on lanes 1, 2;
+        // nonce 2 (eta=2) on lane 3.
+        absorb_j_block(&mut x, 0, z, ct, total_blocks);
+        absorb_prf(&mut x, 1, r, 0);
+        absorb_prf(&mut x, 2, r, 1);
+        absorb_prf(&mut x, 3, r, 2);
+        x.permute();
+        x.read_lane(1, 0, &mut prf3[0][..RATE_256]);
+        x.read_lane(2, 0, &mut prf3[1][..RATE_256]);
+        x.read_lane(3, 0, &mut buf);
+        sample_poly_cbd(2, &buf, &mut noise[2]);
+
+        // Perm 1: J block 1; nonces 0, 1 second squeeze; nonce 3 on lane 3.
+        absorb_j_block(&mut x, 1, z, ct, total_blocks);
+        x.reset_lane(3);
+        absorb_prf(&mut x, 3, r, 3);
+        x.permute();
+        x.read_lane(1, 0, &mut prf3[0][RATE_256..]);
+        x.read_lane(2, 0, &mut prf3[1][RATE_256..]);
+        sample_poly_cbd(3, &prf3[0], &mut noise[0]);
+        sample_poly_cbd(3, &prf3[1], &mut noise[1]);
+        x.read_lane(3, 0, &mut buf);
+        sample_poly_cbd(2, &buf, &mut noise[3]);
+
+        // Perm 2: J block 2; nonce 4 on lane 3.
+        absorb_j_block(&mut x, 2, z, ct, total_blocks);
+        x.reset_lane(3);
+        absorb_prf(&mut x, 3, r, 4);
+        x.permute();
+        x.read_lane(3, 0, &mut buf);
+        sample_poly_cbd(2, &buf, &mut noise[4]);
+
+        for b in 3..total_blocks {
+            absorb_j_block(&mut x, b, z, ct, total_blocks);
+            x.permute();
+        }
+        x.read_lane(0, 0, reject_out);
+        buf.zeroize();
+        prf3[0].zeroize();
+        prf3[1].zeroize();
+        return;
+    }
+
+    // Generic fallback.
+    let mut hashes = [[0u8; 32]];
+    let mut tasks = [Task::Hash {
+        parts: [&[], &[]],
+        domain: 0,
+        slot: usize::MAX,
+    }; 10];
+    tasks[0] = Task::Hash {
+        parts: [&z[..], ct],
+        domain: 0x1f,
+        slot: 0,
+    };
+    for e in 0..2 * K + 1 {
+        tasks[1 + e] = Task::Noise {
+            seed: r,
+            nonce: e as u8,
+            eta: if e < K { eta1 } else { eta2 },
+            slot: e,
+        };
+    }
+    schedule::<_, 4>(x, &tasks[..1 + 2 * K + 1], noise, &mut hashes);
+    *reject_out = hashes[0];
 }
 
 /// One sampling task in [`keygen_with_hash`].
@@ -535,6 +970,7 @@ fn keygen_schedule<X: Sponges, const W: usize, const K: usize>(
     let mut next_work = 0usize;
     let mut hash_state = HashState::Pending;
     let mut saved_hash = [0u8; 200];
+    let mut block = [0u8; RATE_128];
 
     loop {
         // 1. Collect output from the permutation that just completed.
@@ -546,7 +982,6 @@ fn keygen_schedule<X: Sponges, const W: usize, const K: usize>(
                     col,
                     mut filled,
                 } => {
-                    let mut block = [0u8; RATE_128];
                     x.read_lane(lane, 0, &mut block);
                     filled = rej_uniform(&mut a[row * K + col], filled, &block);
                     if filled >= N {
@@ -605,7 +1040,6 @@ fn keygen_schedule<X: Sponges, const W: usize, const K: usize>(
                 t.reduce();
                 t.to_mont();
                 t.add_assign(&e_vec[r]);
-                t.reduce();
                 t.normalize();
                 byte_encode(&t, 12, &mut ek[r * 384..(r + 1) * 384]);
                 ek_ready = (r + 1) * 384;
@@ -670,8 +1104,10 @@ fn keygen_schedule<X: Sponges, const W: usize, const K: usize>(
             let Some(work) = keygen_work::<K>(next_work) else {
                 break;
             };
+            if next_work >= W {
+                x.reset_lane(lane);
+            }
             next_work += 1;
-            x.reset_lane(lane);
             match work {
                 KeygenWork::Matrix { row, col } => {
                     x.xor_lane(lane, 0, rho);
@@ -967,5 +1403,57 @@ mod tests {
             &mut [],
         );
         assert_eq!(polys[0], sample_ntt(&rho, 2, 1));
+    }
+
+    /// Specialised `transposed_matrix_and_hash`, `encryption_noise`, and
+    /// `noise_and_j` match the single-stream functions at every ML-KEM
+    /// parameter set and both 4- and 8-lane widths.
+    #[test]
+    fn specialised_schedules_match_single_stream_at_every_parameter_set() {
+        fn check_set<const K: usize>(ek_len: usize, ct_len: usize, eta1: usize, eta2: usize) {
+            let ek: Vec<u8> = (0..ek_len).map(|i| (i * 19 + 3) as u8).collect();
+            let ct: Vec<u8> = (0..ct_len).map(|i| (i * 23 + 7) as u8).collect();
+            let rho = [0x41u8; 32];
+            let r = [0x52u8; 32];
+            let z = [0x63u8; 32];
+
+            let want_h = ic_hash::Sha3_256::digest(&ek).unwrap();
+            let mut want_j = [0u8; 32];
+            {
+                let mut x = ic_hash::Shake256::default();
+                Xof::update(&mut x, &z);
+                Xof::update(&mut x, &ct);
+                x.finalize_xof(&mut want_j).unwrap();
+            }
+            let want_at: Vec<Poly> = (0..K * K)
+                .map(|f| sample_ntt(&rho, (f / K) as u8, (f % K) as u8))
+                .collect();
+            let want_noise: Vec<Poly> = (0..2 * K + 1)
+                .map(|n| sample_noise(if n < K { eta1 } else { eta2 }, &r, n as u8))
+                .collect();
+
+            for four in [false, true] {
+                WIDTH_FOUR.with(|w| w.set(four));
+                let mut at = vec![Poly::ZERO; K * K];
+                let mut got_h = [0u8; 32];
+                transposed_matrix_and_hash::<K>(&ek, &rho, &mut at, &mut got_h);
+                assert_eq!(got_h, want_h, "H(ek), K={K}, four={four}");
+                assert_eq!(at, want_at, "A^T, K={K}, four={four}");
+
+                let mut noise = vec![Poly::ZERO; 2 * K + 1];
+                encryption_noise::<K>(&r, eta1, eta2, &mut noise);
+                assert_eq!(noise, want_noise, "encryption_noise, K={K}, four={four}");
+
+                let mut noise2 = vec![Poly::ZERO; 2 * K + 1];
+                let mut got_j = [0u8; 32];
+                noise_and_j::<K>(&r, eta1, eta2, &z, &ct, &mut noise2, &mut got_j);
+                assert_eq!(got_j, want_j, "J(z||ct), K={K}, four={four}");
+                assert_eq!(noise2, want_noise, "noise_and_j noise, K={K}, four={four}");
+                WIDTH_FOUR.with(|w| w.set(false));
+            }
+        }
+        check_set::<2>(800, 768, 3, 2);
+        check_set::<3>(1184, 1088, 2, 2);
+        check_set::<4>(1568, 1568, 2, 2);
     }
 }
