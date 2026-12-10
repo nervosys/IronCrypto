@@ -1078,12 +1078,14 @@ fn to_limbs51(x: &Fe64) -> [u64; 5] {
 
 impl Ifma {
     /// The point `(X : Y : Z : T)`.
+    #[cfg(any(feature = "std", test))]
     #[inline]
     pub fn point(self, x: &Fe64, y: &Fe64, z: &Fe64, t: &Fe64) -> P4 {
         P4(pack([x, y, z, t]))
     }
 
     /// `(X, Y, Z, T)` of a point.
+    #[cfg(any(feature = "std", test))]
     #[inline]
     pub fn coordinates(self, p: &P4) -> [Fe64; 4] {
         unpack(&p.0)
@@ -1091,13 +1093,14 @@ impl Ifma {
 
     /// The operand for adding the point with these `(Y - X, Y + X, 2d T,
     /// 2 Z)`.
+    #[cfg(feature = "std")]
     #[inline]
     pub fn operand(self, ymx: &Fe64, ypx: &Fe64, t2d: &Fe64, z2: &Fe64) -> N4 {
         N4(pack([ymx, ypx, t2d, z2]))
     }
 
     /// `2 P`, in extended coordinates.
-    #[cfg(any(feature = "std", feature = "ct-probes"))]
+    #[cfg(feature = "std")]
     #[inline]
     pub fn double(self, p: &P4) -> P4 {
         let mut o = MaybeUninit::uninit();
@@ -1110,7 +1113,7 @@ impl Ifma {
     }
 
     /// `P + N`, in extended coordinates.
-    #[cfg(any(feature = "std", feature = "ct-probes"))]
+    #[cfg(feature = "std")]
     #[inline]
     pub fn add(self, p: &P4, n: &N4) -> P4 {
         let mut o = MaybeUninit::uninit();

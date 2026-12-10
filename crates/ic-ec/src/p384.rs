@@ -185,7 +185,7 @@ fn fn_invert(a: [u64; 6]) -> [u64; 6] {
 /// are the assembly where the CPU has MULX and ADX, and these otherwise).
 /// For the compiled-code probes (`ct_probes::p384_field`), which have to
 /// name them on x86-64 too, where `Fp`'s own `mul` is the dispatch.
-#[cfg(feature = "ct-probes")]
+#[cfg(all(feature = "ct-probes", target_pointer_width = "64"))]
 pub(crate) mod portable_field {
     use super::Fp;
 

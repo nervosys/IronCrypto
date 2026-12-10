@@ -27,7 +27,9 @@ use ic_core::traits::SignatureScheme;
 use ic_core::ErrorKind;
 use ic_pkix::der::Writer;
 use ic_pkix::{oid, KeyAlgorithm, PublicKeyInfo};
-use ic_sig::{verify, verify_spki_streamed, verify_streamed, PublicKey};
+#[cfg(feature = "std")]
+use ic_sig::verify;
+use ic_sig::{verify_spki_streamed, verify_streamed, PublicKey};
 
 struct Counting;
 

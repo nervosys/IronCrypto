@@ -134,6 +134,7 @@ unsafe fn p(a: &mut __m256i, b: &mut __m256i, c: &mut __m256i, d: &mut __m256i) 
 /// # Safety
 ///
 /// The CPU must support AVX2.
+#[cfg(feature = "std")]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn compress(x: &Block, y: &Block, out: &mut Block, xor: bool) {
     if xor {
@@ -161,7 +162,7 @@ macro_rules! each_quad {
 // `each_quad!` covers a block of 128 words.
 const _: () = assert!(BLOCK_WORDS == 128);
 
-/// [`compress`] for one of its two modes, so that `ct_probes` can read each
+/// `compress` for one of its two modes, so that `ct_probes` can read each
 /// without a test of the flag.
 ///
 /// # Safety

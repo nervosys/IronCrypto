@@ -42,8 +42,10 @@
 //! about 5 KiB smaller, which matters because signing's stack is scrubbed to
 //! a fixed depth (`crate::scheme::STACK_SCRUB`).
 
+#[cfg(feature = "std")]
 use crate::encode::{bit_pack, packed_len, simple_bit_pack, T0_BITS, T1_BITS};
 use crate::poly::{Poly, N};
+#[cfg(feature = "std")]
 use crate::rounding::{power2round_normalized_poly, reduce_sum, D};
 use crate::sample::{rej_bounded_block, rej_uniform_block};
 use ic_core::Zeroize;
@@ -438,6 +440,7 @@ fn expand_mask_batch<X: Sponges, const W: usize>(
 }
 
 /// One sampling task in [`keygen_with_hash`].
+#[cfg(feature = "std")]
 #[derive(Clone, Copy)]
 enum KeygenWork {
     /// `A[row][col] = RejNTTPoly(rho || col || row)`.
@@ -449,6 +452,7 @@ enum KeygenWork {
 }
 
 /// What a lane is currently executing inside [`keygen_schedule`].
+#[cfg(feature = "std")]
 #[derive(Clone, Copy)]
 enum KeygenLane {
     Free,
@@ -470,6 +474,7 @@ enum KeygenLane {
 
 /// Progress of the overlapped `tr = SHAKE256(pk, 64)` lane inside
 /// [`keygen_schedule`].
+#[cfg(feature = "std")]
 #[derive(Clone, Copy)]
 enum HashState {
     /// Waiting for the first 136-byte block of `pk` to be encoded.
@@ -488,6 +493,7 @@ enum HashState {
 ///
 /// Order: `A[0][0..L]`, `s1[0..L]`, `s2[0]`, then for each `r` in `1..K`:
 /// `s2[r]` followed by `A[r][0..L]`.
+#[cfg(feature = "std")]
 #[inline]
 fn keygen_work<const K: usize, const L: usize>(idx: usize) -> Option<KeygenWork> {
     if idx < L {
@@ -513,6 +519,7 @@ fn keygen_work<const K: usize, const L: usize>(idx: usize) -> Option<KeygenWork>
 
 /// Xor block `block` of `pk` (with SHAKE-256 `0x1f`/`0x80` padding on the
 /// final block) into `lane`.
+#[cfg(feature = "std")]
 #[inline]
 fn absorb_shake256_block(
     x: &mut impl Sponges,
@@ -541,6 +548,7 @@ fn absorb_shake256_block(
 /// `tr = SHAKE256(pk, 64)` to `tr_out`. Uses `s_buf` (`L + K` polynomials on
 /// the caller's heap) for `NTT(s1)` and `s2`, and wipes all secret temporaries
 /// (including `s_buf`) before returning.
+#[cfg(feature = "std")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn keygen_with_hash<const K: usize, const L: usize>(
     rho: &[u8; 32],
@@ -614,6 +622,7 @@ pub(crate) fn keygen_with_hash<const K: usize, const L: usize>(
     }
 }
 
+#[cfg(feature = "std")]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn keygen_schedule<X: Sponges, const W: usize, const K: usize, const L: usize>(
