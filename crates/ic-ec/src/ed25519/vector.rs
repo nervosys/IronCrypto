@@ -21,30 +21,42 @@ use std::sync::OnceLock;
 
 use super::basepoint_table::{self, window};
 use super::{odd_multiples, signed_digits, wnaf, Ext};
-use crate::f51x4::{Ifma, N4, P4};
+use crate::f51x4::{Ifma, StaticWindows, N4, P4};
 use crate::fe64::Fe64;
 
 /// `2`, the `2 Z` of an affine operand.
 const TWO: Fe64 = Fe64([2, 0, 0, 0]);
 
-#[allow(clippy::declare_interior_mutable_const)]
-const NO_WINDOW: OnceLock<[N4; 8]> = OnceLock::new();
-/// `basepoint_table`'s windows, as operands.
-static WINDOWS: [OnceLock<[N4; 8]>; 32] = [NO_WINDOW; 32];
+/// `basepoint_table`'s 32 windows in contiguous `.bss` storage, built one
+/// window at a time on first use with zero heap allocations.
+static WINDOWS: StaticWindows = StaticWindows::new();
 
 #[allow(clippy::declare_interior_mutable_const)]
 const NO_ODD: OnceLock<N4> = OnceLock::new();
 /// `basepoint_table`'s odd multiples, as operands.
 static ODD: [OnceLock<N4>; 64] = [NO_ODD; 64];
 
-fn window4(t: Ifma, j: usize) -> &'static [N4; 8] {
-    WINDOWS[j].get_or_init(|| {
+fn windows4(t: Ifma) -> &'static [[N4; 8]; 32] {
+    WINDOWS.get_or_init(|j| {
+        if j == 0 {
+            basepoint_table::prepare::<Fe64>();
+        }
         let w = window::<Fe64>(j);
         core::array::from_fn(|i| {
             let e = &w.entries()[i];
             t.operand(&e.ymx, &e.ypx, &e.t2d, &TWO)
         })
     })
+}
+
+#[cfg(test)]
+fn window4(t: Ifma, j: usize) -> &'static [N4; 8] {
+    &windows4(t)[j]
+}
+
+/// Fill the IFMA windows table ahead of time (`crate::prepare`).
+pub(super) fn prepare(t: Ifma) {
+    let _ = windows4(t);
 }
 
 fn odd4(t: Ifma, i: usize) -> &'static N4 {
@@ -65,17 +77,11 @@ fn identity(t: Ifma) -> P4 {
 
 /// `scalar * B`, constant time.
 pub(super) fn mul_base(t: Ifma, scalar: &[u8; 32]) -> Ext<Fe64> {
-    basepoint_table::prepare::<Fe64>();
+    let tables = windows4(t);
     let digits = signed_digits(scalar);
-    // Odd-numbered digits into one accumulator, even-numbered into the
-    // other, each step of the two independent of the other.
-    let mut odd = identity(t);
-    let mut even = identity(t);
-    for j in 0..32 {
-        let table = window4(t, j);
-        odd = t.add(&odd, &t.select(table, digits[2 * j + 1]));
-        even = t.add(&even, &t.select(table, digits[2 * j]));
-    }
+    // Odd-numbered digits (lanes 0..3) and even-numbered digits (lanes 4..7)
+    // advance simultaneously in 512-bit zmm0..zmm15.
+    let (mut odd, even) = t.mul_base_dual(tables, &digits);
     // 16 * odd + even.
     for _ in 0..4 {
         odd = t.double(&odd);

@@ -800,10 +800,9 @@ pub(crate) fn prepare_tables() {
         target_arch = "x86_64",
         not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
     ))]
-    if crate::fe64::available()
-        && crate::f51x4::Ifma::get().is_none()
-        && crate::fe64::edwards::Avx2::get().is_some()
-    {
+    if let Some(t) = crate::f51x4::Ifma::get() {
+        vector::prepare(t);
+    } else if crate::fe64::available() && crate::fe64::edwards::Avx2::get().is_some() {
         fast::prepare_wide();
     }
 }
@@ -1378,17 +1377,45 @@ fn shr1(k: &mut [u64; 5]) {
 
 /// `SHA-512(parts...)` reduced modulo the group order. The unreduced hash
 /// is wiped: for the nonce `r` it is as secret as `r`.
+///
+/// On x86-64 under `std`, short inputs (at most 256 bytes total) are assembled
+/// into a wiped stack buffer and passed to `Sha512::digest` so they hit the
+/// register-only AVX2+BMI2 one-shot path instead of initialising and wiping a
+/// streaming `Core512` state.
 fn hash_to_scalar(parts: &[&[u8]]) -> [u8; 32] {
-    let mut h = Sha512::new();
-    for p in parts {
-        h.update(p);
-    }
-    let mut digest = h.finalize();
-    let mut wide = [0u8; 64];
-    wide.copy_from_slice(digest.as_ref());
+    let mut digest = {
+        #[cfg(all(feature = "std", target_arch = "x86_64"))]
+        {
+            let total: usize = parts.iter().map(|p| p.len()).sum();
+            if total <= 256 {
+                let mut buf = [0u8; 256];
+                let mut n = 0;
+                for p in parts {
+                    buf[n..n + p.len()].copy_from_slice(p);
+                    n += p.len();
+                }
+                let d = Sha512::digest(&buf[..n]);
+                buf[..n].zeroize();
+                d
+            } else {
+                let mut h = Sha512::new();
+                for p in parts {
+                    h.update(p);
+                }
+                h.finalize()
+            }
+        }
+        #[cfg(not(all(feature = "std", target_arch = "x86_64")))]
+        {
+            let mut h = Sha512::new();
+            for p in parts {
+                h.update(p);
+            }
+            h.finalize()
+        }
+    };
+    let out = scalar::reduce_wide(&digest);
     digest.zeroize();
-    let out = scalar::reduce_wide(&wide);
-    wide.zeroize();
     out
 }
 
