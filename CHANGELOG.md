@@ -145,32 +145,35 @@ all of them.
 
 ### Android emulator execution and fixes
 
-- Executed IronCrypto's test suite on an Android 16 QPR2 (API 36.1) x86_64
-  emulator (`sdk_gphone64_x86_64`, kernel `6.12.38-android16`, host
+- Executed IronCrypto's full workspace test suite (including Wave 1 and
+  Wave 2 additions across all 26 crates) on an Android 16 QPR2 (API 36.1)
+  x86_64 emulator (`sdk_gphone64_x86_64`, kernel `6.12.38-android16`, host
   `AMD Ryzen 9 9900X`, NDK r27c linking at API 21), both natively for
   `x86_64-linux-android` and translated via `libndk_translation.so` for
   `aarch64-linux-android` (`docs/PLATFORMS.md`):
-  - `x86_64-linux-android` (native): `ic selftest` 155/155 + integrity check
-    passed, `ic capabilities` reported `hardware-accelerated`,
+  - `x86_64-linux-android` (native): `ic selftest` 159/159 + integrity check
+    passed, `ic capabilities` reported `hardware-accelerated`
+    (`fips-validated: false`),
     `ic_core::entropy::tests::android_uses_the_system_call` passed
-    (`getrandom(2)` through `syscall(2)`), and all 117 test binaries across
-    all 26 crates passed (2,199 passed, 0 failed, 49 ignored, 26 host
+    (`getrandom(2)` through `syscall(2)`), and all 124 test binaries across
+    all 26 crates passed (2,264 passed, 0 failed, 49 ignored, 26 host
     source-tree tests skipped; `cold_tables` exited 0; 0 unexercised
     backends).
   - `aarch64-linux-android` (translated via `libndk_translation.so`,
-    function evidence only): with default features, `ic selftest` 155/155 +
+    function evidence only): with default features, `ic selftest` 159/159 +
     integrity check passed, `ic capabilities` reported
-    `portable-constant-time`, `android_uses_the_system_call` passed, and all
-    117 test binaries passed (2,035 passed, 0 failed, 37 ignored, 26 host
-    source-tree tests skipped; `cold_tables` exited 0). With
+    `portable-constant-time` (`fips-validated: false`),
+    `android_uses_the_system_call` passed, and all 124 test binaries passed
+    (2,099 passed, 0 failed, 37 ignored, 26 host source-tree tests skipped;
+    `cold_tables` exited 0). With
     `--features ic-cipher/aarch64-crypto,ic-hash/aarch64-crypto` on
-    `ic-core`, `ic-cipher`, `ic-hash`, and `ic-fips`, `ic capabilities`
-    reported `hardware-accelerated` and all 10 test binaries passed (302
-    passed, 0 failed, 3 ignored, 1 skipped): `libndk_translation.so`
-    advertised `AT_HWCAP = 0x19b` (`AES`, `PMULL`), so ARMv8 AES and PMULL
-    GHASH executed and passed, whereas `FEAT_SHA2`, `FEAT_SHA512`, and
-    `FEAT_DIT` were not advertised (ARMv8 SHA-2 fell back to portable and
-    `PSTATE.DIT` was inert).
+    `ic-core`, `ic-cipher`, `ic-hash`, and `ic-fips`, `ic selftest` 159/159
+    passed, `ic capabilities` reported `hardware-accelerated`, and all 10
+    test binaries passed (308 passed, 0 failed, 3 ignored, 1 skipped):
+    `libndk_translation.so` advertised `AT_HWCAP = 0x19b` (`AES`, `PMULL`),
+    so ARMv8 AES and PMULL GHASH executed and passed, whereas `FEAT_SHA2`,
+    `FEAT_SHA512`, and `FEAT_DIT` were not advertised (ARMv8 SHA-2 fell back
+    to portable and `PSTATE.DIT` was inert).
   - No physical phone was tested, no timing was measured on a phone, and
     iOS targets remain build-and-gate-only.
 - `ic-core`: rewrote `<[u8] as Zeroize>::zeroize` with an indexed loop over
@@ -187,9 +190,17 @@ all of them.
   pointer rather than writing `std::thread_local!` after the crypto call,
   avoiding Android API 21 emulated-TLS (`pthread_getspecific`) residue in
   `xmm2[1]`.
-- `ic-kdf`, `ic-mldsa`, `ic-mlkem`: made the bundled SSH (`ssh.rsp`) and
-  IronProof NTT reference vector tests honour `IC_TEST_VECTORS` so they
-  execute on Android rather than requiring `CARGO_MANIFEST_DIR`.
+- `ic-mldsa`: added outer `ic_core::vregs::Wipe` guards to
+  `PreparedSigningKey::new` and `new_streamed`, and updated
+  `sign::tests::operations_leave_no_vector_residue` to inspect the returned
+  `Result<PreparedSigningKey, Error>` in place rather than moving the
+  ~17 KiB key through `.unwrap()` after `new` returns (which triggered
+  bionic's SSE `memcpy` on Android and refilled `xmm0`/`xmm1`/`xmm5`/`xmm6`/
+  `xmm7` with secret NTT coefficients).
+- `ic-kdf`, `ic-mldsa`, `ic-mlkem`: made the bundled SSH (`ssh.rsp`),
+  IronProof NTT reference, and `ic-mldsa` `prepared_signing_vectors` tests
+  honour `IC_TEST_VECTORS` so they execute on Android rather than requiring
+  `CARGO_MANIFEST_DIR`.
 - `scripts/android-test.sh`: fixed Windows Git Bash path conversion for
   `adb`, Python CRLF handling on Windows, `adb shell` stdin consumption that
   cut off the test binary loop after the first binary, unique per-binary log

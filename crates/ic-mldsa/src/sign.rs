@@ -83,21 +83,31 @@ mod tests {
         extern "sysv64" fn prepared_new_run(_: *mut ()) {
             IO.with(|io| {
                 let io = io.borrow();
-                let key = PreparedSigningKey::new(&io.sk).unwrap();
-                core::hint::black_box(&key);
+                // Inspect the returned `Result` in place rather than moving
+                // `PreparedSigningKey` out through `.unwrap()`: moving a
+                // ~17 KiB value after `new` returns invokes bionic's SSE
+                // `memcpy` on Android, refilling `xmm` with the caller's key
+                // after `new`'s `vregs::Wipe` already ran.
+                let res = PreparedSigningKey::new(&io.sk);
+                assert!(res.is_ok());
+                core::hint::black_box(&res);
             });
         }
         extern "sysv64" fn prepared_new_streamed_run(_: *mut ()) {
             IO.with(|io| {
                 let io = io.borrow();
-                let key = PreparedSigningKey::new_streamed(&io.sk).unwrap();
-                core::hint::black_box(&key);
+                let res = PreparedSigningKey::new_streamed(&io.sk);
+                assert!(res.is_ok());
+                core::hint::black_box(&res);
             });
         }
         extern "sysv64" fn prepared_sign_run(_: *mut ()) {
             IO.with(|io| {
                 let io = &mut *io.borrow_mut();
-                let key = PreparedSigningKey::new(&io.sk).unwrap();
+                let res = PreparedSigningKey::new(&io.sk);
+                let Ok(ref key) = res else {
+                    panic!("PreparedSigningKey::new failed");
+                };
                 key.sign_deterministic(b"message", b"", &mut io.sig)
                     .unwrap();
             });

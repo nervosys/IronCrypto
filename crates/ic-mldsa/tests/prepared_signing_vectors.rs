@@ -14,6 +14,9 @@ use ic_json::Json;
 use std::path::PathBuf;
 
 fn vectors_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("IC_TEST_VECTORS") {
+        return PathBuf::from(dir);
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")

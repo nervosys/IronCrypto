@@ -2867,6 +2867,9 @@ macro_rules! ml_dsa {
                 let sk: &[u8; SECRET_KEY_LEN] = sk
                     .try_into()
                     .map_err(|_| ic_core::err!(InvalidLength, "ML-DSA signing key length"))?;
+                // Clear vector registers last (after `_scrub` and any return-slot
+                // handling) so `new` always leaves zero residue in xmm/ymm/zmm.
+                let _wipe = ic_core::vregs::Wipe::new();
                 // Scrub below this frame after the key has been written into
                 // the caller's return slot, matching ML-KEM's
                 // `PreparedDecapsulationKey::new`.
@@ -2886,6 +2889,7 @@ macro_rules! ml_dsa {
                 let sk: &[u8; SECRET_KEY_LEN] = sk
                     .try_into()
                     .map_err(|_| ic_core::err!(InvalidLength, "ML-DSA signing key length"))?;
+                let _wipe = ic_core::vregs::Wipe::new();
                 #[cfg(feature = "std")]
                 let _scrub = $crate::scheme::ScrubOnDrop::<{ $crate::scheme::STACK_SCRUB }>;
                 Self::build_inner::<true>(sk)
