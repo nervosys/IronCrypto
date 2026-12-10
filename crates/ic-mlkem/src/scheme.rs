@@ -275,7 +275,6 @@ macro_rules! ml_kem {
                 let mut t = matrix_row(&rho, i, false, &s);
                 t.to_mont();
                 t.add_assign(&e);
-                t.reduce();
                 t.normalize();
                 byte_encode(&t, 12, &mut ek[i * 384..(i + 1) * 384]);
                 e.zeroize();
@@ -312,7 +311,6 @@ macro_rules! ml_kem {
                 let mut u = matrix_row(&rho, i, true, &y);
                 u.inv_ntt();
                 u.add_assign(&sample_noise(ETA2, r, (K + i) as u8));
-                u.reduce();
                 u.normalize();
                 compress_encode(&u, DU, &mut out[i * du_len..(i + 1) * du_len]);
             }
@@ -330,7 +328,6 @@ macro_rules! ml_kem {
             let mut mu = Poly::ZERO;
             decode_decompress(m, 1, &mut mu);
             v.add_assign(&mu);
-            v.reduce();
             v.normalize();
             compress_encode(&v, DV, &mut out[K * du_len..]);
 
@@ -361,7 +358,6 @@ macro_rules! ml_kem {
                 let mut u = matrix_row(rho, i, true, &y);
                 u.inv_ntt();
                 u.add_assign(&sample_noise(ETA2, r, (K + i) as u8));
-                u.reduce();
                 u.normalize();
                 compress_encode(&u, DU, &mut out[i * du_len..(i + 1) * du_len]);
             }
@@ -387,7 +383,6 @@ macro_rules! ml_kem {
             let mut mu = Poly::ZERO;
             decode_decompress(m, 1, &mut mu);
             v.add_assign(&mu);
-            v.reduce();
             v.normalize();
             compress_encode(&v, DV, out);
             for p in y.iter_mut() {
@@ -402,37 +397,46 @@ macro_rules! ml_kem {
         /// decompressed and transformed, and each `s[i]` decoded, only when the
         /// sum reaches it.
         fn pke_decrypt(dk: &[u8], ct: &[u8]) -> [u8; 32] {
-            decrypt_with(|i, s| byte_decode(&dk[i * 384..(i + 1) * 384], 12, s), ct)
+            decrypt_core(
+                |w, i, u| {
+                    let mut s = Poly::ZERO;
+                    byte_decode(&dk[i * 384..(i + 1) * 384], 12, &mut s);
+                    w.basemul_add(&s, u);
+                    s.zeroize();
+                },
+                ct,
+            )
         }
 
-        /// K-PKE decryption, with `s_at(i, p)` writing element `i` of the
-        /// secret `s` into `p`: decoded from the key, or copied from a
-        /// prepared one. Each copy is cleared once the sum has used it.
-        fn decrypt_with(s_at: impl Fn(usize, &mut Poly), ct: &[u8]) -> [u8; 32] {
+        /// K-PKE decryption with preloaded secret vector `s` borrowed directly
+        /// (no per-element copy or wipe on the stack).
+        fn decrypt_preloaded(s: &[Poly; K], ct: &[u8]) -> [u8; 32] {
+            decrypt_core(|w, i, u| w.basemul_add(&s[i], u), ct)
+        }
+
+        /// K-PKE decryption, with `acc_s(w, i, u)` accumulating `s[i] o u`
+        /// into `w`.
+        fn decrypt_core(mut acc_s: impl FnMut(&mut Poly, usize, &Poly), ct: &[u8]) -> [u8; 32] {
             let du_len = encoded_len(DU);
             let mut w = Poly::ZERO;
+            let mut u = Poly::ZERO;
             for i in 0..K {
-                let mut u = Poly::ZERO;
                 decode_decompress(&ct[i * du_len..(i + 1) * du_len], DU, &mut u);
                 u.ntt();
-                let mut s = Poly::ZERO;
-                s_at(i, &mut s);
-                w.basemul_add(&s, &u);
-                s.zeroize();
+                acc_s(&mut w, i, &u);
             }
             w.reduce();
             w.inv_ntt();
 
             let mut v = Poly::ZERO;
             decode_decompress(&ct[K * du_len..], DV, &mut v);
-            let mut result = v.sub(&w);
-            result.reduce();
-            result.normalize();
+            v.sub_assign(&w);
+            v.normalize();
 
             let mut out = [0u8; 32];
-            compress_encode(&result, 1, &mut out);
+            compress_encode(&v, 1, &mut out);
             w.zeroize();
-            result.zeroize();
+            v.zeroize();
             out
         }
 
@@ -452,11 +456,10 @@ macro_rules! ml_kem {
 
         /// K-PKE encryption given a held `A^T` (`k * k` entries) and the
         /// `2k + 1` noise polynomials already drawn: `pke_encrypt`'s
-        /// arithmetic, in its order. `t_at(i, p)` writes element `i` of `t`
-        /// into `p`, decoded from the key or copied from a prepared one.
-        /// Clears `noise`.
-        fn encrypt_with(
-            t_at: impl Fn(usize, &mut Poly),
+        /// arithmetic, in its order. `acc_t(v, y)` accumulates `t^T o y` into
+        /// `v`. Clears `noise`.
+        fn encrypt_core(
+            mut acc_t: impl FnMut(&mut Poly, &[Poly]),
             m: &[u8; 32],
             at: &[Poly],
             noise: &mut [Poly],
@@ -473,25 +476,19 @@ macro_rules! ml_kem {
                 let mut u = row(at, i, y);
                 u.inv_ntt();
                 u.add_assign(e1);
-                u.reduce();
                 u.normalize();
                 compress_encode(&u, DU, &mut out[i * du_len..(i + 1) * du_len]);
             }
 
             // v = InvNTT(t^T o y) + e2 + Decompress_1(m)
             let mut v = Poly::ZERO;
-            for (i, yi) in y.iter().enumerate() {
-                let mut t = Poly::ZERO;
-                t_at(i, &mut t);
-                v.basemul_add(&t, yi);
-            }
+            acc_t(&mut v, y);
             v.reduce();
             v.inv_ntt();
             v.add_assign(&errors[K]);
             let mut mu = Poly::ZERO;
             decode_decompress(m, 1, &mut mu);
             v.add_assign(&mu);
-            v.reduce();
             v.normalize();
             compress_encode(&v, DV, &mut out[K * du_len..]);
 
@@ -499,6 +496,27 @@ macro_rules! ml_kem {
                 p.zeroize();
             }
             mu.zeroize();
+        }
+
+        /// K-PKE encryption with preloaded `t` borrowed directly.
+        fn encrypt_preloaded(
+            t: &[Poly; K],
+            m: &[u8; 32],
+            at: &[Poly],
+            noise: &mut [Poly],
+            out: &mut [u8],
+        ) {
+            encrypt_core(
+                |v, y| {
+                    for (ti, yi) in t.iter().zip(y.iter()) {
+                        v.basemul_add(ti, yi);
+                    }
+                },
+                m,
+                at,
+                noise,
+                out,
+            );
         }
 
         /// The `2k + 1` encryption noise polynomials for coins `r`: `y`
@@ -522,14 +540,9 @@ macro_rules! ml_kem {
             rho.copy_from_slice(&ek[384 * K..]);
             #[cfg(feature = "std")]
             if parallel() {
-                let mut hashes = [[0u8; 32]];
-                let hash = $crate::lanes::Task::Hash {
-                    parts: [&ek[..], &[]],
-                    domain: 0x06,
-                    slot: 0,
-                };
-                fast::transposed_matrix_and_hashes(&rho, &[hash], &mut hashes, at);
-                return hashes[0];
+                let mut hash = [0u8; 32];
+                $crate::lanes::transposed_matrix_and_hash::<K>(ek, &rho, at, &mut hash);
+                return hash;
             }
             for (f, p) in at.iter_mut().enumerate() {
                 *p = matrix_entry(&rho, f / K, f % K, true);
@@ -624,7 +637,6 @@ macro_rules! ml_kem {
                     let mut t = row(a, i, s);
                     t.to_mont();
                     t.add_assign(ei);
-                    t.reduce();
                     t.normalize();
                     byte_encode(&t, 12, &mut ek[i * 384..(i + 1) * 384]);
                 }
@@ -659,17 +671,12 @@ macro_rules! ml_kem {
 
             /// `y` (nonces 0..k, `eta1`), `e1` (k..2k, `eta2`) and `e2` (2k).
             pub(super) fn encryption_noise(r: &[u8; 32], noise: &mut [Poly; 2 * K + 1]) {
-                let tasks: [Task<'_>; 2 * K + 1] = core::array::from_fn(|n| Task::Noise {
-                    seed: r,
-                    nonce: n as u8,
-                    eta: if n < K { ETA1 } else { ETA2 },
-                    slot: n,
-                });
-                run(&tasks, noise, &mut []);
+                $crate::lanes::encryption_noise::<K>(r, ETA1, ETA2, noise);
             }
 
             /// `A^T` and up to two 32-byte hashes, in one schedule. The hashes
             /// go first, being the longest tasks.
+            #[cfg(test)]
             pub(super) fn transposed_matrix_and_hashes(
                 rho: &[u8; 32],
                 hash_tasks: &[Task<'_>],
@@ -762,40 +769,19 @@ macro_rules! ml_kem {
                 noise: &mut [Poly],
                 out: &mut [u8],
             ) {
-                encrypt_with(
-                    |i, t| byte_decode(&ek[i * 384..(i + 1) * 384], 12, t),
+                encrypt_core(
+                    |v, y| {
+                        let mut t = Poly::ZERO;
+                        for (i, yi) in y.iter().enumerate() {
+                            byte_decode(&ek[i * 384..(i + 1) * 384], 12, &mut t);
+                            v.basemul_add(&t, yi);
+                        }
+                    },
                     m,
                     at,
                     noise,
                     out,
                 );
-            }
-
-            /// The `2k + 1` encryption noise polynomials for coins `r`, with
-            /// up to two 32-byte hashes, in one schedule. The hashes go
-            /// first, being the longest tasks.
-            pub(super) fn noise_and_hashes(
-                r: &[u8; 32],
-                hash_tasks: &[Task<'_>],
-                hashes: &mut [[u8; 32]],
-                noise: &mut [Poly; 2 * K + 1],
-            ) {
-                let mut tasks = [Task::Hash {
-                    parts: [&[], &[]],
-                    domain: 0,
-                    slot: usize::MAX,
-                }; 2 + 2 * K + 1];
-                let n = hash_tasks.len().min(2);
-                tasks[..n].copy_from_slice(&hash_tasks[..n]);
-                for e in 0..2 * K + 1 {
-                    tasks[n + e] = Task::Noise {
-                        seed: r,
-                        nonce: e as u8,
-                        eta: if e < K { ETA1 } else { ETA2 },
-                        slot: e,
-                    };
-                }
-                run(&tasks[..n + 2 * K + 1], noise, hashes);
             }
         }
 
@@ -1285,13 +1271,8 @@ macro_rules! ml_kem {
                 let mut at = [Poly::ZERO; super::KK];
                 let mut noise = [Poly::ZERO; 2 * K + 1];
                 time("  H(ek) and A^T, scheduled", || {
-                    let mut h = [[0u8; 32]];
-                    let task = $crate::lanes::Task::Hash {
-                        parts: [&ek[..], &[]],
-                        domain: 0x06,
-                        slot: 0,
-                    };
-                    super::fast::transposed_matrix_and_hashes(&rho, &[task], &mut h, &mut at);
+                    let mut h = [0u8; 32];
+                    $crate::lanes::transposed_matrix_and_hash::<K>(&ek, &rho, &mut at, &mut h);
                     std::hint::black_box(&at);
                 });
                 time("  A^T alone, scheduled", || {
@@ -1992,8 +1973,8 @@ macro_rules! ml_kem {
             }
 
             /// [`Self::encapsulate_deterministic`] with its Keccak calls
-            /// scheduled four lanes at a time: `H(ek)` on one lane while the
-            /// other three expand `A^T`, then the noise.
+            /// scheduled in parallel: `H(ek)` on lane 0 while the other lanes
+            /// expand `A^T`, then lockstep noise sampling.
             #[cfg(feature = "std")]
             fn encapsulate_lanes(
                 m: &[u8; 32],
@@ -2003,15 +1984,10 @@ macro_rules! ml_kem {
             ) {
                 let mut rho = [0u8; 32];
                 rho.copy_from_slice(&ek[384 * K..]);
-                let mut hashes = [[0u8; 32]];
-                let hash = $crate::lanes::Task::Hash {
-                    parts: [&ek[..], &[]],
-                    domain: 0x06,
-                    slot: 0,
-                };
+                let mut hash = [0u8; 32];
                 let mut at = [Poly::ZERO; KK];
-                fast::transposed_matrix_and_hashes(&rho, &[hash], &mut hashes, &mut at);
-                let (mut k, mut r) = $crate::scheme::g(&[m, &hashes[0]]);
+                $crate::lanes::transposed_matrix_and_hash::<K>(ek, &rho, &mut at, &mut hash);
+                let (mut k, mut r) = $crate::scheme::g(&[m, &hash]);
                 let mut noise = [Poly::ZERO; 2 * K + 1];
                 fast::encryption_noise(&r, &mut noise);
                 fast::pke_encrypt(ek, m, &at, &mut noise, ct);
@@ -2347,7 +2323,7 @@ macro_rules! ml_kem {
                 let (mut k, mut r) = $crate::scheme::g(&[m, &self.hash]);
                 let mut noise = [Poly::ZERO; 2 * K + 1];
                 encryption_noise(&r, &mut noise);
-                encrypt_with(|i, t| *t = self.t[i], m, &self.at, &mut noise, ct);
+                encrypt_preloaded(&self.t, m, &self.at, &mut noise, ct);
                 shared.copy_from_slice(&k);
                 k.zeroize();
                 r.zeroize();
@@ -2484,23 +2460,17 @@ macro_rules! ml_kem {
                 // Intel's MCDT mitigation and a vector-register clear, for
                 // the whole operation: see `crate::scheme::mcdt_and_wipe`.
                 let _guards = $crate::scheme::mcdt_and_wipe();
-                let mut m = decrypt_with(|i, s| *s = self.s[i], ct);
+                let mut m = decrypt_preloaded(&self.s, ct);
                 let (mut k, mut r) = $crate::scheme::g(&[&m, &self.hash]);
                 let mut noise = [Poly::ZERO; 2 * K + 1];
                 let mut reject = self.rejection_key_and_noise(ct, &r, &mut noise);
 
                 let mut recomputed = [0u8; CIPHERTEXT_LEN];
-                encrypt_with(
-                    |i, t| *t = self.t[i],
-                    &m,
-                    &self.at,
-                    &mut noise,
-                    &mut recomputed,
-                );
+                encrypt_preloaded(&self.t, &m, &self.at, &mut noise, &mut recomputed);
 
                 $name::select_shared_secret(ct, &recomputed, &k, &reject, shared);
                 // As in the unprepared decapsulation: all key material, and
-                // `noise` cleared by `encrypt_with`.
+                // `noise` cleared by `encrypt_preloaded`.
                 recomputed.zeroize();
                 m.zeroize();
                 k.zeroize();
@@ -2517,14 +2487,9 @@ macro_rules! ml_kem {
             ) -> [u8; 32] {
                 #[cfg(feature = "std")]
                 if parallel() {
-                    let mut hashes = [[0u8; 32]];
-                    let task = $crate::lanes::Task::Hash {
-                        parts: [&self.z[..], &ct[..]],
-                        domain: 0x1f,
-                        slot: 0,
-                    };
-                    fast::noise_and_hashes(r, &[task], &mut hashes, noise);
-                    return hashes[0];
+                    let mut reject = [0u8; 32];
+                    $crate::lanes::noise_and_j::<K>(r, ETA1, ETA2, &self.z, ct, noise, &mut reject);
+                    return reject;
                 }
                 encryption_noise(r, noise);
                 $crate::scheme::j(&[&self.z, ct])
