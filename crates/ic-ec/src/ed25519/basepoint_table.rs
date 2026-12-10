@@ -123,7 +123,9 @@ pub(crate) trait TableField: EdField {
     fn windows() -> &'static [OnceLock<Window<Self>>; TABLES];
     /// `1B, 3B, 5B .. 127B`; see [`odd_multiple`].
     fn odd() -> &'static [OnceLock<AffineNiels<Self>>; 64];
-    /// Whether both tables have been filled.
+    /// `(2i + 1) * 2^128 * B` for `i` in `0..64`; see [`odd_high_multiple`].
+    fn odd_high() -> &'static [OnceLock<AffineNiels<Self>>; 64];
+    /// Whether all tables have been filled.
     fn built() -> &'static OnceLock<()>;
 
     /// `scalar * B`, constant time: [`mul_generic`] unless the field has a
@@ -137,6 +139,17 @@ pub(crate) trait TableField: EdField {
     /// unless the field has a faster form of the same algorithm.
     fn double_mul(a: &Ext<Self>, k: &[u8; 32], s: &[u8; 32]) -> Ext<Self> {
         super::double_scalar_mul_vartime_generic(a, k, s)
+    }
+
+    /// `[u0]B + [u1](2^128 B) + [v1](neg_a) + [v0](neg_r)`, variable time, for
+    /// half-size verification scalars.
+    fn quad_mul(neg_a: &Ext<Self>, neg_r: &Ext<Self>, hs: &super::HalfSizeScalars) -> Ext<Self> {
+        super::quad_mul_vartime_generic(neg_a, neg_r, hs)
+    }
+
+    /// Whether `[8]p == O`, variable time.
+    fn has_small_order_fast(p: &Ext<Self>) -> bool {
+        p.has_small_order()
     }
 }
 
@@ -155,6 +168,12 @@ macro_rules! tables {
                 const NO_POINT: OnceLock<AffineNiels<$f>> = OnceLock::new();
                 static ODD: [OnceLock<AffineNiels<$f>>; 64] = [NO_POINT; 64];
                 &ODD
+            }
+            fn odd_high() -> &'static [OnceLock<AffineNiels<Self>>; 64] {
+                #[allow(clippy::declare_interior_mutable_const)]
+                const NO_POINT: OnceLock<AffineNiels<$f>> = OnceLock::new();
+                static ODD_HIGH: [OnceLock<AffineNiels<$f>>; 64] = [NO_POINT; 64];
+                &ODD_HIGH
             }
             fn built() -> &'static OnceLock<()> {
                 static BUILT: OnceLock<()> = OnceLock::new();
@@ -184,6 +203,18 @@ tables!(
             Some(t) => super::vector::double_mul(t, a, k, s),
             None => super::fast::double_mul(a, k, s),
         }
+    },
+    fn quad_mul(neg_a: &Ext<Self>, neg_r: &Ext<Self>, hs: &super::HalfSizeScalars) -> Ext<Self> {
+        match crate::f51x4::Ifma::get() {
+            Some(t) => super::vector::quad_mul(t, neg_a, neg_r, hs),
+            None => super::fast::quad_mul(neg_a, neg_r, hs),
+        }
+    },
+    fn has_small_order_fast(p: &Ext<Self>) -> bool {
+        match crate::f51x4::Ifma::get() {
+            Some(t) => super::vector::has_small_order(t, p),
+            None => p.has_small_order(),
+        }
     }
 );
 
@@ -194,8 +225,11 @@ tables!(
 /// first rather than repeating the work.
 pub fn prepare<F: TableField>() {
     F::built().get_or_init(|| {
-        // Start at B, and step by 16^2 between windows.
+        // Start at B, and step by 16^2 between windows. At i = 16, `base` is
+        // 16^(2*16) * B = 2^128 * B, which seeds the high odd-multiples table
+        // with zero extra doublings.
         let mut base = basepoint::<F>();
+        let mut b_high = base;
         for (i, slot) in F::windows().iter().enumerate() {
             if i > 0 {
                 // times 16^2 = eight doublings.
@@ -203,20 +237,26 @@ pub fn prepare<F: TableField>() {
                     base = base.double();
                 }
             }
+            if i == 16 {
+                b_high = base;
+            }
             slot.get_or_init(|| Window::new(&base));
         }
 
-        let b = basepoint::<F>();
-        let twice = b.double();
-        let mut multiple = b;
-        for (i, slot) in F::odd().iter().enumerate() {
-            if i > 0 {
-                multiple = multiple.add(&twice);
+        let fill_odd = |start: Ext<F>, table: &[OnceLock<AffineNiels<F>>; 64]| {
+            let twice = start.double();
+            let mut multiple = start;
+            for (i, slot) in table.iter().enumerate() {
+                if i > 0 {
+                    multiple = multiple.add(&twice);
+                }
+                // Affine Niels, since every one of them exists only to be
+                // added: three multiplications each instead of nine.
+                slot.get_or_init(|| multiple.to_affine_niels());
             }
-            // Affine Niels, since every one of them exists only to be added:
-            // three multiplications each instead of nine.
-            slot.get_or_init(|| multiple.to_affine_niels());
-        }
+        };
+        fill_odd(basepoint::<F>(), F::odd());
+        fill_odd(b_high, F::odd_high());
     });
 }
 
@@ -274,6 +314,22 @@ pub fn mul_generic<F: TableField>(scalar: &[u8; 32]) -> Ext<F> {
 pub(super) fn odd_multiple<F: TableField>(i: usize) -> &'static AffineNiels<F> {
     F::odd()[i].get_or_init(|| {
         let b = basepoint::<F>();
+        let twice = b.double();
+        let mut multiple = b;
+        for _ in 0..i {
+            multiple = multiple.add(&twice);
+        }
+        multiple.to_affine_niels()
+    })
+}
+
+/// `(2i + 1) * 2^128 * B`, for `i` in `0..64`, variable-time verification table.
+pub(super) fn odd_high_multiple<F: TableField>(i: usize) -> &'static AffineNiels<F> {
+    F::odd_high()[i].get_or_init(|| {
+        let mut b = basepoint::<F>();
+        for _ in 0..128 {
+            b = b.double();
+        }
         let twice = b.double();
         let mut multiple = b;
         for _ in 0..i {

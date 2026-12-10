@@ -26,8 +26,8 @@ use std::sync::OnceLock;
 
 use super::basepoint_table::{self, window};
 use super::{
-    basepoint, odd_multiples, signed_digits, signed_digits32, wnaf, AffineNiels, Ext, Niels,
-    DIGITS32,
+    basepoint, odd_multiples, odd_multiples_w4, signed_digits, signed_digits32, wnaf, wnaf_half,
+    AffineNiels, Ext, HalfSizeScalars, Niels, DIGITS32,
 };
 use crate::fe64::edwards::{self as e, slot, Avx2, Ws, Ws2, Ws2Scan};
 use crate::fe64::Fe64;
@@ -281,6 +281,75 @@ pub(super) fn double_mul(a: &Ext<Fe64>, k: &[u8; 32], s: &[u8; 32]) -> Ext<Fe64>
         e::to_proj(&mut ws);
         i -= 1;
     }
+}
+
+/// `[u0]B + [u1](2^128 B) + [v1](neg_a) + [v0](neg_r)`, variable time, on
+/// MULX/ADX blocks.
+pub(super) fn quad_mul(neg_a: &Ext<Fe64>, neg_r: &Ext<Fe64>, hs: &HalfSizeScalars) -> Ext<Fe64> {
+    basepoint_table::prepare::<Fe64>();
+    let odd_a = odd_multiples_w4(neg_a);
+    let odd_r = odd_multiples_w4(neg_r);
+    let (naf_u0, len_u0) = wnaf_half(&hs.u0, 8, false);
+    let (naf_u1, len_u1) = wnaf_half(&hs.u1, 8, false);
+    let (naf_a, len_a) = wnaf_half(&hs.v1, 4, hs.v1_neg);
+    let (naf_r, len_r) = wnaf_half(&hs.v0, 4, false);
+
+    let top = len_u0.max(len_u1).max(len_a).max(len_r);
+    if top == 0 {
+        return Ext::IDENTITY;
+    }
+    let mut ws = identity();
+    for i in (0..top).rev() {
+        e::dbl(&mut ws);
+        if naf_a[i] != 0 {
+            e::to_ext(&mut ws);
+            put_niels(&mut ws, &odd_a[(naf_a[i].unsigned_abs() as usize) / 2]);
+            if naf_a[i] > 0 {
+                e::nadd(&mut ws);
+            } else {
+                e::nsub(&mut ws);
+            }
+        }
+        if naf_r[i] != 0 {
+            e::to_ext(&mut ws);
+            put_niels(&mut ws, &odd_r[(naf_r[i].unsigned_abs() as usize) / 2]);
+            if naf_r[i] > 0 {
+                e::nadd(&mut ws);
+            } else {
+                e::nsub(&mut ws);
+            }
+        }
+        if naf_u0[i] != 0 {
+            e::to_ext(&mut ws);
+            put_affine(
+                &mut ws,
+                basepoint_table::odd_multiple::<Fe64>((naf_u0[i].unsigned_abs() as usize) / 2),
+            );
+            if naf_u0[i] > 0 {
+                e::madd(&mut ws);
+            } else {
+                e::msub(&mut ws);
+            }
+        }
+        if naf_u1[i] != 0 {
+            e::to_ext(&mut ws);
+            put_affine(
+                &mut ws,
+                basepoint_table::odd_high_multiple::<Fe64>((naf_u1[i].unsigned_abs() as usize) / 2),
+            );
+            if naf_u1[i] > 0 {
+                e::madd(&mut ws);
+            } else {
+                e::msub(&mut ws);
+            }
+        }
+        if i == 0 {
+            e::to_ext(&mut ws);
+            return get_ext(&ws);
+        }
+        e::to_proj(&mut ws);
+    }
+    Ext::IDENTITY
 }
 
 #[cfg(test)]

@@ -91,8 +91,9 @@ pub(crate) trait EdField: Field + core::fmt::Debug + 'static {
     /// `sqrt(-1)`.
     const SQRT_M1: Self;
     /// Whether an inversion costs well under a square root here, so that
-    /// verification compares encodings rather than decompressing R; see
-    /// [`check_one_shot`].
+    /// `no_std` verification compares encodings rather than decompressing R;
+    /// see [`check_one_shot`].
+    #[cfg(not(feature = "std"))]
     const CHEAP_INVERSION: bool = false;
 
     /// The same element in the portable field.
@@ -133,6 +134,7 @@ impl EdField for crate::fe64::Fe64 {
     const D2: Self = crate::fe64::Fe64::from_limbs51(D2_LIMBS);
     const SQRT_M1: Self = crate::fe64::Fe64::from_limbs51(SQRT_M1_LIMBS);
     // Divsteps, against an exponentiation for the square root.
+    #[cfg(not(feature = "std"))]
     const CHEAP_INVERSION: bool = true;
 }
 
@@ -667,6 +669,13 @@ impl<F: EdField> Ext<F> {
             && self.y.mul(&other.z).to_bytes() == other.y.mul(&self.z).to_bytes()
     }
 
+    /// Whether `self` is the neutral element `(0 : 1 : 1)` without any
+    /// multiplications (`X == 0` and `Y == Z`).
+    #[cfg(feature = "std")]
+    fn is_identity_projective(&self) -> bool {
+        self.x.to_bytes() == [0u8; 32] && self.y.to_bytes() == self.z.to_bytes()
+    }
+
     /// Compress to the 32-byte RFC 8032 encoding.
     pub fn compress(&self) -> [u8; 32] {
         let z_inv = self.z.invert();
@@ -1025,6 +1034,17 @@ fn odd_multiples<F: EdField>(p: &Ext<F>) -> [Niels<F>; 8] {
     core::array::from_fn(|i| odd[i].to_niels())
 }
 
+/// `1, 3, 5, 7` times `p`, in Niels form, for half-size 128-bit verification.
+#[cfg(feature = "std")]
+pub(crate) fn odd_multiples_w4<F: EdField>(p: &Ext<F>) -> [Niels<F>; 4] {
+    let twice = p.double();
+    let mut odd = [*p; 4];
+    for i in 1..4 {
+        odd[i] = odd[i - 1].add(&twice);
+    }
+    core::array::from_fn(|i| odd[i].to_niels())
+}
+
 /// Signed radix-32 digits per scalar: 51 cover 255 bits, and the 52nd takes
 /// the last carry.
 #[cfg(all(
@@ -1215,6 +1235,81 @@ fn shared_doublings<F: EdField>(
     }
 }
 
+/// `[u0]B + [u1](2^128 B) + [v1](neg_a) + [v0](neg_r)` in one shared chain of
+/// at most 137 doublings, variable time, on the field's own arithmetic.
+#[cfg(feature = "std")]
+fn quad_mul_vartime_generic<F: Curve>(
+    neg_a: &Ext<F>,
+    neg_r: &Ext<F>,
+    hs: &HalfSizeScalars,
+) -> Ext<F> {
+    basepoint_table::prepare::<F>();
+    let odd_a = odd_multiples_w4(neg_a);
+    let odd_r = odd_multiples_w4(neg_r);
+    let (naf_u0, len_u0) = wnaf_half(&hs.u0, 8, false);
+    let (naf_u1, len_u1) = wnaf_half(&hs.u1, 8, false);
+    let (naf_a, len_a) = wnaf_half(&hs.v1, 4, hs.v1_neg);
+    let (naf_r, len_r) = wnaf_half(&hs.v0, 4, false);
+
+    let top = len_u0.max(len_u1).max(len_a).max(len_r);
+    if top == 0 {
+        return Ext::IDENTITY;
+    }
+    let mut acc = Ext::IDENTITY.to_projective();
+    for i in (0..top).rev() {
+        let (da, dr, d0, d1) = (naf_a[i], naf_r[i], naf_u0[i], naf_u1[i]);
+        if da == 0 && dr == 0 && d0 == 0 && d1 == 0 {
+            acc = acc.double_projective();
+            if i == 0 {
+                return acc.to_extended_from_projective();
+            }
+            continue;
+        }
+        let mut t = acc.double();
+        if da != 0 {
+            let e = t.to_extended();
+            let n = &odd_a[(da.unsigned_abs() as usize) / 2];
+            t = if da > 0 {
+                e.add_niels(n)
+            } else {
+                e.sub_niels(n)
+            };
+        }
+        if dr != 0 {
+            let e = t.to_extended();
+            let n = &odd_r[(dr.unsigned_abs() as usize) / 2];
+            t = if dr > 0 {
+                e.add_niels(n)
+            } else {
+                e.sub_niels(n)
+            };
+        }
+        if d0 != 0 {
+            let e = t.to_extended();
+            let n = basepoint_table::odd_multiple::<F>((d0.unsigned_abs() as usize) / 2);
+            t = if d0 > 0 {
+                e.add_affine_niels(n)
+            } else {
+                e.sub_affine_niels(n)
+            };
+        }
+        if d1 != 0 {
+            let e = t.to_extended();
+            let n = basepoint_table::odd_high_multiple::<F>((d1.unsigned_abs() as usize) / 2);
+            t = if d1 > 0 {
+                e.add_affine_niels(n)
+            } else {
+                e.sub_affine_niels(n)
+            };
+        }
+        if i == 0 {
+            return t.to_extended();
+        }
+        acc = t.to_projective();
+    }
+    Ext::IDENTITY
+}
+
 /// [`mul_basepoint`], reachable from the benchmark. See
 /// [`double_scalar_mul_vartime_for_bench`].
 #[cfg(feature = "bench-internals")]
@@ -1290,89 +1385,486 @@ fn expand_seed(seed: &[u8], scalar: &mut [u8; 32], prefix: &mut [u8; 32]) {
     scalar[31] |= 64;
 }
 
-/// Width-`w` non-adjacent form of a 256-bit scalar.
+/// Width-`w` non-adjacent form of a 256-bit little-endian scalar, read in
+/// place with a carry rather than shifted limb-by-limb.
 ///
 /// Each non-zero digit is odd and lies in `[-(2^(w-1) - 1), 2^(w-1) - 1]`, and
 /// no two non-zero digits are within `w` places of each other, which puts the
-/// density near `1/(w+1)`. A wider window means fewer additions and a bigger
-/// table: width 5 for an arbitrary point, whose table has to be built on the
-/// spot, and width 8 for the basepoint, whose table is built once.
+/// density near `1/(w+1)`. Variable time, for public verification scalars.
 ///
 /// `w` must be at most 8, so that every digit fits an `i8`.
 fn wnaf(scalar: &[u8; 32], w: u32) -> [i8; 258] {
     debug_assert!((2..=8).contains(&w), "window width out of range");
-    let half = 1i64 << (w - 1);
-    let full = 1i64 << w;
+    let w = w as usize;
+    let half = 1i32 << (w - 1);
+    let full = 1i32 << w;
     let mask = (full - 1) as u64;
 
-    let mut naf = [0i8; 258];
-    // Five limbs for a four-limb scalar. A negative digit adds to `k`, and for
-    // a scalar near 2^256 that carries out of the top: on four limbs it wraps
-    // to zero, the loop stops early, and the representation is silently short.
-    // The scalars that reach this are reduced modulo the group order and could
-    // not trigger it -- which is exactly the assumption that was wrong for the
-    // NIST recoding, so the room is given rather than argued for.
-    let mut k = [0u64; 5];
-    for (i, limb) in k.iter_mut().take(4).enumerate() {
+    let mut k = [0u64; 4];
+    for (i, limb) in k.iter_mut().enumerate() {
         let mut b = [0u8; 8];
         b.copy_from_slice(&scalar[i * 8..i * 8 + 8]);
         *limb = u64::from_le_bytes(b);
     }
 
-    let mut i = 0;
-    while k.iter().any(|&x| x != 0) {
-        if k[0] & 1 == 1 {
-            let mut d = (k[0] & mask) as i64;
-            if d >= half {
-                d -= full;
-            }
-            naf[i] = d as i8;
-            if d > 0 {
-                sub_u64(&mut k, d as u64);
-            } else {
-                add_u64(&mut k, d.unsigned_abs());
-            }
+    #[inline(always)]
+    fn read(k: &[u64; 4], pos: usize) -> u64 {
+        let word = pos / 64;
+        let shift = pos % 64;
+        if word >= 4 {
+            0
+        } else if shift == 0 || word == 3 {
+            k[word] >> shift
+        } else {
+            (k[word] >> shift) | (k[word + 1] << (64 - shift))
         }
-        shr1(&mut k);
-        i += 1;
+    }
+
+    let mut naf = [0i8; 258];
+    let mut carry = 0u64;
+    let mut pos = 0usize;
+    while pos < 256 || carry != 0 {
+        let bit = (read(&k, pos) & 1) + carry;
+        if bit & 1 == 0 {
+            carry = bit >> 1;
+            pos += 1;
+        } else {
+            let mut v = ((read(&k, pos) & mask) + carry) as i32;
+            if v >= half {
+                v -= full;
+                carry = 1;
+            } else {
+                carry = 0;
+            }
+            naf[pos] = v as i8;
+            pos += w;
+        }
     }
     naf
 }
 
-/// `k -= v`, for `v` small enough not to borrow past the top.
-fn sub_u64(k: &mut [u64; 5], v: u64) {
-    let (d, mut borrow) = k[0].overflowing_sub(v);
-    k[0] = d;
-    for limb in k.iter_mut().skip(1) {
-        if !borrow {
-            break;
+/// Width-`w` non-adjacent form of a scalar strictly below `2^136`, returning
+/// `(digits, len)` where all digits at or above `len` are zero. When `negate`
+/// is true every digit is negated. Variable time, for public verification
+/// scalars.
+#[cfg(any(feature = "std", test))]
+pub(crate) fn wnaf_half(scalar: &[u64; 3], w: u32, negate: bool) -> ([i8; 138], usize) {
+    debug_assert!((2..=8).contains(&w), "window width out of range");
+    debug_assert!(scalar[2] < 256, "half-size scalar must be below 2^136");
+    let w = w as usize;
+    let half = 1i32 << (w - 1);
+    let full = 1i32 << w;
+    let mask = (full - 1) as u64;
+
+    #[inline(always)]
+    fn read(k: &[u64; 3], pos: usize) -> u64 {
+        let word = pos / 64;
+        let shift = pos % 64;
+        if word >= 3 {
+            0
+        } else if shift == 0 || word == 2 {
+            k[word] >> shift
+        } else {
+            (k[word] >> shift) | (k[word + 1] << (64 - shift))
         }
-        let (d, b) = limb.overflowing_sub(1);
-        *limb = d;
-        borrow = b;
+    }
+
+    let mut naf = [0i8; 138];
+    let mut carry = 0u64;
+    let mut pos = 0usize;
+    let mut len = 0usize;
+    while pos < 136 || carry != 0 {
+        let bit = (read(scalar, pos) & 1) + carry;
+        if bit & 1 == 0 {
+            carry = bit >> 1;
+            pos += 1;
+        } else {
+            let mut v = ((read(scalar, pos) & mask) + carry) as i32;
+            if v >= half {
+                v -= full;
+                carry = 1;
+            } else {
+                carry = 0;
+            }
+            naf[pos] = if negate { -v as i8 } else { v as i8 };
+            len = pos + 1;
+            pos += w;
+        }
+    }
+    (naf, len)
+}
+
+/// Half-size verification scalars produced by [`half_size_scalars`]:
+/// `[S]B + [k](-A) + (-R) == O` holds in `E(F_p)` if and only if
+/// `[u0]B + [u1](2^128 B) + [v1](-A) + [v0](-R) == O`.
+#[cfg(any(feature = "std", test))]
+pub(crate) struct HalfSizeScalars {
+    /// `u mod 2^128`, where `u = (v0 * S) mod L`.
+    pub(crate) u0: [u64; 3],
+    /// `floor(u / 2^128)`, below `2^125`.
+    pub(crate) u1: [u64; 3],
+    /// `|v1|`, below `2^136`.
+    pub(crate) v1: [u64; 3],
+    /// Sign of `v1` (`true` when `v1 < 0`).
+    pub(crate) v1_neg: bool,
+    /// `v0`, odd and strictly in `(0, 2^136)`.
+    pub(crate) v0: [u64; 3],
+}
+
+/// `8 * L` as four little-endian 64-bit limbs, computed from `scalar::L`.
+///
+/// The full group `E(F_p)` has order `8 * L`. Reducing `v0 * k == v1` modulo
+/// `8 * L` (rather than `L`) ensures `[q * 8 * L](-A) = O` even when a valid
+/// public key `A` carries a non-trivial 8-torsion component, preserving exact
+/// RFC 8032 cofactorless verification semantics.
+#[cfg(any(feature = "std", test))]
+const EIGHT_L: [u64; 4] = {
+    let mut l = [0u64; 4];
+    let mut i = 0;
+    while i < 4 {
+        let b = scalar::L;
+        l[i] = u64::from_le_bytes([
+            b[8 * i],
+            b[8 * i + 1],
+            b[8 * i + 2],
+            b[8 * i + 3],
+            b[8 * i + 4],
+            b[8 * i + 5],
+            b[8 * i + 6],
+            b[8 * i + 7],
+        ]);
+        i += 1;
+    }
+    [
+        l[0] << 3,
+        (l[1] << 3) | (l[0] >> 61),
+        (l[2] << 3) | (l[1] >> 61),
+        (l[3] << 3) | (l[2] >> 61),
+    ]
+};
+
+#[cfg(any(feature = "std", test))]
+#[inline(always)]
+fn bitlen_u256(a: &[u64; 4]) -> usize {
+    for i in (0..4).rev() {
+        if a[i] != 0 {
+            return (i + 1) * 64 - a[i].leading_zeros() as usize;
+        }
+    }
+    0
+}
+
+#[cfg(any(feature = "std", test))]
+#[inline(always)]
+fn shr_u256_to_u64(a: &[u64; 4], shift: usize) -> u64 {
+    let w = shift / 64;
+    let s = shift % 64;
+    if w >= 4 {
+        0
+    } else if s == 0 || w == 3 {
+        a[w] >> s
+    } else {
+        (a[w] >> s) | (a[w + 1] << (64 - s))
     }
 }
 
-/// `k += v`, for `v` small enough not to carry past the top.
-fn add_u64(k: &mut [u64; 5], v: u64) {
-    let (d, mut carry) = k[0].overflowing_add(v);
-    k[0] = d;
-    for limb in k.iter_mut().skip(1) {
-        if !carry {
-            break;
+#[cfg(any(feature = "std", test))]
+#[inline(always)]
+fn shl_u256(a: &[u64; 4], shift: usize) -> [u64; 4] {
+    let w = shift / 64;
+    let s = shift % 64;
+    let mut out = [0u64; 4];
+    for i in w..4 {
+        let mut v = a[i - w] << s;
+        if s != 0 && i > w {
+            v |= a[i - w - 1] >> (64 - s);
         }
-        let (d, c) = limb.overflowing_add(1);
-        *limb = d;
-        carry = c;
+        out[i] = v;
     }
+    out
 }
 
-/// `k >>= 1`.
-fn shr1(k: &mut [u64; 5]) {
+#[cfg(any(feature = "std", test))]
+#[inline(always)]
+fn shr1_u256(a: &[u64; 4]) -> [u64; 4] {
+    [
+        (a[0] >> 1) | (a[1] << 63),
+        (a[1] >> 1) | (a[2] << 63),
+        (a[2] >> 1) | (a[3] << 63),
+        a[3] >> 1,
+    ]
+}
+
+#[cfg(any(feature = "std", test))]
+#[inline(always)]
+fn ge_u256(a: &[u64; 4], b: &[u64; 4]) -> bool {
+    for i in (0..4).rev() {
+        if a[i] != b[i] {
+            return a[i] > b[i];
+        }
+    }
+    true
+}
+
+#[cfg(any(feature = "std", test))]
+#[inline(always)]
+fn sub_u256(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let mut borrow = 0u64;
     for i in 0..4 {
-        k[i] = (k[i] >> 1) | (k[i + 1] << 63);
+        let (d1, b1) = a[i].overflowing_sub(b[i]);
+        let (d2, b2) = d1.overflowing_sub(borrow);
+        out[i] = d2;
+        borrow = u64::from(b1 | b2);
     }
-    k[4] >>= 1;
+    out
+}
+
+#[cfg(any(feature = "std", test))]
+#[inline(always)]
+fn add_u256(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let mut carry = 0u64;
+    for i in 0..4 {
+        let (s1, c1) = a[i].overflowing_add(b[i]);
+        let (s2, c2) = s1.overflowing_add(carry);
+        out[i] = s2;
+        carry = u64::from(c1 | c2);
+    }
+    out
+}
+
+/// Low 256 bits of `a * m` (exact modulo `2^256`).
+#[cfg(any(feature = "std", test))]
+#[inline(always)]
+fn mul_u256_u64_low(a: &[u64; 4], m: u64) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let mut carry = 0u128;
+    let m = u128::from(m);
+    for i in 0..4 {
+        let p = u128::from(a[i]) * m + carry;
+        out[i] = p as u64;
+        carry = p >> 64;
+    }
+    out
+}
+
+/// `a * b + c` in 256 bits, returning `None` if it overflows 256 bits.
+#[cfg(any(feature = "std", test))]
+fn mul_add_u256_checked(a: &[u64; 4], b: &[u64; 4], c: &[u64; 4]) -> Option<[u64; 4]> {
+    let mut acc = [0u64; 8];
+    acc[..4].copy_from_slice(c);
+    for i in 0..4 {
+        let mut carry = 0u128;
+        for j in 0..4 {
+            let p = u128::from(a[i]) * u128::from(b[j]) + u128::from(acc[i + j]) + carry;
+            acc[i + j] = p as u64;
+            carry = p >> 64;
+        }
+        acc[i + 4] = acc[i + 4].wrapping_add(carry as u64);
+    }
+    if (acc[4] | acc[5] | acc[6] | acc[7]) != 0 {
+        None
+    } else {
+        Some([acc[0], acc[1], acc[2], acc[3]])
+    }
+}
+
+/// Exact 256-bit quotient and remainder `a = q * b + rem` for `b != 0`.
+#[cfg(any(feature = "std", test))]
+fn divmod_u256(a: [u64; 4], b: [u64; 4]) -> ([u64; 4], [u64; 4]) {
+    let mut q = [0u64; 4];
+    let mut rem = a;
+    let ba = bitlen_u256(&a);
+    let bb = bitlen_u256(&b);
+    if ba < bb {
+        return (q, rem);
+    }
+    let mut shift = ba - bb;
+    let mut d = shl_u256(&b, shift);
+    loop {
+        if ge_u256(&rem, &d) {
+            rem = sub_u256(&rem, &d);
+            q[shift / 64] |= 1u64 << (shift % 64);
+        }
+        if shift == 0 {
+            break;
+        }
+        shift -= 1;
+        d = shr1_u256(&d);
+    }
+    (q, rem)
+}
+
+/// Find half-size verification scalars `(u0, u1, v1, v0)` from public `(k, s)`
+/// via Lehmer-accelerated extended Euclidean reduction on `(8 * L, k)`.
+///
+/// Guarantees:
+/// - `v0 * k == v1 (mod 8 * L)`
+/// - `v0` is **odd** and `0 < v0 < 2^136 < L`, so `gcd(v0, 8 * L) = 1` and
+///   multiplication by `v0` is an automorphism of `E(F_p)`
+/// - `|v1| < 2^136`
+/// - `u0 + u1 * 2^128 == (v0 * s) mod L` with `u0 < 2^128`, `u1 < 2^125`
+///
+/// Returns `None` on the rare inputs (under 0.001%, e.g. `k = L - 1`) where no
+/// odd candidate fits below `2^136`, so the caller falls back to the full
+/// 256-bit verification equation. Variable time, for public verification
+/// scalars only.
+#[cfg(any(feature = "std", test))]
+pub(crate) fn half_size_scalars(k: &[u8; 32], s: &[u8; 32]) -> Option<HalfSizeScalars> {
+    let mut r0 = EIGHT_L;
+    let mut r1 = [0u64; 4];
+    for (i, limb) in r1.iter_mut().enumerate() {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&k[8 * i..8 * i + 8]);
+        *limb = u64::from_le_bytes(b);
+    }
+    // Invariant: `r0 == t0 * k (mod 8*L)`, `r1 == t1 * k (mod 8*L)`, with
+    // `t0_neg != t1_neg` so `t` updates are always additions of magnitudes.
+    let mut t0_mag = [0u64; 4];
+    let mut t0_neg = true;
+    let mut t1_mag = [1u64, 0, 0, 0];
+    let mut t1_neg = false;
+
+    const COF_CAP: u64 = 1u64 << 61;
+
+    while (r1[2] | r1[3]) != 0 {
+        let bl0 = bitlen_u256(&r0);
+        let shift = bl0.saturating_sub(63);
+        let a0 = shr_u256_to_u64(&r0, shift);
+        let b0 = shr_u256_to_u64(&r1, shift);
+        let stop_b = if shift >= 128 {
+            1u64
+        } else {
+            1u64 << (128 - shift)
+        };
+
+        // Lehmer 64-bit inner loop: exact Knuth stopping bounds guarantee the
+        // quotients match full-width Euclid and `r1` stays >= 2^128.
+        let (mut a, mut b) = (a0, b0);
+        let (mut u0, mut v0, mut u1, mut v1) = (1u64, 0u64, 0u64, 1u64);
+        let mut odd_steps = false;
+        loop {
+            let (q, next_odd) = if !odd_steps {
+                if b < stop_b.saturating_add(u1) || a < v0 {
+                    break;
+                }
+                let q = (a - v0) / (b + v1);
+                if q == 0 || q != (a + u0) / (b - u1) {
+                    break;
+                }
+                (q, true)
+            } else {
+                if b < stop_b.saturating_add(v1) || a < u0 {
+                    break;
+                }
+                let q = (a - u0) / (b + u1);
+                if q == 0 || q != (a + v0) / (b - v1) {
+                    break;
+                }
+                (q, false)
+            };
+            let nu1 = u128::from(u0) + u128::from(q) * u128::from(u1);
+            let nv1 = u128::from(v0) + u128::from(q) * u128::from(v1);
+            if nu1 >= u128::from(COF_CAP) || nv1 >= u128::from(COF_CAP) {
+                break;
+            }
+            let nb = a - q * b;
+            a = b;
+            b = nb;
+            u0 = u1;
+            u1 = nu1 as u64;
+            v0 = v1;
+            v1 = nv1 as u64;
+            odd_steps = next_odd;
+        }
+
+        if v0 != 0 || odd_steps {
+            // Apply the 2x2 Lehmer matrix. Differences fit in [0, 2^256), so
+            // exact low-256-bit arithmetic produces the exact result.
+            let (nr0, nr1) = if !odd_steps {
+                (
+                    sub_u256(&mul_u256_u64_low(&r0, u0), &mul_u256_u64_low(&r1, v0)),
+                    sub_u256(&mul_u256_u64_low(&r1, v1), &mul_u256_u64_low(&r0, u1)),
+                )
+            } else {
+                (
+                    sub_u256(&mul_u256_u64_low(&r1, v0), &mul_u256_u64_low(&r0, u0)),
+                    sub_u256(&mul_u256_u64_low(&r0, u1), &mul_u256_u64_low(&r1, v1)),
+                )
+            };
+            let nt0 = add_u256(
+                &mul_u256_u64_low(&t0_mag, u0),
+                &mul_u256_u64_low(&t1_mag, v0),
+            );
+            let nt1 = add_u256(
+                &mul_u256_u64_low(&t0_mag, u1),
+                &mul_u256_u64_low(&t1_mag, v1),
+            );
+            r0 = nr0;
+            r1 = nr1;
+            t0_mag = nt0;
+            t1_mag = nt1;
+            if odd_steps {
+                core::mem::swap(&mut t0_neg, &mut t1_neg);
+            }
+        } else {
+            let (q, r2) = divmod_u256(r0, r1);
+            let t2_mag = mul_add_u256_checked(&q, &t1_mag, &t0_mag)?;
+            let t2_neg = t0_neg;
+            r0 = r1;
+            r1 = r2;
+            t0_mag = t1_mag;
+            t0_neg = t1_neg;
+            t1_mag = t2_mag;
+            t1_neg = t2_neg;
+        }
+    }
+
+    let fits_136 = |x: &[u64; 4]| x[3] == 0 && x[2] < 256;
+    // Pick an odd v0 (gcd(v0, 8*L) == 1) with both v0 and |v1| below 2^136.
+    let (v0_4, v1_4, v1_neg) = if (t1_mag[0] & 1) == 1 && fits_136(&t1_mag) && fits_136(&r1) {
+        (t1_mag, r1, t1_neg)
+    } else {
+        let mut chosen = None;
+        if (r1[0] | r1[1] | r1[2] | r1[3]) != 0 {
+            let (q, r2) = divmod_u256(r0, r1);
+            if let Some(t2_mag) = mul_add_u256_checked(&q, &t1_mag, &t0_mag) {
+                if (t2_mag[0] & 1) == 1 && fits_136(&t2_mag) && fits_136(&r2) {
+                    chosen = Some((t2_mag, r2, t0_neg));
+                }
+            }
+        }
+        if chosen.is_none() && (t0_mag[0] & 1) == 1 && fits_136(&t0_mag) && fits_136(&r0) {
+            chosen = Some((t0_mag, r0, t0_neg));
+        }
+        chosen?
+    };
+
+    let mut v0_bytes = [0u8; 32];
+    for i in 0..3 {
+        v0_bytes[8 * i..8 * i + 8].copy_from_slice(&v0_4[i].to_le_bytes());
+    }
+    let u_bytes = scalar::mul_add(&v0_bytes, s, &[0u8; 32]);
+    let le = |off: usize| -> u64 {
+        u64::from_le_bytes([
+            u_bytes[off],
+            u_bytes[off + 1],
+            u_bytes[off + 2],
+            u_bytes[off + 3],
+            u_bytes[off + 4],
+            u_bytes[off + 5],
+            u_bytes[off + 6],
+            u_bytes[off + 7],
+        ])
+    };
+    Some(HalfSizeScalars {
+        u0: [le(0), le(8), 0],
+        u1: [le(16), le(24), 0],
+        v1: [v1_4[0], v1_4[1], v1_4[2]],
+        v1_neg,
+        v0: [v0_4[0], v0_4[1], v0_4[2]],
+    })
 }
 
 /// `SHA-512(parts...)` reduced modulo the group order. The unreduced hash
@@ -1690,11 +2182,24 @@ enum KeyDecode {
     Negated([u8; 32], [u8; 32]),
 }
 
+/// Whether `[8]p == O`, using the fastest backend available for `F`.
+#[inline]
+fn has_small_order_curve<F: Curve>(p: &Ext<F>) -> bool {
+    #[cfg(feature = "std")]
+    {
+        F::has_small_order_fast(p)
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        p.has_small_order()
+    }
+}
+
 /// Decode and check a public key on the field `F`.
 fn decode_key<F: Curve>(bytes: &[u8; 32]) -> KeyDecode {
     match Ext::<F>::decompress(bytes) {
         None => KeyDecode::Malformed,
-        Some(a) if a.has_small_order() => KeyDecode::SmallOrder,
+        Some(a) if has_small_order_curve(&a) => KeyDecode::SmallOrder,
         // Decompression leaves Z = 1, so X and Y are the affine coordinates.
         Some(a) => {
             let n = a.negate();
@@ -1743,18 +2248,23 @@ enum OneShot {
 /// One-shot verification on the field `F`: the key decompressed and
 /// checked, then the signature's equation.
 ///
-/// Where the field inverts by divsteps, R is left compressed and [`verdict`]
-/// compares encodings: a square root and an inversion. Where it inverts by
-/// exponentiation, as the portable field does, that would be two
-/// exponentiations in a row, and the key and R are instead decompressed
-/// together, their exponentiations interleaved, which costs less. The
-/// verdicts are the same either way.
+/// Under `std`, the key and R are always decompressed together so their
+/// exponentiations overlap and verification can run the half-size 4-scalar
+/// equation (`[u0]B + [u1](2^128 B) + [v1](-A) + [v0](-R) == O`) in ~128
+/// doublings instead of 255. Without `std` (where no `2^128 B` table is held),
+/// fields with divsteps inversion keep R compressed and compare encodings.
 fn check_one_shot<F: Curve>(
     pk: &[u8; 32],
     big_r: &[u8; 32],
     k: &[u8; 32],
     s: &[u8; 32],
 ) -> OneShot {
+    #[cfg(feature = "std")]
+    let (a, r) = {
+        let (a, r) = Ext::<F>::decompress_pair(pk, big_r);
+        (a, Some(r))
+    };
+    #[cfg(not(feature = "std"))]
     let (a, r) = if F::CHEAP_INVERSION {
         (Ext::<F>::decompress(pk), None)
     } else {
@@ -1763,7 +2273,7 @@ fn check_one_shot<F: Curve>(
     };
     let a = match a {
         None => return OneShot::Key(KeyDecode::Malformed),
-        Some(a) if a.has_small_order() => return OneShot::Key(KeyDecode::SmallOrder),
+        Some(a) if has_small_order_curve(&a) => return OneShot::Key(KeyDecode::SmallOrder),
         Some(a) => a,
     };
     OneShot::Signature(match r {
@@ -1781,9 +2291,22 @@ fn verdict_decoded<F: Curve>(
 ) -> Check {
     match r {
         None => Check::RMalformed,
-        Some(r) if r.has_small_order() => Check::RSmallOrder,
-        Some(r) if left_side(neg_a, k, s).eq_projective(&r) => Check::Holds,
-        Some(_) => Check::Mismatch,
+        Some(r) if has_small_order_curve(&r) => Check::RSmallOrder,
+        Some(r) => {
+            #[cfg(feature = "std")]
+            if let Some(hs) = half_size_scalars(k, s) {
+                return if F::quad_mul(neg_a, &r.negate(), &hs).is_identity_projective() {
+                    Check::Holds
+                } else {
+                    Check::Mismatch
+                };
+            }
+            if left_side(neg_a, k, s).eq_projective(&r) {
+                Check::Holds
+            } else {
+                Check::Mismatch
+            }
+        }
     }
 }
 
@@ -1816,28 +2339,30 @@ fn check_equation<F: Curve>(
 /// like, and a correct signer's R, a multiple of the basepoint, never has
 /// one. Refused as dalek's `verify_strict` and libsodium do.
 ///
-/// R is not decompressed to find out. The left side is computed and
-/// compressed, and its encoding compared with R's bytes: an inversion,
-/// where decompressing R is a square root, nearly three times the cost.
-/// `compress` writes only canonical encodings, and a canonical encoding
-/// names one point, so the bytes are equal exactly when R decodes and is
-/// that point; and then R has small order exactly when the left side does.
-/// Only when they differ is R decoded, to say why: not a point, of small
-/// order, or a mismatch -- the verdicts, in the order, that decoding R
-/// first gave.
+/// Under `std`, R is decompressed so verification can run the half-size
+/// 4-scalar equation (`verdict_decoded`) in ~128 doublings instead of 255.
+/// Without `std`, the left side is computed and compressed and its encoding
+/// compared with R's bytes, decoding R only on mismatch to report why.
 fn verdict<F: Curve>(neg_a: &Ext<F>, big_r: &[u8; 32], k: &[u8; 32], s: &[u8; 32]) -> Check {
-    let lhs = left_side(neg_a, k, s);
-    if lhs.compress() == *big_r {
-        if lhs.has_small_order() {
-            Check::RSmallOrder
+    #[cfg(feature = "std")]
+    {
+        verdict_decoded(neg_a, Ext::<F>::decompress(big_r), k, s)
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let lhs = left_side(neg_a, k, s);
+        if lhs.compress() == *big_r {
+            if lhs.has_small_order() {
+                Check::RSmallOrder
+            } else {
+                Check::Holds
+            }
         } else {
-            Check::Holds
-        }
-    } else {
-        match Ext::<F>::decompress(big_r) {
-            None => Check::RMalformed,
-            Some(r) if r.has_small_order() => Check::RSmallOrder,
-            Some(_) => Check::Mismatch,
+            match Ext::<F>::decompress(big_r) {
+                None => Check::RMalformed,
+                Some(r) if r.has_small_order() => Check::RSmallOrder,
+                Some(_) => Check::Mismatch,
+            }
         }
     }
 }
@@ -3072,5 +3597,394 @@ field and point primitives, nanoseconds:"
             "    the same at dalek's 3M+4S and 7M:                      {:>6.0}",
             d * 7.0 + (aa + ab + 8.0) * 7.0
         );
+    }
+
+    /// Verify `half_size_scalars` satisfies `v0 * k == v1 (mod 8*L)`, `v0` odd,
+    /// `0 < v0 < 2^136`, `|v1| < 2^136`, and `u0 + u1*2^128 == (v0*s) mod L`
+    /// across edge scalars and random inputs, and that `k = L - 1` exercises
+    /// the `None` fallback cleanly.
+    #[test]
+    fn half_size_scalars_satisfy_the_exact_congruence_mod_8l() {
+        use ic_core::traits::internal::Digest;
+
+        // Verify EIGHT_L == 8 * L from scalar::L.
+        let mut eight_l_ref = [0u64; 4];
+        let mut carry = 0u64;
+        for (i, slot) in eight_l_ref.iter_mut().enumerate() {
+            let w = u64::from_le_bytes(scalar::L[8 * i..8 * i + 8].try_into().unwrap());
+            *slot = (w << 3) | carry;
+            carry = w >> 61;
+        }
+        assert_eq!(carry, 0);
+        assert_eq!(EIGHT_L, eight_l_ref);
+
+        // Exact 512-bit mod 8*L reduction by schoolbook shift-subtract.
+        let mod_8l = |x: [u64; 8]| -> [u64; 4] {
+            let mut rem = [0u64; 5];
+            for bit in (0..512).rev() {
+                let mut c = (x[bit / 64] >> (bit % 64)) & 1;
+                for limb in rem.iter_mut() {
+                    let next = *limb >> 63;
+                    *limb = (*limb << 1) | c;
+                    c = next;
+                }
+                let ge = rem[4] != 0 || ge_u256(&[rem[0], rem[1], rem[2], rem[3]], &EIGHT_L);
+                if ge {
+                    let mut borrow = 0u64;
+                    for i in 0..4 {
+                        let (d1, b1) = rem[i].overflowing_sub(EIGHT_L[i]);
+                        let (d2, b2) = d1.overflowing_sub(borrow);
+                        rem[i] = d2;
+                        borrow = u64::from(b1 | b2);
+                    }
+                    rem[4] -= borrow;
+                }
+            }
+            assert_eq!(rem[4], 0);
+            [rem[0], rem[1], rem[2], rem[3]]
+        };
+
+        let mul_256 = |a: [u64; 4], b: [u64; 4]| -> [u64; 8] {
+            let mut out = [0u64; 8];
+            for i in 0..4 {
+                let mut carry = 0u128;
+                for j in 0..4 {
+                    let p = u128::from(a[i]) * u128::from(b[j]) + u128::from(out[i + j]) + carry;
+                    out[i + j] = p as u64;
+                    carry = p >> 64;
+                }
+                out[i + 4] = carry as u64;
+            }
+            out
+        };
+
+        // Fallback edge: k = L - 1 produces r_2 = 8, t_2 = -8 (even) and huge t_3.
+        let mut l_minus_1 = scalar::L;
+        l_minus_1[0] -= 1;
+        assert!(
+            half_size_scalars(&l_minus_1, &[1u8; 32]).is_none(),
+            "k = L - 1 should cleanly take the fallback path"
+        );
+
+        let mut cases = Vec::new();
+        cases.push([0u8; 32]);
+        let mut one = [0u8; 32];
+        one[0] = 1;
+        cases.push(one);
+        let mut two = [0u8; 32];
+        two[0] = 2;
+        cases.push(two);
+        let mut l_minus_2 = scalar::L;
+        l_minus_2[0] -= 2;
+        cases.push(l_minus_2);
+        let mut p128 = [0u8; 32];
+        p128[16] = 1;
+        cases.push(p128);
+        let mut p128_m1 = [0u8; 32];
+        p128_m1[..16].fill(0xff);
+        cases.push(p128_m1);
+        let mut p128_p1 = p128;
+        p128_p1[0] = 1;
+        cases.push(p128_p1);
+
+        let n_rand = if cfg!(debug_assertions) { 400 } else { 5_000 };
+        for i in 0u32..n_rand {
+            let mut h = [0u8; 64];
+            h[..32].copy_from_slice(&ic_hash::Sha256::digest(&i.to_le_bytes()));
+            cases.push(scalar::reduce_wide(&h));
+        }
+
+        let mut hits = 0usize;
+        let mut neg_hits = 0usize;
+        for (idx, k) in cases.iter().enumerate() {
+            let mut s = [0u8; 32];
+            s[0] = (idx as u8).wrapping_mul(37).wrapping_add(5);
+            s[15] = (idx >> 3) as u8;
+            s[30] = 0x07;
+            let Some(hs) = half_size_scalars(k, &s) else {
+                continue;
+            };
+            hits += 1;
+            if hs.v1_neg {
+                neg_hits += 1;
+            }
+            assert_eq!(hs.v0[0] & 1, 1, "v0 must be odd for case {idx}");
+            assert!(hs.v0[2] < 256, "v0 >= 2^136 for case {idx}");
+            assert!(hs.v1[2] < 256, "|v1| >= 2^136 for case {idx}");
+            assert_eq!(hs.u0[2], 0);
+            assert_eq!(hs.u1[2], 0);
+
+            let mut k4 = [0u64; 4];
+            for j in 0..4 {
+                k4[j] = u64::from_le_bytes(k[8 * j..8 * j + 8].try_into().unwrap());
+            }
+            let v0_4 = [hs.v0[0], hs.v0[1], hs.v0[2], 0];
+            let v1_4 = [hs.v1[0], hs.v1[1], hs.v1[2], 0];
+            let prod = mod_8l(mul_256(v0_4, k4));
+            if hs.v1_neg {
+                // prod + v1_4 == 0 (mod 8*L).
+                let want = if v1_4 == [0; 4] {
+                    [0; 4]
+                } else {
+                    sub_u256(&EIGHT_L, &v1_4)
+                };
+                assert_eq!(prod, want, "v0*k == -|v1| (mod 8L) failed on case {idx}");
+            } else {
+                assert_eq!(prod, v1_4, "v0*k == +|v1| (mod 8L) failed on case {idx}");
+            }
+
+            // Check u0 + u1*2^128 == (v0 * s) mod L.
+            let mut v0_bytes = [0u8; 32];
+            for j in 0..3 {
+                v0_bytes[8 * j..8 * j + 8].copy_from_slice(&hs.v0[j].to_le_bytes());
+            }
+            let u_want = scalar::mul_add(&v0_bytes, &s, &[0u8; 32]);
+            let mut u_got = [0u8; 32];
+            u_got[0..8].copy_from_slice(&hs.u0[0].to_le_bytes());
+            u_got[8..16].copy_from_slice(&hs.u0[1].to_le_bytes());
+            u_got[16..24].copy_from_slice(&hs.u1[0].to_le_bytes());
+            u_got[24..32].copy_from_slice(&hs.u1[1].to_le_bytes());
+            assert_eq!(u_got, u_want, "u split mismatch on case {idx}");
+
+            // Check wnaf_half encodes v0 faithfully with NAF sparsity.
+            let (naf, len) = wnaf_half(&hs.v0, 4, false);
+            assert!(len <= 137);
+            let mut pos_sum = [0u64; 4];
+            let mut neg_sum = [0u64; 4];
+            for (pos, &d) in naf.iter().enumerate().take(len) {
+                if d != 0 {
+                    assert!(d & 1 != 0 && (-7..=7).contains(&d));
+                    for z in 1..4 {
+                        if pos + z < naf.len() {
+                            assert_eq!(naf[pos + z], 0);
+                        }
+                    }
+                    let term = shl_u256(&[u64::from(d.unsigned_abs()), 0, 0, 0], pos);
+                    if d > 0 {
+                        pos_sum = add_u256(&pos_sum, &term);
+                    } else {
+                        neg_sum = add_u256(&neg_sum, &term);
+                    }
+                }
+            }
+            assert!(ge_u256(&pos_sum, &neg_sum), "wnaf_half sum must be >= 0");
+            assert_eq!(
+                sub_u256(&pos_sum, &neg_sum),
+                [hs.v0[0], hs.v0[1], hs.v0[2], 0],
+                "wnaf_half mismatch on case {idx}"
+            );
+        }
+        assert!(hits > n_rand as usize * 99 / 100, "too many fallbacks");
+        assert!(neg_hits > 0 && neg_hits < hits, "both signs exercised");
+    }
+
+    /// Strict cofactorless semantics under half-size verification:
+    /// 1. A valid signature under a torsion-carrying public key `A' = [a]B + T_8`
+    ///    (with `R = [r]B - [k]T_8`, non-small-order) MUST verify as `Ok(())`
+    ///    (validates reducing `v0 * k == v1` mod `8 * L`, not mod `L`).
+    /// 2. Adding any non-trivial torsion point `T_2`, `T_4`, or `T_8` to a valid
+    ///    `R` MUST be rejected as `Check::Mismatch`, including for challenges
+    ///    where raw Euclid stops at an even `t` (validates the `v0` oddness
+    ///    guard: an even `v0` would annihilate `T_2` and falsely accept!).
+    /// 3. The `k = L - 1` fallback path accepts valid equations and rejects
+    ///    `R + T_2`.
+    #[cfg(feature = "std")]
+    #[test]
+    fn cofactorless_torsion_in_r_and_a_is_exact() {
+        // Order-2 point: (0, -1), encoding y = p - 1 with sign bit 0.
+        let mut t2_enc = [0xffu8; 32];
+        t2_enc[0] = 0xec;
+        t2_enc[31] = 0x7f;
+        let t2 = P::decompress(&t2_enc).expect("order-2 point");
+        assert!(!t2.eq_projective(&P::IDENTITY));
+        assert!(t2.double().eq_projective(&P::IDENTITY));
+
+        // Find an exact order-8 point T_8 (`[4]T_8 == T_2 != O`, `[8]T_8 == O`)
+        // by multiplying a curve point by L.
+        let t8 = {
+            let mut found = None;
+            for y0 in 2u8..=40 {
+                let mut enc = [0u8; 32];
+                enc[0] = y0;
+                if let Some(pt) = P::decompress(&enc) {
+                    let cand = pt.mul_scalar(&scalar::L);
+                    if cand.double().double().eq_projective(&t2) {
+                        found = Some(cand);
+                        break;
+                    }
+                }
+            }
+            found.expect("order-8 generator exists")
+        };
+        let t4 = t8.double();
+        assert!(!t4.eq_projective(&P::IDENTITY));
+        assert!(t4.double().eq_projective(&t2));
+
+        // 1. Valid real RFC 8032 signature with torsion-carrying key A' = [a]B + T_8.
+        let mut a_scalar = [0x33u8; 32];
+        a_scalar[0] &= 248;
+        a_scalar[31] &= 127;
+        a_scalar[31] |= 64;
+        let mut r_scalar = [0x55u8; 32];
+        r_scalar[31] = 0x05;
+        let a_prime = mul_basepoint(&a_scalar).add(&t8);
+        let r_prime = mul_basepoint(&r_scalar).add(&t8);
+        assert!(!a_prime.has_small_order());
+        assert!(!r_prime.has_small_order());
+        let pk_prime = a_prime.compress();
+        let big_r_prime = r_prime.compress();
+        // Find a message whose challenge k has k % 8 == 7 so -[k]T_8 = +T_8,
+        // giving [r + k*a]B - [k]([a]B + T_8) = [r]B + T_8 = R'.
+        let mut msg = [0u8; 4];
+        let mut k = [0u8; 32];
+        for n in 0u32..1000 {
+            msg = n.to_le_bytes();
+            k = hash_to_scalar(&[&big_r_prime, &pk_prime, &msg]);
+            if k[0] & 7 == 7 {
+                break;
+            }
+        }
+        assert_eq!(k[0] & 7, 7);
+        let s = scalar::mul_add(&k, &a_scalar, &r_scalar);
+        let mut sig = [0u8; 64];
+        sig[..32].copy_from_slice(&big_r_prime);
+        sig[32..].copy_from_slice(&s);
+        Ed25519::verify(&pk_prime, &msg, &sig).expect("valid torsion-key signature must pass");
+        let vk = Ed25519VerifyKey::from_bytes(&pk_prime).unwrap();
+        vk.verify(&msg, &sig)
+            .expect("held verify key must also accept valid torsion-key signature");
+
+        // Verify on both Fe and Fe64 directly, and reject R' + {T_2, T_4, T_8}.
+        fn check_both_fields(
+            pk: &[u8; 32],
+            big_r: &[u8; 32],
+            k: &[u8; 32],
+            s: &[u8; 32],
+            want: Check,
+        ) {
+            assert_eq!(
+                match check_one_shot::<Fe>(pk, big_r, k, s) {
+                    OneShot::Signature(c) => c,
+                    OneShot::Key(_) => panic!("Fe rejected valid key"),
+                },
+                want,
+                "Fe one-shot"
+            );
+            #[cfg(all(
+                target_arch = "x86_64",
+                not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+            ))]
+            if crate::fe64::available() {
+                assert_eq!(
+                    match check_one_shot::<crate::fe64::Fe64>(pk, big_r, k, s) {
+                        OneShot::Signature(c) => c,
+                        OneShot::Key(_) => panic!("Fe64 rejected valid key"),
+                    },
+                    want,
+                    "Fe64 one-shot"
+                );
+            }
+        }
+
+        check_both_fields(&pk_prime, &big_r_prime, &k, &s, Check::Holds);
+        for (label, tor) in [("T_2", t2), ("T_4", t4), ("T_8", t8)] {
+            let forged_r = r_prime.add(&tor).compress();
+            check_both_fields(&pk_prime, &forged_r, &k, &s, Check::Mismatch);
+            // Also under a standard prime-order key A = [a]B across 16
+            // challenges (so ~half hit raw-Euclid even `t1` and require the
+            // oddness guard to prevent `[even_v0]T_2 == O` forgery!).
+            let a_std = mul_basepoint(&a_scalar);
+            let pk_std = a_std.compress();
+            let r_std = mul_basepoint(&r_scalar);
+            let r_std_forged = r_std.add(&tor).compress();
+            for step in 0u8..16 {
+                let mut kc = hash_to_scalar(&[&[step], &pk_std, label.as_bytes()]);
+                if step == 15 {
+                    // Also test the k = L - 1 fallback path.
+                    kc = scalar::L;
+                    kc[0] -= 1;
+                }
+                let sc = scalar::mul_add(&kc, &a_scalar, &r_scalar);
+                check_both_fields(&pk_std, &r_std.compress(), &kc, &sc, Check::Holds);
+                check_both_fields(&pk_std, &r_std_forged, &kc, &sc, Check::Mismatch);
+            }
+        }
+    }
+
+    /// Diagnostic breakdown of the half-size verification path.
+    #[cfg(feature = "std")]
+    #[test]
+    #[ignore = "diagnostic, not a test"]
+    fn half_size_verify_costs() {
+        use std::time::Instant;
+        prepare_tables();
+        let seed = [0x77u8; 32];
+        let mut pk = [0u8; 32];
+        Ed25519::public_key(&seed, &mut pk).unwrap();
+        let mut sig = [0u8; 64];
+        let msg = b"benchmark message";
+        Ed25519::sign(&seed, msg, &mut sig).unwrap();
+        let big_r: [u8; 32] = sig[..32].try_into().unwrap();
+        let s: [u8; 32] = sig[32..].try_into().unwrap();
+        let k = hash_to_scalar(&[&big_r, &pk, msg]);
+        let time = |label: &str, n: u32, f: &mut dyn FnMut()| {
+            let mut best = f64::INFINITY;
+            for _ in 0..7 {
+                let t = Instant::now();
+                for _ in 0..n {
+                    f();
+                }
+                best = best.min(t.elapsed().as_secs_f64() / n as f64 * 1e6);
+            }
+            println!("{label:<32} {best:>8.2} us");
+        };
+        time("Ed25519::verify (one-shot)", 5000, &mut || {
+            Ed25519::verify(
+                core::hint::black_box(&pk),
+                core::hint::black_box(msg),
+                core::hint::black_box(&sig),
+            )
+            .unwrap();
+        });
+        let vk = Ed25519VerifyKey::from_bytes(&pk).unwrap();
+        time("Ed25519VerifyKey::verify", 5000, &mut || {
+            vk.verify(core::hint::black_box(msg), core::hint::black_box(&sig))
+                .unwrap();
+        });
+        time("half_size_scalars", 20_000, &mut || {
+            core::hint::black_box(half_size_scalars(
+                core::hint::black_box(&k),
+                core::hint::black_box(&s),
+            ));
+        });
+        #[cfg(all(
+            target_arch = "x86_64",
+            not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+        ))]
+        if crate::fe64::available() {
+            time("Fe64 decompress_pair", 5000, &mut || {
+                core::hint::black_box(Ext::<crate::fe64::Fe64>::decompress_pair(
+                    core::hint::black_box(&pk),
+                    core::hint::black_box(&big_r),
+                ));
+            });
+            let (a, r) = Ext::<crate::fe64::Fe64>::decompress_pair(&pk, &big_r);
+            let a = a.unwrap().negate();
+            let r = r.unwrap().negate();
+            let hs = half_size_scalars(&k, &s).unwrap();
+            if let Some(t) = crate::f51x4::Ifma::get() {
+                time("vector::quad_mul (IFMA)", 5000, &mut || {
+                    core::hint::black_box(vector::quad_mul(
+                        t,
+                        core::hint::black_box(&a),
+                        core::hint::black_box(&r),
+                        core::hint::black_box(&hs),
+                    ));
+                });
+                time("vector::has_small_order", 20_000, &mut || {
+                    core::hint::black_box(vector::has_small_order(t, core::hint::black_box(&a)));
+                });
+            }
+        }
     }
 }
