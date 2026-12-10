@@ -109,6 +109,61 @@ pub mod ct_probes {
         unsafe { super::avx2_512x2::compress_pair_bmi2(h, blocks) }
     }
 
+    /// One-shot SHA-512 over a fixed 64-byte message on AVX2+BMI2: in-register
+    /// tail padding and single-block register-ring compression.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2, BMI1 and BMI2.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2")]
+    pub unsafe fn sha512_digest_bmi2(h: &mut [u64; 8], data: &[u8; 64]) {
+        // SAFETY: as the caller guarantees.
+        unsafe { super::avx2_512x2::digest_bmi2(h, data) }
+    }
+
+    /// One-shot HMAC-SHA-512 over a fixed 64-byte message on AVX2+BMI2: pairs
+    /// `ipad` with the in-register padded tail block, runs `hmac_outer_bmi2`
+    /// deriving `opad` from `ipad` in registers and `outer_block_1` straight
+    /// from `inner_h`, and wipes the shared `W + K` area.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2, BMI1 and BMI2.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2")]
+    pub unsafe fn hmac_sha512_one_shot_bmi2(
+        inner_h: &mut [u64; 8],
+        outer_h: &mut [u64; 8],
+        ipad: &[u8; 128],
+        data: &[u8; 64],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe { super::avx2_512x2::hmac_one_shot_bmi2::<64>(inner_h, outer_h, ipad, data) }
+    }
+
+    /// Incremental HMAC-SHA-512 finalization over a fixed 64-byte buffered
+    /// tail on AVX2+BMI2: in-register tail padding, register-ring compression
+    /// on the inner tail, `outer_block_1` straight from `inner_h`, and
+    /// register-ring compression on the outer state.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2, BMI1 and BMI2.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,bmi1,bmi2")]
+    pub unsafe fn hmac_sha512_finish_bmi2(
+        inner_h: &mut [u64; 8],
+        tail: &[u8; 64],
+        total_len: u64,
+        outer_h: &mut [u64; 8],
+    ) {
+        // SAFETY: as the caller guarantees; `tail.len() == 64 < 128`.
+        unsafe {
+            super::avx2_512x2::hmac_finish_bmi2::<64>(inner_h, tail, u128::from(total_len), outer_h)
+        }
+    }
+
     /// HMAC-SHA256's two key-pad compressions, the outer pad made from the
     /// inner in registers.
     ///

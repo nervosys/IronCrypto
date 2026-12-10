@@ -345,6 +345,15 @@ pub fn ct_p384_fn_invert(a: &[u64; 6]) -> [u64; 6] {
     ic_ec::ct_probes::p384_fn_invert(a)
 }
 
+// Ed448 / X448's 448-bit field inversion by Bernstein-Yang divsteps, on every
+// 64-bit target: 21 written-out batches of 62 divsteps, straight-line with no
+// loop (assembly on x86-64, Rust `divstep` elsewhere).
+#[cfg(target_pointer_width = "64")]
+#[no_mangle]
+pub fn ct_safegcd_invert_448(a: &[u64; 7]) -> [u64; 7] {
+    ic_ec::ct_probes::safegcd_invert_448(a)
+}
+
 // Ed448's signing, portable on every target: the field, the table read and
 // the recoding of the secret nonce, the group operations, the windowed
 // multiplication, and the scalar arithmetic modulo L.
@@ -554,6 +563,14 @@ mod x86_p521 {
     ) {
         // SAFETY: never executed; compiled to be read.
         unsafe { p::scan_affine(out, entries, masks) }
+    }
+
+    /// # Safety
+    /// Requires BMI2 and ADX.
+    #[no_mangle]
+    pub unsafe fn ct_p521_adx_table_mul(windows: &p::Table, k: &[u8; 66]) -> [[u64; 9]; 3] {
+        // SAFETY: never executed; compiled to be read.
+        unsafe { p::table_mul(windows, k) }
     }
 }
 
@@ -2389,6 +2406,43 @@ mod x86_avx2_gaps {
         // SAFETY: forwards the `# Safety` precondition of the function above, which
         // requires AVX2, BMI1 and BMI2.
         unsafe { ic_hash::ct_probes::sha512_avx2_bmi2_compress2(h, blocks) }
+    }
+
+    /// # Safety
+    /// Requires AVX2, BMI1 and BMI2.
+    #[no_mangle]
+    pub unsafe fn ct_sha512_digest_bmi2(h: &mut [u64; 8], data: &[u8; 64]) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2, BMI1 and BMI2.
+        unsafe { ic_hash::ct_probes::sha512_digest_bmi2(h, data) }
+    }
+
+    /// # Safety
+    /// Requires AVX2, BMI1 and BMI2.
+    #[no_mangle]
+    pub unsafe fn ct_hmac_sha512_one_shot_bmi2(
+        inner_h: &mut [u64; 8],
+        outer_h: &mut [u64; 8],
+        ipad: &[u8; 128],
+        data: &[u8; 64],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2, BMI1 and BMI2.
+        unsafe { ic_hash::ct_probes::hmac_sha512_one_shot_bmi2(inner_h, outer_h, ipad, data) }
+    }
+
+    /// # Safety
+    /// Requires AVX2, BMI1 and BMI2.
+    #[no_mangle]
+    pub unsafe fn ct_hmac_sha512_finish_bmi2(
+        inner_h: &mut [u64; 8],
+        tail: &[u8; 64],
+        total_len: u64,
+        outer_h: &mut [u64; 8],
+    ) {
+        // SAFETY: forwards the `# Safety` precondition of the function above, which
+        // requires AVX2, BMI1 and BMI2.
+        unsafe { ic_hash::ct_probes::hmac_sha512_finish_bmi2(inner_h, tail, total_len, outer_h) }
     }
 }
 

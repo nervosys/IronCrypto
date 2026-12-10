@@ -72,12 +72,12 @@ To move the pin:
 ## What it checks
 
 Fifty-one exported probes call the actual implementations on every target,
-200 more on x86-64, seven more on aarch64, and 39 more on both 64-bit
-architectures (Ed448's twelve, P-521's six 58-bit field and recoding probes,
+204 more on x86-64, seven more on aarch64, and 40 more on both 64-bit
+architectures (Ed448's thirteen, P-521's six 58-bit field and recoding probes,
 the twelve 64-bit NIST probes, `ct_fe51_add`, and the eight portable P-256 and
-P-384 field probes). That is 290 on each x86-64 target (linux-gnu and Android),
-97 on each aarch64 target (linux-gnu, Android, iOS and the iOS simulator), and
-51 on each of the three 32-bit targets: 1,121 gating probe/target checks over
+P-384 field probes). That is 295 on each x86-64 target (linux-gnu and Android),
+98 on each aarch64 target (linux-gnu, Android, iOS and the iOS simulator), and
+51 on each of the three 32-bit targets: 1,135 gating probe/target checks over
 nine targets.
 Their public sizes and algorithm parameters are fixed; secret inputs remain
 runtime arguments.
@@ -128,10 +128,12 @@ release profile; this is not the workspace binary's overflow-checked profile.
   below. On x86-64 these are the 64-bit Barrett form, elsewhere the portable
   21-bit fold; see "Ed25519 signing on AVX2".
 - Ed448 signing on x86-64 and aarch64 only: the field's multiplication,
-  squaring, inversion and encoding, the table read and the recoding of the
-  secret nonce, the mixed addition and the doubling, the windowed
-  multiplication, and the scalar arithmetic modulo L. See "Ed448 on the
-  64-bit targets" below, which says why the 32-bit targets are not covered.
+  squaring, inversion (`ct_ed448_fe_invert`, plus the underlying 64-bit
+  Bernstein-Yang divsteps kernel `ct_safegcd_invert_448`) and encoding, the
+  table read and the recoding of the secret nonce, the mixed addition and the
+  doubling, the windowed multiplication, and the scalar arithmetic modulo L.
+  See "Ed448 on the 64-bit targets" and "Wave 2/3 remaining kernel probes"
+  below, which says why the 32-bit targets are not covered.
 - On x86-64 only, the Curve25519 backends that exist only there: the
   MULX/ADX field's multiplication, squaring, addition, subtraction,
   multiplication by 121666 and divstep inversion, each from and back to
@@ -168,11 +170,13 @@ release profile; this is not the workspace binary's overflow-checked profile.
   (`ct_p521_58_mul`, `ct_p521_58_square`, `ct_p521_58_double`,
   `ct_p521_58_add_affine`, `ct_p521_58_mul_scalar`, `ct_p521_digits6`) are read
   on both 64-bit targets, and on x86-64 its AVX2 affine generator-table scan
-  (`ct_p521_adx_scan_affine`, also `STACK_CLEAN`) and four-lane AVX-512 IFMA
-  field multiplication, window selection and variable-base scalar
+  (`ct_p521_adx_scan_affine`, also `STACK_CLEAN`), full 87-window fixed-base
+  MULX/ADX table multiplication (`ct_p521_adx_table_mul`), and four-lane
+  AVX-512 IFMA field multiplication, window selection and variable-base scalar
   multiplication (`ct_p521_ifma_mul4`, `ct_p521_ifma_select`,
-  `ct_p521_ifma_mul_scalar`); see "P-521 on a 58-bit field" and "Wave 3
-  EC/IFMA kernels and compiled-code probes" below.
+  `ct_p521_ifma_mul_scalar`); see "P-521 on a 58-bit field", "Wave 3
+  EC/IFMA kernels and compiled-code probes", and "Wave 2/3 remaining kernel
+  probes" below.
 - On both 64-bit targets, the divsteps inversions of P-384's field and
   scalar ring (`ct_p384_fp_invert`, `ct_p384_fn_invert`, the last the ECDSA
   nonce's since 2026-12-07) and P-256's field and scalar ring
@@ -243,12 +247,15 @@ release profile; this is not the workspace binary's overflow-checked profile.
 - On x86-64 only, on AVX2, P-256's generator table scan
   (`ct_p256_scan_avx2`), SHA-512's compression (`ct_sha512_avx2_compress`,
   and the same source compiled with BMI1 and BMI2,
-  `ct_sha512_avx2_bmi2_compress`; and two blocks at once, both schedules in
+  `ct_sha512_avx2_bmi2_compress`; two blocks at once, both schedules in
   `ymm` registers and `W + K` stored and wiped,
-  `ct_sha512_avx2_bmi2_compress2`) and
+  `ct_sha512_avx2_bmi2_compress2`; and the AVX2+BMI2 one-shot SHA-512 and
+  secret-key HMAC-SHA-512 kernels `ct_sha512_digest_bmi2`,
+  `ct_hmac_sha512_one_shot_bmi2`, `ct_hmac_sha512_finish_bmi2`) and
   ML-KEM's routines that see secrets (`ct_mlkem_avx2_*`, eleven; generated
   assembly since 2026-12-03). See "ML-KEM, P-256's table scan and SHA-512 on
-  AVX2" below, and its "ML-KEM's AVX2 kernels as generated assembly".
+  AVX2", "ML-KEM's AVX2 kernels as generated assembly", and "Wave 2/3
+  remaining kernel probes" below.
 - On x86-64 only, on AVX2, ML-DSA's NTT, inverse NTT and pointwise products
   (`ct_mldsa_avx2_*`, four), and signing's rounding and bound checks
   (`ct_mldsa_avx2_reduce`, `_w1_32`, `_w1_88`, `_z`, `_r0_32`, `_r0_88`,
@@ -8586,3 +8593,67 @@ feature-build checks (`+avx512f`: 1, `+bmi2+adx`: 4). Injecting a secret-driven
 branch into each of the six new probes (on x86-64, and on aarch64 for
 `ct_p521_digits6`) and an uncleared stack store into `ct_p521_adx_scan_affine`
 each failed the checker as expected.
+
+## Wave 2/3 remaining kernel probes, 2026-12-10
+
+Five more compiled-code probes were added to `scripts/ct-audit/src/lib.rs` and
+`scripts/check-ct.py` to close the remaining Wave 2/3 secret-path audit gaps
+(no existing checker rule or existing symbol ceiling was widened):
+
+- **Ed448 / X448 Bernstein-Yang divsteps inversion
+  (`ic-ec/src/nist/safegcd.rs::invert_448`, probed as
+  `ct_safegcd_invert_448`, all six 64-bit targets in `ED448`):** directly
+  probes `invert_448` modulo `2^448 - 2^224 - 1` (21 written-out 62-step
+  batches, 1,302 divsteps). Passes with 0 findings and 0 excuses on both
+  x86-64 targets and all four aarch64 targets.
+- **P-521 fixed-base MULX/ADX generator-table multiplication
+  (`ic-ec/src/nist/p521_58/adx.rs::table_mul_bytes_with`, probed as
+  `ct_p521_adx_table_mul`, x86-64):** shares the exact arithmetic of
+  `adx::table_mul` (recoding into 87 signed 6-bit digits, 86 incomplete
+  MULX/ADX mixed additions via `add_affine_known_inf` with `arith::barrier2`
+  over `acc_inf` and `keep`, `ws.zeroize()`, and digit 86's complete
+  addition) over a caller-supplied fixed window table. Excuses
+  `{"counter loop": 6, "constant memset": 1}` (2 loops in `digits6_p521`, the
+  1,216-byte memset for `ws`, the 86-window loop, the 32-entry `select_into`
+  scan, the 1,240-byte `ws.zeroize()` loop, and the 9-row `Fp::mul` loop in
+  digit 86's complete addition; 0 `stack copy`).
+- **AVX2+BMI2 SHA-512 one-shot and HMAC-SHA-512 kernels
+  (`ic-hash/src/sha2/avx2_512x2.rs`, probed as `ct_sha512_digest_bmi2`,
+  `ct_hmac_sha512_one_shot_bmi2`, and `ct_hmac_sha512_finish_bmi2` on fixed
+  64-byte inputs, x86-64):** covers `digest_bmi2`, `hmac_one_shot_bmi2`, and
+  `hmac_finish_bmi2` directly on secret HMAC keys and midstates. Because these
+  kernels are pure Rust AVX2/BMI2 intrinsics with no inline `asm!` blocks
+  (matching `ct_sha512_avx2_bmi2_compress2` and `ct_hmac_sha256_*`),
+  `X86_WIPED` / `X86_WIPED_ALL` stays at 60. Ceilings in `X86_EXCUSE_CEILINGS`:
+  - `ct_sha512_digest_bmi2`: `{"counter loop": 1}` (`digest_short_bmi2`'s
+    `cmpq $48` round-block loop).
+  - `ct_hmac_sha512_one_shot_bmi2`: `{"counter loop": 3, "renamed counter loop": 1}`
+    (the two `two_blocks_ymm!` loops `cmpq $688` and `cmpq $1528`,
+    `hmac_outer_bmi2`'s first loop `cmpq $688`, and `hmac_outer_bmi2`'s
+    second loop `cmpq $1528`).
+  - `ct_hmac_sha512_finish_bmi2`: `{"counter loop": 2}` (inner tail and outer
+    block `compress_regs_body!` `cmpq $48` loops).
+- **Scoped `"renamed counter loop"` rule (`scripts/check-ct.py`):** in
+  `hmac_outer_bmi2`'s second loop, LLVM initializes the round-table byte
+  offset (`movl $248, %r15d`), copies it across 64-bit GPRs before spilling
+  and reloading it around the loop body, steps `%rcx` by `$256`, and moves
+  `%rcx` back into `%r15` on the back edge. Rather than widening `"counter loop"`
+  for existing probes, `X86Body._renamed_counter` adds a separate rule name
+  using forward must-dataflow from a public immediate-initialized 64-bit
+  register (permitting only whole 64-bit `movq` register copies, non-escaping
+  stack spill/reload, and constant additions, and requiring every back edge to
+  deliver a stepped copy to the header register). Only probes that explicitly
+  budget `"renamed counter loop"` in `X86_EXCUSE_CEILINGS` (currently only
+  `ct_hmac_sha512_one_shot_bmi2`, ceiling 1) may use it.
+
+`python scripts/check-ct.py` (rustc 1.100.0) passes with 0 failures across all
+9 targets and both x86-64 feature builds: 295 probes on each x86-64 target (60
+checked for cleared vector registers, 8 `STACK_CLEAN`), 98 on each aarch64
+target, and 51 on each 32-bit target — 1,135 gating probe/target checks plus 5
+feature-build checks (`+avx512f`: 1, `+bmi2+adx`: 4). Break-checking confirmed
+rejection on every new probe: injecting a secret-dependent branch into
+`invert_448` failed `ct_safegcd_invert_448` on both x86-64 and aarch64, into
+`add_affine_known_inf` failed `ct_p521_adx_table_mul`, into `digest_short_bmi2`
+failed `ct_sha512_digest_bmi2`, into `hmac_outer_bmi2` failed
+`ct_hmac_sha512_one_shot_bmi2`, and into `hmac_finish_bmi2` failed
+`ct_hmac_sha512_finish_bmi2`.

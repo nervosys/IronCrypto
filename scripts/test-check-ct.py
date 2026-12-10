@@ -1544,6 +1544,224 @@ class SpilledCounterTests(unittest.TestCase):
         self.assertEqual(excused[(self.PROBE, "counter loop")], 1)
 
 
+class RenamedCounterTests(unittest.TestCase):
+    """The renamed-counter-loop rule: a loop counter started public in one
+    64-bit register, carried across whole 64-bit register copies and an
+    optional non-escaping spill slot, stepped by a constant, and returned
+    stepped to its header register on every back edge; accepted only under its
+    own rule name where budgeted in X86_EXCUSE_CEILINGS."""
+
+    X86 = "x86_64-unknown-linux-gnu"
+    PROBE = "ct_hmac_sha512_one_shot_bmi2"
+
+    HELPER = StackCopyTests.HELPER
+    WRITER = SpilledCounterTests.WRITER
+    KEEPER = SpilledCounterTests.KEEPER
+
+    def run_on(self, lines, probe=PROBE):
+        return StackCopyTests.run_on(self, lines, probe)
+
+    def run_with_writer(self, lines, probe=PROBE):
+        body = "".join(line + "\n" if line.endswith(":") else f"\t{line}\n" for line in lines)
+        if probe in audit.SYMBOLS:
+            asm = assembly("retq").replace(f"{probe}:\n\tretq\n", f"{probe}:\n{body}")
+        else:
+            asm = assembly("retq") + f"\n{probe}:\n{body}\t.size {probe}, .-{probe}\n"
+        asm += "\n" + self.HELPER + "\n" + self.WRITER + "\n" + self.KEEPER
+        excused = collections.Counter()
+        failures = audit.inspect(asm, self.X86, excused, only=[probe])
+        return failures + audit.over_ceiling(self.X86, excused), excused
+
+    # As `hmac_outer_bmi2`'s second loop compiles: the byte offset starts at
+    # 248 in %r15, passes through whole 64-bit register copies into a stack
+    # slot, reloads across register copies into %rcx for the step and compare,
+    # and returns stepped to %r15 on the back edge.
+    SHAPE = [
+        "movl $248, %r15d",
+        ".LBB0_1:",
+        "movq %r15, %r14",
+        "movq %r14, %rbp",
+        "movq %rbp, %r10",
+        "movq %r10, -24(%rsp)",
+        "movq (%rsi), %r15",
+        "movq (%rsi), %r14",
+        "movq (%rsi), %rbp",
+        "movq (%rsi), %r10",
+        "movq (%rsi), %rcx",
+        "movq -24(%rsp), %r14",
+        "movq %r14, %r12",
+        "movq %r12, %r15",
+        "movq %r15, %rcx",
+        "addq $256, %rcx",
+        "movq %rcx, %r15",
+        "cmpq $1528, %rcx",
+        "jne .LBB0_1",
+        "retq",
+    ]
+
+    def variant(self, old, new):
+        k = self.SHAPE.index(old)
+        return self.SHAPE[:k] + new + self.SHAPE[k + 1:]
+
+    def test_the_real_shape_passes(self):
+        failures, excused = self.run_on(self.SHAPE)
+        self.assertEqual(failures, [])
+        self.assertEqual(
+            excused,
+            collections.Counter({(self.PROBE, "renamed counter loop"): 1}),
+        )
+
+    def test_register_only_rename_without_spill_passes(self):
+        lines = [
+            "xorl %r15d, %r15d",
+            ".LBB0_1:",
+            "movq %r15, %rcx",
+            "movq (%rsi), %r15",
+            "addq $16, %rcx",
+            "movq %rcx, %r15",
+            "cmpq $64, %rcx",
+            "jne .LBB0_1",
+            "retq",
+        ]
+        failures, excused = self.run_on(lines)
+        self.assertEqual(failures, [])
+        self.assertEqual(
+            excused,
+            collections.Counter({(self.PROBE, "renamed counter loop"): 1}),
+        )
+
+    def test_scoping_and_ceiling_are_enforced(self):
+        # A probe not listed in X86_EXCUSE_CEILINGS excuses nothing.
+        failures, excused = self.run_on(self.SHAPE, "ct_reduce_q")
+        self.assertIn("ct_reduce_q: jne .LBB0_1", failures)
+        self.assertFalse(excused)
+        self.assertNotIn("ct_reduce_q", audit.X86_EXCUSE_CEILINGS)
+
+        # A probe that budgets only "counter loop" refuses a branch that
+        # needs "renamed counter loop" outright.
+        other = "ct_sha512_digest_bmi2"
+        self.assertNotIn("renamed counter loop", audit.X86_EXCUSE_CEILINGS[other])
+        failures, excused = self.run_on(self.SHAPE, other)
+        self.assertEqual(failures, [f"{other}: jne .LBB0_1"])
+        self.assertFalse(excused)
+
+        # The budgeted ceiling is 1; a second renamed counter loop fails.
+        self.assertEqual(audit.X86_EXCUSE_CEILINGS[self.PROBE]["renamed counter loop"], 1)
+        second = [line.replace(".LBB0_1", ".LBB0_2") for line in self.SHAPE]
+        failures, excused = self.run_on(self.SHAPE[:-1] + second)
+        self.assertEqual(excused[(self.PROBE, "renamed counter loop")], 2)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("more than the 1", failures[0])
+
+    def test_non_public_starts_are_rejected(self):
+        cases = {
+            "started from a loaded value": self.variant(
+                "movl $248, %r15d", ["movq (%rsi), %r15"]),
+            "started from an argument register": self.variant(
+                "movl $248, %r15d", ["movq %rdi, %r15"]),
+            "started from a caller register": self.variant(
+                "movl $248, %r15d", ["movq %rbx, %r15"]),
+            "started from a loaded value on one entry path": self.variant(
+                "movl $248, %r15d",
+                ["movl $248, %r15d", "testq %rax, %rax", "je .LBB0_9",
+                 "movq (%rsi), %r15", ".LBB0_9:"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines)
+                self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures, name)
+                self.assertFalse(excused.get((self.PROBE, "renamed counter loop")), (name, excused))
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (name, excused))
+
+    def test_unstepped_or_corrupted_back_edges_are_rejected(self):
+        cases = {
+            "never stepped": self.variant("addq $256, %rcx", []),
+            "unstepped copy returned to header register": self.variant(
+                "movq %rcx, %r15", ["movq %r14, %r15"]),
+            "unstepped on one internal branch": self.variant(
+                "addq $256, %rcx",
+                ["testq %rax, %rax", "je .LBB0_2", "addq $256, %rcx", ".LBB0_2:"]),
+            "secret moved into header register after compare": self.variant(
+                "jne .LBB0_1", ["movq (%rsi), %r15", "jne .LBB0_1"]),
+            "stepped by a non-constant register": self.variant(
+                "addq $256, %rcx", ["addq %rax, %rcx"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines)
+                self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures, name)
+                self.assertFalse(excused.get((self.PROBE, "renamed counter loop")), (name, excused))
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (name, excused))
+
+    def test_slot_overwrites_and_escapes_are_rejected(self):
+        v = self.variant
+        cases = {
+            "slot overwritten by non-counter register": v(
+                "movq -24(%rsp), %r14", ["movq %rax, -24(%rsp)", "movq -24(%rsp), %r14"]),
+            "slot partly overwritten": v(
+                "movq -24(%rsp), %r14", ["movb %al, -20(%rsp)", "movq -24(%rsp), %r14"]),
+            "slot overwritten through a copy of rsp": v(
+                "movq -24(%rsp), %r14",
+                ["movq %rsp, %r9", "movq %rax, -24(%r9)", "movq -24(%rsp), %r14"]),
+            "slot exchanged with a register": v(
+                "movq -24(%rsp), %r14", ["xchgq %rax, -24(%rsp)", "movq -24(%rsp), %r14"]),
+            "reloaded from another slot": v(
+                "movq -24(%rsp), %r14", ["movq -32(%rsp), %r14"]),
+            "slot address passed to an external call": v(
+                "movl $248, %r15d",
+                ["leaq -24(%rsp), %rdi", "callq elsewhere", "movl $248, %r15d"]),
+            "slot address passed to a function that writes through it in the loop": v(
+                "movq -24(%rsp), %r14",
+                ["leaq -24(%rsp), %rdi", "callq _RNv4test6writer", "movq -24(%rsp), %r14"]),
+            "slot address passed to a function that keeps it": v(
+                "movl $248, %r15d",
+                ["leaq -24(%rsp), %rdi", "callq _RNv4test6keeper", "movl $248, %r15d"]),
+            "slot address stored to memory": v(
+                "movl $248, %r15d",
+                ["leaq -24(%rsp), %rax", "movq %rax, (%rdi)", "movl $248, %r15d"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_with_writer(lines)
+                self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures, name)
+                self.assertFalse(excused.get((self.PROBE, "renamed counter loop")), (name, excused))
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (name, excused))
+
+    def test_broken_copy_chains_and_non_counter_flags_are_rejected(self):
+        v = self.variant
+        cases = {
+            "32-bit register copy breaks 64-bit chain": v(
+                "movq %r15, %r14", ["movl %r15d, %r14d"]),
+            "32-bit spill breaks 64-bit chain": v(
+                "movq %r10, -24(%rsp)", ["movl %r10d, -24(%rsp)"]),
+            "32-bit reload breaks 64-bit chain": v(
+                "movq -24(%rsp), %r14", ["movl -24(%rsp), %r14d"]),
+            "partial-width write clobbers copy register": v(
+                "movq %r12, %r15", ["movb %al, %r12b", "movq %r12, %r15"]),
+            "clobber breaks copy chain before back edge": v(
+                "movq %r12, %r15", ["movq (%rsi), %r12", "movq %r12, %r15"]),
+            "cmov injects secret into stepped register": v(
+                "addq $256, %rcx", ["cmovneq (%rsi), %rcx", "addq $256, %rcx"]),
+            "stack pointer adjusted inside loop": v(
+                "movq (%rsi), %rbp", ["pushq %rbx", "movq (%rsi), %rbp", "popq %rbx"]),
+            "branch reads non-counter compare flags": v(
+                "cmpq $1528, %rcx", ["cmpq $1528, %rax"]),
+            "branch compares counter against secret register": v(
+                "cmpq $1528, %rcx", ["cmpq %rax, %rcx"]),
+            "non-counter flag setter inserted before branch": v(
+                "jne .LBB0_1", ["testq %rax, %rax", "jne .LBB0_1"]),
+            "compare runs while register still holds secret": v(
+                "cmpq $1528, %rcx",
+                ["movq %rcx, %r15", "movq (%rsi), %rcx", "cmpq $1528, %rcx"]),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                failures, excused = self.run_on(lines)
+                self.assertIn(f"{self.PROBE}: jne .LBB0_1", failures, name)
+                self.assertFalse(excused.get((self.PROBE, "renamed counter loop")), (name, excused))
+                self.assertFalse(excused.get((self.PROBE, "counter loop")), (name, excused))
+
+
 class CounterStartTests(unittest.TestCase):
     """The counter rule on x86-64 requires the counter's value on every edge
     into the loop, and the register a counter is compared with, to be public:

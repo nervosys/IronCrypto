@@ -38,13 +38,15 @@
 mod kernels;
 
 use super::{digits5, select, window, Fe, Jac, Point, P521, WIDTH};
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 use super::{fp_to_words, words_to_fp};
+#[cfg(feature = "std")]
+use crate::nist::arith::Encoded;
+#[cfg(any(feature = "std", feature = "ct-probes"))]
+use crate::nist::arith::Field;
 use crate::nist::arith::Secret;
-#[cfg(feature = "std")]
-use crate::nist::arith::{Encoded, Field};
 use crate::nist::point::AffinePoint;
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 use crate::p521::Fp;
 use ic_core::Zeroize;
 use kernels::{H, P521_WS, QX, QY, R, SX, SY, SZ, X, Y, Z};
@@ -324,7 +326,7 @@ unsafe fn step(ws: &mut [u64; P521_WS], xs: &[Fe; 16], ys: &[Fe; 16], digit: i8)
 /// # Safety
 ///
 /// The CPU must support BMI2 and ADX.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 #[inline(always)]
 unsafe fn add_affine_known_inf(ws: &mut [u64; P521_WS], keep: u64, self_inf: u64) {
     // SAFETY: the caller guarantees BMI2 and ADX; QX..QX+9 and QY..QY+9 are
@@ -342,6 +344,46 @@ unsafe fn add_affine_known_inf(ws: &mut [u64; P521_WS], keep: u64, self_inf: u64
     }
 }
 
+/// Core of [`table_mul`], parameterised over window lookup so both the `std`
+/// `OnceLock` table and `ct-probes` fixed arrays run identical arithmetic.
+///
+/// # Safety
+///
+/// The CPU must support BMI2 and ADX.
+#[cfg(any(feature = "std", feature = "ct-probes"))]
+#[inline(always)]
+unsafe fn table_mul_bytes_with<'a, const E: usize>(
+    window_at: impl Fn(usize) -> &'a crate::nist::gentable::AffineWindow<P521, E>,
+    bytes: &[u8; 66],
+) -> Point<P521> {
+    let mut digits = Secret::new([0i8; 87]);
+    super::digits6_p521(bytes, &mut digits);
+    let mut ws = [0u64; P521_WS];
+    ws[X] = 1;
+    ws[Y] = 1;
+    let mut acc_inf = u64::MAX;
+    let mut xy = Secret::new(AffinePoint::<P521> {
+        x: Fp::ZERO,
+        y: Fp::ZERO,
+    });
+    for (i, &digit) in digits.iter().enumerate().take(86) {
+        window_at(i).select_into(digit, &mut xy);
+        let zero = (u64::from(digit as u8).wrapping_sub(1) >> 63).wrapping_neg();
+        ws[QX..QX + 9].copy_from_slice(&fp_to_words(&xy.x));
+        ws[QY..QY + 9].copy_from_slice(&fp_to_words(&xy.y));
+        // SAFETY: the caller guarantees BMI2 and ADX.
+        unsafe { add_affine_known_inf(&mut ws, zero, acc_inf) };
+        acc_inf &= zero;
+    }
+    let acc = Point::from_coordinates(
+        words_to_fp(&canonical(&slot(&ws, X))),
+        words_to_fp(&canonical(&slot(&ws, Y))),
+        words_to_fp(&canonical(&slot(&ws, Z))),
+    );
+    ws.zeroize();
+    window_at(86).add_to(&acc, digits[86], true, &mut xy)
+}
+
 /// `scalar * G` over P-521's 32-entry generator table on MULX/ADX, or `None`
 /// without BMI2 and ADX. Constant time in the scalar.
 ///
@@ -357,32 +399,8 @@ pub(super) fn table_mul<const E: usize>(
         return None;
     }
     let bytes = Secret::new(Encoded(scalar.to_bytes()));
-    let mut digits = Secret::new([0i8; 87]);
-    super::digits6_p521(&bytes.0, &mut digits);
-    let mut ws = [0u64; P521_WS];
-    ws[X] = 1;
-    ws[Y] = 1;
-    let mut acc_inf = u64::MAX;
-    let mut xy = Secret::new(AffinePoint::<P521> {
-        x: Fp::ZERO,
-        y: Fp::ZERO,
-    });
-    for (i, &digit) in digits.iter().enumerate().take(86) {
-        crate::nist::gentable::window(windows, i).select_into(digit, &mut xy);
-        let zero = (u64::from(digit as u8).wrapping_sub(1) >> 63).wrapping_neg();
-        ws[QX..QX + 9].copy_from_slice(&fp_to_words(&xy.x));
-        ws[QY..QY + 9].copy_from_slice(&fp_to_words(&xy.y));
-        // SAFETY: `available()` confirmed BMI2 and ADX.
-        unsafe { add_affine_known_inf(&mut ws, zero, acc_inf) };
-        acc_inf &= zero;
-    }
-    let acc = Point::from_coordinates(
-        words_to_fp(&canonical(&slot(&ws, X))),
-        words_to_fp(&canonical(&slot(&ws, Y))),
-        words_to_fp(&canonical(&slot(&ws, Z))),
-    );
-    ws.zeroize();
-    Some(crate::nist::gentable::window(windows, 86).add_to(&acc, digits[86], true, &mut xy))
+    // SAFETY: `available()` confirmed BMI2 and ADX.
+    Some(unsafe { table_mul_bytes_with(|i| crate::nist::gentable::window(windows, i), &bytes.0) })
 }
 
 /// `super::mul_scalar_bytes_portable`, or `None` when this CPU lacks BMI2
@@ -605,6 +623,23 @@ pub mod probes {
     pub unsafe fn scan_affine(out: &mut [u64; 18], entries: &[[u64; 18]; 32], masks: &[u64; 32]) {
         // SAFETY: the caller guarantees AVX2; `entries` and `masks` both have 32 items.
         unsafe { super::scan_avx2_18(out, entries, masks) }
+    }
+
+    /// Eighty-seven 32-entry P-521 affine generator-table windows, for
+    /// [`table_mul`].
+    pub struct Table([crate::nist::gentable::AffineWindow<P521, 32>; 87]);
+
+    /// `k * G` over P-521's 32-entry generator table on MULX/ADX
+    /// (`table_mul_bytes_with`), big-endian 66-byte scalar in, Jacobian `Fp`
+    /// words out.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support BMI2 and ADX.
+    pub unsafe fn table_mul(windows: &Table, k: &[u8; 66]) -> [[u64; 9]; 3] {
+        // SAFETY: the caller guarantees BMI2 and ADX.
+        let r = unsafe { super::table_mul_bytes_with(|i| &windows.0[i], k) };
+        [r.x().0, r.y().0, r.z().0]
     }
 }
 

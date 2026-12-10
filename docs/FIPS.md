@@ -570,12 +570,12 @@ so its name cannot imply more than it delivers.
 
 ## Compiled-code regression gate
 
-`scripts/check-ct.py` gates 1,121 probe/target checks over the actual
+`scripts/check-ct.py` gates 1,135 probe/target checks over the actual
 implementations with fat LTO: 51 fixed-parameter probes on each of nine targets
 (x86-64 Linux and Android, Cortex-M0, Cortex-M4, 32-bit RISC-V, and AArch64
-Linux, Android, iOS and the iOS simulator), 39 more on both 64-bit
-architectures, 200 more on each x86-64 target (290 per x86-64 target), and 7
-more on each AArch64 target (97 per AArch64 target; 51 per 32-bit target).
+Linux, Android, iOS and the iOS simulator), 40 more on both 64-bit
+architectures, 204 more on each x86-64 target (295 per x86-64 target), and 7
+more on each AArch64 target (98 per AArch64 target; 51 per 32-bit target).
 The first run caught secret-dependent branches in ML-DSA's rounding masks and
 ML-KEM compression, despite their arithmetic-only source. Input and output
 barriers now prevent those transformations in the tested builds. Removing the

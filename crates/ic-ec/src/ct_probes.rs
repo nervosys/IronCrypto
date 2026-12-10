@@ -1072,6 +1072,22 @@ pub fn p256_fn_invert(a: &[u64; 4]) -> [u64; 4] {
     crate::nist::safegcd::invert::<crate::p256::FnModulus>(a)
 }
 
+/// Ed448 / X448's field inversion by divsteps (`nist::safegcd::invert_448`),
+/// on seven little-endian 64-bit words modulo `p = 2^448 - 2^224 - 1`: 21
+/// written-out batches of 62 divsteps (1,302 steps). Words in and out, as
+/// [`p384_fp_invert`]. On every 64-bit target: x86-64 runs the divsteps in
+/// assembly (`safegcd_x86`), the others `safegcd::divstep`.
+#[cfg(all(not(ic_approved_only), target_pointer_width = "64", not(ic_limb32)))]
+#[inline(always)]
+pub fn safegcd_invert_448(a: &[u64; 7]) -> [u64; 7] {
+    struct Fp448Modulus;
+    impl crate::nist::safegcd::Modulus<8> for Fp448Modulus {
+        const INFO: crate::nist::safegcd::ModInfo<8> =
+            crate::nist::safegcd::ModInfo::new(crate::ed448::P_WORDS);
+    }
+    crate::nist::safegcd::invert_448::<Fp448Modulus>(a)
+}
+
 /// P-256's and P-384's point formulas on AVX-512 IFMA, the secret digit's
 /// read of a window of lane vectors, and the conversion back to the `Fp`
 /// form; see `nist::ifma`. The kernels are straight-line by construction;
