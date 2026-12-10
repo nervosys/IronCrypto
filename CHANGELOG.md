@@ -3,6 +3,108 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### For reviewers: constant-time audit rule changes
+
+What `scripts/check-ct.py` allows or requires that it did not in 0.9.0.
+No existing rule or existing symbol's ceiling was widened or modified;
+`scripts/test-check-ct.py` (152 tests) tests the new rule both ways.
+
+- **`"renamed counter loop"`** (new, x86-64, scoped by ceiling): excuses a
+  counted loop whose 64-bit counter begins at an immediate-initialized 64-bit
+  GPR on every entry edge and flows via whole 64-bit `movq` register copies,
+  optional non-escaping stack spill/reload, and constant steps back into the
+  header register on every back edge (`X86Body._renamed_counter` /
+  `_renamed_counter_from`). Only probes explicitly budgeting `"renamed counter
+  loop"` in `X86_EXCUSE_CEILINGS` may use it (currently only
+  `ct_hmac_sha512_one_shot_bmi2`, ceiling 1, for `hmac_outer_bmi2`'s second
+  loop). Tested in `scripts/test-check-ct.py`'s `RenamedCounterTests` across
+  positive shapes, scoping/ceiling enforcement, and 29 adversarial negative
+  subtests.
+
+### Changed
+
+- **Compiled-code CT probes (`scripts/check-ct.py`, `docs/CONSTANT_TIME.md`,
+  `docs/FIPS.md`):** added five probes closing remaining Wave 2/3 secret-path
+  kernel gaps — `ct_safegcd_invert_448` (all 6 64-bit targets, 0 excuses),
+  `ct_p521_adx_table_mul` (x86-64), `ct_sha512_digest_bmi2` (x86-64),
+  `ct_hmac_sha512_one_shot_bmi2` (x86-64), and `ct_hmac_sha512_finish_bmi2`
+  (x86-64) — bringing the gate to **1,135 gating probe/target checks** across
+  nine targets (295 per x86-64 target with 60 vector-register wipe checks
+  each, 98 per AArch64 target, 51 per 32-bit target) plus 5 x86-64
+  feature-build checks. All five probes were break-checked against injected
+  secret-dependent branches.
+
+### Performance
+
+All figures below are controlled interleaved A/B IronCrypto-vs-IronCrypto
+self-measurements on AMD Ryzen 9 9900X (`4c031c3` vs `integrate-0.10a`), with
+byte-identical outputs asserted.
+
+- **`ic_mldsa`: faster keygen (+ FIPS 140-3 PCT) and signing.**
+  - Overlapped `lanes::keygen_with_hash` computes `ExpandA`, `ExpandS`,
+    row-wise `t = A*s1 + s2`, `power2round_normalized_poly`, encoding, and
+    `tr = H(pk, 64)` in one `KeccakX4`/`KeccakX8` schedule while retaining the
+    public NTT matrix `A` in a single hosted `SignHeap` for the FIPS 140-3
+    §10.3.A.2 pairwise consistency test (`pct_with_held_matrix` verifies
+    `pk[..32] == sk[..32] == rho` in constant time, decodes all secret and
+    public components afresh from the finished `pk`/`sk` byte buffers, runs
+    full signing and verification, and zeroes/latches error state on any
+    mismatch; covered by a single 64 KiB `stack_scrub`, keeping
+    `keygen_streamed` zero-allocation).
+  - Added lockstep constant-time `lanes::expand_mask`, specialized `encode.rs`
+    word-level packing/unpacking across all 7 FIPS 204 widths, and
+    `eta`-specialized `rej_bounded_block`.
+  - Interleaved A/B medians: ML-DSA-44 keygen (+PCT) `124.2 -> 82.5 µs`
+    (`1.51x`), ML-DSA-65 keygen (+PCT) `105.1 -> 80.1 µs` (`1.31x`),
+    ML-DSA-87 keygen (+PCT) `135.0 -> 93.3 µs` (`1.45x`); ML-DSA-65 prepared
+    sign `84.5 -> 72.2 µs` (`1.17x`), ML-DSA-87 sign `64.5 -> 58.7 µs`
+    (`1.10x`), prepared sign `41.1 -> 38.1 µs` (`1.08x`).
+- **`ic_mlkem`: faster encapsulation (from bytes) and decapsulation (key held).**
+  - Added specialized `lanes::transposed_matrix_and_hash`, lockstep
+    `lanes::encryption_noise`, and lockstep `lanes::noise_and_j` (overlapping
+    `J(z || ct)` with re-encryption noise in one `KeccakX4` schedule), plus
+    constant-time AVX2 `decode_decompress`, multiply-free bitwise AVX2
+    `byte_encode`, AVX2 `Poly::sub_assign`, and direct borrowing of prepared
+    key vectors.
+  - Interleaved A/B medians: ML-KEM-768 encaps (bytes) `5.53 -> 4.48 µs`
+    (`1.23x`), encaps (held) `2.74 -> 2.12 µs` (`1.29x`), decaps (held)
+    `5.68 -> 4.44 µs` (`1.28x`); ML-KEM-1024 keygen `7.25 -> 6.14 µs`
+    (`1.18x`), encaps (bytes) `8.40 -> 6.55 µs` (`1.18–1.28x`), encaps (held)
+    `3.89 -> 2.93 µs` (`1.33x`), decaps (held) `7.60 -> 5.87 µs` (`1.29x`).
+- **`ic_ec`: DAG-scheduled homogeneous projective P-256 IFMA and fused 251-step X25519 IFMA ladder.**
+  - Switched P-256 IFMA `mul_scalar` and `joint_vartime` to homogeneous
+    projective `(X/Z, Y/Z)` DAG-scheduled kernels (`p256_proj_double_n`,
+    `p256_proj_add_ct`, `p256_proj_add_vt`, `p256_proj_madd_vt` over a static
+    `.bss` `G_PROJ_TABLE`, and unrolled DOIT `scan16_p256_asm` in `ymm0..15`),
+    dropping `p-256 ecdh agree` from `25.70 -> 17.83 µs` (`1.44x`) and
+    `p-256 ecdsa verify` from `26.98 -> 18.73 µs` (`1.44x`).
+  - Fused the 251-step clamped X25519 IFMA Montgomery ladder into
+    `f51x4::x25519_ladder_loop_asm` (restructured 3-round DAG with in-loop
+    public-index scalar bit extraction, eliminating the 2,008-byte `masks`
+    stack array and 255 per-step call round-trips), dropping `x25519 agree`
+    from `11.75 -> 9.93 µs` (`1.18x`).
+- **`ic_cipher`: faster short-message ChaCha20-Poly1305 on x86-64.**
+  - Added fused AVX-512VL/F short kernels (`short_pair_vl` with in-register
+    64 B XOR, `short_quad` for `65..=192 B` in `zmm0..5`), straight-line AVX2
+    `pair`/`two_pairs` assembly, 8-byte-aligned `PolyKeyBuf`/`PairBuf`/`QuadBuf`
+    avoiding dynamic stack realignment, and register-resident BMI2/ADX
+    `poly64::aead_tag` while preserving `vregs::Wipe` and dead-stack wiping.
+  - Interleaved A/B medians: 64 B seal `366.4 -> 506.1 MiB/s` (`1.38x`), 64 B
+    open `366.7 -> 488.3 MiB/s` (`1.33x`), 64 B seal with 13 B AAD
+    `346.3 -> 495.2 MiB/s` (`1.43x`), 128 B `438.4 -> 942.2 MiB/s` (`2.15x`),
+    192 B `629.3 -> 1,203.7 MiB/s` (`1.91x`).
+- **`ic_rsa`: fused full-window dual 1024-bit IFMA kernel and AVX-512F `select`.**
+  - Fused all 4 squarings (4-chain parallel symmetric squaring + 2-row
+    Montgomery reduction) and window multiply into `amm3x2` with exact
+    branch-free Kogge-Stone vector carry normalization (mutation-tested on
+    17/18-limb carry cascades in both stages), and replaced SSE2 `select` with
+    single-pass AVX-512F `vpternlogq` across 1024/1536/2048-bit CRT halves.
+  - Interleaved A/B medians: RSA-2048 PKCS#1 sign `207.0 -> 171.0 µs`
+    (`1.21x`), RSA-2048 PSS sign `198.8 -> 154.7 µs` (`1.29x`), with
+    RSA-3072/4096 signing also faster and zero regressions on verification.
+
 ## 0.9.0
 
 ### Added
