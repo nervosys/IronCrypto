@@ -31,9 +31,10 @@
 
 #![cfg(all(not(feature = "std"), not(miri), not(ic_approved_only)))]
 
-use ic_core::traits::{Aead, Mac, RandomSource};
+use ic_core::traits::{Aead, Mac, RandomSource, Xof};
 use ic_hpke::mlkem1024_p384 as hybrid;
 use ic_hpke::pq::{self, KeyPair, PqKem, Suite};
+use ic_hpke::{Aead as HpkeAead, Kdf};
 use ic_mac::HmacSha384;
 use std::hint::black_box;
 
@@ -406,7 +407,325 @@ fn run() -> Vec<String> {
             failures.push(format!("open_psk_in_place, key {seed:#x}: {hits:?}"));
         }
     }
+
+    // One-stage SHAKE128 (MLKEM768-P256 + AES-256-GCM) and SHAKE256
+    // (X-Wing + ChaCha20-Poly1305) suites in Base and PSK modes.
+    for (label, suite) in [
+        (
+            "shake128",
+            Suite::new(PqKem::MlKem768P256, Kdf::Shake128, HpkeAead::Aes256Gcm),
+        ),
+        (
+            "shake256",
+            Suite::new(PqKem::XWing, Kdf::Shake256, HpkeAead::ChaCha20Poly1305),
+        ),
+    ] {
+        check_one_stage_residue(label, suite, &mut failures);
+    }
     failures
+}
+
+fn length_prefixed(x: &[u8]) -> Vec<u8> {
+    let mut out = (x.len() as u16).to_be_bytes().to_vec();
+    out.extend_from_slice(x);
+    out
+}
+
+fn one_stage_labeled_derive(
+    kdf: Kdf,
+    suite: &[u8],
+    ikm: &[u8],
+    label: &[u8],
+    context: &[u8],
+    len: usize,
+) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(ikm);
+    msg.extend_from_slice(b"HPKE-v1");
+    msg.extend_from_slice(suite);
+    msg.extend_from_slice(&(label.len() as u16).to_be_bytes());
+    msg.extend_from_slice(label);
+    msg.extend_from_slice(&(len as u16).to_be_bytes());
+    msg.extend_from_slice(context);
+    let mut out = vec![0u8; len];
+    match kdf {
+        Kdf::Shake128 => {
+            let mut x = ic_hash::Shake128::default();
+            x.update(&msg);
+            x.finalize_xof(&mut out).unwrap();
+        }
+        Kdf::Shake256 => {
+            let mut x = ic_hash::Shake256::default();
+            x.update(&msg);
+            x.finalize_xof(&mut out).unwrap();
+        }
+        _ => unreachable!(),
+    }
+    out
+}
+
+#[inline(never)]
+fn one_stage_secrets(
+    suite: Suite,
+    kp: &KeyPair,
+    byte: u8,
+    with_psk: bool,
+) -> Vec<(String, Vec<u8>)> {
+    let eseed = vec![byte; suite.kem.randomness_len()];
+    let mut shared = [0u8; 32];
+    let ct = match suite.kem {
+        PqKem::MlKem768P256 => {
+            let mut ct = [0u8; ic_hpke::mlkem768_p256::CIPHERTEXT_LEN];
+            ic_hpke::mlkem768_p256::encapsulate_derand(
+                kp.public().try_into().unwrap(),
+                eseed.as_slice().try_into().unwrap(),
+                &mut ct,
+                &mut shared,
+            )
+            .unwrap();
+            ct.to_vec()
+        }
+        PqKem::XWing => {
+            let mut ct = [0u8; ic_hpke::xwing::CIPHERTEXT_LEN];
+            ic_hpke::xwing::encapsulate_derand(
+                kp.public().try_into().unwrap(),
+                eseed.as_slice().try_into().unwrap(),
+                &mut ct,
+                &mut shared,
+            )
+            .unwrap();
+            ct.to_vec()
+        }
+        _ => unreachable!(),
+    };
+    let suite_id = suite.suite_id();
+    let (mode, psk, psk_id): (u8, &[u8], &[u8]) = if with_psk {
+        (1, &PSK[..], PSK_ID)
+    } else {
+        (0, b"", b"")
+    };
+    let mut secrets = length_prefixed(psk);
+    secrets.extend_from_slice(&length_prefixed(&shared));
+    let mut ctx_bytes = vec![mode];
+    ctx_bytes.extend_from_slice(&length_prefixed(psk_id));
+    ctx_bytes.extend_from_slice(&length_prefixed(INFO));
+    let nk = suite.aead.key_len();
+    let nh = suite.kdf.nh();
+    let derived = one_stage_labeled_derive(
+        suite.kdf,
+        &suite_id,
+        &secrets,
+        b"secret",
+        &ctx_bytes,
+        nk + 12 + nh,
+    );
+    let key = derived[..nk].to_vec();
+    let base_nonce = derived[nk..nk + 12].to_vec();
+    let exporter = derived[nk + 12..].to_vec();
+
+    // Cross-check the hand-derived values against the library.
+    let mut a = [0x77u8; 64];
+    let mut ta = [0u8; 16];
+    let enc = if with_psk {
+        pq::seal_psk_in_place(
+            suite,
+            kp.public(),
+            INFO,
+            psk,
+            psk_id,
+            AAD,
+            &mut a,
+            &mut ta,
+            &mut Fixed(byte),
+        )
+        .unwrap()
+    } else {
+        pq::seal_in_place(
+            suite,
+            kp.public(),
+            INFO,
+            AAD,
+            &mut a,
+            &mut ta,
+            &mut Fixed(byte),
+        )
+        .unwrap()
+    };
+    assert_eq!(enc.as_bytes(), ct.as_slice(), "one-stage enc by hand");
+    let mut b = [0x77u8; 64];
+    let mut tb = [0u8; 16];
+    match suite.aead {
+        HpkeAead::Aes256Gcm => ic_cipher::Aes256Gcm::new(&key)
+            .unwrap()
+            .seal_detached(&base_nonce, AAD, &mut b, &mut tb)
+            .unwrap(),
+        HpkeAead::ChaCha20Poly1305 => ic_cipher::ChaCha20Poly1305::new(&key)
+            .unwrap()
+            .seal_detached(&base_nonce, AAD, &mut b, &mut tb)
+            .unwrap(),
+        HpkeAead::Aes128Gcm => ic_cipher::Aes128Gcm::new(&key)
+            .unwrap()
+            .seal_detached(&base_nonce, AAD, &mut b, &mut tb)
+            .unwrap(),
+    }
+    assert_eq!((a, ta), (b, tb), "one-stage key schedule by hand");
+    let (_, ctx) = if with_psk {
+        pq::setup_sender_psk_derand(suite, kp.public(), INFO, psk, psk_id, &eseed).unwrap()
+    } else {
+        pq::setup_sender_derand(suite, kp.public(), INFO, &eseed).unwrap()
+    };
+    let mut x = [0u8; 32];
+    ctx.export(b"ctx", &mut x).unwrap();
+    assert_eq!(
+        x.to_vec(),
+        one_stage_labeled_derive(suite.kdf, &suite_id, &exporter, b"sec", b"ctx", 32),
+        "one-stage exporter by hand"
+    );
+
+    let mut out = vec![("key".into(), key), ("exporter".into(), exporter)];
+    if !cfg!(debug_assertions) {
+        out.push(("base_nonce".into(), base_nonce));
+    }
+    if with_psk {
+        out.push(("psk".into(), PSK.to_vec()));
+    }
+    out
+}
+
+fn check_one_stage_residue(label: &str, suite: Suite, failures: &mut Vec<String>) {
+    for (seed, byte) in [(0x31u8, 0x5au8), (0xc4, 0xa3)] {
+        let kp = KeyPair::from_private(suite.kem, &[seed; 32]).unwrap();
+        let eseed = vec![byte; suite.kem.randomness_len()];
+
+        let base_secrets = one_stage_secrets(suite, &kp, byte, false);
+        let mut setup = || {
+            let got = pq::setup_sender_derand(suite, black_box(kp.public()), INFO, &eseed);
+            black_box(&got);
+        };
+        setup();
+        let hits = found(&image(&mut setup), &base_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_sender_derand ({label}), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let mut message = [0u8; 64];
+        let mut tag = [0u8; 16];
+        let mut enc = None;
+        let mut seal = || {
+            message = [0x77; 64];
+            let got = pq::seal_in_place(
+                suite,
+                black_box(kp.public()),
+                INFO,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut Fixed(byte),
+            );
+            enc = Some(got.unwrap());
+        };
+        seal();
+        let hits = found(&image(&mut seal), &base_secrets);
+        if !hits.is_empty() {
+            failures.push(format!("seal_in_place ({label}), key {seed:#x}: {hits:?}"));
+        }
+
+        let enc = enc.unwrap();
+        let sealed = message;
+        let mut open = || {
+            message = sealed;
+            pq::open_in_place(
+                suite,
+                &kp,
+                black_box(enc.as_bytes()),
+                INFO,
+                AAD,
+                &mut message,
+                &tag,
+            )
+            .unwrap();
+        };
+        open();
+        let img = image(&mut open);
+        assert_eq!(message, [0x77; 64], "open ({label})");
+        let hits = found(&img, &base_secrets);
+        if !hits.is_empty() {
+            failures.push(format!("open_in_place ({label}), key {seed:#x}: {hits:?}"));
+        }
+
+        let psk_secrets = one_stage_secrets(suite, &kp, byte, true);
+        let mut setup_psk = || {
+            let got = pq::setup_sender_psk_derand(
+                suite,
+                black_box(kp.public()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                &eseed,
+            );
+            black_box(&got);
+        };
+        setup_psk();
+        let hits = found(&image(&mut setup_psk), &psk_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_sender_psk_derand ({label}), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let mut enc_psk = None;
+        let mut seal_psk = || {
+            message = [0x77; 64];
+            let got = pq::seal_psk_in_place(
+                suite,
+                black_box(kp.public()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut Fixed(byte),
+            );
+            enc_psk = Some(got.unwrap());
+        };
+        seal_psk();
+        let hits = found(&image(&mut seal_psk), &psk_secrets);
+        if !hits.is_empty() {
+            failures.push(format!(
+                "seal_psk_in_place ({label}), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let enc_psk = enc_psk.unwrap();
+        let sealed_psk = message;
+        let mut open_psk = || {
+            message = sealed_psk;
+            pq::open_psk_in_place(
+                suite,
+                &kp,
+                black_box(enc_psk.as_bytes()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                AAD,
+                &mut message,
+                &tag,
+            )
+            .unwrap();
+        };
+        open_psk();
+        let img = image(&mut open_psk);
+        assert_eq!(message, [0x77; 64], "open_psk ({label})");
+        let hits = found(&img, &psk_secrets);
+        if !hits.is_empty() {
+            failures.push(format!(
+                "open_psk_in_place ({label}), key {seed:#x}: {hits:?}"
+            ));
+        }
+    }
 }
 
 #[test]

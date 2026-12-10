@@ -50,11 +50,12 @@
 //! with its own KDF (MLS cipher suites 1, 2 and 7) -- in all four RFC 9180
 //! modes: Base, PSK, Auth and AuthPSK. Six post-quantum and hybrid KEMs in
 //! [`pq`] (MLKEM1024-P384, MLKEM768-P256, X-Wing, ML-KEM-1024, ML-KEM-768 and
-//! ML-KEM-512), with HKDF-SHA256 or HKDF-SHA384, in Base and PSK modes
-//! (draft-ietf-hpke-pq-05 KEMs do not support Auth modes). The single-stage
-//! SHAKE/TurboSHAKE KDFs (`0x0010` to `0x0013`) and the export-only AEAD
-//! (`0xFFFF`) are not implemented rather than half-implemented. The export
-//! interface is here.
+//! ML-KEM-512), with HKDF-SHA256 (`0x0001`), HKDF-SHA384 (`0x0002`), or the
+//! one-stage SHAKE128 (`0x0010`) and SHAKE256 (`0x0011`) KDFs of
+//! draft-ietf-hpke-hpke-06, in Base and PSK modes (draft-ietf-hpke-pq-05 KEMs
+//! do not support Auth modes). The TurboSHAKE one-stage KDFs (`0x0012` and
+//! `0x0013`) and the export-only AEAD (`0xFFFF`) are not implemented rather
+//! than half-implemented. The export interface is here.
 //!
 //! # A recipient key held elsewhere
 //!
@@ -98,10 +99,11 @@
 extern crate std;
 
 use ic_cipher::{Aes128Gcm, Aes256Gcm, ChaCha20Poly1305};
-use ic_core::traits::internal::Mac;
+use ic_core::traits::internal::{Mac, Xof};
 use ic_core::traits::{Aead as AeadTrait, Algorithm, KeyAgreement, RandomSource, SelfTest};
 use ic_core::{ensure, Result, Zeroize, Zeroizing};
 use ic_ec::{EcdhP256, EcdhP384, X25519};
+use ic_hash::{Shake128, Shake256};
 use ic_mac::{HmacSha256, HmacSha384};
 
 pub mod composite_kem;
@@ -171,22 +173,29 @@ pub(crate) fn verify_psk_inputs(mode: Mode, psk: &[u8], psk_id: &[u8]) -> Result
     }
 }
 
-/// The KDFs this crate implements, RFC 9180 section 7.2: the key schedule's
-/// HKDF and, for a DHKEM, the KEM's own.
+/// The KDFs this crate implements: RFC 9180 section 7.2's two-stage HKDFs
+/// (`Sha256`, `Sha384`) and draft-ietf-hpke-hpke-06 section 7.2's one-stage
+/// SHAKE KDFs (`Shake128`, `Shake256`).
 ///
 /// A DHKEM suite fixes its KDF, so the DHKEM functions take none; the KEMs
 /// of [`pq`] leave it to the caller, who names it in a [`pq::Suite`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kdf {
-    /// HKDF-SHA256, identifier `0x0001`.
+    /// HKDF-SHA256, identifier `0x0001` (two-stage, `Nh = 32`).
     Sha256,
-    /// HKDF-SHA384, identifier `0x0002`.
+    /// HKDF-SHA384, identifier `0x0002` (two-stage, `Nh = 48`).
     Sha384,
+    /// SHAKE128, identifier `0x0010` (one-stage, `Nh = 32`,
+    /// draft-ietf-hpke-hpke-06).
+    Shake128,
+    /// SHAKE256, identifier `0x0011` (one-stage, `Nh = 64`,
+    /// draft-ietf-hpke-hpke-06).
+    Shake256,
 }
 
 /// The longest `Nh` among the KDFs here.
-pub(crate) const MAX_NH: usize = 48;
+pub(crate) const MAX_NH: usize = 64;
 
 impl Kdf {
     /// The KDF's HPKE identifier.
@@ -194,26 +203,50 @@ impl Kdf {
         match self {
             Self::Sha256 => 0x0001,
             Self::Sha384 => 0x0002,
+            Self::Shake128 => 0x0010,
+            Self::Shake256 => 0x0011,
         }
     }
 
     /// The KDF an HPKE identifier names, if this crate implements it.
     ///
-    /// `None` for anything else, the SHAKE and TurboSHAKE KDFs of
-    /// draft-ietf-hpke-hpke-06 (`0x0010` to `0x0013`) included.
+    /// `None` for anything else, including HKDF-SHA512 (`0x0003`) and the
+    /// TurboSHAKE KDFs of draft-ietf-hpke-hpke-06 (`0x0012` and `0x0013`).
     pub const fn from_id(id: u16) -> Option<Self> {
         match id {
             0x0001 => Some(Self::Sha256),
             0x0002 => Some(Self::Sha384),
+            0x0010 => Some(Self::Shake128),
+            0x0011 => Some(Self::Shake256),
             _ => None,
         }
     }
 
-    /// The hash length, `Nh`.
+    /// The hash/exporter-secret length, `Nh`.
     pub const fn nh(self) -> usize {
         match self {
             Self::Sha256 => 32,
             Self::Sha384 => 48,
+            Self::Shake128 => 32,
+            Self::Shake256 => 64,
+        }
+    }
+
+    /// Whether this KDF is a one-stage KDF (`draft-ietf-hpke-hpke-06` section
+    /// 4.4) rather than a two-stage extract-and-expand HKDF.
+    #[must_use]
+    pub const fn is_one_stage(self) -> bool {
+        matches!(self, Self::Shake128 | Self::Shake256)
+    }
+
+    /// The longest secret [`Context::export`] can produce under this KDF:
+    /// `255 * Nh` bytes for two-stage HKDFs, or `u16::MAX` (65,535) bytes for
+    /// one-stage SHAKE KDFs.
+    pub const fn max_export_len(self) -> usize {
+        match self {
+            Self::Sha256 => 255 * 32,
+            Self::Sha384 => 255 * 48,
+            Self::Shake128 | Self::Shake256 => u16::MAX as usize,
         }
     }
 
@@ -243,6 +276,9 @@ impl Kdf {
                     mac.update(part);
                 }
                 mac.finalize_into(out);
+            }
+            Self::Shake128 | Self::Shake256 => {
+                return Err(ic_core::err!(Internal, "hpke hmac called on one-stage kdf"));
             }
         }
         Ok(())
@@ -616,19 +652,32 @@ impl Context {
     /// The exporter, `Context.Export`: `out.len()` bytes bound to this context
     /// and to `exporter_context`.
     ///
-    /// Up to `255 * Nh` bytes -- [`MAX_EXPORT_LEN`] for the X25519 suite,
-    /// [`p384::MAX_EXPORT_LEN`] for P-384; longer is refused with
-    /// `InvalidLength`.
+    /// Up to [`Kdf::max_export_len`] bytes: `255 * Nh` for two-stage HKDFs
+    /// ([`MAX_EXPORT_LEN`] for the X25519 suite, [`p384::MAX_EXPORT_LEN`] for
+    /// P-384), and `u16::MAX` (65,535) bytes for one-stage SHAKE KDFs; longer
+    /// is refused with `InvalidLength`.
     pub fn export(&self, exporter_context: &[u8], out: &mut [u8]) -> Result<()> {
         ic_core::module::operational()?;
-        labeled_expand(
-            self.kdf,
-            &self.suite,
-            &self.exporter_secret.get()[..self.kdf.nh()],
-            b"sec",
-            &[exporter_context],
-            out,
-        )
+        let secret = &self.exporter_secret.get()[..self.kdf.nh()];
+        if self.kdf.is_one_stage() {
+            labeled_derive(
+                self.kdf,
+                &self.suite,
+                &[secret],
+                b"sec",
+                &[exporter_context],
+                out,
+            )
+        } else {
+            labeled_expand(
+                self.kdf,
+                &self.suite,
+                secret,
+                b"sec",
+                &[exporter_context],
+                out,
+            )
+        }
     }
 }
 
@@ -1367,11 +1416,13 @@ pub(crate) fn key_schedule_mode(
     ))
 }
 
-/// `KeySchedule` in any RFC 9180 mode into `slot`: the context is stored
-/// there unkeyed, and the base nonce, the exporter secret and the AEAD's
-/// keyed state are written into it where it lies. On failure `slot` may hold
-/// a partly filled context, which wipes itself as it drops; it seals and
-/// opens nothing until the AEAD is keyed.
+/// `KeySchedule` in any RFC 9180 mode into `slot` (two-stage HKDF per RFC 9180
+/// section 5.1, or one-stage `CombineSecrets_OneStage` per
+/// draft-ietf-hpke-hpke-06 section 5.1): the context is stored there unkeyed,
+/// and the base nonce, the exporter secret and the AEAD's keyed state are
+/// written into it where it lies. On failure `slot` may hold a partly filled
+/// context, which wipes itself as it drops; it seals and opens nothing until
+/// the AEAD is keyed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn key_schedule_mode_into(
     mode: Mode,
@@ -1387,6 +1438,37 @@ pub(crate) fn key_schedule_mode_into(
     verify_psk_inputs(mode, psk, psk_id)?;
     let suite = suite_id(kem_id, kdf, aead);
     let nh = kdf.nh();
+
+    if kdf.is_one_stage() {
+        let psk_len = i2osp2(psk.len(), "hpke psk longer than u16::MAX")?;
+        let ss_len = i2osp2(
+            shared_secret.len(),
+            "hpke shared secret longer than u16::MAX",
+        )?;
+        let psk_id_len = i2osp2(psk_id.len(), "hpke psk_id longer than u16::MAX")?;
+        let info_len = i2osp2(info.len(), "hpke info longer than u16::MAX")?;
+        let mode_byte = [mode as u8];
+
+        let nk = aead.key_len();
+        let total = nk + NONCE_LEN + nh;
+        let mut secret = Zeroizing::new([0u8; 32 + NONCE_LEN + MAX_NH]);
+        let derived = &mut secret.get_mut()[..total];
+        labeled_derive(
+            kdf,
+            &suite,
+            &[&psk_len, psk, &ss_len, shared_secret],
+            b"secret",
+            &[&mode_byte, &psk_id_len, psk_id, &info_len, info],
+            derived,
+        )?;
+
+        let context = slot.insert(Context::unkeyed(kdf, aead, suite));
+        let (key, rest) = derived.split_at(nk);
+        let (base_nonce, exporter_secret) = rest.split_at(NONCE_LEN);
+        context.base_nonce.get_mut().copy_from_slice(base_nonce);
+        context.exporter_secret.get_mut()[..nh].copy_from_slice(exporter_secret);
+        return context.cipher.key_in_place(key);
+    }
 
     let mut psk_id_hash = [0u8; MAX_NH];
     labeled_extract(
@@ -1437,6 +1519,94 @@ pub(crate) fn key_schedule_mode_into(
     let key = &mut key.get_mut()[..aead.key_len()];
     labeled_expand(kdf, &suite, secret, b"key", &[ksc], key)?;
     context.cipher.key_in_place(key)
+}
+
+/// Encode `len` as two big-endian bytes (`I2OSP(len, 2)`), refusing anything
+/// above `u16::MAX` with `InvalidLength`.
+fn i2osp2(len: usize, msg: &'static str) -> Result<[u8; 2]> {
+    u16::try_from(len)
+        .map(u16::to_be_bytes)
+        .map_err(|_| ic_core::Error::new(ic_core::ErrorKind::InvalidLength, msg))
+}
+
+/// Bytes of stack scrubbed below [`labeled_derive`] after the SHAKE sponge
+/// finishes, in both `std` and `no_std` builds (matching `ic-mac`'s KMAC
+/// scrub). The scalar `keccak_f1600` permutation spills output lanes onto its
+/// dead stack frame, and in unoptimised builds `copy_words_out` spills an
+/// 8-byte word; running the sponge in an `#[inline(never)]` callee and
+/// scrubbing 2 KiB on return clears those dead frames before returning.
+const LABELED_DERIVE_SCRUB: usize = 2048;
+
+/// One-stage `LabeledDerive(ikm, label, context, L)`, draft-ietf-hpke-hpke-06
+/// section 4.4: `out.len()` bytes of SHAKE128 or SHAKE256 over
+/// `ikm || "HPKE-v1" || suite_id || I2OSP(len(label), 2) || label ||
+/// I2OSP(L, 2) || context`, with `ikm` and `context` streamed in parts so no
+/// concatenation buffer is allocated.
+pub(crate) fn labeled_derive(
+    kdf: Kdf,
+    suite: &[u8],
+    ikm: &[&[u8]],
+    label: &[u8],
+    context: &[&[u8]],
+    out: &mut [u8],
+) -> Result<()> {
+    let outcome = labeled_derive_unscrubbed(kdf, suite, ikm, label, context, out);
+    ic_core::stack_scrub::<LABELED_DERIVE_SCRUB>();
+    outcome
+}
+
+#[inline(never)]
+fn labeled_derive_unscrubbed(
+    kdf: Kdf,
+    suite: &[u8],
+    ikm: &[&[u8]],
+    label: &[u8],
+    context: &[&[u8]],
+    out: &mut [u8],
+) -> Result<()> {
+    let label_len = i2osp2(
+        label.len(),
+        "hpke labeled derive label longer than u16::MAX",
+    )?;
+    let out_len = i2osp2(out.len(), "hpke labeled derive output longer than u16::MAX")?;
+    match kdf {
+        Kdf::Shake128 => {
+            let mut x = Shake128::default();
+            for part in ikm {
+                <Shake128 as Xof>::update(&mut x, part);
+            }
+            <Shake128 as Xof>::update(&mut x, b"HPKE-v1");
+            <Shake128 as Xof>::update(&mut x, suite);
+            <Shake128 as Xof>::update(&mut x, &label_len);
+            <Shake128 as Xof>::update(&mut x, label);
+            <Shake128 as Xof>::update(&mut x, &out_len);
+            for part in context {
+                <Shake128 as Xof>::update(&mut x, part);
+            }
+            x.finalize_xof_in_place(out);
+            Ok(())
+        }
+        Kdf::Shake256 => {
+            let mut x = Shake256::default();
+            for part in ikm {
+                <Shake256 as Xof>::update(&mut x, part);
+            }
+            <Shake256 as Xof>::update(&mut x, b"HPKE-v1");
+            <Shake256 as Xof>::update(&mut x, suite);
+            <Shake256 as Xof>::update(&mut x, &label_len);
+            <Shake256 as Xof>::update(&mut x, label);
+            <Shake256 as Xof>::update(&mut x, &out_len);
+            for part in context {
+                <Shake256 as Xof>::update(&mut x, part);
+            }
+            x.finalize_xof_in_place(out);
+            Ok(())
+        }
+        Kdf::Sha256 | Kdf::Sha384 => Err(ic_core::err!(
+            Internal,
+            "hpke labeled derive called on two-stage kdf"
+        )),
+    }
 }
 
 /// `"KEM" || I2OSP(kem_id, 2)`.
@@ -1635,6 +1805,76 @@ mod tests {
         }
         for id in [0x0000, 0x0004, 0xFFFF] {
             assert_eq!(Aead::from_id(id), None, "{id:#06x}");
+        }
+        for (kdf, id, nh, one_stage, max_exp) in [
+            (Kdf::Sha256, 0x0001, 32, false, 255 * 32),
+            (Kdf::Sha384, 0x0002, 48, false, 255 * 48),
+            (Kdf::Shake128, 0x0010, 32, true, u16::MAX as usize),
+            (Kdf::Shake256, 0x0011, 64, true, u16::MAX as usize),
+        ] {
+            assert_eq!(kdf.id(), id);
+            assert_eq!(Kdf::from_id(id), Some(kdf));
+            assert_eq!(kdf.nh(), nh);
+            assert_eq!(kdf.is_one_stage(), one_stage);
+            assert_eq!(kdf.max_export_len(), max_exp);
+        }
+        for id in [0x0000, 0x0003, 0x0012, 0x0013, 0xFFFF] {
+            assert_eq!(Kdf::from_id(id), None, "{id:#06x}");
+        }
+    }
+
+    /// One-stage `LabeledDerive` and `CombineSecrets_OneStage` refuse any
+    /// length-prefixed input or output above `u16::MAX` rather than truncating.
+    #[test]
+    fn one_stage_u16_bounds_are_enforced_internally() {
+        let too_long = std::vec![0x5au8; u16::MAX as usize + 1];
+        let mut out_ok = [0u8; 32];
+        let mut out_too_long = std::vec![0u8; u16::MAX as usize + 1];
+        for kdf in [Kdf::Shake128, Kdf::Shake256] {
+            assert_eq!(
+                labeled_derive(
+                    kdf,
+                    b"HPKE\x00\x50\x00\x10\x00\x02",
+                    &[b"ikm"],
+                    &too_long,
+                    &[],
+                    &mut out_ok
+                )
+                .unwrap_err()
+                .kind(),
+                ic_core::ErrorKind::InvalidLength
+            );
+            assert_eq!(
+                labeled_derive(
+                    kdf,
+                    b"HPKE\x00\x50\x00\x10\x00\x02",
+                    &[b"ikm"],
+                    b"sec",
+                    &[],
+                    &mut out_too_long
+                )
+                .unwrap_err()
+                .kind(),
+                ic_core::ErrorKind::InvalidLength
+            );
+            let mut slot = None;
+            assert_eq!(
+                key_schedule_mode_into(
+                    Mode::Base,
+                    0x0050,
+                    kdf,
+                    Aead::Aes256Gcm,
+                    &too_long,
+                    b"",
+                    b"",
+                    b"",
+                    &mut slot,
+                )
+                .unwrap_err()
+                .kind(),
+                ic_core::ErrorKind::InvalidLength
+            );
+            assert!(slot.is_none());
         }
     }
 
