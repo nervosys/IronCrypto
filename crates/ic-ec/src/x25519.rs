@@ -543,7 +543,7 @@ mod tests {
                     None => unreachable!("checked above"),
                 }
             }
-            v.push(("four lanes, IFMA", four_lane, false));
+            v.push(("four lanes, IFMA", four_lane, true));
         }
         v
     }
