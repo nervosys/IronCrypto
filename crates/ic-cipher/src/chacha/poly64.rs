@@ -65,12 +65,14 @@
 /// Also the AEAD's state on its stitched AVX2 path
 /// (`ChaCha20Poly1305::stitched`), whose eight-block kernel absorbs with
 /// [`State::block`] between its rounds.
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 pub(crate) struct State {
     h: [u64; 3],
     r: [u64; 3],
     s: [u64; 2],
 }
 
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 impl Drop for State {
     fn drop(&mut self) {
         for w in &mut self.h {
@@ -146,6 +148,7 @@ fn mul(a: u64, b: u64) -> u128 {
     a as u128 * b as u128
 }
 
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 impl State {
     #[cfg(feature = "std")]
     #[inline(always)]
@@ -189,8 +192,8 @@ impl State {
 }
 
 /// Register-resident one-shot step for [`aead_tag`]: same arithmetic as
-/// [`State::block`], kept in local variables so LLVM does not allocate a
-/// dummy stack frame solely to run [`State::drop`].
+/// `State::block`, kept in local variables so LLVM does not allocate a
+/// dummy stack frame solely to run `State::drop`.
 #[inline(always)]
 fn step(h: (u64, u64, u64), r: (u64, u64, u64), m0: u64, m1: u64) -> (u64, u64, u64) {
     let (h0, h1, h2) = h;

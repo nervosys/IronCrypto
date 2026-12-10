@@ -17,10 +17,10 @@ phone, and neither iOS target has executed anywhere.
 
 | Target | Built | Gated | Executed |
 | --- | --- | --- | --- |
-| `x86_64-linux-android` | `std` and `no_std` | 295 probes, 0 failures | **emulator (native, 2026-12-10)**: Android 16 QPR2 (API 36.1) x86_64 emulator; 159/159 self-tests + integrity, 124 test binaries (2,285 passed, 0 failed, 51 ignored, 26 source-tree skipped) plus 15 release-mode `std`/`no_std` residue and stack-scrub binaries (33 passed, 0 failed); no physical phone |
-| `aarch64-linux-android` | `std` and `no_std`; ARMv8 backends | 98 probes, 0 failures | **emulator (translated, 2026-12-10)**: same API 36.1 x86_64 emulator via `libndk_translation.so`; default features 159/159 self-tests + integrity, 124 test binaries (2,110 passed, 0 failed, 38 ignored, 26 source-tree skipped); with `aarch64-crypto` 10 test binaries across `ic-core`/`ic-cipher`/`ic-hash`/`ic-fips` (308 passed, 0 failed, 3 ignored, 1 skipped; ARMv8 AES and PMULL GHASH exercised, SHA-2 and DIT absent); function evidence only, no arm64 CPU or physical phone |
-| `aarch64-apple-ios` | `std` and `no_std`; ARMv8 backends | 98 probes, 0 failures | **not executed**: no Mac, no device |
-| `aarch64-apple-ios-sim` | `std` and `no_std`; ARMv8 backends | 98 probes, 0 failures | **not executed**: no Mac; `scripts/ios-sim-test.sh` is written for one, not yet run |
+| `x86_64-linux-android` | `std` and `no_std` | 324 probes, 0 failures | **emulator (native, 2026-12-10)**: Android 16 QPR2 (API 36.1) x86_64 emulator; 159/159 self-tests + integrity, 124 test binaries (2,285 passed, 0 failed, 51 ignored, 26 source-tree skipped) plus 15 release-mode `std`/`no_std` residue and stack-scrub binaries (33 passed, 0 failed); no physical phone |
+| `aarch64-linux-android` | `std` and `no_std`; ARMv8 backends | 107 probes, 0 failures | **emulator (translated, 2026-12-10)**: same API 36.1 x86_64 emulator via `libndk_translation.so`; default features 159/159 self-tests + integrity, 124 test binaries (2,110 passed, 0 failed, 38 ignored, 26 source-tree skipped); with `aarch64-crypto` 10 test binaries across `ic-core`/`ic-cipher`/`ic-hash`/`ic-fips` (308 passed, 0 failed, 3 ignored, 1 skipped; ARMv8 AES and PMULL GHASH exercised, SHA-2 and DIT absent); function evidence only, no arm64 CPU or physical phone |
+| `aarch64-apple-ios` | `std` and `no_std`; ARMv8 backends | 107 probes, 0 failures | **not executed**: no Mac, no device |
+| `aarch64-apple-ios-sim` | `std` and `no_std`; ARMv8 backends | 107 probes, 0 failures | **not executed**: no Mac; `scripts/ios-sim-test.sh` is written for one, not yet run |
 
 Toolchain: rustc 1.100.0; Android NDK r27c (27.2.12479018), linking at API
 level 21. `scripts/check.sh` builds all four on every full run, and
@@ -91,7 +91,7 @@ linking at API level 21.
 
 - **`x86_64-linux-android` (native on the emulator).** `cargo build --workspace --lib`,
   `cargo clippy --workspace --lib -- -D warnings`, the `no_std` facade
-  build, and 295 constant-time probes (60 checked for cleared vector
+  build, and 324 constant-time probes (66 checked for cleared vector
   registers, 0 failures). Executed via `scripts/android-test.sh`:
   - `ic selftest`: 159 passed, 0 failed; integrity check passed.
   - `ic capabilities`: `hardware-accelerated` (`fastBulkSymmetric: true`,
@@ -128,7 +128,7 @@ linking at API level 21.
     and `ic-rsa` `no_std_residue`).
 - **`aarch64-linux-android` (translated on the same API 36.1 x86_64 emulator).**
   The same build, `clippy --lib`, and `no_std` checks, plus the ARMv8 backends
-  build and 98 constant-time probes (0 failures). Executed via
+  build and 107 constant-time probes (0 failures). Executed via
   `scripts/android-test.sh --target aarch64-linux-android`, where standalone
   arm64 ELF binaries ran through `libndk_translation.so`
   (`ndk_translation_program_runner_binfmt_misc_arm64`) — **function evidence
@@ -228,7 +228,7 @@ only on macOS, and a device needs a signed app. So:
 
 - **`aarch64-apple-ios`.** `cargo build --workspace --lib` and the
   `no_std` facade build, the ARMv8 backends included. The compiled probes
-  were read: 98 probes, 0 failures. Mach-O is translated for the checker by
+  were read: 107 probes, 0 failures. Mach-O is translated for the checker by
   `macho_to_elf`, and NEON is printed in generic syntax.
 - **`aarch64-apple-ios-sim`.** The same, and the test code type-checks for
   it. `scripts/ios-sim-test.sh` has not run. That script boots a
@@ -265,7 +265,7 @@ extension. On the three aarch64 phone targets:
 
 - **Built.** `scripts/check.sh` builds `ic-cipher` and `ic-hash` with both
   features for each, on every full run.
-- **Gated.** Their probes are among the 98 read on each target. The
+- **Gated.** Their probes are among the 107 read on each target. The
   three loops were read in the iOS output and have the linux-gnu shapes
   (docs/CONSTANT_TIME.md, "The phones").
 - **Partially executed under translation on Android; not executed on any

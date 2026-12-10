@@ -9,7 +9,7 @@ all of them.
 
 What `scripts/check-ct.py` allows or requires that it did not in 0.9.0.
 No existing rule or existing symbol's ceiling was widened or modified;
-`scripts/test-check-ct.py` (152 tests) tests the new rule both ways.
+`scripts/test-check-ct.py` (153 tests) tests every addition both ways.
 
 - **`"renamed counter loop"`** (new, x86-64, scoped by ceiling): excuses a
   counted loop whose 64-bit counter begins at an immediate-initialized 64-bit
@@ -22,19 +22,44 @@ No existing rule or existing symbol's ceiling was widened or modified;
   loop). Tested in `scripts/test-check-ct.py`'s `RenamedCounterTests` across
   positive shapes, scoping/ceiling enforcement, and 29 adversarial negative
   subtests.
+- **ARMv8 NEON vector-destination-only mnemonics (`_A64_DEST`):** added
+  `"usubw"`, `"usubw2"` (the unsigned widening subtraction duals of
+  `"uaddw"`/`"uaddw2"`), and `"tbl"` (in-register NEON table lookup over
+  compile-time `.LCPI` constant shuffle indices) to `_A64_DEST` in
+  `scripts/check-ct.py` so LLVM's auto-vectorized AArch64 ML-DSA `eta = 2`
+  and `eta = 4` bit-pack/unpack loops are classified cleanly without
+  misreporting vector destinations as GPR or NZCV-flag writes. Tested both
+  ways in `scripts/test-check-ct.py`.
 
 ### Changed
 
 - **Compiled-code CT probes (`scripts/check-ct.py`, `docs/CONSTANT_TIME.md`,
-  `docs/FIPS.md`):** added five probes closing remaining Wave 2/3 secret-path
-  kernel gaps — `ct_safegcd_invert_448` (all 6 64-bit targets, 0 excuses),
-  `ct_p521_adx_table_mul` (x86-64), `ct_sha512_digest_bmi2` (x86-64),
-  `ct_hmac_sha512_one_shot_bmi2` (x86-64), and `ct_hmac_sha512_finish_bmi2`
-  (x86-64) — bringing the gate to **1,135 gating probe/target checks** across
-  nine targets (295 per x86-64 target with 60 vector-register wipe checks
-  each, 98 per AArch64 target, 51 per 32-bit target) plus 5 x86-64
-  feature-build checks. All five probes were break-checked against injected
-  secret-dependent branches.
+  `docs/FIPS.md`, `docs/PLATFORMS.md`):** added 34 probes since 0.9.0 (+5
+  closing remaining 0.9.0 Wave 2/3 kernel gaps and +29 covering the new
+  Wave 1 secret-path assembly, SIMD, and specialized encoding kernels) —
+  bringing the gate to **1,229 gating probe/target checks** across nine
+  targets (324 per x86-64 target with 66 vector-register wipe checks and 9
+  `STACK_CLEAN` checks each, 107 per AArch64 target, 51 per 32-bit target)
+  plus 5 x86-64 feature-build checks (`+avx512f`: 1, `+bmi2+adx`: 4):
+  - **0.9.0 gap closures (5):** `ct_safegcd_invert_448` (all 6 64-bit
+    targets, 0 excuses), `ct_p521_adx_table_mul` (x86-64),
+    `ct_sha512_digest_bmi2` (x86-64), `ct_hmac_sha512_one_shot_bmi2`
+    (x86-64), and `ct_hmac_sha512_finish_bmi2` (x86-64).
+  - **Wave 1 kernel probes (29 — 20 `X86_ONLY`, 9 `PQ_ENCODE_64` across all
+    6 64-bit targets):** `ct_x25519_ifma_ladder` (`X86_WIPED`),
+    `ct_p256_proj_double_n` (`X86_WIPED`), `ct_p256_proj_add_ct`
+    (`X86_WIPED`, 0 excuses), `ct_p256_proj_scan16` (`STACK_CLEAN`, 0
+    excuses), `ct_chacha20_short_pair_vl{,_xor}` (`X86_WIPED`),
+    `ct_chacha20_short_quad` (`X86_WIPED`),
+    `ct_chacha20_avx2_short_pair{,_xor}`, 11 `ic-mlkem` AVX2 probes
+    (`ct_mlkem_avx2_sub_assign`,
+    `ct_mlkem_avx2_decode_decompress_{1,4,5,10,11}`,
+    `ct_mlkem_avx2_byte_encode_{4,5,10,11,12}`), `ct_mlkem_byte_encode_12`
+    (`PQ_ENCODE_64`), and 8 `ic-mldsa` portable bit-packing/unpacking probes
+    (`ct_mldsa_bit_pack_{eta2,eta4,t0}`,
+    `ct_mldsa_bit_unpack_{eta2,eta4,t0,y18,y20}`, `PQ_ENCODE_64`). All 34
+    probes (plus `STACK_CLEAN` on `ct_p256_proj_scan16`) were break-checked
+    against injected violations.
 
 ### Performance
 
@@ -104,6 +129,26 @@ byte-identical outputs asserted.
   - Interleaved A/B medians: RSA-2048 PKCS#1 sign `207.0 -> 171.0 µs`
     (`1.21x`), RSA-2048 PSS sign `198.8 -> 154.7 µs` (`1.29x`), with
     RSA-3072/4096 signing also faster and zero regressions on verification.
+
+### Android emulator verification
+
+- **Android 16 QPR2 (API 36.1) emulator re-verification (`docs/PLATFORMS.md`):**
+  re-verified the Wave 1 changes (`integrate-0.10a` `7e22baa`) on the API 36.1
+  x86_64 emulator (`rustc 1.100.0`, NDK r27c API 21) with zero failures and no
+  code defects:
+  - Native `x86_64-linux-android`: `ic selftest` 159/159 + integrity,
+    `android_uses_the_system_call`, `cold_tables`, 124 test binaries
+    (**2,285 passed, 0 failed**, 51 ignored, 26 source-tree skipped, 0
+    unexercised backends), plus 15 release-mode `std`/`no_std` residue and
+    `stack_scrub` binaries across the five Wave 1 crates (**33 passed, 0
+    failed**).
+  - Translated `aarch64-linux-android` (`libndk_translation.so`, function
+    evidence only): default features `ic selftest` 159/159 + integrity, 124
+    test binaries (**2,110 passed, 0 failed**, 38 ignored, 26 source-tree
+    skipped); `aarch64-crypto` on `ic-core`/`ic-cipher`/`ic-hash`/`ic-fips`
+    10 test binaries (**308 passed, 0 failed**, `AT_HWCAP = 0x19b`, ARMv8 AES
+    and PMULL GHASH exercised, SHA-2 and DIT absent). No physical phone or
+    native arm64 Android CPU has been tested; iOS remains build-and-gate-only.
 
 ## 0.9.0
 
