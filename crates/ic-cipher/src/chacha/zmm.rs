@@ -574,3 +574,421 @@ pub unsafe fn groups2(start: &Start, data: &mut [u8; 2 * STRIDE]) {
         unsafe { block(start, c, &LANE_OFFSETS, chunk.as_mut_ptr(), k) }
     }
 }
+
+/// Constants for the AVX-512 short-message kernels ([`short_pair_vl`] and
+/// [`short_quad`]), addressed from one pointer.
+#[cfg(feature = "std")]
+#[repr(C, align(64))]
+struct ShortConsts {
+    sigma: [u32; 4],
+    _pad: [u32; 12],
+    ctr_add: [u32; 16],
+}
+
+#[cfg(feature = "std")]
+static SHORT_CONSTS: ShortConsts = ShortConsts {
+    sigma: [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574],
+    _pad: [0; 12],
+    ctr_add: [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0],
+};
+
+/// One double round of ChaCha20 in by-row layout on four vector registers of
+/// width `$r` (`ymm` for two blocks, `zmm` for four), using single-instruction
+/// `vprold` for all four rotations.
+#[cfg(feature = "std")]
+macro_rules! short_double_round {
+    ($r:literal) => {
+        concat!(
+            // Column round.
+            "vpaddd ",
+            $r,
+            "0, ",
+            $r,
+            "0, ",
+            $r,
+            "1\n",
+            "vpxord ",
+            $r,
+            "3, ",
+            $r,
+            "3, ",
+            $r,
+            "0\n",
+            "vprold ",
+            $r,
+            "3, ",
+            $r,
+            "3, 16\n",
+            "vpaddd ",
+            $r,
+            "2, ",
+            $r,
+            "2, ",
+            $r,
+            "3\n",
+            "vpxord ",
+            $r,
+            "1, ",
+            $r,
+            "1, ",
+            $r,
+            "2\n",
+            "vprold ",
+            $r,
+            "1, ",
+            $r,
+            "1, 12\n",
+            "vpaddd ",
+            $r,
+            "0, ",
+            $r,
+            "0, ",
+            $r,
+            "1\n",
+            "vpxord ",
+            $r,
+            "3, ",
+            $r,
+            "3, ",
+            $r,
+            "0\n",
+            "vprold ",
+            $r,
+            "3, ",
+            $r,
+            "3, 8\n",
+            "vpaddd ",
+            $r,
+            "2, ",
+            $r,
+            "2, ",
+            $r,
+            "3\n",
+            "vpxord ",
+            $r,
+            "1, ",
+            $r,
+            "1, ",
+            $r,
+            "2\n",
+            "vprold ",
+            $r,
+            "1, ",
+            $r,
+            "1, 7\n",
+            // Diagonal shuffle.
+            "vpshufd ",
+            $r,
+            "1, ",
+            $r,
+            "1, 0x39\n",
+            "vpshufd ",
+            $r,
+            "2, ",
+            $r,
+            "2, 0x4e\n",
+            "vpshufd ",
+            $r,
+            "3, ",
+            $r,
+            "3, 0x93\n",
+            // Diagonal round.
+            "vpaddd ",
+            $r,
+            "0, ",
+            $r,
+            "0, ",
+            $r,
+            "1\n",
+            "vpxord ",
+            $r,
+            "3, ",
+            $r,
+            "3, ",
+            $r,
+            "0\n",
+            "vprold ",
+            $r,
+            "3, ",
+            $r,
+            "3, 16\n",
+            "vpaddd ",
+            $r,
+            "2, ",
+            $r,
+            "2, ",
+            $r,
+            "3\n",
+            "vpxord ",
+            $r,
+            "1, ",
+            $r,
+            "1, ",
+            $r,
+            "2\n",
+            "vprold ",
+            $r,
+            "1, ",
+            $r,
+            "1, 12\n",
+            "vpaddd ",
+            $r,
+            "0, ",
+            $r,
+            "0, ",
+            $r,
+            "1\n",
+            "vpxord ",
+            $r,
+            "3, ",
+            $r,
+            "3, ",
+            $r,
+            "0\n",
+            "vprold ",
+            $r,
+            "3, ",
+            $r,
+            "3, 8\n",
+            "vpaddd ",
+            $r,
+            "2, ",
+            $r,
+            "2, ",
+            $r,
+            "3\n",
+            "vpxord ",
+            $r,
+            "1, ",
+            $r,
+            "1, ",
+            $r,
+            "2\n",
+            "vprold ",
+            $r,
+            "1, ",
+            $r,
+            "1, 7\n",
+            // Unshuffle.
+            "vpshufd ",
+            $r,
+            "1, ",
+            $r,
+            "1, 0x93\n",
+            "vpshufd ",
+            $r,
+            "2, ",
+            $r,
+            "2, 0x4e\n",
+            "vpshufd ",
+            $r,
+            "3, ",
+            $r,
+            "3, 0x39\n",
+        )
+    };
+}
+
+/// Blocks 0 and 1 for the short AEAD path on AVX-512F + AVX-512VL: computes
+/// both blocks in `ymm0`..`ymm3` using single-instruction `vprold`, writes
+/// block 0's first 32 bytes to `poly_key`, and either XORs block 1 directly
+/// into `block1` (`XOR_IN_PLACE = true`) or stores block 1 into `block1`.
+/// Uses only caller-saved `ymm0`..`ymm5` and zeroes them before returning.
+///
+/// # Safety
+///
+/// The CPU must support AVX-512F and AVX-512VL.
+#[cfg(feature = "std")]
+#[inline(always)]
+pub unsafe fn short_pair_vl<const XOR_IN_PLACE: bool>(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    poly_key: &mut [u8; 32],
+    block1: &mut [u8; 64],
+) {
+    if XOR_IN_PLACE {
+        // SAFETY: the caller guarantees AVX-512F and AVX-512VL. `key` is 32
+        // bytes, `nonce` is 12 bytes, `poly_key` is 32 writable bytes,
+        // `block1` is 64 readable and writable bytes, and `SHORT_CONSTS` is
+        // 64-byte aligned static data. Only `ymm0`..`ymm5` are written, all
+        // six are declared clobbered, and all six are zeroed before exit.
+        unsafe {
+            asm!(
+                "mov {t:e}, dword ptr [{n}]",
+                "shl {t}, 32",
+                "vmovq xmm3, {t}",
+                "vpinsrq xmm3, xmm3, qword ptr [{n} + 4], 1",
+                "vinserti128 ymm3, ymm3, xmm3, 1",
+                "vpaddd ymm3, ymm3, ymmword ptr [{c} + 64]",
+                "vmovdqa ymm4, ymm3",
+                "vbroadcasti128 ymm0, xmmword ptr [{c}]",
+                "vbroadcasti128 ymm1, xmmword ptr [{k}]",
+                "vbroadcasti128 ymm2, xmmword ptr [{k} + 16]",
+                "mov {t:e}, 10",
+                "2:",
+                short_double_round!("ymm"),
+                "dec {t:e}",
+                "jnz 2b",
+                "vbroadcasti128 ymm5, xmmword ptr [{c}]",
+                "vpaddd ymm0, ymm0, ymm5",
+                "vbroadcasti128 ymm5, xmmword ptr [{k}]",
+                "vpaddd ymm1, ymm1, ymm5",
+                "vbroadcasti128 ymm5, xmmword ptr [{k} + 16]",
+                "vpaddd ymm2, ymm2, ymm5",
+                "vpaddd ymm3, ymm3, ymm4",
+                "vmovdqu xmmword ptr [{pk}], xmm0",
+                "vmovdqu xmmword ptr [{pk} + 16], xmm1",
+                "vperm2i128 ymm4, ymm0, ymm1, 0x31",
+                "vperm2i128 ymm5, ymm2, ymm3, 0x31",
+                "vpxor ymm4, ymm4, ymmword ptr [{b1}]",
+                "vpxor ymm5, ymm5, ymmword ptr [{b1} + 32]",
+                "vmovdqu ymmword ptr [{b1}], ymm4",
+                "vmovdqu ymmword ptr [{b1} + 32], ymm5",
+                "vpxor ymm0, ymm0, ymm0",
+                "vpxor ymm1, ymm1, ymm1",
+                "vpxor ymm2, ymm2, ymm2",
+                "vpxor ymm3, ymm3, ymm3",
+                "vpxor ymm4, ymm4, ymm4",
+                "vpxor ymm5, ymm5, ymm5",
+                "vzeroupper",
+                k = in(reg) key.as_ptr(),
+                n = in(reg) nonce.as_ptr(),
+                pk = in(reg) poly_key.as_mut_ptr(),
+                b1 = in(reg) block1.as_mut_ptr(),
+                c = in(reg) &SHORT_CONSTS as *const ShortConsts,
+                t = out(reg) _,
+                out("xmm0") _, out("xmm1") _, out("xmm2") _,
+                out("xmm3") _, out("xmm4") _, out("xmm5") _,
+                options(nostack),
+            );
+        }
+    } else {
+        // SAFETY: as above; `block1` is 64 writable bytes.
+        unsafe {
+            asm!(
+                "mov {t:e}, dword ptr [{n}]",
+                "shl {t}, 32",
+                "vmovq xmm3, {t}",
+                "vpinsrq xmm3, xmm3, qword ptr [{n} + 4], 1",
+                "vinserti128 ymm3, ymm3, xmm3, 1",
+                "vpaddd ymm3, ymm3, ymmword ptr [{c} + 64]",
+                "vmovdqa ymm4, ymm3",
+                "vbroadcasti128 ymm0, xmmword ptr [{c}]",
+                "vbroadcasti128 ymm1, xmmword ptr [{k}]",
+                "vbroadcasti128 ymm2, xmmword ptr [{k} + 16]",
+                "mov {t:e}, 10",
+                "2:",
+                short_double_round!("ymm"),
+                "dec {t:e}",
+                "jnz 2b",
+                "vbroadcasti128 ymm5, xmmword ptr [{c}]",
+                "vpaddd ymm0, ymm0, ymm5",
+                "vbroadcasti128 ymm5, xmmword ptr [{k}]",
+                "vpaddd ymm1, ymm1, ymm5",
+                "vbroadcasti128 ymm5, xmmword ptr [{k} + 16]",
+                "vpaddd ymm2, ymm2, ymm5",
+                "vpaddd ymm3, ymm3, ymm4",
+                "vmovdqu xmmword ptr [{pk}], xmm0",
+                "vmovdqu xmmword ptr [{pk} + 16], xmm1",
+                "vperm2i128 ymm4, ymm0, ymm1, 0x31",
+                "vperm2i128 ymm5, ymm2, ymm3, 0x31",
+                "vmovdqu ymmword ptr [{b1}], ymm4",
+                "vmovdqu ymmword ptr [{b1} + 32], ymm5",
+                "vpxor ymm0, ymm0, ymm0",
+                "vpxor ymm1, ymm1, ymm1",
+                "vpxor ymm2, ymm2, ymm2",
+                "vpxor ymm3, ymm3, ymm3",
+                "vpxor ymm4, ymm4, ymm4",
+                "vpxor ymm5, ymm5, ymm5",
+                "vzeroupper",
+                k = in(reg) key.as_ptr(),
+                n = in(reg) nonce.as_ptr(),
+                pk = in(reg) poly_key.as_mut_ptr(),
+                b1 = in(reg) block1.as_mut_ptr(),
+                c = in(reg) &SHORT_CONSTS as *const ShortConsts,
+                t = out(reg) _,
+                out("xmm0") _, out("xmm1") _, out("xmm2") _,
+                out("xmm3") _, out("xmm4") _, out("xmm5") _,
+                options(nostack),
+            );
+        }
+    }
+}
+
+/// Blocks 0..=3 for the short AEAD path on AVX-512F: computes all four blocks
+/// in parallel in `zmm0`..`zmm3` using single-instruction `vprold`, writes
+/// block 0's first 32 bytes to `poly_key` and blocks 1..=3 (192 bytes) to
+/// `stream`. Uses only caller-saved `zmm0`..`zmm5` and zeroes them before
+/// returning.
+///
+/// # Safety
+///
+/// The CPU must support AVX-512F.
+#[cfg(feature = "std")]
+#[inline(always)]
+pub unsafe fn short_quad(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    poly_key: &mut [u8; 32],
+    stream: &mut [u8; 192],
+) {
+    // SAFETY: the caller guarantees AVX-512F. `key` is 32 bytes, `nonce` is
+    // 12 bytes, `poly_key` is 32 writable bytes, `stream` is 192 writable
+    // bytes, and `SHORT_CONSTS` is 64-byte aligned static data. Only
+    // `zmm0`..`zmm5` are written, all six are declared clobbered, and all six
+    // are zeroed before exit.
+    unsafe {
+        asm!(
+            "mov {t:e}, dword ptr [{n}]",
+            "shl {t}, 32",
+            "vmovq xmm3, {t}",
+            "vpinsrq xmm3, xmm3, qword ptr [{n} + 4], 1",
+            "vshufi32x4 zmm3, zmm3, zmm3, 0x00",
+            "vpaddd zmm3, zmm3, zmmword ptr [{c} + 64]",
+            "vmovdqa64 zmm4, zmm3",
+            "vbroadcasti32x4 zmm0, xmmword ptr [{c}]",
+            "vbroadcasti32x4 zmm1, xmmword ptr [{k}]",
+            "vbroadcasti32x4 zmm2, xmmword ptr [{k} + 16]",
+            "mov {t:e}, 10",
+            "2:",
+            short_double_round!("zmm"),
+            "dec {t:e}",
+            "jnz 2b",
+            "vbroadcasti32x4 zmm5, xmmword ptr [{c}]",
+            "vpaddd zmm0, zmm0, zmm5",
+            "vbroadcasti32x4 zmm5, xmmword ptr [{k}]",
+            "vpaddd zmm1, zmm1, zmm5",
+            "vbroadcasti32x4 zmm5, xmmword ptr [{k} + 16]",
+            "vpaddd zmm2, zmm2, zmm5",
+            "vpaddd zmm3, zmm3, zmm4",
+            "vmovdqu xmmword ptr [{pk}], xmm0",
+            "vmovdqu xmmword ptr [{pk} + 16], xmm1",
+            "vshufi32x4 zmm4, zmm0, zmm1, 0x44",
+            "vshufi32x4 zmm0, zmm0, zmm1, 0xee",
+            "vshufi32x4 zmm5, zmm2, zmm3, 0x44",
+            "vshufi32x4 zmm2, zmm2, zmm3, 0xee",
+            "vshufi32x4 zmm1, zmm4, zmm5, 0xdd",
+            "vshufi32x4 zmm3, zmm0, zmm2, 0xdd",
+            "vshufi32x4 zmm2, zmm0, zmm2, 0x88",
+            "vmovdqu64 zmmword ptr [{st}], zmm1",
+            "vmovdqu64 zmmword ptr [{st} + 64], zmm2",
+            "vmovdqu64 zmmword ptr [{st} + 128], zmm3",
+            "vpxord zmm0, zmm0, zmm0",
+            "vpxord zmm1, zmm1, zmm1",
+            "vpxord zmm2, zmm2, zmm2",
+            "vpxord zmm3, zmm3, zmm3",
+            "vpxord zmm4, zmm4, zmm4",
+            "vpxord zmm5, zmm5, zmm5",
+            "vzeroupper",
+            k = in(reg) key.as_ptr(),
+            n = in(reg) nonce.as_ptr(),
+            pk = in(reg) poly_key.as_mut_ptr(),
+            st = in(reg) stream.as_mut_ptr(),
+            c = in(reg) &SHORT_CONSTS as *const ShortConsts,
+            t = out(reg) _,
+            out("xmm0") _, out("xmm1") _, out("xmm2") _,
+            out("xmm3") _, out("xmm4") _, out("xmm5") _,
+            options(nostack),
+        );
+    }
+}

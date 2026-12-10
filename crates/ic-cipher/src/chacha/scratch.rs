@@ -66,6 +66,127 @@ impl<const N: usize> Scrub for [u32; N] {
     }
 }
 
+/// 8-byte-aligned scratch for a one-time Poly1305 key, wiped with direct
+/// 64-bit volatile stores. Keeping alignment <= 16 avoids dynamic stack
+/// realignment (`and rsp, -32`), freeing two GPRs in the short AEAD path.
+#[repr(C, align(8))]
+pub(super) struct PolyKeyBuf {
+    pub(super) poly_key: [u8; 32],
+}
+
+impl PolyKeyBuf {
+    #[inline(always)]
+    pub(super) const fn zeroed() -> Self {
+        Self {
+            poly_key: [0u8; 32],
+        }
+    }
+}
+
+impl Zeroize for PolyKeyBuf {
+    #[inline(always)]
+    fn zeroize(&mut self) {
+        let p = self.poly_key.as_mut_ptr().cast::<u64>();
+        for i in 0..4 {
+            // SAFETY: `PolyKeyBuf` is 32 bytes and 32-byte aligned, uniquely borrowed.
+            unsafe { core::ptr::write_volatile(p.add(i), 0) };
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Scrub for PolyKeyBuf {
+    #[cfg(test)]
+    fn is_clear(&self) -> bool {
+        self.poly_key.iter().all(|&b| b == 0)
+    }
+}
+
+/// 8-byte-aligned scratch for the two-block short AEAD path: one-time
+/// Poly1305 key (32 bytes) and block 1 keystream (64 bytes), wiped together
+/// in twelve direct 64-bit volatile stores.
+#[repr(C, align(8))]
+pub(super) struct PairBuf {
+    pub(super) poly_key: [u8; 32],
+    pub(super) stream: [u8; 64],
+}
+
+impl PairBuf {
+    #[inline(always)]
+    pub(super) const fn zeroed() -> Self {
+        Self {
+            poly_key: [0u8; 32],
+            stream: [0u8; 64],
+        }
+    }
+}
+
+impl Zeroize for PairBuf {
+    #[inline(always)]
+    fn zeroize(&mut self) {
+        let pk = self.poly_key.as_mut_ptr().cast::<u64>();
+        for i in 0..4 {
+            // SAFETY: `poly_key` is 32 bytes, 32-byte aligned, uniquely borrowed.
+            unsafe { core::ptr::write_volatile(pk.add(i), 0) };
+        }
+        let st = self.stream.as_mut_ptr().cast::<u64>();
+        for i in 0..8 {
+            // SAFETY: `stream` is 64 bytes, 32-byte aligned, uniquely borrowed.
+            unsafe { core::ptr::write_volatile(st.add(i), 0) };
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Scrub for PairBuf {
+    #[cfg(test)]
+    fn is_clear(&self) -> bool {
+        self.poly_key.iter().all(|&b| b == 0) && self.stream.iter().all(|&b| b == 0)
+    }
+}
+
+/// 8-byte-aligned scratch for the four-block short AEAD path: one-time
+/// Poly1305 key (32 bytes) and blocks 1..=3 keystream (192 bytes).
+#[repr(C, align(8))]
+pub(super) struct QuadBuf {
+    pub(super) stream: [u8; 192],
+    pub(super) poly_key: [u8; 32],
+}
+
+impl QuadBuf {
+    #[inline(always)]
+    pub(super) const fn zeroed() -> Self {
+        Self {
+            stream: [0u8; 192],
+            poly_key: [0u8; 32],
+        }
+    }
+}
+
+impl Zeroize for QuadBuf {
+    #[inline(always)]
+    fn zeroize(&mut self) {
+        let st = self.stream.as_mut_ptr().cast::<u64>();
+        for i in 0..24 {
+            // SAFETY: `stream` is 192 bytes, 64-byte aligned, uniquely borrowed.
+            unsafe { core::ptr::write_volatile(st.add(i), 0) };
+        }
+        let pk = self.poly_key.as_mut_ptr().cast::<u64>();
+        for i in 0..4 {
+            // SAFETY: `poly_key` is 32 bytes, 64-byte aligned, uniquely borrowed.
+            unsafe { core::ptr::write_volatile(pk.add(i), 0) };
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Scrub for QuadBuf {
+    #[cfg(test)]
+    fn is_clear(&self) -> bool {
+        self.stream.iter().all(|&b| b == 0) && self.poly_key.iter().all(|&b| b == 0)
+    }
+}
+
 impl Scrub for super::avx2::Words {
     #[cfg(test)]
     fn is_clear(&self) -> bool {
