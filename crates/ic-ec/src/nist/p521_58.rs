@@ -51,7 +51,7 @@ pub(crate) mod adx;
     not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
 ))]
 #[allow(unsafe_code)]
-mod ifma;
+pub(crate) mod ifma;
 
 const M58: u64 = (1 << 58) - 1;
 const M57: u64 = (1 << 57) - 1;
@@ -736,7 +736,7 @@ fn mul_scalar_bytes_portable(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> 
 /// through 520 is five bits (`0..=31`), so adding the carry from digit 85
 /// stays in `[0, 32]`, which fits window 86's 32-entry table without needing
 /// windows 87 or 88.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 pub(super) fn digits6_p521(bytes: &[u8; 66], digits: &mut [i8; 87]) {
     let mut limbs = Secret::new([0u64; 10]);
     for (i, byte) in bytes.iter().rev().enumerate() {
@@ -904,6 +904,10 @@ pub(crate) mod probes {
         let p = Point::<P521>::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]));
         let r = super::mul_scalar_bytes_portable(&p, k);
         [r.x().0, r.y().0, r.z().0]
+    }
+
+    pub(crate) fn digits6(bytes: &[u8; 66], digits: &mut [i8; 87]) {
+        super::digits6_p521(bytes, digits);
     }
 }
 

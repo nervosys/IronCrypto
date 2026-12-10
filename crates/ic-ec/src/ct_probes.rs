@@ -727,14 +727,25 @@ pub mod p521_58 {
     pub fn mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
         crate::nist::p521_58::probes::mul_scalar(p, k)
     }
-    /// The doubling, the mixed addition and the multiplication on
-    /// MULX/ADX, each formula one block of assembly, and the field's
-    /// product and square on their own.
+    /// Canonical 87-digit 6-bit signed recoding for P-521's 66-byte scalar.
+    pub fn digits6(bytes: &[u8; 66], digits: &mut [i8; 87]) {
+        crate::nist::p521_58::probes::digits6(bytes, digits);
+    }
+    /// The doubling, the mixed addition, the AVX2 affine table scan and the
+    /// multiplication on MULX/ADX, each formula one block of assembly, and the
+    /// field's product and square on their own.
     #[cfg(all(
         target_arch = "x86_64",
         not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
     ))]
     pub use crate::nist::p521_58::adx::probes as adx;
+    /// Four-lane AVX-512 IFMA P-521 field multiplication, window selection and
+    /// full variable-base scalar multiplication.
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(ic_limb32, ic_ec_portable, not(target_feature = "sse2")))
+    ))]
+    pub use crate::nist::p521_58::ifma::probes as ifma;
 }
 
 /// P-521's two inversions by divsteps: the field's, on ECDH's and every

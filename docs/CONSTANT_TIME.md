@@ -72,12 +72,12 @@ To move the pin:
 ## What it checks
 
 Fifty-one exported probes call the actual implementations on every target,
-195 more on x86-64, seven more on aarch64, and 38 more on both 64-bit
-architectures (Ed448's twelve, P-521's five 58-bit field probes, the twelve
-64-bit NIST probes, `ct_fe51_add`, and the eight portable P-256 and P-384
-field probes). That is 284 on each x86-64 target (linux-gnu and Android), 96
-on each aarch64 target (linux-gnu, Android, iOS and the iOS simulator), and
-51 on each of the three 32-bit targets: 1,105 gating probe/target checks over
+200 more on x86-64, seven more on aarch64, and 39 more on both 64-bit
+architectures (Ed448's twelve, P-521's six 58-bit field and recoding probes,
+the twelve 64-bit NIST probes, `ct_fe51_add`, and the eight portable P-256 and
+P-384 field probes). That is 290 on each x86-64 target (linux-gnu and Android),
+97 on each aarch64 target (linux-gnu, Android, iOS and the iOS simulator), and
+51 on each of the three 32-bit targets: 1,121 gating probe/target checks over
 nine targets.
 Their public sizes and algorithm parameters are fixed; secret inputs remain
 runtime arguments.
@@ -138,7 +138,9 @@ release profile; this is not the workspace binary's overflow-checked profile.
   bytes; X25519's ladder step and its doubling alone on it; signing's
   table read and group operations on it; and
   the AVX-512 IFMA four-lane ladder step, table selection, mixed addition,
-  doubling and negation. See "Curve25519 on x86-64" below. (Negation serves
+  doubling, negation, and eight-lane dual-accumulator basepoint kernel
+  (`ct_f51x4_mul_base_dual`). See "Curve25519 on x86-64" and "Wave 3 EC/IFMA
+  kernels and compiled-code probes" below. (Negation serves
   only verification, on public data; its probe exists so that IronProof can
   read the compiled kernel.)
 - On x86-64 only: P-256's field multiplication and squaring on
@@ -161,10 +163,16 @@ release profile; this is not the workspace binary's overflow-checked profile.
   `ct_p384_point_add_adx`, `ct_p384_point_add_affine_adx`). And P-521's
   field multiplication and squaring, reduced by its Mersenne prime, on
   words (`ct_p521_fp_mul_words`, `ct_p521_fp_square_words`); they are
-  64-bit only, so they are read here with the rest. P-521's 58-bit field
-  and ECDH's multiplication on it (`ct_p521_58_mul`, `ct_p521_58_square`,
-  `ct_p521_58_double`, `ct_p521_58_add_affine`, `ct_p521_58_mul_scalar`)
-  are read on both 64-bit targets; see "P-521 on a 58-bit field" below.
+  64-bit only, so they are read here with the rest. P-521's 58-bit field,
+  ECDH's multiplication on it, and its canonical 87-digit 6-bit recoding
+  (`ct_p521_58_mul`, `ct_p521_58_square`, `ct_p521_58_double`,
+  `ct_p521_58_add_affine`, `ct_p521_58_mul_scalar`, `ct_p521_digits6`) are read
+  on both 64-bit targets, and on x86-64 its AVX2 affine generator-table scan
+  (`ct_p521_adx_scan_affine`, also `STACK_CLEAN`) and four-lane AVX-512 IFMA
+  field multiplication, window selection and variable-base scalar
+  multiplication (`ct_p521_ifma_mul4`, `ct_p521_ifma_select`,
+  `ct_p521_ifma_mul_scalar`); see "P-521 on a 58-bit field" and "Wave 3
+  EC/IFMA kernels and compiled-code probes" below.
 - On both 64-bit targets, the divsteps inversions of P-384's field and
   scalar ring (`ct_p384_fp_invert`, `ct_p384_fn_invert`, the last the ECDSA
   nonce's since 2026-12-07) and P-256's field and scalar ring
@@ -8505,3 +8513,76 @@ in release both without `std` and with `std`.
   audited for P-384 and P-521. `ct_ed448_fe_invert` on x86-64 and aarch64
   reads this implementation and passes within its existing ceiling
   (`counter loop <= 3`, no ceiling increase).
+
+## Wave 3 EC/IFMA kernels and compiled-code probes, 2026-12-10
+
+Six compiled-code probes were added to `scripts/ct-audit/src/lib.rs` and
+`scripts/check-ct.py` to cover the Wave 2 and Wave 3 constant-time EC/IFMA
+secret paths (no existing checker rule or existing symbol ceiling was widened):
+
+- **Curve25519 eight-lane IFMA dual basepoint kernel
+  (`ic-ec/src/f51x4.rs::mul_base_dual_asm`, probed as
+  `ct_f51x4_mul_base_dual`, x86-64):** runs all 32 radix-16 dual-accumulator
+  steps (`odd` in lanes 0..3, `even` in lanes 4..7) in 512-bit `zmm0..zmm15`
+  only, with every register declared via `out("xmm0")..out("xmm15")` and closed
+  with `vzeroupper` (zero `zmm16..zmm31` writes and zero opmask registers, so
+  no undeclared AVX-512 clobber). Every vector instruction is on Intel's DOIT
+  list; `ed25519::mul_basepoint` holds `ic_core::mcdt::Guard` around the IFMA
+  path, `ed25519::mul_basepoint_compressed` and `ed25519::x25519_public_key`
+  hold `ic_core::vregs::Wipe`, and `Ifma::mul_base_dual` zeroizes its 64-byte
+  aligned `acc` and `op` stack buffers before returning. `ct_f51x4_mul_base_dual`
+  excuses exactly 2 `counter loop` findings (the inner 8-entry scan and outer
+  32-window pass).
+- **P-521 four-lane AVX-512 IFMA scalar multiplication
+  (`ic-ec/src/nist/p521_58/ifma.rs`, probed as `ct_p521_ifma_mul4`,
+  `ct_p521_ifma_select`, and `ct_p521_ifma_mul_scalar`, x86-64):** computes
+  four `GF(2^521 - 1)` lanes in 11x52-bit Mersenne-folded limbs using only
+  `ymm0..ymm15` (declared via `out("xmm0")..out("xmm15")`, zero opmask
+  registers, zero spills in `mul4_asm`), three-round homogeneous projective
+  doubling (`double4`), four-round full projective addition (`add4`), and
+  constant-time 16-entry AVX2 window selection (`select_window` via `ScanMasks`
+  and `vpand`/`vpaddq` + branch-free `cond_negate_y`). `mul_scalar_bytes`
+  guards `vpmadd52*` with `ic_core::mcdt::Guard` and clears vector registers on
+  every exit via `ic_core::vregs::Wipe` (verified at runtime by
+  `ic_core::vregs::residue_after` in
+  `mul_scalar_agrees_with_portable_on_edges_and_leaves_no_vector_residue`),
+  while `mul_scalar_impl` wipes all stack buffers (`w`, `base`, `acc`, `q`,
+  `sum`, `tmp`, `sc`) before returning. `ct_p521_ifma_mul_scalar` probes
+  `mul_scalar_impl` directly (matching `ct_p521_adx_mul_scalar`,
+  `ct_p256_ifma_mul_scalar` and `ct_p384_ifma_mul_scalar`, since
+  `ic_core::vregs::Wipe` is audited on every path separately by `ct_vregs_wipe`
+  in `X86_WIPED_ALL`). Exact x86-64 counts: `ct_p521_ifma_mul4` has 0 findings
+  and 0 excuses; `ct_p521_ifma_select` excuses 1 `counter loop` (the 16-entry
+  scan); `ct_p521_ifma_mul_scalar` excuses 11 `counter loop`s (scalar's 66
+  bytes, 105 five-bit windows, `load_point`'s two 9-row `Fp::mul` loops, 104
+  middle digits, `double4` and `add4` 9-limb carry-fold loops, `select_window`'s
+  16-entry scan, `store_point`'s two 9-row `Fp::mul` loops, and final `Fp::mul`),
+  1 `constant memset` (2,112-byte `Scratch`), and 12 `stack copy` calls
+  (5,280-byte `w[1..16]` memset, nine 352-byte `Lanes11` window-build copies,
+  and two 352-byte `*acc = *tmp` copies in `double5`; all stack wipes unroll to
+  straight-line volatile zero stores).
+- **P-521 AVX2 affine generator-table scan and 87-digit recoding
+  (`p521_58::adx::scan_avx2_18` and `p521_58::digits6_p521`, probed as
+  `ct_p521_adx_scan_affine` on x86-64 and `ct_p521_digits6` on all 64-bit
+  targets):** `ct_p521_adx_scan_affine` excuses 1 `counter loop` (32 18-word
+  entries) and is registered in `STACK_CLEAN` (8 symbols total), verifying zero
+  uncleared stack stores in its frame. `ct_p521_digits6` excuses 2 `counter
+  loop`s on both x86-64 and aarch64 (the 66-byte load into `Secret` and the 86
+  six-bit windows; the top digit and `Secret` wipe are straight-line).
+- **Ed25519 half-size verification (`ed25519::half_size_scalars` and
+  `quad_mul` across IFMA, ADX and portable paths):** operates exclusively on
+  public verification inputs (`R`, `A`, `S`, `k`) and is variable time by
+  design, like `double_mul`, so it adds no CT probe. Its Lehmer-accelerated
+  half-size scalar reduction works modulo `8 * L` and requires odd `v0` so
+  cofactorless RFC 8032 torsion semantics on `R` and `A` remain exact, falling
+  back to 256-bit `double_mul` on the rare inputs where reduction does not
+  produce an odd `v0`.
+
+`python scripts/check-ct.py` (rustc 1.100.0) passes with 0 failures across all
+9 targets and both x86-64 feature builds: 290 probes on each x86-64 target (60
+checked for cleared vector registers, 8 `STACK_CLEAN`), 97 on each aarch64
+target, and 51 on each 32-bit target — 1,121 gating probe/target checks plus 5
+feature-build checks (`+avx512f`: 1, `+bmi2+adx`: 4). Injecting a secret-driven
+branch into each of the six new probes (on x86-64, and on aarch64 for
+`ct_p521_digits6`) and an uncleared stack store into `ct_p521_adx_scan_affine`
+each failed the checker as expected.

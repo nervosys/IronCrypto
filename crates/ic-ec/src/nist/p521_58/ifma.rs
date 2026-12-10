@@ -50,9 +50,10 @@ use ic_core::Zeroize;
 const M52: u64 = (1u64 << 52) - 1;
 
 /// Four P-521 field elements in 11 limbs at radix `2^52`, aligned to 32 bytes.
+/// `pub` only so that `ct_probes` can name it.
 #[repr(C, align(32))]
 #[derive(Clone, Copy)]
-struct Lanes11([[u64; 4]; 11]);
+pub struct Lanes11([[u64; 4]; 11]);
 
 impl Lanes11 {
     const ZERO: Self = Self([[0; 4]; 11]);
@@ -1218,6 +1219,52 @@ pub(super) fn mul_scalar_bytes(p: &Point<P521>, scalar: &[u8; 66]) -> Option<Poi
     // SAFETY: `crate::avx512::ifma()` confirmed AVX2, AVX-512F, -DQ, -VL, IFMA
     // and OS XCR0 state; `scalar` encodes a canonical P-521 scalar `< n`.
     Some(unsafe { mul_scalar_impl(p, scalar) })
+}
+
+/// The compiled IFMA P-521 field kernel, window select, and full variable-base
+/// scalar multiplication, for `scripts/check-ct.py` through `crate::ct_probes`.
+#[cfg(feature = "ct-probes")]
+pub mod probes {
+    pub use super::Lanes11;
+    use crate::nist::point::Point;
+    use crate::p521::{Fp, P521};
+
+    /// Four-lane `a * b mod (2^521 - 1)` in 11 limbs of 52 bits (`mul4_asm`).
+    ///
+    /// # Safety
+    ///
+    /// The CPU and OS must support AVX2, AVX-512F, AVX-512DQ, AVX-512VL and
+    /// AVX-512 IFMA (`crate::avx512::ifma()`).
+    pub unsafe fn mul4(a: &Lanes11, b: &Lanes11, out: &mut Lanes11) {
+        // SAFETY: forwards the `# Safety` precondition above.
+        unsafe { super::mul4_asm(a, b, out) }
+    }
+
+    /// Constant-time 16-entry AVX2 window scan and conditional `Y` negation
+    /// (`select_window`).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    pub unsafe fn select(table: &[Lanes11; 16], digit: i8, out: &mut Lanes11) -> u64 {
+        // SAFETY: forwards the `# Safety` precondition above.
+        unsafe { super::select_window(table, digit, out) }
+    }
+
+    /// Full four-lane AVX-512 IFMA P-521 variable-base scalar multiplication
+    /// (`mul_scalar_impl`), Jacobian `Fp` words in and out.
+    ///
+    /// # Safety
+    ///
+    /// The CPU and OS must support AVX2, AVX-512F, AVX-512DQ, AVX-512VL and
+    /// AVX-512 IFMA (`crate::avx512::ifma()`). `k` must encode a canonical
+    /// P-521 scalar `< n` in big-endian bytes.
+    pub unsafe fn mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
+        let p = Point::<P521>::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]));
+        // SAFETY: forwards the `# Safety` precondition above.
+        let r = unsafe { super::mul_scalar_impl(&p, k) };
+        [r.x().0, r.y().0, r.z().0]
+    }
 }
 
 #[cfg(test)]
