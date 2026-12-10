@@ -982,6 +982,32 @@ This records those replies. It does not record the sent message, its
 completed fields, its sending time or its recipients, none of which have
 been supplied here.
 
+## 0.9.0 release authorization
+
+0.9.0 adds no package, so the locations stay twenty-six. It adds
+cryptographic functionality 0.8.0 did not have; the printed notice lists it.
+Nothing was integrated after the notice was printed except the notification
+record (`f845bcf`) and the version and documentation bump (`aa588fb`), which
+add no package, algorithm or public cryptographic function.
+
+The maintainer wrote "sent" after the notice was printed and, asked,
+confirmed it went out as printed for version 0.9.0 (keeping the FrodoKEM
+`draft-longa-cfrg-frodokem-03` citation and all five `CHANGES` bullets) and
+chose "Record notice, prepare 0.9.0 version commit, verify cargo publish
+--workspace --dry-run, then push master, tag v0.9.0, and cargo publish
+--workspace". Publication proceeds on them.
+
+`cargo publish --workspace --dry-run` at `aa588fb` ("Version 0.9.0") packaged
+and verified all twenty-six. This agent fast-forwarded `master` from
+`fd4e397` to `aa588fb`, tagged `v0.9.0` at `aa588fb` and pushed both in one
+push; the pre-push hook ran the full check and passed. It then ran
+`cargo publish --workspace` from that tagged tree.
+
+GitHub shows `master` and `v0.9.0` at `aa588fb`. The crates.io API confirmed
+all twenty-six 0.9.0 packages live, none yanked. The first upload was
+`ic-core` at 2026-12-10 07:31:07 UTC (2026-12-09 in the maintainer's time
+zone) and the last `ic-cli` at 07:32:05 UTC.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
