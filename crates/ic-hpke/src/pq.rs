@@ -17,9 +17,10 @@
 //! All six have `Nsecret = 32`. The identifiers are IANA's assignments. A
 //! private key is a seed, serialized as itself: the hybrids' 32 bytes, or
 //! ML-KEM's 64-byte `d || z` (FIPS 203's seed form, draft section 3). The
-//! KDF is the caller's choice, HKDF-SHA256 or HKDF-SHA384, named with the
-//! KEM and AEAD in a [`Suite`]; [`Suite::CNSA`] is MLKEM1024-P384,
-//! HKDF-SHA384 and AES-256-GCM.
+//! KDF is the caller's choice -- HKDF-SHA256, HKDF-SHA384, or the one-stage
+//! SHAKE128 (`0x0010`) and SHAKE256 (`0x0011`) KDFs of
+//! draft-ietf-hpke-hpke-06 -- named with the KEM and AEAD in a [`Suite`];
+//! [`Suite::CNSA`] is MLKEM1024-P384, HKDF-SHA384 and AES-256-GCM.
 //!
 //! ```
 //! # #[cfg(not(ic_approved_only))]
@@ -65,9 +66,9 @@
 //!
 //! # Not here
 //!
-//! The single-stage KDFs (SHAKE and TurboSHAKE, `0x0010` to `0x0013`), and
-//! Auth/AuthPSK modes (draft-ietf-hpke-pq-05 KEMs do not support Auth
-//! modes).
+//! The TurboSHAKE one-stage KDFs (`0x0012` and `0x0013`), the export-only
+//! AEAD (`0xFFFF`), and Auth/AuthPSK modes (draft-ietf-hpke-pq-05 KEMs do
+//! not support Auth modes).
 //!
 //! # Failure
 //!
@@ -83,19 +84,18 @@
 //! # Checked against
 //!
 //! The draft's appendices A.1 (ML-KEM-512), A.2 (ML-KEM-768), A.3
-//! (ML-KEM-1024), A.4 (MLKEM768-P256), A.5 (X-Wing) and A.6
-//! (MLKEM1024-P384), end to end, in `tests/hpke_pq.rs`; and A.11, A.12 and
-//! A.13's KEM halves (their KDFs are SHAKE/TurboSHAKE). The first encryption
-//! of each of A.1 to A.6 is a self-test.
+//! (ML-KEM-1024), A.4 (MLKEM768-P256), A.5 (X-Wing), A.6 (MLKEM1024-P384),
+//! A.11 (MLKEM768-P256 with SHAKE128) and A.12 (X-Wing with SHAKE256), end
+//! to end, in `tests/hpke_pq.rs`; and A.13's KEM half (its KDF is
+//! TurboSHAKE256, `0x0013`). The first encryption of each of A.1 to A.6,
+//! A.11 and A.12 is a self-test.
 
 use crate::{
-    key_schedule_mode_into, mlkem1024_p384 as hybrid, mlkem768_p256 as hybrid768,
+    key_schedule_mode_into, labeled_derive, mlkem1024_p384 as hybrid, mlkem768_p256 as hybrid768,
     verify_psk_inputs, xwing, Aead, Context, Kdf, Mode, TAG_LEN,
 };
-use ic_core::traits::internal::Xof;
 use ic_core::traits::{Algorithm, RandomSource, SelfTest};
 use ic_core::{ensure, Error, ErrorKind, Result, WipedSlot, Zeroizing};
-use ic_hash::Shake256;
 use ic_mlkem::kem as mlkem768;
 use ic_mlkem::kem1024 as mlkem;
 use ic_mlkem::kem512 as mlkem512;
@@ -487,10 +487,11 @@ impl KeyPair {
         let mut seed = Zeroizing::new([0u8; MAX_PRIVATE_KEY_LEN]);
         let seed = &mut seed.get_mut()[..kem.private_key_len()];
         labeled_derive(
+            Kdf::Shake256,
             &crate::kem_suite_id(kem.id()),
-            ikm,
+            &[ikm],
             b"DeriveKeyPair",
-            b"",
+            &[],
             seed,
         )?;
         let mut slot = WipedSlot::new();
@@ -535,32 +536,6 @@ fn exact_mut<const N: usize>(bytes: &mut [u8]) -> Result<&mut [u8; N]> {
     bytes
         .try_into()
         .map_err(|_| Error::new(ErrorKind::InvalidLength, "hpke-pq length"))
-}
-
-/// `LabeledDerive` with SHAKE256, draft-ietf-hpke-hpke-06 section 4.4:
-/// `out.len()` bytes of SHAKE256 over `ikm || "HPKE-v1" || suite_id ||
-/// I2OSP(len(label), 2) || label || I2OSP(L, 2) || context`.
-pub(crate) fn labeled_derive(
-    suite_id: &[u8],
-    ikm: &[u8],
-    label: &[u8],
-    context: &[u8],
-    out: &mut [u8],
-) -> Result<()> {
-    let label_len = u16::try_from(label.len())
-        .map_err(|_| Error::new(ErrorKind::InvalidLength, "hpke-pq label too long"))?;
-    let out_len = u16::try_from(out.len())
-        .map_err(|_| Error::new(ErrorKind::InvalidLength, "hpke-pq derive too long"))?;
-    let mut x = Shake256::default();
-    <Shake256 as Xof>::update(&mut x, ikm);
-    <Shake256 as Xof>::update(&mut x, b"HPKE-v1");
-    <Shake256 as Xof>::update(&mut x, suite_id);
-    <Shake256 as Xof>::update(&mut x, &label_len.to_be_bytes());
-    <Shake256 as Xof>::update(&mut x, label);
-    <Shake256 as Xof>::update(&mut x, &out_len.to_be_bytes());
-    <Shake256 as Xof>::update(&mut x, context);
-    x.finalize_xof(out);
-    Ok(())
 }
 
 /// `Encap(pkR)` with the given randomness: the encapsulation into the front
@@ -722,6 +697,11 @@ fn in_slot<T, U>(
     build: impl FnOnce(&mut Option<Context>) -> Result<T>,
     finish: impl FnOnce(T, Context) -> U,
 ) -> Result<U> {
+    // Drops last, after `context.take()` has moved the `Context` into the
+    // return value and `WipedSlot` has wiped its storage: clears any vector
+    // registers that the move of `Context` (notably `ChaCha20Poly1305`'s raw
+    // 32-byte key) touched.
+    let _wipe = ic_core::vregs::Wipe::new();
     let mut context = WipedSlot::new();
     let made = build(context.slot())?;
     Ok(finish(
@@ -1482,7 +1462,9 @@ impl Algorithm for HpkeXWing {
 }
 
 impl SelfTest for HpkeXWing {
-    /// draft-ietf-hpke-pq-05 appendix A.5, the first encryption.
+    /// draft-ietf-hpke-pq-05 appendix A.5 (HKDF-SHA256, ChaCha20-Poly1305) and
+    /// appendix A.12 (SHAKE256, ChaCha20-Poly1305), the first encryption of
+    /// each.
     fn self_test() -> Result<()> {
         known_answer(
             Suite::new(PqKem::XWing, Kdf::Sha256, Aead::ChaCha20Poly1305),
@@ -1493,6 +1475,16 @@ impl SelfTest for HpkeXWing {
               ad4df3c6453f7edecc7bb055dde561e2efd54d73a3d4f1f2f02eac90ba1e9b84\
               ded66d43aee6393524db",
             "hpke-x-wing: sealed ciphertext differs from draft-ietf-hpke-pq-05 A.5",
+        )?;
+        known_answer(
+            Suite::new(PqKem::XWing, Kdf::Shake256, Aead::ChaCha20Poly1305),
+            b"cc6ca9078b703031842f60acb018a310030a04cd8046751c671ad247b79d35bb",
+            b"ac9639cf4581ac270569ed0fd1f4ab0feb59db2956c91c38fd1744768102f69d\
+              29ad8d4e9fda6043676fa808d148fd448397fce724141dd9b8e9827d274a9fa5",
+            b"b6fc2a492f5c22a6ce272b8cec7bb643f3ce657fbd58eff2d689666bd7c67fd1\
+              fc9d8626b56be90dba0277a794220f8cbce54dfcfa07572c7c88266a9608ea25\
+              7a8fbbebacd960d7804e",
+            "hpke-x-wing: sealed ciphertext differs from draft-ietf-hpke-pq-05 A.12",
         )
     }
 }
@@ -1508,7 +1500,8 @@ impl Algorithm for HpkeMlKem768P256 {
 }
 
 impl SelfTest for HpkeMlKem768P256 {
-    /// draft-ietf-hpke-pq-05 appendix A.4, the first encryption.
+    /// draft-ietf-hpke-pq-05 appendix A.4 (HKDF-SHA256, AES-128-GCM) and
+    /// appendix A.11 (SHAKE128, AES-256-GCM), the first encryption of each.
     fn self_test() -> Result<()> {
         known_answer(
             Suite::new(PqKem::MlKem768P256, Kdf::Sha256, Aead::Aes128Gcm),
@@ -1522,6 +1515,19 @@ impl SelfTest for HpkeMlKem768P256 {
               cdc985a1609335f1399855f528adb21f48dfcc841fd7ef1c38bc64d9bdcd9c18\
               c68d6d7a6c247429677d",
             "hpke-mlkem768-p256: sealed ciphertext differs from draft-ietf-hpke-pq-05 A.4",
+        )?;
+        known_answer(
+            Suite::new(PqKem::MlKem768P256, Kdf::Shake128, Aead::Aes256Gcm),
+            b"2a881bc073b87cca19d9ef6992ae689d4c58b047c274b40784ec291734d7697f",
+            b"67840d6911546d7784d58166c17a43c7a19c5866cc6db1b0c61f509ba0315927\
+              e87cee3ed5836432af0ff3721e87baacf57de68411ba96b8d53d0bc6bf44abc2\
+              8d6daab4b0c2452f8a8e25ba5d28bc734191c29a686c65d852c941dac3764cb4\
+              4b7cdeecab2398339831370b9c3b2354e52385f93b09a46a6cb7fe80d94edf12\
+              f8ba4906884c5e007212edc9a26837a1d6a5e8b18f41453cfd88d2ddbba6e1be",
+            b"94b83d53eea6d673f998c65f4810c8401818bd5e9e86d24b77294ebed80e3c2a\
+              31451c6ce6b09bb316f04dcc6d24d099812917f5f9f57b70f0f5adb7577088e4\
+              db256f5bb78d887a4d14",
+            "hpke-mlkem768-p256: sealed ciphertext differs from draft-ietf-hpke-pq-05 A.11",
         )
     }
 }
@@ -1616,8 +1622,21 @@ mod tests {
         }
         assert_eq!(Kdf::from_id(0x0001), Some(Kdf::Sha256));
         assert_eq!(Kdf::from_id(0x0002), Some(Kdf::Sha384));
-        for id in [0x0000, 0x0003, 0x0010, 0x0011, 0x0012, 0x0013] {
+        assert_eq!(Kdf::from_id(0x0010), Some(Kdf::Shake128));
+        assert_eq!(Kdf::from_id(0x0011), Some(Kdf::Shake256));
+        for id in [0x0000, 0x0003, 0x0012, 0x0013] {
             assert_eq!(Kdf::from_id(id), None, "{id:#06x}");
+        }
+        for (kdf, id, nh, one_stage, max_exp) in [
+            (Kdf::Sha256, 0x0001, 32, false, 255 * 32),
+            (Kdf::Sha384, 0x0002, 48, false, 255 * 48),
+            (Kdf::Shake128, 0x0010, 32, true, u16::MAX as usize),
+            (Kdf::Shake256, 0x0011, 64, true, u16::MAX as usize),
+        ] {
+            assert_eq!(kdf.id(), id);
+            assert_eq!(kdf.nh(), nh);
+            assert_eq!(kdf.is_one_stage(), one_stage);
+            assert_eq!(kdf.max_export_len(), max_exp);
         }
         assert_eq!(
             Suite::CNSA.suite_id(),
@@ -1627,25 +1646,53 @@ mod tests {
     }
 
     /// LabeledDerive's encoding, against the definition written out by hand:
-    /// the label's length and `L` each two bytes, big-endian, in that place.
+    /// the label's length and `L` each two bytes, big-endian, in that place,
+    /// for both SHAKE128 and SHAKE256, including multi-part `ikm` and `context`.
     #[test]
     fn labeled_derive_is_the_definition() {
         use ic_core::traits::internal::Xof;
-        let mut by_hand = [0u8; 40];
-        let mut x = Shake256::default();
+        use ic_hash::{Shake128, Shake256};
+
         let mut msg = std::vec::Vec::new();
-        msg.extend_from_slice(b"ikm");
+        msg.extend_from_slice(b"ikm1ikm2");
         msg.extend_from_slice(b"HPKE-v1");
         msg.extend_from_slice(b"KEM\x00\x51");
         msg.extend_from_slice(&[0, 5]);
         msg.extend_from_slice(b"label");
         msg.extend_from_slice(&[0, 40]);
-        msg.extend_from_slice(b"ctx");
-        <Shake256 as Xof>::update(&mut x, &msg);
-        x.finalize_xof(&mut by_hand);
-        let mut got = [0u8; 40];
-        labeled_derive(b"KEM\x00\x51", b"ikm", b"label", b"ctx", &mut got).unwrap();
-        assert_eq!(got, by_hand);
+        msg.extend_from_slice(b"ctx1ctx2");
+
+        let mut by_hand_128 = [0u8; 40];
+        let mut x128 = Shake128::default();
+        <Shake128 as Xof>::update(&mut x128, &msg);
+        x128.finalize_xof(&mut by_hand_128);
+        let mut got_128 = [0u8; 40];
+        labeled_derive(
+            Kdf::Shake128,
+            b"KEM\x00\x51",
+            &[b"ikm1", b"ikm2"],
+            b"label",
+            &[b"ctx1", b"ctx2"],
+            &mut got_128,
+        )
+        .unwrap();
+        assert_eq!(got_128, by_hand_128);
+
+        let mut by_hand_256 = [0u8; 40];
+        let mut x256 = Shake256::default();
+        <Shake256 as Xof>::update(&mut x256, &msg);
+        x256.finalize_xof(&mut by_hand_256);
+        let mut got_256 = [0u8; 40];
+        labeled_derive(
+            Kdf::Shake256,
+            b"KEM\x00\x51",
+            &[b"ikm1", b"ikm2"],
+            b"label",
+            &[b"ctx1", b"ctx2"],
+            &mut got_256,
+        )
+        .unwrap();
+        assert_eq!(got_256, by_hand_256);
     }
 
     /// The key schedule's intermediate values, which `tests/hpke_pq.rs` can
@@ -1690,6 +1737,6 @@ mod tests {
             assert_eq!(shared.as_slice(), hex(v, "shared_secret"));
             checked += 1;
         }
-        assert_eq!(checked, 6, "A.1 through A.6");
+        assert_eq!(checked, 8, "A.1 through A.6, A.11, A.12");
     }
 }
