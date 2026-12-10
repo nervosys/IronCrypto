@@ -17,10 +17,10 @@ phone, and neither iOS target has executed anywhere.
 
 | Target | Built | Gated | Executed |
 | --- | --- | --- | --- |
-| `x86_64-linux-android` | `std` and `no_std` | 247 probes, 0 failures | **emulator (native, 2026-12-09)**: Android 16 QPR2 (API 36.1) x86_64 emulator; 159/159 self-tests + integrity, 124 test binaries (2,264 passed, 0 failed, 49 ignored, 26 source-tree skipped); no physical phone |
-| `aarch64-linux-android` | `std` and `no_std`; ARMv8 backends | 68 probes, 0 failures | **emulator (translated, 2026-12-09)**: same API 36.1 x86_64 emulator via `libndk_translation.so`; default features 159/159 self-tests + 124 test binaries (2,099 passed, 0 failed, 37 ignored, 26 source-tree skipped); with `aarch64-crypto` 10 test binaries across `ic-core`/`ic-cipher`/`ic-hash`/`ic-fips` (308 passed, 0 failed, 3 ignored, 1 skipped; ARMv8 AES and PMULL GHASH exercised, SHA-2 and DIT absent); function evidence only, no arm64 CPU or physical phone |
-| `aarch64-apple-ios` | `std` and `no_std`; ARMv8 backends | 68 probes, 0 failures | **not executed**: no Mac, no device |
-| `aarch64-apple-ios-sim` | `std` and `no_std`; ARMv8 backends | 68 probes, 0 failures | **not executed**: no Mac; `scripts/ios-sim-test.sh` is written for one, not yet run |
+| `x86_64-linux-android` | `std` and `no_std` | 295 probes, 0 failures | **emulator (native, 2026-12-10)**: Android 16 QPR2 (API 36.1) x86_64 emulator; 159/159 self-tests + integrity, 124 test binaries (2,285 passed, 0 failed, 51 ignored, 26 source-tree skipped) plus 15 release-mode `std`/`no_std` residue and stack-scrub binaries (33 passed, 0 failed); no physical phone |
+| `aarch64-linux-android` | `std` and `no_std`; ARMv8 backends | 98 probes, 0 failures | **emulator (translated, 2026-12-10)**: same API 36.1 x86_64 emulator via `libndk_translation.so`; default features 159/159 self-tests + integrity, 124 test binaries (2,110 passed, 0 failed, 38 ignored, 26 source-tree skipped); with `aarch64-crypto` 10 test binaries across `ic-core`/`ic-cipher`/`ic-hash`/`ic-fips` (308 passed, 0 failed, 3 ignored, 1 skipped; ARMv8 AES and PMULL GHASH exercised, SHA-2 and DIT absent); function evidence only, no arm64 CPU or physical phone |
+| `aarch64-apple-ios` | `std` and `no_std`; ARMv8 backends | 98 probes, 0 failures | **not executed**: no Mac, no device |
+| `aarch64-apple-ios-sim` | `std` and `no_std`; ARMv8 backends | 98 probes, 0 failures | **not executed**: no Mac; `scripts/ios-sim-test.sh` is written for one, not yet run |
 
 Toolchain: rustc 1.100.0; Android NDK r27c (27.2.12479018), linking at API
 level 21. `scripts/check.sh` builds all four on every full run, and
@@ -42,7 +42,7 @@ Nothing else in the library depends on the OS. Three things do:
     used instead. A test, `android_uses_the_system_call`, fails if Android
     ever takes the fallback. It passed on both `x86_64-linux-android` and
     `aarch64-linux-android` (translated) on the Android 16 QPR2 (API 36.1)
-    emulator (2026-12-08 and 2026-12-09).
+    emulator (2026-12-08, 2026-12-09, and 2026-12-10).
   - iOS (and tvOS, watchOS, visionOS) uses `SecRandomCopyBytes`, which links
     Security.framework. Apple documents that call for apps. `getentropy` is
     in libSystem too, but App Store submissions have been rejected over it,
@@ -76,8 +76,9 @@ app's own build already sets.
 ### Android
 
 Built, gated, and executed on an Android emulator (2026-12-08; re-verified
-2026-12-09 after Wave 1 and Wave 2 changes on `integrate-0.9b` `e25ff3e` plus
-the two `ic-mldsa` fixes below); **no physical phone** has been tested.
+2026-12-09 on `integrate-0.9b` `e25ff3e` plus the two `ic-mldsa` fixes below;
+re-verified 2026-12-10 after 0.10.0 Wave 1 changes on `integrate-0.10a`
+`7e22baa`); **no physical phone** has been tested.
 
 Emulator environment: Android 16 QPR2 (API 36.1), system image
 `system-images/android-36.1/google_apis_playstore/x86_64/`, model
@@ -85,35 +86,49 @@ Emulator environment: Android 16 QPR2 (API 36.1), system image
 `google/sdk_gphone64_x86_64/emu64xa:16/BE4B.251210.005/14574095:user/release-keys`,
 kernel `6.12.38-android16-5-gbb9513914902-ab13996879`, Android Emulator
 `37.1.11.0`, on an `AMD Ryzen 9 9900X 12-Core Processor` host, built with
-`rustc 1.100.0` and Android NDK r27c (`27.2.12479018`) linking at API
-level 21.
+`rustc 1.100.0` (`0ef1bc386 2026-11-09`) and Android NDK r27c (`27.2.12479018`)
+linking at API level 21.
 
 - **`x86_64-linux-android` (native on the emulator).** `cargo build --workspace --lib`,
   `cargo clippy --workspace --lib -- -D warnings`, the `no_std` facade
-  build, and constant-time probes (0 failures). Executed via
-  `scripts/android-test.sh`:
+  build, and 295 constant-time probes (60 checked for cleared vector
+  registers, 0 failures). Executed via `scripts/android-test.sh`:
   - `ic selftest`: 159 passed, 0 failed; integrity check passed.
   - `ic capabilities`: `hardware-accelerated` (`fastBulkSymmetric: true`,
     `fips-validated: false`); the emulator exposes the host CPU's x86-64
     extensions (AES-NI, PCLMULQDQ, AVX2, BMI2+ADX, SHA-NI, VAES, VPCLMULQDQ,
     AVX-512VL/IFMA), selecting `aes Aesni, ghash carry-less`, `chacha20 Zmm`,
-    `poly1305` AVX2/IFMA, and `keccak x4 AVX-512VL`.
+    `poly1305` AVX2/IFMA, `sha-256 SHA-NI`, `sha-512 AVX2 with BMI2`, and
+    `keccak x4 AVX-512VL`.
   - `ic rand 32`: returned 32 random bytes from `ic_drbg`;
     `ic_core::entropy::tests::android_uses_the_system_call` passed,
     confirming `getrandom(2)` through `syscall(2)` succeeded without falling
     back to `/dev/urandom`.
   - Workspace tests: all 124 test binaries across all 26 crates exited 0 —
-    **2,264 passed, 0 failed, 49 ignored, 26 filtered out** (plus `ic-ec`'s
+    **2,285 passed, 0 failed, 51 ignored, 26 filtered out** (plus `ic-ec`'s
     harness-less `cold_tables` binary, which exited 0; 0 lines reporting an
-    unexercised backend with `--show-output`). Covers the Base64url codec,
-    `ic-json` `Zeroize`/`parse_strict`, SHA-3/SHA-512/HMAC-SHA-512 fast
-    paths, FIPS 186-5 NIST EC key generation and P-521/Ed448/NIST verify
-    paths, `ic-mldsa` `PreparedVerifyingKey`/`PreparedSigningKey` and ACVP +
-    Wycheproof vectors, and `ic-hpke` `MLKEM768-P256`, PQ PSK, and RFC 9180
-    modes.
+    unexercised backend with `--show-output`). Covers the 0.10.0 Wave 1
+    changes (`ic-mldsa` held-matrix PCT and AVX2 rounding/packing, `ic-mlkem`
+    AVX2 `decode_decompress`/`byte_encode` and scheduled paths, `ic-ec` fused
+    251-step X25519 ladder, DAG-scheduled projective P-256 IFMA, and P-521
+    IFMA, `ic-cipher` short-message ChaCha20-Poly1305, and `ic-rsa` fused
+    dual 1024-bit IFMA window kernel and AVX-512F `select`), along with all
+    `vregs` vector-residue, `stack_scrub`, Base64url, `ic-json`, NIST EC
+    keygen/verify, `ic-mldsa` `PreparedSigningKey` ACVP + Wycheproof, and
+    `ic-hpke` suites.
+  - Release-mode residue and stack-scrub checks (`--release --target
+    x86_64-linux-android`) across the five Wave 1 modified crates (`ic-mldsa`,
+    `ic-mlkem`, `ic-ec`, `ic-cipher`, `ic-rsa`): 15 test binaries exited 0 —
+    **33 passed, 0 failed** (25 `std` tests covering `no_std_residue`
+    release-only dead-stack scans for `ic-mldsa` and `ic-rsa`, `ecdsa_residue`,
+    `stack_scrub` including `ic-mlkem`'s deep 64 KiB release
+    `keygen_deterministic` window, and `--lib` `vregs` residue and short
+    ChaCha20 wipe tests; plus 8 `--no-default-features` tests covering
+    `ic-mldsa` `no_std_residue`, `ic-ec` `no_std_residue` and `ecdsa_residue`,
+    and `ic-rsa` `no_std_residue`).
 - **`aarch64-linux-android` (translated on the same API 36.1 x86_64 emulator).**
-  The same build and `no_std` checks, plus the ARMv8 backends build and
-  constant-time probes (0 failures). Executed via
+  The same build, `clippy --lib`, and `no_std` checks, plus the ARMv8 backends
+  build and 98 constant-time probes (0 failures). Executed via
   `scripts/android-test.sh --target aarch64-linux-android`, where standalone
   arm64 ELF binaries ran through `libndk_translation.so`
   (`ndk_translation_program_runner_binfmt_misc_arm64`) — **function evidence
@@ -122,7 +137,7 @@ level 21.
     0 failed, integrity check passed; `ic capabilities` reported
     `portable-constant-time` (`fips-validated: false`); `ic rand 32` and
     `android_uses_the_system_call` passed; all 124 test binaries across all
-    26 crates exited 0 — **2,099 passed, 0 failed, 37 ignored, 26 filtered
+    26 crates exited 0 — **2,110 passed, 0 failed, 38 ignored, 26 filtered
     out** (plus `cold_tables` exited 0; 0 unexercised backend lines).
   - With `--features ic-cipher/aarch64-crypto,ic-hash/aarch64-crypto` on
     `ic-core`, `ic-cipher`, `ic-hash`, `ic-fips`: `ic selftest` 159 passed,
@@ -172,6 +187,10 @@ level 21.
     `adb shell` so the binary loop runs past the first test binary, unique
     per-binary log names, and `--show-output` so the unexercised-backend
     counter actually sees passing tests' notices.
+  - The 2026-12-10 `integrate-0.10a` (`7e22baa`) re-verification passed with
+    zero failures across all three `scripts/android-test.sh` runs and the
+    release-mode `std`/`no_std` residue and stack-scrub checks, requiring no
+    code changes.
 
 `scripts/android-test.sh` builds the test binaries and `ic` with the NDK's
 clang as the linker, pushes them over adb to `/data/local/tmp`, runs
@@ -209,7 +228,7 @@ only on macOS, and a device needs a signed app. So:
 
 - **`aarch64-apple-ios`.** `cargo build --workspace --lib` and the
   `no_std` facade build, the ARMv8 backends included. The compiled probes
-  were read: 68 probes, 0 failures. Mach-O is translated for the checker by
+  were read: 98 probes, 0 failures. Mach-O is translated for the checker by
   `macho_to_elf`, and NEON is printed in generic syntax.
 - **`aarch64-apple-ios-sim`.** The same, and the test code type-checks for
   it. `scripts/ios-sim-test.sh` has not run. That script boots a
@@ -246,16 +265,16 @@ extension. On the three aarch64 phone targets:
 
 - **Built.** `scripts/check.sh` builds `ic-cipher` and `ic-hash` with both
   features for each, on every full run.
-- **Gated.** Their probes are among the 68 read on each target. The
+- **Gated.** Their probes are among the 98 read on each target. The
   three loops were read in the iOS output and have the linux-gnu shapes
   (docs/CONSTANT_TIME.md, "The phones").
 - **Partially executed under translation on Android; not executed on any
   physical phone, native arm64 Android CPU, or iOS simulator/device.** On
   the Android 16 QPR2 (API 36.1) x86_64 emulator under
   `libndk_translation.so` (`AT_HWCAP = 0x19b`), the ARMv8 AES and PMULL
-  GHASH backends executed and passed (2026-12-08 and 2026-12-09); `FEAT_SHA2`,
-  `FEAT_SHA512`, and `FEAT_DIT` were not advertised by the translator, so
-  the ARMv8 SHA-2 backends fell back to portable and `PSTATE.DIT` was
-  inert. Away from the phones, `scripts/test-aarch64.sh` runs all of them
-  (including SHA-2 and `FEAT_DIT`) under QEMU on Linux; neither QEMU nor
-  `libndk_translation.so` is a physical Android or Apple core.
+  GHASH backends executed and passed (2026-12-08, 2026-12-09, and 2026-12-10);
+  `FEAT_SHA2`, `FEAT_SHA512`, and `FEAT_DIT` were not advertised by the
+  translator, so the ARMv8 SHA-2 backends fell back to portable and
+  `PSTATE.DIT` was inert. Away from the phones, `scripts/test-aarch64.sh`
+  runs all of them (including SHA-2 and `FEAT_DIT`) under QEMU on Linux;
+  neither QEMU nor `libndk_translation.so` is a physical Android or Apple core.
