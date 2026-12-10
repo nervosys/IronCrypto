@@ -169,6 +169,127 @@ pub mod ct_probes {
         // SAFETY: as the caller guarantees.
         unsafe { avx2::reduce(c) }
     }
+
+    /// Subtraction (`v - s^T u` in decapsulation).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn sub_assign(a: &mut [i16; 256], b: &[i16; 256]) {
+        // SAFETY: as the caller guarantees.
+        unsafe { avx2::sub_assign(a, b) }
+    }
+
+    /// Fused `Decompress_1(ByteDecode_1(bytes))` on the secret message `m`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn decode_decompress_1(bytes: &[u8; 32], out: &mut [i16; 256]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::decode_decompress(bytes, 1, out) };
+    }
+
+    /// Fused `Decompress_4(ByteDecode_4(bytes))` (`v` in ML-KEM-512/768).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn decode_decompress_4(bytes: &[u8; 128], out: &mut [i16; 256]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::decode_decompress(bytes, 4, out) };
+    }
+
+    /// Fused `Decompress_5(ByteDecode_5(bytes))` (`v` in ML-KEM-1024).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn decode_decompress_5(bytes: &[u8; 160], out: &mut [i16; 256]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::decode_decompress(bytes, 5, out) };
+    }
+
+    /// Fused `Decompress_10(ByteDecode_10(bytes))` (`u` in ML-KEM-512/768).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn decode_decompress_10(bytes: &[u8; 320], out: &mut [i16; 256]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::decode_decompress(bytes, 10, out) };
+    }
+
+    /// Fused `Decompress_11(ByteDecode_11(bytes))` (`u` in ML-KEM-1024).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn decode_decompress_11(bytes: &[u8; 352], out: &mut [i16; 256]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::decode_decompress(bytes, 11, out) };
+    }
+
+    /// Bitwise multiply-free `ByteEncode_4` on AVX2.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn byte_encode_4(c: &[i16; 256], out: &mut [u8; 128]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::byte_encode(c, 4, out) };
+    }
+
+    /// Bitwise multiply-free `ByteEncode_5` on AVX2.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn byte_encode_5(c: &[i16; 256], out: &mut [u8; 160]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::byte_encode(c, 5, out) };
+    }
+
+    /// Bitwise multiply-free `ByteEncode_10` on AVX2.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn byte_encode_10(c: &[i16; 256], out: &mut [u8; 320]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::byte_encode(c, 10, out) };
+    }
+
+    /// Bitwise multiply-free `ByteEncode_11` on AVX2.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn byte_encode_11(c: &[i16; 256], out: &mut [u8; 352]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::byte_encode(c, 11, out) };
+    }
+
+    /// Bitwise multiply-free `ByteEncode_12` on AVX2 (secret key `s`).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn byte_encode_12(c: &[i16; 256], out: &mut [u8; 384]) {
+        // SAFETY: as the caller guarantees.
+        let _ = unsafe { avx2::byte_encode(c, 12, out) };
+    }
 }
 pub mod encode;
 // Test-only support for IronProof: a FIPS 203 reference file from the

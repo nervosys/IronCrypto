@@ -1571,6 +1571,90 @@ mod x86 {
         }
     }
 
+    /// Blocks 0 and 1 for the short AEAD path on AVX-512F + AVX-512VL
+    /// (`zmm::short_pair_vl::<false>`): writes the 32-byte Poly1305 key and
+    /// 64-byte block 1 keystream, zeroing `ymm0..ymm5` before exit.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F and AVX-512VL.
+    pub unsafe fn chacha20_short_pair_vl(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        block1: &mut [u8; 64],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe { zmm::short_pair_vl::<false>(key, nonce, poly_key, block1) }
+    }
+
+    /// Blocks 0 and 1 for the exact 64-byte short AEAD seal path on AVX-512F +
+    /// AVX-512VL (`zmm::short_pair_vl::<true>`): writes the 32-byte Poly1305
+    /// key and XORs block 1 in place into `block1`, zeroing `ymm0..ymm5`
+    /// before exit.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F and AVX-512VL.
+    pub unsafe fn chacha20_short_pair_vl_xor(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        block1: &mut [u8; 64],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe { zmm::short_pair_vl::<true>(key, nonce, poly_key, block1) }
+    }
+
+    /// Blocks 0..=3 for the short AEAD path (`65..=192 B`) on AVX-512F
+    /// (`zmm::short_quad`): writes the 32-byte Poly1305 key and 192-byte
+    /// keystream, zeroing `zmm0..zmm5` before exit.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX-512F.
+    pub unsafe fn chacha20_short_quad(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        stream: &mut [u8; 192],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe { zmm::short_quad(key, nonce, poly_key, stream) }
+    }
+
+    /// Blocks 0 and 1 for the short AEAD path on AVX2
+    /// (`avx2::short_pair_aead::<false>`): keystream store mode.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    pub unsafe fn chacha20_avx2_short_pair(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        block1: &mut [u8; 64],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe { avx2::short_pair_aead::<false>(key, nonce, poly_key, block1) }
+    }
+
+    /// Blocks 0 and 1 for the exact 64-byte short AEAD seal path on AVX2
+    /// (`avx2::short_pair_aead::<true>`): in-register XOR mode.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    pub unsafe fn chacha20_avx2_short_pair_xor(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        poly_key: &mut [u8; 32],
+        block1: &mut [u8; 64],
+    ) {
+        // SAFETY: as the caller guarantees.
+        unsafe { avx2::short_pair_aead::<true>(key, nonce, poly_key, block1) }
+    }
+
     /// The AEAD's tag in radix 2^64, under the one-time key `key`, over
     /// thirteen bytes of associated data and sixty-four of ciphertext -- a
     /// TLS 1.2 record's header and a short record -- so that both the padded

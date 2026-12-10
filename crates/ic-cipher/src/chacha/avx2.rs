@@ -818,7 +818,7 @@ pub unsafe fn two_pairs(key: &[u8; 32], nonce: &[u8; 12], counter: u32, out: &mu
 /// The CPU must support AVX2. `poly_key` must be valid for 32 writable bytes,
 /// and `block1` must be valid for 64 writable (and, when `XOR_IN_PLACE`,
 /// readable) bytes.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "ct-probes"))]
 #[inline(never)]
 #[target_feature(enable = "avx2")]
 pub unsafe fn short_pair_aead<const XOR_IN_PLACE: bool>(

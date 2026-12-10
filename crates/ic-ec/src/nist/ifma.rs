@@ -1454,7 +1454,7 @@ mod p256_proj {
     /// within the P-256 IFMA limb contract); `t` must point to a disjoint
     /// 32-byte-aligned spill buffer of at least 172 words.
     #[inline(never)]
-    unsafe fn p256_proj_double_n(a: *mut u64, o: *mut u64, count: usize, t: *mut u64) {
+    pub(super) unsafe fn p256_proj_double_n(a: *mut u64, o: *mut u64, count: usize, t: *mut u64) {
         // SAFETY: caller proves AVX-512 IFMA (`Ifma::get`), `count >= 1`,
         // `a` and `o` point to distinct 32-byte-aligned 20-word `Lanes<5>`
         // buffers (`a` initialized within contract), and `t` points to
@@ -2176,7 +2176,7 @@ mod p256_proj {
     /// must point to 3 mask words (`0` or `u64::MAX`); `t` must point to a
     /// disjoint 32-byte-aligned spill buffer of at least 240 words.
     #[inline(never)]
-    unsafe fn p256_proj_add_ct(
+    pub(super) unsafe fn p256_proj_add_ct(
         a: *const u64,
         b: *const u64,
         m: *const u64,
@@ -5094,7 +5094,7 @@ mod p256_proj {
     /// `masks` to 16 one-hot (or all-zero) `u64` masks, and `out` to a
     /// 32-byte-aligned `Lanes<5>`.
     #[inline(never)]
-    unsafe fn scan16_p256_asm(w: *const u64, masks: *const u64, out: *mut u64) {
+    pub(super) unsafe fn scan16_p256_asm(w: *const u64, masks: *const u64, out: *mut u64) {
         // SAFETY: caller upholds AVX-512VL, alignment, and buffer sizes; only
         // ymm0..ymm10 are written, all declared clobbered, ended by vzeroupper.
         unsafe {
@@ -5724,6 +5724,10 @@ pub mod probes {
     pub const P256_SPILL: usize = k::P256_SPILL_WORDS;
     /// Words of P-384 spill space.
     pub const P384_SPILL: usize = k::P384_SPILL_WORDS;
+    /// 32-byte-aligned spill buffer for the P-256 homogeneous projective IFMA
+    /// kernels ([`p256_proj_double_n`] and [`p256_proj_add_ct`]).
+    #[repr(C, align(32))]
+    pub struct P256ProjSpill([u64; P256_SPILL]);
 
     macro_rules! kernels {
         ($($name:ident = $kernel:path, $v:ty, $spill:expr;)*) => {$(
@@ -5865,6 +5869,70 @@ pub mod probes {
     #[inline(always)]
     pub fn p384_from_limbs(limbs: &[u64; 8]) -> [u64; 6] {
         <crate::p384::P384 as LaneCurve>::from_limbs(limbs).0
+    }
+
+    /// Five fused P-256 homogeneous projective doublings
+    /// (`p256_proj::p256_proj_double_n` at `WIDTH = 5`), followed by
+    /// `clear_vectors_unchecked` as `Cleared` runs at the end of a
+    /// multiplication.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AVX-512 IFMA (`Ifma::get`).
+    #[inline(always)]
+    pub unsafe fn p256_proj_double_n(a: &mut P256, o: &mut P256, t: &mut P256ProjSpill) {
+        // SAFETY: the caller guarantees AVX-512 IFMA; `a`, `o`, and `t` are
+        // distinct 32-byte-aligned buffers meeting the kernel's size contract,
+        // and `WIDTH >= 1`.
+        unsafe {
+            p256_proj::p256_proj_double_n(a.mut_ptr(), o.mut_ptr(), WIDTH, t.0.as_mut_ptr());
+        }
+        // SAFETY: AVX-512 IFMA implies AVX, which `vzeroall` needs.
+        unsafe { clear_vectors_unchecked() }
+    }
+
+    /// Constant-time P-256 homogeneous projective addition
+    /// (`p256_proj::p256_proj_add_ct`) under masks `[neg, zero, acc_inf]`,
+    /// followed by `clear_vectors_unchecked`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AVX-512 IFMA (`Ifma::get`).
+    #[inline(always)]
+    pub unsafe fn p256_proj_add_ct(
+        a: &P256,
+        b: &P256,
+        m: &[u64; 3],
+        o: &mut P256,
+        t: &mut P256ProjSpill,
+    ) {
+        // SAFETY: the caller guarantees AVX-512 IFMA; `a`, `b`, `o`, and `t`
+        // are 32-byte-aligned (`o` and `t` disjoint from inputs and each
+        // other), and `m` holds three mask words.
+        unsafe {
+            p256_proj::p256_proj_add_ct(
+                a.ptr(),
+                b.ptr(),
+                m.as_ptr(),
+                o.mut_ptr(),
+                t.0.as_mut_ptr(),
+            );
+        }
+        // SAFETY: AVX-512 IFMA implies AVX, which `vzeroall` needs.
+        unsafe { clear_vectors_unchecked() }
+    }
+
+    /// Fully unrolled DOIT masked scan over 16 P-256 `Lanes<5>` entries
+    /// (`p256_proj::scan16_p256_asm`).
+    ///
+    /// # Safety
+    ///
+    /// The CPU must have AVX2, AVX-512F and AVX-512VL (`Ifma::get`).
+    #[inline(always)]
+    pub unsafe fn p256_proj_scan16(w: &[P256; ENTRIES], masks: &[u64; ENTRIES], out: &mut P256) {
+        // SAFETY: the caller guarantees AVX-512VL; `w`, `masks`, and `out`
+        // match `scan16_p256_asm`'s sizes and 32-byte alignment.
+        unsafe { p256_proj::scan16_p256_asm(w.as_ptr().cast(), masks.as_ptr(), out.mut_ptr()) }
     }
 }
 
