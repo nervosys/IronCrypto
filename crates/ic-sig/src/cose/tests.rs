@@ -2,7 +2,10 @@ use super::*;
 use crate::SoftwareSigner;
 use ic_core::sig::Custody;
 use ic_core::ErrorKind;
-use ic_pkix::{KeyAlgorithm, PrivateKeyInfo, PublicKeyInfo};
+use ic_pkix::{
+    cert::{write_ml_dsa_public_key, SignatureAlgorithm as CertAlgorithm},
+    KeyAlgorithm, MlDsaParameterSet, MlDsaPrivateKey, PrivateKeyInfo, PublicKeyInfo,
+};
 use std::sync::OnceLock;
 use std::{format, vec, vec::Vec};
 
@@ -34,6 +37,22 @@ fn ed25519_signer(seed: &[u8; 32]) -> SoftwareSigner {
     let mut buf = [0u8; 64];
     let n = PrivateKeyInfo::Ed25519(seed).to_der(&mut buf).unwrap();
     SoftwareSigner::from_pkcs8(&buf[..n]).unwrap()
+}
+
+fn ml_dsa_signer(set: MlDsaParameterSet, seed: &[u8; 32]) -> SoftwareSigner {
+    let mut buf = [0u8; 64];
+    let n = MlDsaPrivateKey::Seed { set, seed }
+        .to_der(&mut buf)
+        .unwrap();
+    SoftwareSigner::from_pkcs8(&buf[..n]).unwrap()
+}
+
+struct ZeroRng;
+impl RandomSource for ZeroRng {
+    fn fill(&mut self, out: &mut [u8]) -> Result<()> {
+        out.fill(0);
+        Ok(())
+    }
 }
 
 /// A 2048-bit RSA key signing PSS, generated once for every test here.
@@ -127,6 +146,17 @@ fn signers() -> Vec<(Algorithm, &'static dyn Signer)> {
         all.push((Algorithm::EdDsa, ed));
         all.push((Algorithm::Ed25519, ed));
     }
+    static ML_DSA: OnceLock<[SoftwareSigner; 3]> = OnceLock::new();
+    let ml_dsa = ML_DSA.get_or_init(|| {
+        [
+            ml_dsa_signer(MlDsaParameterSet::MlDsa44, &[0x44u8; 32]),
+            ml_dsa_signer(MlDsaParameterSet::MlDsa65, &[0x65u8; 32]),
+            ml_dsa_signer(MlDsaParameterSet::MlDsa87, &[0x87u8; 32]),
+        ]
+    });
+    all.push((Algorithm::MlDsa44, &ml_dsa[0]));
+    all.push((Algorithm::MlDsa65, &ml_dsa[1]));
+    all.push((Algorithm::MlDsa87, &ml_dsa[2]));
     all
 }
 
@@ -256,6 +286,19 @@ fn every_algorithm_signs_what_it_verifies() {
                 if let Some(n) = alg.ecdsa_scalar_len() {
                     assert_eq!(p.signature().len(), 2 * n, "{}", alg.name());
                 }
+                // ML-DSA as raw FIPS 204 bytes (RFC 9964).
+                match alg {
+                    Algorithm::MlDsa44 => {
+                        assert_eq!(p.signature().len(), ic_mldsa::sign44::SIGNATURE_LEN);
+                    }
+                    Algorithm::MlDsa65 => {
+                        assert_eq!(p.signature().len(), ic_mldsa::sign::SIGNATURE_LEN);
+                    }
+                    Algorithm::MlDsa87 => {
+                        assert_eq!(p.signature().len(), ic_mldsa::sign87::SIGNATURE_LEN);
+                    }
+                    _ => {}
+                }
 
                 // A flipped signature bit, other external data, another
                 // payload: each fails as a signature.
@@ -316,8 +359,6 @@ fn ed25519_messages_are_deterministic_and_assembled_as_specified() {
 
 #[test]
 fn the_builder_writes_extra_headers_in_order_and_reads_them_back() {
-    let (alg, signer) = signers()[1];
-    let key = key_of(signer);
     // C2PA's timestamp header: {"tstTokens": [{"val": h'...'}]}.
     let mut tst = Encoder::new();
     tst.map(1)
@@ -328,47 +369,59 @@ fn the_builder_writes_extra_headers_in_order_and_reads_them_back() {
         .bytes(b"token");
     let tst = tst.finish();
     let chain: &[&[u8]] = &[b"leaf"];
-    let signed = Sign1Builder::new(alg)
-        .unprotected(Label::Text("sigTst2"), Value::Cbor(&tst))
-        .unprotected(Label::Text("pad"), Value::Bytes(&[0; 4]))
-        .protected(Label::Text("c2pa"), Value::Text("v"))
-        .protected(Label::Int(-70000), Value::Int(-1))
-        .protected(Label::Int(300), Value::Bytes(b"x"))
-        .x5chain(chain)
-        .kid(b"k")
-        .external_aad(b"aad")
-        .sign_detached(b"claim", signer, &mut rng())
-        .unwrap();
-    let v = verify1(&signed, Some(b"claim"), b"aad", &key).unwrap();
-    assert_eq!(v.kid(), Some(&b"k"[..]));
-    assert_eq!(v.x5chain(), chain);
-    assert_eq!(v.unprotected().get(Label::Text("sigTst2")), Some(&tst[..]));
-    assert_eq!(
-        v.unprotected().item(Label::Text("pad")),
-        Some(Item::Bytes(&[0; 4]))
-    );
-    assert_eq!(
-        v.protected()
-            .item(Label::Int(-70000))
-            .and_then(|i| i.as_i64()),
-        Some(-1)
-    );
-    let labels: Vec<Label<'_>> = v.protected().iter().map(|(l, _)| *l).collect();
-    // Bytewise order of the encoded labels: 1 (01), 4 (04), 33 (18 21),
-    // 300 (19 01 2c), -70000 (3a 00 01 11 6f), "c2pa" (64 ...).
-    assert_eq!(
-        labels,
-        [
-            Label::Int(1),
-            Label::Int(4),
-            Label::Int(33),
-            Label::Int(300),
-            Label::Int(-70000),
-            Label::Text("c2pa")
-        ]
-    );
-    let labels: Vec<Label<'_>> = v.unprotected().iter().map(|(l, _)| *l).collect();
-    assert_eq!(labels, [Label::Text("pad"), Label::Text("sigTst2")]);
+    let mut r = rng();
+    for (alg, signer) in signers() {
+        let key = key_of(signer);
+        let signed = Sign1Builder::new(alg)
+            .unprotected(Label::Text("sigTst2"), Value::Cbor(&tst))
+            .unprotected(Label::Text("pad"), Value::Bytes(&[0; 4]))
+            .protected(Label::Text("c2pa"), Value::Text("v"))
+            .protected(Label::Int(-70000), Value::Int(-1))
+            .protected(Label::Int(300), Value::Bytes(b"x"))
+            .x5chain(chain)
+            .kid(b"k")
+            .external_aad(b"aad")
+            .sign_detached(b"claim", signer, &mut r)
+            .unwrap();
+        let v = verify1(&signed, Some(b"claim"), b"aad", &key).unwrap();
+        assert_eq!(v.alg(), alg);
+        assert_eq!(v.kid(), Some(&b"k"[..]));
+        assert_eq!(v.x5chain(), chain);
+        assert_eq!(v.unprotected().get(Label::Text("sigTst2")), Some(&tst[..]));
+        assert_eq!(
+            v.unprotected().item(Label::Text("pad")),
+            Some(Item::Bytes(&[0; 4]))
+        );
+        assert_eq!(
+            v.protected()
+                .item(Label::Int(-70000))
+                .and_then(|i| i.as_i64()),
+            Some(-1)
+        );
+        let labels: Vec<Label<'_>> = v.protected().iter().map(|(l, _)| *l).collect();
+        // Bytewise order of the encoded labels: 1 (01), 4 (04), 33 (18 21),
+        // 300 (19 01 2c), -70000 (3a 00 01 11 6f), "c2pa" (64 ...).
+        assert_eq!(
+            labels,
+            [
+                Label::Int(1),
+                Label::Int(4),
+                Label::Int(33),
+                Label::Int(300),
+                Label::Int(-70000),
+                Label::Text("c2pa")
+            ],
+            "{}",
+            alg.name()
+        );
+        let labels: Vec<Label<'_>> = v.unprotected().iter().map(|(l, _)| *l).collect();
+        assert_eq!(
+            labels,
+            [Label::Text("pad"), Label::Text("sigTst2")],
+            "{}",
+            alg.name()
+        );
+    }
 }
 
 #[test]
@@ -936,46 +989,55 @@ fn the_shape_must_be_cose_sign1() {
 
 #[test]
 fn one_message_one_payload() {
-    let (_, signer) = signers()[0];
-    let key = key_of(signer);
     let mut r = rng();
-    let attached = sign1(b"p", signer, Algorithm::Es256, &[], b"", &mut r).unwrap();
-    let detached = sign1_detached(b"p", signer, Algorithm::Es256, &[], b"", &mut r).unwrap();
-    assert_eq!(
-        kind(verify1(&attached, Some(b"p"), b"", &key)),
-        ErrorKind::InvalidParameter
-    );
-    assert_eq!(
-        kind(verify1(&detached, None, b"", &key)),
-        ErrorKind::InvalidParameter
-    );
-    verify1(&attached, None, b"", &key).unwrap();
-    verify1(&detached, Some(b"p"), b"", &key).unwrap();
+    for (alg, signer) in signers() {
+        let key = key_of(signer);
+        let attached = sign1(b"p", signer, alg, &[], b"", &mut r).unwrap();
+        let detached = sign1_detached(b"p", signer, alg, &[], b"", &mut r).unwrap();
+        assert_eq!(
+            kind(verify1(&attached, Some(b"p"), b"", &key)),
+            ErrorKind::InvalidParameter,
+            "{}",
+            alg.name()
+        );
+        assert_eq!(
+            kind(verify1(&detached, None, b"", &key)),
+            ErrorKind::InvalidParameter,
+            "{}",
+            alg.name()
+        );
+        verify1(&attached, None, b"", &key).unwrap();
+        verify1(&detached, Some(b"p"), b"", &key).unwrap();
+    }
 }
 
 #[test]
 fn a_resolver_sees_the_headers_and_its_refusal_stands() {
-    let (_, signer) = signers()[1];
-    let key = key_of(signer);
     let chain: &[&[u8]] = &[b"leaf", b"ca"];
-    let signed = sign1(b"p", signer, Algorithm::Es384, chain, b"", &mut rng()).unwrap();
-    let v = verify1_with(&signed, None, b"", &VerifyOptions::default(), |m| {
-        assert_eq!(m.x5chain(), chain);
-        assert_eq!(m.alg(), Algorithm::Es384);
-        Ok(key)
-    })
-    .unwrap();
-    assert_eq!(v.x5chain(), chain);
-    assert_eq!(
-        kind(verify1_with(
-            &signed,
-            None,
-            b"",
-            &VerifyOptions::default(),
-            |_| { Err::<PublicKey<'_>, _>(err!(Unsupported, "no trust path")) }
-        )),
-        ErrorKind::Unsupported
-    );
+    let mut r = rng();
+    for (alg, signer) in signers() {
+        let key = key_of(signer);
+        let signed = sign1(b"p", signer, alg, chain, b"", &mut r).unwrap();
+        let v = verify1_with(&signed, None, b"", &VerifyOptions::default(), |m| {
+            assert_eq!(m.x5chain(), chain);
+            assert_eq!(m.alg(), alg);
+            Ok(key)
+        })
+        .unwrap();
+        assert_eq!(v.x5chain(), chain);
+        assert_eq!(
+            kind(verify1_with(
+                &signed,
+                None,
+                b"",
+                &VerifyOptions::default(),
+                |_| { Err::<PublicKey<'_>, _>(err!(Unsupported, "no trust path")) }
+            )),
+            ErrorKind::Unsupported,
+            "{}",
+            alg.name()
+        );
+    }
 }
 
 /// Every truncation and every single-bit change of a valid message is
@@ -1016,7 +1078,7 @@ fn mutations_never_verify_and_never_panic() {
 
 #[test]
 fn algorithm_values_are_the_registrys() {
-    // RFC 9053 tables 1 and 2, RFC 8230 table 1, RFC 9864.
+    // RFC 9053 tables 1 and 2, RFC 8230 table 1, RFC 9864, RFC 9964.
     let want = [
         ("ES256", -7),
         ("ES384", -35),
@@ -1026,6 +1088,9 @@ fn algorithm_values_are_the_registrys() {
         ("PS512", -39),
         ("EdDSA", -8),
         ("Ed25519", -19),
+        ("ML-DSA-44", -48),
+        ("ML-DSA-65", -49),
+        ("ML-DSA-87", -50),
     ];
     assert_eq!(Algorithm::ALL.len(), want.len());
     for (alg, (name, value)) in Algorithm::ALL.iter().zip(want) {
@@ -1035,6 +1100,8 @@ fn algorithm_values_are_the_registrys() {
     }
     assert_eq!(Algorithm::DEFAULT, Algorithm::Es384);
     assert_eq!(Algorithm::from_value(-9), None);
+    assert_eq!(Algorithm::from_value(-47), None);
+    assert_eq!(Algorithm::from_value(-51), None);
 }
 
 /// `verify_sig_tst2` succeeds only on a message some TSA stamped, and reads
@@ -1043,7 +1110,6 @@ fn algorithm_values_are_the_registrys() {
 /// the signature covers, cannot hold one.
 #[test]
 fn sig_tst2_must_be_present_and_unprotected() {
-    let (alg, signer) = signers()[1];
     let options = crate::tsp::VerifyOptions::default();
     let mut tst = Encoder::new();
     tst.map(1)
@@ -1053,37 +1119,575 @@ fn sig_tst2_must_be_present_and_unprotected() {
         .text("val")
         .bytes(b"token");
     let tst = tst.finish();
-    let sign = |b: Sign1Builder<'_>| b.sign(b"p", signer, &mut rng()).unwrap();
+    let mut r = rng();
 
-    // None: nothing to list, and verifying is not Ok.
-    let plain = sign(Sign1Builder::new(alg));
-    let plain = Sign1::parse(&plain).unwrap();
-    assert!(sig_tst2_tokens(&plain).unwrap().is_empty());
+    for (alg, signer) in signers() {
+        let sign = |b: Sign1Builder<'_>, r: &mut ic_drbg::Rng| b.sign(b"p", signer, r).unwrap();
+
+        // None: nothing to list, and verifying is not Ok.
+        let plain = sign(Sign1Builder::new(alg), &mut r);
+        let plain = Sign1::parse(&plain).unwrap();
+        assert!(sig_tst2_tokens(&plain).unwrap().is_empty());
+        assert_eq!(
+            kind(verify_sig_tst2(&plain, &options)),
+            ErrorKind::InvalidParameter,
+            "{}",
+            alg.name()
+        );
+
+        // In the protected header: refused by both, not passed over.
+        let protected = sign(
+            Sign1Builder::new(alg).protected(Label::Text(SIG_TST2), Value::Cbor(&tst)),
+            &mut r,
+        );
+        let protected = Sign1::parse(&protected).unwrap();
+        assert_eq!(
+            kind(sig_tst2_tokens(&protected)),
+            ErrorKind::MalformedEncoding,
+            "{}",
+            alg.name()
+        );
+        assert_eq!(
+            kind(verify_sig_tst2(&protected, &options)),
+            ErrorKind::MalformedEncoding,
+            "{}",
+            alg.name()
+        );
+
+        // In the unprotected header it is read, and this one is no token.
+        let unprotected = sign(
+            Sign1Builder::new(alg).unprotected(Label::Text(SIG_TST2), Value::Cbor(&tst)),
+            &mut r,
+        );
+        let unprotected = Sign1::parse(&unprotected).unwrap();
+        assert_eq!(sig_tst2_tokens(&unprotected).unwrap(), [&b"token"[..]]);
+        assert_eq!(
+            kind(verify_sig_tst2(&unprotected, &options)),
+            ErrorKind::MalformedEncoding,
+            "{}",
+            alg.name()
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RFC 9964: ML-DSA-44, ML-DSA-65, ML-DSA-87
+// ---------------------------------------------------------------------------
+
+/// A `Signer` that calls `ic_mldsa::*::sign_deterministic` directly with an
+/// empty FIPS 204 context, for exact wire-level comparison against hand-built
+/// RFC 9964 CBOR messages.
+struct DeterministicMlDsaSigner {
+    alg: SignatureAlgorithm,
+    spki: Vec<u8>,
+    sk: Vec<u8>,
+}
+
+impl DeterministicMlDsaSigner {
+    fn from_seed(alg: Algorithm, seed: &[u8; 32]) -> (Self, Vec<u8>) {
+        let mut spki = vec![0u8; 2700];
+        let (sig_alg, cert_alg, pk, sk) = match alg {
+            Algorithm::MlDsa44 => {
+                let mut pk = [0u8; ic_mldsa::sign44::PUBLIC_KEY_LEN];
+                let mut sk = [0u8; ic_mldsa::sign44::SECRET_KEY_LEN];
+                assert!(ic_mldsa::sign44::keygen(seed, &mut pk, &mut sk));
+                (
+                    SignatureAlgorithm::MlDsa44,
+                    CertAlgorithm::MlDsa44,
+                    pk.to_vec(),
+                    sk.to_vec(),
+                )
+            }
+            Algorithm::MlDsa65 => {
+                let mut pk = [0u8; ic_mldsa::sign::PUBLIC_KEY_LEN];
+                let mut sk = [0u8; ic_mldsa::sign::SECRET_KEY_LEN];
+                assert!(ic_mldsa::sign::keygen(seed, &mut pk, &mut sk));
+                (
+                    SignatureAlgorithm::MlDsa65,
+                    CertAlgorithm::MlDsa65,
+                    pk.to_vec(),
+                    sk.to_vec(),
+                )
+            }
+            Algorithm::MlDsa87 => {
+                let mut pk = [0u8; ic_mldsa::sign87::PUBLIC_KEY_LEN];
+                let mut sk = [0u8; ic_mldsa::sign87::SECRET_KEY_LEN];
+                assert!(ic_mldsa::sign87::keygen(seed, &mut pk, &mut sk));
+                (
+                    SignatureAlgorithm::MlDsa87,
+                    CertAlgorithm::MlDsa87,
+                    pk.to_vec(),
+                    sk.to_vec(),
+                )
+            }
+            _ => unreachable!("not ML-DSA"),
+        };
+        let n = write_ml_dsa_public_key(cert_alg, &pk, &mut spki).unwrap();
+        spki.truncate(n);
+        (
+            Self {
+                alg: sig_alg,
+                spki,
+                sk,
+            },
+            pk,
+        )
+    }
+
+    fn sign_with_context(&self, message: &[u8], ctx: &[u8]) -> Vec<u8> {
+        match self.alg {
+            SignatureAlgorithm::MlDsa44 => {
+                let sk: &[u8; ic_mldsa::sign44::SECRET_KEY_LEN] =
+                    self.sk.as_slice().try_into().unwrap();
+                let mut sig = [0u8; ic_mldsa::sign44::SIGNATURE_LEN];
+                assert!(ic_mldsa::sign44::sign_deterministic(
+                    sk, message, ctx, &mut sig
+                ));
+                sig.to_vec()
+            }
+            SignatureAlgorithm::MlDsa65 => {
+                let sk: &[u8; ic_mldsa::sign::SECRET_KEY_LEN] =
+                    self.sk.as_slice().try_into().unwrap();
+                let mut sig = [0u8; ic_mldsa::sign::SIGNATURE_LEN];
+                assert!(ic_mldsa::sign::sign_deterministic(
+                    sk, message, ctx, &mut sig
+                ));
+                sig.to_vec()
+            }
+            SignatureAlgorithm::MlDsa87 => {
+                let sk: &[u8; ic_mldsa::sign87::SECRET_KEY_LEN] =
+                    self.sk.as_slice().try_into().unwrap();
+                let mut sig = [0u8; ic_mldsa::sign87::SIGNATURE_LEN];
+                assert!(ic_mldsa::sign87::sign_deterministic(
+                    sk, message, ctx, &mut sig
+                ));
+                sig.to_vec()
+            }
+            _ => unreachable!("not ML-DSA"),
+        }
+    }
+}
+
+impl Signer for DeterministicMlDsaSigner {
+    fn algorithms(&self) -> &[SignatureAlgorithm] {
+        core::slice::from_ref(&self.alg)
+    }
+
+    fn public_key(&self) -> &[u8] {
+        &self.spki
+    }
+
+    fn custody(&self) -> Custody {
+        Custody::Software
+    }
+
+    fn sign(
+        &self,
+        algorithm: SignatureAlgorithm,
+        message: &[u8],
+        _rng: &mut dyn RandomSource,
+        out: &mut [u8],
+    ) -> Result<usize> {
+        ensure!(
+            algorithm == self.alg,
+            InvalidParameter,
+            "wrong ml-dsa algorithm"
+        );
+        let sig = self.sign_with_context(message, b"");
+        ensure!(out.len() >= sig.len(), InvalidLength, "buffer too short");
+        out[..sig.len()].copy_from_slice(&sig);
+        Ok(sig.len())
+    }
+}
+
+/// Independent wire-level RFC 9964 verification for ML-DSA-44 (-48),
+/// ML-DSA-65 (-49), and ML-DSA-87 (-50):
+///
+/// (a) Manually assembled RFC 8949 core-deterministic CBOR `COSE_Sign1`
+///     (tagged 18, protected `{1: -48/-49/-50}`) signed directly via
+///     `ic_mldsa::*::sign_deterministic` with empty context verifies and
+///     yields exact `alg`, `payload`, `signature`, and `protected_bytes`.
+/// (b) `Sign1Builder` with a deterministic `Signer` (and `SoftwareSigner`
+///     with zero hedging randomness) produces the exact same bytes.
+/// (c) Signing the same `Sig_structure` with a non-empty FIPS 204 context
+///     (`b"ctx"`) is rejected with `AuthenticationFailed`.
+#[test]
+fn rfc_9964_ml_dsa_wire_format_and_empty_context() {
+    let cases: [(Algorithm, MlDsaParameterSet, [u8; 4], usize, usize, u8); 3] = [
+        (
+            Algorithm::MlDsa44,
+            MlDsaParameterSet::MlDsa44,
+            [0xa1, 0x01, 0x38, 0x2f], // {1: -48}
+            ic_mldsa::sign44::PUBLIC_KEY_LEN,
+            ic_mldsa::sign44::SIGNATURE_LEN,
+            0x44,
+        ),
+        (
+            Algorithm::MlDsa65,
+            MlDsaParameterSet::MlDsa65,
+            [0xa1, 0x01, 0x38, 0x30], // {1: -49}
+            ic_mldsa::sign::PUBLIC_KEY_LEN,
+            ic_mldsa::sign::SIGNATURE_LEN,
+            0x65,
+        ),
+        (
+            Algorithm::MlDsa87,
+            MlDsaParameterSet::MlDsa87,
+            [0xa1, 0x01, 0x38, 0x31], // {1: -50}
+            ic_mldsa::sign87::PUBLIC_KEY_LEN,
+            ic_mldsa::sign87::SIGNATURE_LEN,
+            0x87,
+        ),
+    ];
+
+    for (alg, set, protected, pk_len, sig_len, tag_byte) in cases {
+        let seed = [tag_byte; 32];
+        let (det_signer, pk) = DeterministicMlDsaSigner::from_seed(alg, &seed);
+        assert_eq!(pk.len(), pk_len, "{}", alg.name());
+        let key = match alg {
+            Algorithm::MlDsa44 => PublicKey::MlDsa44(&pk),
+            Algorithm::MlDsa65 => PublicKey::MlDsa65(&pk),
+            Algorithm::MlDsa87 => PublicKey::MlDsa87(&pk),
+            _ => unreachable!(),
+        };
+
+        // Hand-built RFC 9052 section 4.4 Sig_structure:
+        // ["Signature1", h'a1 01 38 XX', h'', h'61 62 63'].
+        let payload = b"abc";
+        let mut tbs = vec![0x84, 0x6a];
+        tbs.extend_from_slice(b"Signature1");
+        tbs.push(0x44);
+        tbs.extend_from_slice(&protected);
+        tbs.extend_from_slice(&[0x40, 0x43]);
+        tbs.extend_from_slice(payload);
+        assert_eq!(sig_structure(&protected, b"", payload), tbs);
+
+        // Sign directly via ic_mldsa::*::sign_deterministic with empty context.
+        let sig = det_signer.sign_with_context(&tbs, b"");
+        assert_eq!(sig.len(), sig_len, "{}", alg.name());
+
+        // Hand-built RFC 8949 core-deterministic COSE_Sign1 tagged 18:
+        // 18([h'<protected>', {}, h'abc', h'<sig>']).
+        let assemble = |s: &[u8]| {
+            let mut out = vec![0xd2, 0x84, 0x44];
+            out.extend_from_slice(&protected);
+            out.extend_from_slice(&[0xa0, 0x43]);
+            out.extend_from_slice(payload);
+            out.push(0x59);
+            out.extend_from_slice(&u16::try_from(s.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(s);
+            out
+        };
+        let hand_built = assemble(&sig);
+
+        // (a) verify1 and canonical verification accept the hand-built bytes.
+        let v = verify1(&hand_built, None, b"", &key)
+            .unwrap_or_else(|e| panic!("{}: {e:?}", alg.name()));
+        assert_eq!(v.alg(), alg);
+        assert_eq!(v.payload(), Some(&payload[..]));
+        assert_eq!(v.message().signature(), &sig[..]);
+        assert_eq!(v.message().protected_bytes(), &protected[..]);
+        assert!(v.message().tagged());
+        verify_canonical(&hand_built, &key).unwrap();
+        let untagged = verify1(&hand_built[1..], None, b"", &key).unwrap();
+        assert!(!untagged.message().tagged());
+
+        // (b) Sign1Builder + deterministic Signer produces exact same bytes,
+        //     and SoftwareSigner + ZeroRng matches byte-for-byte too.
+        let built_det = Sign1Builder::new(alg)
+            .sign(payload, &det_signer, &mut ZeroRng)
+            .unwrap();
+        assert_eq!(
+            built_det,
+            hand_built,
+            "{}: deterministic signer",
+            alg.name()
+        );
+        let sw_signer = ml_dsa_signer(set, &seed);
+        let built_sw = Sign1Builder::new(alg)
+            .sign(payload, &sw_signer, &mut ZeroRng)
+            .unwrap();
+        assert_eq!(
+            built_sw,
+            hand_built,
+            "{}: SoftwareSigner + ZeroRng",
+            alg.name()
+        );
+
+        // (c) Signing with non-empty FIPS 204 context b"ctx" is valid ML-DSA
+        //     under b"ctx", yet MUST be rejected by COSE verify1.
+        let ctx_sig = det_signer.sign_with_context(&tbs, b"ctx");
+        let valid_under_ctx = match alg {
+            Algorithm::MlDsa44 => ic_mldsa::sign44::verify(
+                pk.as_slice().try_into().unwrap(),
+                &tbs,
+                b"ctx",
+                ctx_sig.as_slice().try_into().unwrap(),
+            ),
+            Algorithm::MlDsa65 => ic_mldsa::sign::verify(
+                pk.as_slice().try_into().unwrap(),
+                &tbs,
+                b"ctx",
+                ctx_sig.as_slice().try_into().unwrap(),
+            ),
+            Algorithm::MlDsa87 => ic_mldsa::sign87::verify(
+                pk.as_slice().try_into().unwrap(),
+                &tbs,
+                b"ctx",
+                ctx_sig.as_slice().try_into().unwrap(),
+            ),
+            _ => unreachable!(),
+        };
+        assert!(
+            valid_under_ctx,
+            "{}: ctx signature itself must be valid",
+            alg.name()
+        );
+        let ctx_cose = assemble(&ctx_sig);
+        assert_eq!(
+            kind(verify1(&ctx_cose, None, b"", &key)),
+            ErrorKind::AuthenticationFailed,
+            "{}: non-empty context must be rejected",
+            alg.name()
+        );
+    }
+}
+
+/// Cross-parameter and cross-family key rejection for ML-DSA COSE_Sign1:
+/// parameter-set and family mismatches are always `InvalidParameter`.
+#[test]
+fn ml_dsa_cross_parameter_and_cross_family_keys_are_refused() {
+    let all = signers();
+    let find = |target: Algorithm| -> &'static dyn Signer {
+        all.iter()
+            .find(|(a, _)| *a == target)
+            .map(|(_, s)| *s)
+            .unwrap()
+    };
+
+    let s44 = find(Algorithm::MlDsa44);
+    let s65 = find(Algorithm::MlDsa65);
+    let s87 = find(Algorithm::MlDsa87);
+    let ses256 = find(Algorithm::Es256);
+    let ses384 = find(Algorithm::Es384);
+    let sps256 = find(Algorithm::Ps256);
+
+    let k44 = key_of(s44);
+    let k65 = key_of(s65);
+    let k87 = key_of(s87);
+    let kes256 = key_of(ses256);
+    let kes384 = key_of(ses384);
+    let kps256 = key_of(sps256);
+
+    let mut r = rng();
+    let m44 = sign1(b"msg", s44, Algorithm::MlDsa44, &[], b"", &mut r).unwrap();
+    let m65 = sign1(b"msg", s65, Algorithm::MlDsa65, &[], b"", &mut r).unwrap();
+    let m87 = sign1(b"msg", s87, Algorithm::MlDsa87, &[], b"", &mut r).unwrap();
+    let mes384 = sign1(b"msg", ses384, Algorithm::Es384, &[], b"", &mut r).unwrap();
+
+    // MlDsa44 key under MlDsa65 / MlDsa87 / Es384.
+    for (label, msg) in [("MlDsa65", &m65), ("MlDsa87", &m87), ("Es384", &mes384)] {
+        assert_eq!(
+            kind(verify1(msg, None, b"", &k44)),
+            ErrorKind::InvalidParameter,
+            "MlDsa44 key under {label}"
+        );
+    }
+    // MlDsa65 key under MlDsa44 / MlDsa87 / Es384.
+    for (label, msg) in [("MlDsa44", &m44), ("MlDsa87", &m87), ("Es384", &mes384)] {
+        assert_eq!(
+            kind(verify1(msg, None, b"", &k65)),
+            ErrorKind::InvalidParameter,
+            "MlDsa65 key under {label}"
+        );
+    }
+    // MlDsa87 key under MlDsa44 / MlDsa65 / Es384.
+    for (label, msg) in [("MlDsa44", &m44), ("MlDsa65", &m65), ("Es384", &mes384)] {
+        assert_eq!(
+            kind(verify1(msg, None, b"", &k87)),
+            ErrorKind::InvalidParameter,
+            "MlDsa87 key under {label}"
+        );
+    }
+    // Classical keys (Es256, Es384, Ps256) under MlDsa44 / MlDsa65 / MlDsa87.
+    for (klabel, key) in [("Es256", &kes256), ("Es384", &kes384), ("Ps256", &kps256)] {
+        for (mlabel, msg) in [("MlDsa44", &m44), ("MlDsa65", &m65), ("MlDsa87", &m87)] {
+            assert_eq!(
+                kind(verify1(msg, None, b"", key)),
+                ErrorKind::InvalidParameter,
+                "{klabel} key under {mlabel}"
+            );
+        }
+    }
+    // Header alg swap from -48 (0x2f) to -49 (0x30) under MlDsa44 key.
+    let mut swapped = m44.clone();
+    assert_eq!(&swapped[3..7], &[0xa1, 0x01, 0x38, 0x2f]);
+    swapped[6] = 0x30;
+    assert_eq!(Sign1::parse(&swapped).unwrap().alg(), Algorithm::MlDsa65);
     assert_eq!(
-        kind(verify_sig_tst2(&plain, &options)),
+        kind(verify1(&swapped, None, b"", &k44)),
         ErrorKind::InvalidParameter
     );
+}
 
-    // In the protected header: refused by both, not passed over.
-    let protected =
-        sign(Sign1Builder::new(alg).protected(Label::Text(SIG_TST2), Value::Cbor(&tst)));
-    let protected = Sign1::parse(&protected).unwrap();
-    assert_eq!(
-        kind(sig_tst2_tokens(&protected)),
-        ErrorKind::MalformedEncoding
-    );
-    assert_eq!(
-        kind(verify_sig_tst2(&protected, &options)),
-        ErrorKind::MalformedEncoding
-    );
+/// Signature tampering (1-bit flips at start/middle/end) and wrong lengths
+/// (truncated by 1 byte, extended by 1 byte, empty) must all fail with
+/// `AuthenticationFailed` for ML-DSA-44, ML-DSA-65, and ML-DSA-87.
+#[test]
+fn ml_dsa_signature_tampering_and_wrong_length_are_refused() {
+    let all = signers();
+    let mut r = rng();
+    for alg in [Algorithm::MlDsa44, Algorithm::MlDsa65, Algorithm::MlDsa87] {
+        let signer = all
+            .iter()
+            .find(|(a, _)| *a == alg)
+            .map(|(_, s)| *s)
+            .unwrap();
+        let key = key_of(signer);
+        let signed = sign1(b"payload", signer, alg, &[], b"", &mut r).unwrap();
+        let parsed = Sign1::parse(&signed).unwrap();
+        let protected = parsed.protected_bytes();
+        let sig = parsed.signature();
 
-    // In the unprotected header it is read, and this one is no token.
-    let unprotected =
-        sign(Sign1Builder::new(alg).unprotected(Label::Text(SIG_TST2), Value::Cbor(&tst)));
-    let unprotected = Sign1::parse(&unprotected).unwrap();
-    assert_eq!(sig_tst2_tokens(&unprotected).unwrap(), [&b"token"[..]]);
-    assert_eq!(
-        kind(verify_sig_tst2(&unprotected, &options)),
-        ErrorKind::MalformedEncoding
-    );
+        // 1-bit flip at start, middle, and end of the signature.
+        for pos in [0, sig.len() / 2, sig.len() - 1] {
+            let mut flipped = sig.to_vec();
+            flipped[pos] ^= 0x01;
+            let msg = raw_message(protected, &[0xa0], Some(b"payload"), &flipped);
+            assert_eq!(
+                kind(verify1(&msg, None, b"", &key)),
+                ErrorKind::AuthenticationFailed,
+                "{}: bit flip at {pos}",
+                alg.name()
+            );
+        }
+
+        // Truncated by 1 byte.
+        let short = raw_message(protected, &[0xa0], Some(b"payload"), &sig[..sig.len() - 1]);
+        assert_eq!(
+            kind(verify1(&short, None, b"", &key)),
+            ErrorKind::AuthenticationFailed,
+            "{}: truncated by 1 byte",
+            alg.name()
+        );
+
+        // Extended by 1 byte.
+        let mut extended_sig = sig.to_vec();
+        extended_sig.push(0x00);
+        let long = raw_message(protected, &[0xa0], Some(b"payload"), &extended_sig);
+        assert_eq!(
+            kind(verify1(&long, None, b"", &key)),
+            ErrorKind::AuthenticationFailed,
+            "{}: extended by 1 byte",
+            alg.name()
+        );
+
+        // Empty signature.
+        let empty = raw_message(protected, &[0xa0], Some(b"payload"), &[]);
+        assert_eq!(
+            kind(verify1(&empty, None, b"", &key)),
+            ErrorKind::AuthenticationFailed,
+            "{}: empty signature",
+            alg.name()
+        );
+    }
+}
+
+/// Header rules (`crit`, `require_canonical`, duplicate/unprotected headers)
+/// exercised directly on validly signed ML-DSA-44, ML-DSA-65, and ML-DSA-87
+/// messages.
+#[test]
+fn ml_dsa_enforces_crit_canonical_and_header_bucket_rules() {
+    let all = signers();
+    let cases: [(Algorithm, u8); 3] = [
+        (Algorithm::MlDsa44, 0x2f),
+        (Algorithm::MlDsa65, 0x30),
+        (Algorithm::MlDsa87, 0x31),
+    ];
+
+    let mut r = rng();
+    for (alg, neg_byte) in cases {
+        let signer = all
+            .iter()
+            .find(|(a, _)| *a == alg)
+            .map(|(_, s)| *s)
+            .unwrap();
+        let key = key_of(signer);
+        let sign_raw =
+            |protected: &[u8], unprotected: &[u8], payload: &[u8], r: &mut ic_drbg::Rng| {
+                let tbs = sig_structure(protected, b"", payload);
+                let mut sig = vec![0u8; alg.signature_algorithm().max_signature_len()];
+                let n = signer
+                    .sign(alg.signature_algorithm(), &tbs, r, &mut sig)
+                    .unwrap();
+                raw_message(protected, unprotected, Some(payload), &sig[..n])
+            };
+
+        let minimal_protected = [0xa1, 0x01, 0x38, neg_byte];
+
+        // Non-canonical protected header: alg encoded with a 2-byte negative
+        // integer head (39 00 XX instead of 38 XX), plus out-of-order
+        // unprotected headers. Accepted by verify1, refused by canonical.
+        let non_canonical_protected = [0xa1, 0x01, 0x39, 0x00, neg_byte];
+        let out_of_order_unprotected = [0xa2, 0x04, 0x41, 0x11, 0x03, 0x00];
+        let msg = sign_raw(
+            &non_canonical_protected,
+            &out_of_order_unprotected,
+            b"p",
+            &mut r,
+        );
+        let v = verify1(&msg, None, b"", &key).unwrap();
+        assert_eq!(v.alg(), alg);
+        assert_eq!(v.kid(), Some(&[0x11][..]));
+        assert_eq!(
+            kind(verify_canonical(&msg, &key)),
+            ErrorKind::MalformedEncoding,
+            "{}: non-canonical must be refused under require_canonical",
+            alg.name()
+        );
+
+        // Unrecognized `crit` header is Unsupported unless understood by caller.
+        let mut crit_prot = Encoder::new();
+        crit_prot
+            .map(3)
+            .int(1)
+            .int(alg.value())
+            .int(2)
+            .array(1)
+            .text("x")
+            .text("x")
+            .int(1);
+        let msg = sign_raw(&crit_prot.finish(), &[0xa0], b"p", &mut r);
+        assert_eq!(
+            kind(verify1(&msg, None, b"", &key)),
+            ErrorKind::Unsupported,
+            "{}",
+            alg.name()
+        );
+        let options = VerifyOptions {
+            understood_critical: &[Label::Text("x")],
+            ..VerifyOptions::default()
+        };
+        verify1_with(&msg, None, b"", &options, |_| Ok(key)).unwrap();
+
+        // Duplicate label across buckets (kid in protected and unprotected).
+        let mut dup_prot = Encoder::new();
+        dup_prot.map(2).int(1).int(alg.value()).int(4).bytes(b"a");
+        let msg = sign_raw(&dup_prot.finish(), &[0xa1, 0x04, 0x41, b'a'], b"p", &mut r);
+        assert_eq!(
+            kind(verify1(&msg, None, b"", &key)),
+            ErrorKind::MalformedEncoding,
+            "{}",
+            alg.name()
+        );
+
+        // Unprotected alg (with empty protected header) is refused.
+        let msg = sign_raw(&[], &minimal_protected, b"p", &mut r);
+        assert_eq!(
+            kind(verify1(&msg, None, b"", &key)),
+            ErrorKind::MalformedEncoding,
+            "{}",
+            alg.name()
+        );
+    }
 }

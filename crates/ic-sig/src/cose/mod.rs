@@ -51,6 +51,9 @@
 //! | `PS512` | -39 | RSA, 2048 bits or more | RSASSA-PSS, SHA-512, 64-byte salt |
 //! | `EdDSA` | -8 | Ed25519 | 64 bytes |
 //! | `Ed25519` | -19 | Ed25519 | 64 bytes |
+//! | `ML-DSA-44` | -48 | ML-DSA-44 (1,312 bytes) | 2,420 bytes |
+//! | `ML-DSA-65` | -49 | ML-DSA-65 (1,952 bytes) | 3,309 bytes |
+//! | `ML-DSA-87` | -50 | ML-DSA-87 (2,592 bytes) | 4,627 bytes |
 //!
 //! ECDSA signatures are the fixed-width `r || s` RFC 9053 section 2.1
 //! specifies, not the DER that X.509 carries. RSASSA-PSS is as RFC 8230
@@ -58,7 +61,11 @@
 //! is RFC 9053's polymorphic identifier, which is C2PA's; this reads it as
 //! Ed25519 only and refuses an Ed448 key under it. `Ed25519` is RFC 9864's
 //! fully specified identifier for the same signature, which RFC 9864
-//! registers in place of `EdDSA`. The default is ES384, for CNSA.
+//! registers in place of `EdDSA`. `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`
+//! are RFC 9964's identifiers for FIPS 204 pure ML-DSA over the
+//! `Sig_structure` with an empty FIPS 204 context string, carrying the raw
+//! FIPS 204 signature bytes; as FIPS 204 algorithms, all three remain available
+//! in `ic_approved_only` builds. The default is ES384, for CNSA.
 //!
 //! # What verification refuses
 //!
@@ -135,8 +142,8 @@ pub const X5CHAIN: i64 = 33;
 /// caller's say.
 const UNDERSTOOD: [i64; 3] = [ALG, KID, X5CHAIN];
 
-/// A COSE signature algorithm, of those C2PA 2.x allows, and RFC 9864's
-/// fully specified Ed25519.
+/// A COSE signature algorithm, of those C2PA 2.x allows, RFC 9864's
+/// fully specified Ed25519, and RFC 9964's ML-DSA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Algorithm {
@@ -156,6 +163,12 @@ pub enum Algorithm {
     EdDsa,
     /// Ed25519 (RFC 9864), -19.
     Ed25519,
+    /// ML-DSA-44 (FIPS 204, RFC 9964), -48.
+    MlDsa44,
+    /// ML-DSA-65 (FIPS 204, RFC 9964), -49.
+    MlDsa65,
+    /// ML-DSA-87 (FIPS 204, RFC 9964), -50.
+    MlDsa87,
 }
 
 impl Algorithm {
@@ -172,6 +185,9 @@ impl Algorithm {
         Self::Ps512,
         Self::EdDsa,
         Self::Ed25519,
+        Self::MlDsa44,
+        Self::MlDsa65,
+        Self::MlDsa87,
     ];
 
     /// The value COSE's registry gives it.
@@ -186,6 +202,9 @@ impl Algorithm {
             Self::Ps512 => -39,
             Self::EdDsa => -8,
             Self::Ed25519 => -19,
+            Self::MlDsa44 => -48,
+            Self::MlDsa65 => -49,
+            Self::MlDsa87 => -50,
         }
     }
 
@@ -207,6 +226,9 @@ impl Algorithm {
             Self::Ps512 => "PS512",
             Self::EdDsa => "EdDSA",
             Self::Ed25519 => "Ed25519",
+            Self::MlDsa44 => "ML-DSA-44",
+            Self::MlDsa65 => "ML-DSA-65",
+            Self::MlDsa87 => "ML-DSA-87",
         }
     }
 
@@ -222,6 +244,9 @@ impl Algorithm {
             Self::Ps384 => A::RsaPssSha384,
             Self::Ps512 => A::RsaPssSha512,
             Self::EdDsa | Self::Ed25519 => A::Ed25519,
+            Self::MlDsa44 => A::MlDsa44,
+            Self::MlDsa65 => A::MlDsa65,
+            Self::MlDsa87 => A::MlDsa87,
         }
     }
 
@@ -1233,11 +1258,15 @@ const RFC9052_KEY_11: &[u8] = b"04bac5b11cad8f99f9c72b05cf4b9e26d244dc189f745228
 20138bf82dc1b6d562be0fa54ab7804a3a64b6d72ccfed6b6fb6ed28bbfc117e";
 
 /// The known-answer test: RFC 9052 appendix C.2.1 must verify, and must not
-/// once its external data is changed.
+/// once its external data is changed; a deterministic RFC 9964 ML-DSA-44
+/// COSE_Sign1 must round-trip under `ML-DSA-44` (`-48`), and must not once
+/// its external data is changed.
 ///
 /// ECDSA signs with a fresh nonce, so a signature cannot be compared; what
 /// the published one checks is the reading of the message and the
 /// `Sig_structure` this module builds, both of which the signature covers.
+/// The ML-DSA-44 check exercises the post-quantum sign/verify path and its
+/// RFC 9964 protected-header encoding (`{1: -48}`).
 pub fn self_test() -> Result<()> {
     let mut message = [0u8; 98];
     ic_core::codec::hex_decode(RFC9052_C21, &mut message)?;
@@ -1249,6 +1278,53 @@ pub fn self_test() -> Result<()> {
     ensure!(ok, SelfTestFailed, "cose-sign1");
     ensure!(
         verify1(&message, None, b"\x00", &key).is_err(),
+        SelfTestFailed,
+        "cose-sign1"
+    );
+
+    self_test_ml_dsa_44()
+}
+
+/// Deterministic RFC 9964 ML-DSA-44 self-test: derive from a fixed seed, sign
+/// a COSE_Sign1 through [`Sign1Builder`] with zero hedging randomness, verify
+/// it through [`verify1`], check the RFC 9964 `{1: -48}` protected header,
+/// and confirm that modified external data is refused.
+#[inline(never)]
+fn self_test_ml_dsa_44() -> Result<()> {
+    struct ZeroRng;
+    impl RandomSource for ZeroRng {
+        fn fill(&mut self, out: &mut [u8]) -> Result<()> {
+            out.fill(0);
+            Ok(())
+        }
+    }
+
+    let seed = [0x44u8; 32];
+    let mut pkcs8 = ic_core::Zeroizing::new([0u8; 64]);
+    let n = ic_pkix::MlDsaPrivateKey::Seed {
+        set: ic_pkix::MlDsaParameterSet::MlDsa44,
+        seed: &seed,
+    }
+    .to_der(pkcs8.get_mut())
+    .map_err(|_| err!(SelfTestFailed, "cose-sign1"))?;
+    let signer = crate::SoftwareSigner::from_pkcs8(&pkcs8.get()[..n])
+        .map_err(|_| err!(SelfTestFailed, "cose-sign1"))?;
+    let payload = b"cose-ml-dsa-44";
+    let mut rng = ZeroRng;
+    let signed = Sign1Builder::new(Algorithm::MlDsa44)
+        .sign(payload, &signer, &mut rng)
+        .map_err(|_| err!(SelfTestFailed, "cose-sign1"))?;
+    let key = PublicKey::from_spki(signer.public_key())
+        .map_err(|_| err!(SelfTestFailed, "cose-sign1"))?;
+    let ok = verify1(&signed, None, b"", &key).is_ok_and(|v| {
+        v.alg() == Algorithm::MlDsa44
+            && v.message().protected_bytes() == [0xa1, 0x01, 0x38, 0x2f]
+            && v.payload() == Some(&payload[..])
+            && v.message().signature().len() == ic_mldsa::sign44::SIGNATURE_LEN
+    });
+    ensure!(ok, SelfTestFailed, "cose-sign1");
+    ensure!(
+        verify1(&signed, None, b"\x00", &key).is_err(),
         SelfTestFailed,
         "cose-sign1"
     );
