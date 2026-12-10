@@ -33,6 +33,7 @@ use crate::ed25519::AffineNiels;
 use core::arch::asm;
 
 /// Slots, each a field element, as limb indices into [`Ws`].
+#[cfg(feature = "std")]
 pub mod slot {
     /// The accumulator, `(X : Y : Z : T)` or projective `(X : Y : Z)`.
     pub const X: usize = 0;
