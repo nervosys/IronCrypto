@@ -77,7 +77,7 @@ ED448 = tuple(
         "signed_digits", "add_affine", "double", "mul_scalar", "reduce",
         "mul_add",
     )
-) + ("ct_x448_ladder",)
+) + ("ct_x448_ladder", "ct_safegcd_invert_448")
 SYMBOLS += ED448
 # P-521's 58-bit unsaturated field and ECDH's constant-time multiplication on
 # it: 128-bit column products, so, like Ed448's, required on the 64-bit
@@ -286,6 +286,12 @@ X86_ONLY = (
     # SHA-512 two blocks at a time, both schedules in `ymm` registers and
     # `W + K` stored and wiped, which runs over two blocks or more.
     "ct_sha512_avx2_bmi2_compress2",
+    # One-shot SHA-512 and HMAC-SHA-512 (one-shot and incremental finish) on
+    # AVX2+BMI2: register-ring single-block compression and paired-block
+    # `two_blocks_ymm!` over secret-keyed pads and fixed-length messages.
+    "ct_sha512_digest_bmi2",
+    "ct_hmac_sha512_one_shot_bmi2",
+    "ct_hmac_sha512_finish_bmi2",
     # ML-KEM's AVX2 routines that see secrets.
     "ct_mlkem_avx2_ntt",
     "ct_mlkem_avx2_inv_ntt",
@@ -360,10 +366,11 @@ X86_ONLY = (
     "ct_ed448_adx_double", "ct_ed448_adx_add",
     # P-521's doubling and mixed addition on MULX/ADX, each one straight-line
     # block over a workspace; the field's product and square, which push rbx
-    # and rbp; the AVX2 affine generator-table scan; and the ECDH
-    # multiplication that runs the blocks.
+    # and rbp; the AVX2 affine generator-table scan; and the ECDH and
+    # fixed-base generator-table multiplications that run the blocks.
     "ct_p521_adx_double", "ct_p521_adx_add_affine", "ct_p521_adx_mul",
     "ct_p521_adx_sqr", "ct_p521_adx_mul_scalar", "ct_p521_adx_scan_affine",
+    "ct_p521_adx_table_mul",
     # P-521's four-lane AVX-512 IFMA field multiplication, constant-time
     # 16-entry AVX2 window selection, and full variable-base scalar
     # multiplication.
@@ -497,6 +504,15 @@ X86_EXCUSE_CEILINGS = {
     # secret digit deciding only the masks; also STACK_CLEAN. Read on
     # 2026-12-10, rustc 1.100.0.
     "ct_p521_adx_scan_affine": {"counter loop": 1},
+    # P-521's fixed-base generator-table multiplication on MULX/ADX
+    # (`p521_58::adx::table_mul_bytes_with`): six counter loops (the scalar's
+    # 66 bytes and 86 six-bit windows in `digits6_p521`, the 86 incomplete
+    # mixed-addition windows around `AffineWindow::select_into` and inlined
+    # `add_affine_known_inf`, `select_into`'s 32-entry scan, `ws.zeroize()`
+    # over 1240 bytes, and `Fp::mul`'s 9 rows in the final complete addition
+    # for digit 86) and one constant memset (1216 bytes zeroing `ws`). Read on
+    # 2026-12-10, rustc 1.100.0.
+    "ct_p521_adx_table_mul": {"counter loop": 6, "constant memset": 1},
     # P-521's canonical 87-digit 6-bit signed recoding (`digits6_p521`): the
     # scalar's 66 bytes into words (`cmpq $66`) and the 86 six-bit windows
     # (`addq $6, %rax; cmpq $516, %rax; jne`); the top digit and wipe of
@@ -623,6 +639,27 @@ X86_EXCUSE_CEILINGS = {
     # reloaded for each address: "spilled counters" from the slot). The wipe
     # is written out.
     "ct_sha512_avx2_bmi2_compress2": {"counter loop": 2},
+    # One-shot SHA-512 over 64 bytes on AVX2+BMI2 (`digest_short_bmi2`): one
+    # counter loop (`movq $-16, %rsi`, spilled to `-104(%rsp)`, stepped by
+    # `addq $16` to `cmpq $48; jb`) for rounds 0..64 in `compress_regs_body!`;
+    # rounds 64..80 and the in-register tail padding are straight-line. Read on
+    # 2026-12-10, rustc 1.100.0.
+    "ct_sha512_digest_bmi2": {"counter loop": 1},
+    # One-shot HMAC-SHA-512 over 64 bytes on AVX2+BMI2 (`hmac_one_shot_bmi2` +
+    # out-of-line `hmac_outer_bmi2`): three counter loops (inner `two_blocks_ymm!`
+    # first block `cmpq $688` and second block `cmpq $1528`, plus outer first
+    # block `cmpq $688`) and one renamed counter loop (outer second block
+    # `cmpq $1528`: counter initialized `movl $248, %r15d`, carried across
+    # whole 64-bit register copies and `-24(%rsp)`, stepped `addq $256, %rcx`,
+    # and returned to `%r15`). `wipe(wk)` is unrolled straight-line volatile
+    # stores. Read on 2026-12-10, rustc 1.100.0.
+    "ct_hmac_sha512_one_shot_bmi2": {"counter loop": 3, "renamed counter loop": 1},
+    # Incremental HMAC-SHA-512 finalization over a 64-byte tail on AVX2+BMI2
+    # (`hmac_finish_bmi2`): two counter loops (`cmpq $48; jb`, inner tail and
+    # outer block `compress_regs_body!`); in-register tail padding and
+    # `hmac_outer_block_ymm!` are straight-line. Read on 2026-12-10,
+    # rustc 1.100.0.
+    "ct_hmac_sha512_finish_bmi2": {"counter loop": 2},
     # ML-KEM's AVX2 routines need none. They were intrinsics with one counter
     # loop each in `ntt`, `basemul_add`, `compress_1`, `compress_11`,
     # `decode12` and `to_mont` and two in `inv_ntt`; they are now generated
@@ -2029,6 +2066,115 @@ class X86Body:
                     work.append(t)
         return True
 
+    def _renamed_counter(self, body, family, header, at):
+        """Whether `family` at `at` is a loop counter carried across whole
+        64-bit register copies (`movq %rA, %rB`) and an optional non-escaping
+        spill slot: on entry to `header`, one register `r0` holds a public
+        value (`_public_on_entry`); inside the loop every write preserves the
+        counter only through whole 64-bit register copies, spills/reloads of
+        that slot, or constant steps; `family` holds the counter at `at`; and
+        every edge back to `header` returns a stepped counter in `r0`.
+
+        Returned under its own rule name (`"renamed counter loop"`) so that
+        `"counter loop"` is unchanged for every existing probe; only probes
+        explicitly listing it in `X86_EXCUSE_CEILINGS` accept it.
+        """
+        slots = set()
+        for b in body:
+            for i in self.blocks[b]:
+                op, operands = self.ins[i]
+                written = self._loop_writes(op, operands, i)
+                if written is None or "sp" in written:
+                    return False
+                if op == "movq" and len(operands) == 2:
+                    src = _family(operands[0])
+                    if src and operands[0] == _QWORD.get(src):
+                        m = _RSP_SLOT.fullmatch(operands[1])
+                        if m:
+                            slots.add(int(m[1] or 0))
+        self._frame()
+        sp = self._frame_entry[header].sp
+        starts = [r0 for r0 in sorted(set(_GPRS) - {"sp"})
+                  if self._public_on_entry(header, body, family=r0)]
+        if not starts:
+            return False
+        candidates = [None]
+        if sp is not None:
+            candidates += [s for s in sorted(slots) if not self._escaped((sp[0], sp[1] + s))]
+        return any(self._renamed_counter_from(body, family, header, at, r0, slot)
+                   for r0 in starts for slot in candidates)
+
+    def _renamed_counter_from(self, body, family, header, at, r0, slot):
+        """Forward must-dataflow of `_renamed_counter` for starting register
+        `r0` and optional spill `slot`, tracking `(regs, held, stepped_regs,
+        stepped_held)`. Every path back to `header` must hold a stepped
+        counter in `r0`, and `family` must hold the counter at `at`."""
+        key = None
+        if slot is not None:
+            sp = self._frame_entry[header].sp
+            key = (sp[0], sp[1] + slot)
+        state = {header: (frozenset({r0}), False, frozenset(), False)}
+        work = [header]
+        while work:
+            b = work.pop()
+            regs, held, sregs, sheld = state[b]
+            for i in self.blocks[b]:
+                op, operands = self.ins[i]
+                if i == at and family not in regs:
+                    return False
+                if slot is not None and (_writes_slot(op, operands, slot) or any(
+                        _hits(r, key) for r in self._frame_regions.get(i, ()))):
+                    src = _family(operands[0]) if op == "movq" and len(operands) == 2 else None
+                    exact = (src is not None and operands[0] == _QWORD.get(src)
+                             and _rsp_offset(operands[1], op, operands)[0] == slot)
+                    held = exact and src in regs
+                    sheld = exact and src in sregs
+                written = self._loop_writes(op, operands, i)
+                if written:
+                    kept, kept_s = set(regs), set(sregs)
+                    for fam in written:
+                        if slot is not None and _spill_reload(op, operands, fam) == slot:
+                            if held:
+                                kept.add(fam)
+                            else:
+                                kept.discard(fam)
+                            if sheld:
+                                kept_s.add(fam)
+                            else:
+                                kept_s.discard(fam)
+                        elif (op == "movq" and len(operands) == 2
+                              and operands[1] == _QWORD.get(fam)):
+                            src = _family(operands[0])
+                            if src and operands[0] == _QWORD.get(src) and src in regs:
+                                kept.add(fam)
+                            else:
+                                kept.discard(fam)
+                            if src and operands[0] == _QWORD.get(src) and src in sregs:
+                                kept_s.add(fam)
+                            else:
+                                kept_s.discard(fam)
+                        elif _step(op, operands) == fam and fam in regs:
+                            kept.add(fam)
+                            kept_s.add(fam)
+                        else:
+                            kept.discard(fam)
+                            kept_s.discard(fam)
+                    regs, sregs = frozenset(kept), frozenset(kept_s)
+            for t in self.succ[b]:
+                if t not in body:
+                    continue
+                if t == header:
+                    if r0 not in regs or r0 not in sregs:
+                        return False
+                    continue
+                new = ((regs, held, sregs, sheld) if t not in state
+                       else (state[t][0] & regs, state[t][1] and held,
+                             state[t][2] & sregs, state[t][3] and sheld))
+                if state.get(t) != new:
+                    state[t] = new
+                    work.append(t)
+        return self.block_of[at] in state
+
     def _public_on_entry(self, header, body, family=None, slot=None):
         """Whether, on every edge into the loop `body` at `header` from
         outside it (and on entry to the function, where the header is its
@@ -2778,6 +2924,7 @@ class X86Body:
                     return None
             else:
                 return None
+        renamed = False
         for header, body in self.loops.items():
             if b not in body:
                 continue
@@ -2794,7 +2941,9 @@ class X86Body:
                     return "counter loop"
             elif all(self._counter(body, c, header, at) for c in counters):
                 return "counter loop"
-        return None
+            elif len(counters) == 1 and self._renamed_counter(body, counters[0], header, at):
+                renamed = True
+        return "renamed counter loop" if renamed else None
 
     def _stack_copies(self):
         """Indices of the calls the "stack copy" rule reads as a `memcpy` or
