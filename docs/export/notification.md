@@ -1038,6 +1038,37 @@ This records those replies. It does not record the sent message, its
 completed fields, its sending time or its recipients, none of which have
 been supplied here.
 
+## 0.10.0 release authorization
+
+0.10.0 adds no package, so the locations stay twenty-six. It adds
+cryptographic functionality 0.9.0 did not have; the printed notice lists it.
+Nothing was integrated after the notice was printed except the notification
+record (`c4dc27e`) and the version and documentation bump (`c21a31f`), which
+add no package, algorithm or public cryptographic function. The two commits
+between `c9bd3b9` and the notice, `bfb9cbf` (two `ic-rustls` handshake tests
+made independent of the peer's group choice) and `73e5f3f` (the notice
+draft), add none either.
+
+The maintainer wrote "Export notice then release", then "sent" after the
+notice was printed, and, asked, confirmed it went out as printed for version
+0.10.0. Publication proceeds on those replies.
+
+`cargo publish --workspace --dry-run` at `c21a31f` ("Version 0.10.0")
+packaged and verified all twenty-six. The maintainer ran the push, tag and
+publish. The first attempt tagged `v0.10.0` at `c21a31f` locally, but the
+pre-push hook refused the push: the MSVC linker stopped with `LNK1318`
+(a PDB resource limit, under load from other builds) while linking two
+`ic-fips` doctests in the approved-only build. That step then passed on its
+own, unchanged, with fewer parallel jobs. The second attempt pushed `master`
+from `c9bd3b9` to `c21a31f` and the tag `v0.10.0` at `c21a31f` in one push,
+after the pre-push hook ran the full check and passed, and then ran
+`cargo publish --workspace` from that tree.
+
+GitHub shows `master` and `v0.10.0` at `c21a31f`. The crates.io API confirmed
+all twenty-six 0.10.0 packages live, none yanked. The first upload was
+`ic-core` at 2026-12-11 23:37:49 UTC (15:37 the same day in the maintainer's
+time zone) and the last `ic-cli` at 23:38:43 UTC.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
