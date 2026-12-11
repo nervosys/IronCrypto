@@ -87,6 +87,9 @@
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+#[cfg(feature = "std")]
+mod batch;
+
 use ic_core::traits::internal::{Digest, Xof};
 
 use ic_core::traits::internal::Mac;
@@ -578,6 +581,14 @@ impl<'a> Ctx<'a> {
     /// `wots_pkGen`, FIPS 205 algorithm 6. `adrs` is a WOTS_HASH address
     /// naming the key pair.
     fn wots_pk_gen(&self, sk_seed: &[u8], adrs: &mut Adrs, out: &mut [u8]) {
+        #[cfg(feature = "std")]
+        if self.p.shake {
+            let mode = batch::mode();
+            if mode != batch::Mode::Scalar {
+                batch::wots_pk_gen(self, sk_seed, adrs, out, mode);
+                return;
+            }
+        }
         let n = self.p.n;
         let mut sk_adrs = *adrs;
         sk_adrs.set_type_and_clear(WOTS_PRF);
@@ -599,6 +610,14 @@ impl<'a> Ctx<'a> {
 
     /// `wots_sign`, FIPS 205 algorithm 7, writing `len * n` bytes.
     fn wots_sign(&self, message: &[u8], sk_seed: &[u8], adrs: &mut Adrs, out: &mut [u8]) {
+        #[cfg(feature = "std")]
+        if self.p.shake {
+            let mode = batch::mode();
+            if mode != batch::Mode::Scalar {
+                batch::wots_sign(self, message, sk_seed, adrs, out, mode);
+                return;
+            }
+        }
         let n = self.p.n;
         let mut digits = [0u32; MAX_LEN];
         self.wots_digits(message, &mut digits);
@@ -615,6 +634,14 @@ impl<'a> Ctx<'a> {
 
     /// `wots_pkFromSig`, FIPS 205 algorithm 8.
     fn wots_pk_from_sig(&self, sig: &[u8], message: &[u8], adrs: &mut Adrs, out: &mut [u8]) {
+        #[cfg(feature = "std")]
+        if self.p.shake {
+            let mode = batch::mode();
+            if mode != batch::Mode::Scalar {
+                batch::wots_pk_from_sig(self, sig, message, adrs, out, mode);
+                return;
+            }
+        }
         let n = self.p.n;
         let mut digits = [0u32; MAX_LEN];
         self.wots_digits(message, &mut digits);
@@ -682,6 +709,13 @@ impl<'a> Ctx<'a> {
 
     /// `xmss_node`, FIPS 205 algorithm 9.
     fn xmss_node(&self, sk_seed: &[u8], i: u32, z: u32, adrs: &mut Adrs, out: &mut [u8]) {
+        #[cfg(feature = "std")]
+        if self.p.shake {
+            let mode = batch::mode();
+            if batch::xmss_node(self, sk_seed, i, z, adrs, out, mode) {
+                return;
+            }
+        }
         self.tree_node(
             i,
             z,
@@ -786,6 +820,22 @@ impl<'a> Ctx<'a> {
             adrs.set_layer(layer as u32);
             adrs.set_tree(idx_tree);
             let signed = root;
+            #[cfg(feature = "std")]
+            if self.p.shake {
+                let mode = batch::mode();
+                if batch::xmss_sign_and_root(
+                    self,
+                    &signed[..n],
+                    sk_seed,
+                    idx_leaf,
+                    &adrs,
+                    sig,
+                    &mut root,
+                    mode,
+                ) {
+                    continue;
+                }
+            }
             self.xmss_sign(&signed[..n], sk_seed, idx_leaf, &mut adrs, sig);
             if layer + 1 < self.p.d as usize {
                 self.xmss_pk_from_sig(idx_leaf, sig, &signed[..n], &mut adrs, &mut root);
@@ -830,6 +880,13 @@ impl<'a> Ctx<'a> {
 
     /// `fors_node`, FIPS 205 algorithm 15.
     fn fors_node(&self, sk_seed: &[u8], i: u32, z: u32, adrs: &mut Adrs, out: &mut [u8]) {
+        #[cfg(feature = "std")]
+        if self.p.shake {
+            let mode = batch::mode();
+            if batch::fors_node(self, sk_seed, i, z, adrs, out, mode) {
+                return;
+            }
+        }
         self.tree_node(
             i,
             z,
@@ -881,6 +938,14 @@ impl<'a> Ctx<'a> {
 
     /// `fors_pkFromSig`, FIPS 205 algorithm 17.
     fn fors_pk_from_sig(&self, sig: &[u8], md: &[u8], adrs: &mut Adrs, out: &mut [u8]) {
+        #[cfg(feature = "std")]
+        if self.p.shake {
+            let mode = batch::mode();
+            if mode != batch::Mode::Scalar {
+                batch::fors_pk_from_sig(self, sig, md, adrs, out, mode);
+                return;
+            }
+        }
         let n = self.p.n;
         let a = self.p.a;
         let mut indices = [0u32; MAX_K];
@@ -988,6 +1053,7 @@ pub fn keygen_internal(
         "slh-dsa public key buffer must be 2n bytes",
     )?;
 
+    let _wipe = ic_core::vregs::Wipe::new();
     let ctx = Ctx::new(p, pk_seed);
     let mut adrs = Adrs::new();
     adrs.set_layer(p.d - 1);
@@ -1057,6 +1123,7 @@ pub fn keygen<R: RandomSource + ?Sized>(
     public_key: &mut [u8],
 ) -> Result<()> {
     ic_core::module::operational()?;
+    let _wipe = ic_core::vregs::Wipe::new();
     let n = set.n();
     let mut seeds = Zeroizing::new([0u8; 3 * MAX_N]);
     let result = rng.fill(&mut seeds.get_mut()[..3 * n]).and_then(|()| {
@@ -1116,6 +1183,7 @@ fn sign_parts(
         }
         None => pk_seed,
     };
+    let _wipe = ic_core::vregs::Wipe::new();
     let ctx = Ctx::new(p, pk_seed);
 
     let (r, rest) = signature.split_at_mut(n);
@@ -1158,6 +1226,7 @@ fn verify_parts(
         "signature did not verify"
     );
     let (pk_seed, pk_root) = public_key.split_at(n);
+    let _wipe = ic_core::vregs::Wipe::new();
     let ctx = Ctx::new(p, pk_seed);
     let (r, rest) = signature.split_at(n);
     let (sig_fors, sig_ht) = rest.split_at(p.fors_len());
