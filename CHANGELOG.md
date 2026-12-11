@@ -31,13 +31,27 @@ No existing rule or existing symbol's ceiling was widened or modified;
   misreporting vector destinations as GPR or NZCV-flag writes. Tested both
   ways in `scripts/test-check-ct.py`.
 
+### Breaking
+
+- **`ic_hpke::Aead` is now `#[non_exhaustive]`** with the addition of
+  `Aead::ExportOnly` (`0xFFFF`). Exhaustive external matches on `ic_hpke::Aead`
+  now require a wildcard arm (or an explicit `Aead::ExportOnly` arm).
+
 ### Added
 
-- **`ic_hpke`: one-stage SHAKE128 (`0x0010`) and SHAKE256 (`0x0011`) KDFs (`draft-ietf-hpke-hpke-06`).**
-  - Added `Kdf::Shake128` (`Nh = 32`, `max_export_len = 65_535`) and
-    `Kdf::Shake256` (`Nh = 64`, `max_export_len = 65_535`), plus
-    `Kdf::is_one_stage()` and `Kdf::max_export_len()`, across Base and PSK
-    modes and `Context::export`.
+- **`ic_hpke`: RFC 9180 `Kdf::Sha512` (`0x0003`), `Aead::ExportOnly` (`0xFFFF`), and `draft-ietf-hpke-hpke-06` one-stage SHAKE128 (`0x0010`) / SHAKE256 (`0x0011`) KDFs.**
+  - Added `Kdf::Sha512` (`0x0003`, `Nh = 64`, `max_export_len = 16_320`, keyed
+    in place via `ic_mac::HmacSha512`), `Kdf::Shake128` (`0x0010`, `Nh = 32`,
+    `max_export_len = 65_535`), and `Kdf::Shake256` (`0x0011`, `Nh = 64`,
+    `max_export_len = 65_535`), plus `Kdf::is_one_stage()` and
+    `Kdf::max_export_len()`, across Base and PSK modes and `Context::export`.
+  - Added `Aead::ExportOnly` (`0xFFFF`, `key_len = 0`, `nonce_len = 0`,
+    `Aead::is_export_only()`), supporting export-only contexts across all
+    DHKEM modes (X25519, P-256, P-384, `DhPrivate`) and all PQ/hybrid suites
+    with both two-stage (RFC 9180 §5.1/§5.3) and one-stage
+    (`draft-ietf-hpke-hpke-06` §5.1, `Nk = Nn = 0`) KDFs; `Context::{seal,open}*`
+    and `pq::{seal,open}*` refuse `ExportOnly` with `InvalidParameter` (wiping
+    buffers on `open*_in_place`).
   - Streamed, allocation-free `LabeledDerive` and `CombineSecrets_OneStage`
     over `ic_hash::{Shake128, Shake256}` enforce `u16::MAX` bounds on every
     `lengthPrefixed` input and export length, scrub dead Keccak frames via
@@ -47,10 +61,11 @@ No existing rule or existing symbol's ceiling was widened or modified;
     (`MLKEM768-P256`, `SHAKE128`, `AES-256-GCM`) and A.12 (`X-Wing`,
     `SHAKE256`, `ChaCha20-Poly1305`) — all 10 encryptions and 5 exports each
     plus `base_nonce` and `exporter_secret` — extended `HpkeMlKem768P256` and
-    `HpkeXWing` self-tests with A.11/A.12 first encryptions, and verified PSK
-    mode against independent `draft-ietf-hpke-hpke-06` transcriptions plus
-    release `stack_scrub` and `no_std_residue` suites. TurboSHAKE
-    (`0x0012`/`0x0013`) and Export-Only AEAD (`0xFFFF`) remain unimplemented.
+    `HpkeXWing` self-tests with A.11/A.12 first encryptions, and verified
+    `Kdf::Sha512`, `Aead::ExportOnly`, and one-stage PSK mode against
+    independent RFC 9180 and `draft-ietf-hpke-hpke-06` transcriptions plus
+    release `stack_scrub` and `no_std_residue` suites. Only TurboSHAKE KDFs
+    (`0x0012`/`0x0013`) remain unimplemented.
 - **`ic_sig::cose`: RFC 9964 ML-DSA `COSE_Sign1` algorithms (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`).**
   - Added `Algorithm::MlDsa44` (`-48`), `Algorithm::MlDsa65` (`-49`), and
     `Algorithm::MlDsa87` (`-50`) for FIPS 204 pure ML-DSA with empty context
@@ -63,6 +78,17 @@ No existing rule or existing symbol's ceiling was widened or modified;
     enforcement, cross-parameter/cross-family key refusal, and signature
     tampering/wrong-length tests across all three parameter sets; registered
     `RFC 9964` in `ic-ontology`.
+- **`ic_sig::tsp`: RFC 9882 ML-DSA verification for RFC 3161 CMS time-stamp tokens (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`).**
+  - Added `id-ml-dsa-44`, `id-ml-dsa-65`, and `id-ml-dsa-87` verification in
+    `ic_sig::tsp::verify` with RFC 9882 §2 absent `signatureAlgorithm`
+    parameters (refusing explicit `NULL` or other parameters as `Unsupported`)
+    and RFC 9882 §3.3 Table 1 SHA-2 digest floors (`ML-DSA-44`: SHA-256/384/512;
+    `ML-DSA-65`: SHA-384/512; `ML-DSA-87`: SHA-512), available in both default
+    and `ic_approved_only` builds.
+  - Verified across all six Table 1 SHA-2 pairs, refusal and tampering suites,
+    and an end-to-end post-quantum C2PA `COSE_Sign1` (`ML-DSA-87`) + `sigTst2`
+    (`ML-DSA-87` + SHA-512 RFC 3161) verification test; registered `RFC 9882`
+    in `ic-ontology`.
 
 ### Changed
 
@@ -168,6 +194,29 @@ byte-identical outputs asserted.
   - Interleaved A/B medians: RSA-2048 PKCS#1 sign `207.0 -> 171.0 µs`
     (`1.21x`), RSA-2048 PSS sign `198.8 -> 154.7 µs` (`1.29x`), with
     RSA-3072/4096 signing also faster and zero regressions on verification.
+- **`ic_slhdsa`: 5.0–7.6x faster SLH-DSA-SHAKE keygen, signing, and verification via batched `KeccakX8`/`KeccakX4`.**
+  - Added safe (`#![forbid(unsafe_code)]`), allocation-free `std`-gated batching
+    in `crates/ic-slhdsa/src/batch.rs` over `ic_hash::KeccakX8` (AVX-512) and
+    `ic_hash::KeccakX4` (AVX2) for `wots_pk_gen`, constant-time `cmov`
+    `wots_sign`, `xmss_node`, fused `xmss_sign_and_root`, 16/8/4-leaf
+    `fors_node`, LPT-scheduled `wots_pk_from_sig`, and batched
+    `fors_pk_from_sig`, with `Zeroizing` secret buffers and `vregs::Wipe`
+    guards verified on both AVX-512 and AVX2 (`--cfg ic_no_avx512`).
+  - Controlled interleaved A/B medians on AMD Ryzen 9 9900X (`Scalar -> X4 / X8`,
+    byte-identical keys and signatures asserted across all 6 SHAKE sets and all
+    274 NIST ACVP cases with `IC_SLOW_SLH_DSA=1`):
+    - `slh-dsa-shake-128f`: keygen `1.004 -> 0.269 / 0.172 ms` (`3.74x / 5.85x`),
+      sign `29.460 -> 6.832 / 4.383 ms` (`4.31x / 6.72x`), verify
+      `1.863 -> 0.489 / 0.358 ms` (`3.81x / 5.21x`).
+    - `slh-dsa-shake-192f`: keygen `1.877 -> 0.399 / 0.258 ms` (`4.71x / 7.27x`),
+      sign `52.966 -> 12.997 / 8.115 ms` (`4.08x / 6.53x`), verify
+      `2.684 -> 0.736 / 0.534 ms` (`3.65x / 5.02x`).
+    - `slh-dsa-shake-256f`: keygen `5.362 -> 1.103 / 0.711 ms` (`4.86x / 7.54x`),
+      sign `103.032 -> 24.924 / 16.388 ms` (`4.13x / 6.29x`), verify
+      `2.757 -> 0.734 / 0.537 ms` (`3.76x / 5.13x`).
+    - `slh-dsa-shake-128s`: keygen `91.595 -> 19.710 / 12.048 ms` (`4.65x / 7.60x`),
+      sign `595.433 -> 141.430 / 90.316 ms` (`4.21x / 6.59x`), verify
+      `0.476 -> 0.156 / 0.106 ms` (`3.06x / 4.48x`).
 
 ### Android emulator verification
 

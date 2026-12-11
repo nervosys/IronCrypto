@@ -4566,7 +4566,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         strength: Strength::classical_only(112),
         fips: FipsStatus::Approved,
         status: ImplStatus::Available,
-        standards: &["RFC 3161", "RFC 5816", "RFC 5035", "RFC 5652"],
+        standards: &["RFC 3161", "RFC 5816", "RFC 5035", "RFC 5652", "RFC 9882"],
         params: &NO_PARAMS,
         constraints: &[
             Constraint {
@@ -4606,6 +4606,9 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "ecdsa-p521-sha512" },
             Edge { relation: Relation::BuiltOn, target: "rsa-pss-sha256" },
             Edge { relation: Relation::BuiltOn, target: "ed25519" },
+            Edge { relation: Relation::BuiltOn, target: "ml-dsa-44" },
+            Edge { relation: Relation::BuiltOn, target: "ml-dsa-65" },
+            Edge { relation: Relation::BuiltOn, target: "ml-dsa-87" },
             Edge { relation: Relation::BuiltOn, target: "sha2-256" },
         ],
         performance: Performance::Fast,
@@ -4619,12 +4622,16 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 attributes against the content, the certificate against the SignerInfo \
                 and the first ESSCertIDv2 (hash, and issuer and serial where given), and \
                 the signature: ECDSA on P-256, P-384 and P-521, RSA PKCS#1 v1.5 and PSS, \
-                and Ed25519 (RFC 8419). Hashes SHA-256, -384 and -512; SHA-1 is not \
-                implemented, so an ESSCertID-only token is unsupported. The certificate \
-                comes from the token or the caller. ic_sig::cose::verify_sig_tst2 verifies \
-                C2PA 2.2's v2 time-stamps over a COSE_Sign1's countersignature structure. \
-                Checked against tokens OpenSSL 3.5.9 issued (scripts/gen_tst_vectors.py); \
-                RFC 3161 publishes none. The TSA certificate's chain is not validated.",
+                Ed25519 (RFC 8419), and pure ML-DSA-44/65/87 (RFC 9882, absent parameters, \
+                Table 1 SHA-2 digest floors: SHA-256/384/512 for ML-DSA-44, SHA-384/512 for \
+                ML-DSA-65, SHA-512 for ML-DSA-87; available in approved-only builds). Hashes \
+                SHA-256, -384 and -512; SHA-1 is not implemented, so an ESSCertID-only token \
+                is unsupported. The certificate comes from the token or the caller. \
+                ic_sig::cose::verify_sig_tst2 verifies C2PA 2.2's v2 time-stamps over a \
+                COSE_Sign1's countersignature structure, including end-to-end ML-DSA-87 \
+                COSE_Sign1 + ML-DSA-87 sigTst2. Checked against tokens OpenSSL 3.5.9 issued \
+                (scripts/gen_tst_vectors.py) and hand-built DER RFC 9882 ML-DSA tokens; RFC \
+                3161 publishes none. The TSA certificate's chain is not validated.",
     },
     Entry {
         id: "hash-to-curve-p256",
@@ -5420,6 +5427,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-512" },
             Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
             Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
             Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
@@ -5469,6 +5477,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-512" },
             Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
             Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
             Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
@@ -5518,6 +5527,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-512" },
             Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
             Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
             Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
@@ -5568,6 +5578,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-512" },
             Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
             Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
             Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
@@ -5616,6 +5627,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-512" },
             Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
             Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
             Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },
@@ -5662,6 +5674,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             Edge { relation: Relation::BuiltOn, target: "shake256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-256" },
             Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-384" },
+            Edge { relation: Relation::BuiltOn, target: "hkdf-sha2-512" },
             Edge { relation: Relation::BuiltOn, target: "aes-128-gcm" },
             Edge { relation: Relation::BuiltOn, target: "aes-256-gcm" },
             Edge { relation: Relation::BuiltOn, target: "chacha20-poly1305" },

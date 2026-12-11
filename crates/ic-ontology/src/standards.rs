@@ -2143,6 +2143,21 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "RFC 9882",
+        title: "Use of the ML-DSA Signature Algorithm in the Cryptographic Message Syntax (CMS)",
+        body: Body::Ietf,
+        scope: Scope::Algorithm,
+        year: 2025,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://www.rfc-editor.org/rfc/rfc9882",
+        summary: "CMS SignedData conventions for FIPS 204 pure ML-DSA (empty context, absent \
+                  signatureAlgorithm parameters) and Table 1 suitable digest algorithms with \
+                  signedAttrs (SHA-256/384/512 for ML-DSA-44, SHA-384/512 for ML-DSA-65, \
+                  SHA-512 for ML-DSA-87), used by RFC 3161 time-stamp token verification.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "RFC 8949",
         title: "Concise Binary Object Representation (CBOR)",
         body: Body::Ietf,
@@ -2377,10 +2392,11 @@ pub static STANDARDS: &[Standard] = &[
         superseded_by: &[],
         url: "https://datatracker.ietf.org/doc/draft-ietf-hpke-hpke/06/",
         summary: "The revision of RFC 9180, an Internet-Draft in the RFC Editor's queue, not yet \
-                  an RFC. Cited here for section 4.4's LabeledDerive and the one-stage key \
-                  schedule and exporter for SHAKE128 (0x0010) and SHAKE256 (0x0011); RFC 9180's \
-                  two-stage key schedule is unchanged for the HKDF suites. Its TurboSHAKE KDFs \
-                  (0x0012, 0x0013) and export-only AEAD (0xFFFF) are not implemented.",
+                  an RFC. Cited here for section 4.4's LabeledDerive, the one-stage key schedule \
+                  and exporter for SHAKE128 (0x0010) and SHAKE256 (0x0011), and Export-Only \
+                  AEAD (0xFFFF) with Nk = Nn = 0; RFC 9180's two-stage key schedule is unchanged \
+                  for HKDF-SHA256, HKDF-SHA384 and HKDF-SHA512. Its TurboSHAKE KDFs (0x0012, \
+                  0x0013) are not implemented.",
         requirements: &NO_REQS,
     },
     Standard {

@@ -1584,6 +1584,11 @@ mod tests {
                 "mlkem768-ecdh-p256-sha3-256",
                 "mlkem768-ecdh-p384-sha3-256",
                 "mlkem768-p256",
+                // RFC 3161 time-stamp verification supports RFC 9882
+                // ML-DSA-44/65/87 alongside ECDSA, RSA and Ed25519; a lattice
+                // break reaches it for ML-DSA TSA keys while leaving its other
+                // algorithms intact.
+                "rfc3161-tst",
                 "x-wing",
             ]
         );
