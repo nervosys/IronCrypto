@@ -1,6 +1,6 @@
 {
   "name": "@nervosys/ironcrypto-react-native",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "description": "UNPUBLISHED, UNBUILT, UNTESTED. IronCrypto's ML-DSA-87 and ECDSA P-384 signatures for React Native, over the ic-ffi C ABI.",
   "license": "AGPL-3.0-or-later",

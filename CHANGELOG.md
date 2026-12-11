@@ -3,7 +3,7 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
-## Unreleased
+## 0.10.0
 
 ### For reviewers: constant-time audit rule changes
 

@@ -159,17 +159,31 @@ to one that still does not.
 
 ```toml
 [dependencies]
-ironcrypto = "0.9.0"
+ironcrypto = "0.10.0"
 ```
 
-The current release is **0.9.0**, published for all twenty-six crates on
-crates.io, and is backwards-compatible with 0.8.0. It adds the
+The current release is **0.10.0**, published for all twenty-six crates on
+crates.io. It is **breaking** for code that matches `ic_hpke::Aead`
+exhaustively: `Aead` is now `#[non_exhaustive]` and gains `ExportOnly`
+(`0xFFFF`). It adds RFC 9180 `Kdf::Sha512` and the draft-ietf-hpke-hpke-06
+one-stage `Kdf::Shake128` and `Kdf::Shake256` for the post-quantum/hybrid
+suites (`ic_hpke::pq::Suite`), RFC 9180 export-only contexts across every
+HPKE suite, ML-DSA-44/65/87 in `COSE_Sign1` (`ic_sig::cose`, RFC 9964), and
+ML-DSA verification of RFC 3161 time-stamp tokens (`ic_sig::tsp`, RFC 9882).
+It speeds up SLH-DSA-SHAKE 5.0-7.6x on AVX-512 and 3.1-4.9x on AVX2 with
+batched Keccak, and ML-DSA key generation and signing, ML-KEM encapsulation
+and decapsulation, the X25519 ladder and P-256 on AVX-512 IFMA, RSA's IFMA
+private operations and short-message ChaCha20-Poly1305 on x86-64; fixes
+three dead-stack residue defects found on the Android x86-64 emulator (AES
+counter mode and the HPKE context); and extends the compiled-code CT probes
+to `1,229` checks across 9 targets plus 5 feature builds.
+**0.9.0** was backwards-compatible with 0.8.0. It added the
 `MLKEM768-P256` hybrid KEM (`ic_hpke::mlkem768_p256`,
-draft-irtf-cfrg-concrete-hybrid-kems-04), extends `ic_hpke::pq`
+draft-irtf-cfrg-concrete-hybrid-kems-04), extended `ic_hpke::pq`
 (draft-ietf-hpke-pq-05) with `MLKEM768-P256`, `ML-KEM-768` and `ML-KEM-512`
-plus HPKE PSK mode across all six post-quantum/hybrid suites, and adds
+plus HPKE PSK mode across all six post-quantum/hybrid suites, and added
 RFC 9180 PSK, Auth and AuthPSK modes across the three DHKEM suites (`X25519`,
-`P-256`, `P-384`). It also adds FIPS 186-5 Appendix A.2.2 rejection-sampling
+`P-256`, `P-384`). It also added FIPS 186-5 Appendix A.2.2 rejection-sampling
 key generation with pairwise consistency tests on all six NIST prime-curve
 types (`ic_ec`), `PreparedVerifyingKey` and `PreparedSigningKey` for
 ML-DSA-44/65/87 (`ic_mldsa`), constant-time Base64url (`ic_core::codec`,
@@ -280,18 +294,18 @@ directly if you want a smaller graph:
 
 ```toml
 [dependencies]
-ic-cipher = "0.9.0"   # AES, ChaCha20, the AEADs
-ic-hash = "0.9.0"     # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
-ic-ec = "0.9.0"       # the NIST curves, X25519, Ed25519
-ic-hpke = "0.9.0"     # HPKE, RFC 9180
-ic-sig = "0.9.0"      # verify any signature over an X.509 public key
-ic-lms = "0.9.0"      # verify HSS/LMS hash-based signatures
-ic-xmss = "0.9.0"     # verify XMSS and XMSS^MT hash-based signatures
-ic-slhdsa = "0.9.0"   # SLH-DSA, FIPS 205
+ic-cipher = "0.10.0"  # AES, ChaCha20, the AEADs
+ic-hash = "0.10.0"    # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
+ic-ec = "0.10.0"      # the NIST curves, X25519, Ed25519
+ic-hpke = "0.10.0"    # HPKE, RFC 9180
+ic-sig = "0.10.0"     # verify any signature over an X.509 public key
+ic-lms = "0.10.0"     # verify HSS/LMS hash-based signatures
+ic-xmss = "0.10.0"    # verify XMSS and XMSS^MT hash-based signatures
+ic-slhdsa = "0.10.0"  # SLH-DSA, FIPS 205
 ```
 
 ```console
-$ cargo install ic-cli --version 0.9.0   # the `ic` CLI and MCP server
+$ cargo install ic-cli --version 0.10.0  # the `ic` CLI and MCP server
 ```
 
 **The facade was renamed in 0.2.8.** It was `iron-crypto`, imported as
@@ -368,7 +382,7 @@ one.
 
 | job | product | status |
 |---|---|---|
-| primitives | IronCrypto | public; 0.9.0 published, with the CNSA 2.0 defaults above |
+| primitives | IronCrypto | public; 0.10.0 published, with the CNSA 2.0 defaults above |
 | TLS servers and clients | [IronSocketLayer](https://github.com/nervosys/IronSocketLayer), or rustls with `ic_rustls::provider()` | IronSocketLayer: public repository, v0.8.0 tagged; SecP384r1MLKEM1024 in its `cnsa-2` and `post-quantum-hybrid` profiles, not in its default. `ic-rustls`: part of IronCrypto |
 | web stack | [SPINE](https://github.com/nervosys/SPINE) | public, v2.0.2; runs rustls with ring today and is being moved onto `ic-rustls`, CNSA 2.0 first |
 | SSH | IronSecureShell | private repository, in development |
@@ -376,9 +390,9 @@ one.
 | files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
 | PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
 | key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
-| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.9.0, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
-| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.9.0, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
-| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.9.0, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
+| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.10.0, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
+| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.10.0, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
+| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.10.0, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
 | browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
 | VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
 
@@ -899,9 +913,9 @@ measurements remain outstanding.
 ### Compiled-code checks
 
 `python scripts/check-ct.py` checks fifty-one fixed-size probes on each of its nine targets (x86-64 Linux and Android,
-Cortex-M0, Cortex-M4, RISC-V, and AArch64 Linux, Android, iOS and the iOS simulator), thirty-nine more on both 64-bit
+Cortex-M0, Cortex-M4, RISC-V, and AArch64 Linux, Android, iOS and the iOS simulator), forty-nine more on both 64-bit
 architectures, seven more on AArch64 alone for
-its ARMv8 AES, `PMULL` GHASH, SHA-256 and SHA-512 backends, and two hundred more
+its ARMv8 AES, `PMULL` GHASH, SHA-256 and SHA-512 backends, and 224 more
 on x86-64 alone for its
 Curve25519, P-256, P-384 and P-521 assembly, AVX-512 IFMA point
 formulas, window reads and conversions (including 8-lane dual Ed25519 `mul_base` and 4-lane P-521 scalar multiplication), prepared key window reads, the
@@ -911,8 +925,8 @@ MULX/ADX, AVX-512 IFMA and portable Montgomery products, RSA's whole
 AVX-512 IFMA exponentiation at 1024 and 2048 bits, the AES-NI and VAES-256
 AES-GCM loops, RSA's MULX/ADX squaring, its 1024-bit, 1536-bit and Karatsuba
 2048-bit kernels, its AVX2 table reads, and the short-message ChaCha20, Poly1305 and
-HMAC-SHA256 kernels: **1,121 gating
-probe/target checks** over nine targets (290 on each of the two x86-64 targets, 97 on each of the four AArch64 targets, Linux, Android and the two iOS ones, and 51 on each of the three 32-bit targets), plus 5 x86-64 feature-build checks. It rejects
+HMAC-SHA256 kernels: **1,229 gating
+probe/target checks** over nine targets (324 on each of the two x86-64 targets, 107 on each of the four AArch64 targets, Linux, Android and the two iOS ones, and 51 on each of the three 32-bit targets), plus 5 x86-64 feature-build checks. It rejects
 branches, integer division and calls it cannot follow in the selected core,
 ML-DSA, ML-KEM, Ed25519 scalar, Curve25519 and P-256 field and scalar operations. On the 32-bit targets the
 P-256 Montgomery loop stays rolled; its counter branches, and a constant-length
