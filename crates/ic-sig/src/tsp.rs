@@ -38,6 +38,17 @@
 //! | `rsaEncryption` or `sha{256,384,512}WithRSAEncryption` | RSA | the hash the signature uses |
 //! | `id-RSASSA-PSS`, MGF1 over the same hash, salt as long as the hash | RSA | the hash the signature uses |
 //! | `id-Ed25519` | Ed25519 | SHA-512 (RFC 8419 section 3.1) |
+//! | `id-ml-dsa-44` | ML-DSA-44 | SHA-256, SHA-384 or SHA-512 (RFC 9882 Table 1) |
+//! | `id-ml-dsa-65` | ML-DSA-65 | SHA-384 or SHA-512 (RFC 9882 Table 1) |
+//! | `id-ml-dsa-87` | ML-DSA-87 | SHA-512 (RFC 9882 Table 1) |
+//!
+//! For `id-ml-dsa-44`, `id-ml-dsa-65` and `id-ml-dsa-87`, the
+//! `AlgorithmIdentifier` `parameters` field must be absent (RFC 9882
+//! section 2; an explicit `NULL` is refused as `Unsupported`), the
+//! `digestAlgorithm` must meet RFC 9882 section 3.3 Table 1 for the parameter
+//! set, and verification runs pure FIPS 204 ML-DSA with an empty context
+//! string over the DER `SET OF` signed attributes. As FIPS 204 algorithms,
+//! all three remain available in `ic_approved_only` builds.
 //!
 //! Anything else is `Unsupported`, as is SHA-1 anywhere: this library does
 //! not implement it. A token that identifies its certificate only by RFC
@@ -315,6 +326,21 @@ fn signature_algorithm(
             A::EcdsaP521Sha512
         }
         PublicKey::Ed25519(_) if id == oid::ED25519 && none && digest == D::Sha512 => A::Ed25519,
+        // RFC 9882 section 2 (parameters absent) and section 3.3 Table 1
+        // (suitable digest algorithms when signedAttrs are present).
+        PublicKey::MlDsa44(_)
+            if id == oid::ML_DSA_44
+                && none
+                && matches!(digest, D::Sha256 | D::Sha384 | D::Sha512) =>
+        {
+            A::MlDsa44
+        }
+        PublicKey::MlDsa65(_)
+            if id == oid::ML_DSA_65 && none && matches!(digest, D::Sha384 | D::Sha512) =>
+        {
+            A::MlDsa65
+        }
+        PublicKey::MlDsa87(_) if id == oid::ML_DSA_87 && none && digest == D::Sha512 => A::MlDsa87,
         PublicKey::Rsa { .. } if id == oid::RSA_ENCRYPTION && null_or_none => rsa(digest)?,
         PublicKey::Rsa { .. }
             if null_or_none
