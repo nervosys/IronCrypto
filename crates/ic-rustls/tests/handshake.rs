@@ -387,14 +387,23 @@ fn only_the_hybrid_preferring_provider_falls_back_to_classical() {
         Arc::clone(&classical),
     )
     .unwrap();
-    let first_classical = u16::from(ic_rustls::classical_kx_groups()[0].name());
-    assert_eq!(negotiated(&c, &s), first_classical);
+    // Which classical group the server picks is the server's policy, not
+    // this crate's: rustls up to 0.23.48 took the first group in its own
+    // list, 0.23.49 ranks P-384 above X25519 and P-256. Either way it must be
+    // one of ours, and classical.
+    let classical_groups: Vec<u16> = ic_rustls::classical_kx_groups()
+        .iter()
+        .map(|g| u16::from(g.name()))
+        .collect();
+    let group = negotiated(&c, &s);
+    assert!(classical_groups.contains(&group), "{group:#06x}");
     let (c, s) = connect(
         client_config(ic_rustls::arc_compat_provider(), &pki),
         Arc::clone(&classical),
     )
     .unwrap();
-    assert_eq!(negotiated(&c, &s), first_classical);
+    let group = negotiated(&c, &s);
+    assert!(classical_groups.contains(&group), "{group:#06x}");
     assert_eq!(
         ic_rustls::diagnostics::assess(&c).outcome,
         ic_rustls::diagnostics::Outcome::NotQuantumSafe
@@ -591,8 +600,12 @@ fn sessions_resume_from_this_crates_tickets() {
         let server = ticketing_server();
         let client = client_config_with(ic_rustls::arc_compat_provider(), &pki, &[version]);
 
+        // A full handshake may or may not take a HelloRetryRequest: rustls
+        // 0.23.49 servers prefer P-384 over the X25519 share the compat
+        // client sends first. Either is a handshake without the ticket.
         let (c, _) = connect(Arc::clone(&client), Arc::clone(&server)).unwrap();
-        assert_eq!(c.handshake_kind(), Some(HandshakeKind::Full));
+        assert_ne!(c.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert!(c.handshake_kind().is_some());
         let (c, _) = connect(Arc::clone(&client), Arc::clone(&server)).unwrap();
         assert_eq!(
             c.handshake_kind(),
@@ -602,9 +615,9 @@ fn sessions_resume_from_this_crates_tickets() {
         );
 
         let (c, _) = connect(client, ticketing_server()).unwrap();
-        assert_eq!(
+        assert_ne!(
             c.handshake_kind(),
-            Some(HandshakeKind::Full),
+            Some(HandshakeKind::Resumed),
             "{:?}: another server's keys opened the ticket",
             version.version
         );
