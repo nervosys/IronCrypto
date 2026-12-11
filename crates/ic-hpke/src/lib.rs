@@ -1,7 +1,8 @@
 //! HPKE, RFC 9180, with DHKEM(X25519, HKDF-SHA256) and HKDF-SHA256 -- or,
 //! in [`p256`], DHKEM(P-256, HKDF-SHA256) and HKDF-SHA256, or in [`p384`],
 //! DHKEM(P-384, HKDF-SHA384) and HKDF-SHA384 -- over AES-128-GCM,
-//! AES-256-GCM or ChaCha20-Poly1305, in Base, PSK, Auth and AuthPSK modes.
+//! AES-256-GCM, ChaCha20-Poly1305 or export-only (`0xFFFF`), in Base, PSK,
+//! Auth and AuthPSK modes.
 //!
 //! HPKE encrypts to a recipient's public key: a fresh X25519 exchange makes a
 //! shared secret, a key schedule turns it and the caller's `info` into an AEAD
@@ -50,12 +51,14 @@
 //! with its own KDF (MLS cipher suites 1, 2 and 7) -- in all four RFC 9180
 //! modes: Base, PSK, Auth and AuthPSK. Six post-quantum and hybrid KEMs in
 //! [`pq`] (MLKEM1024-P384, MLKEM768-P256, X-Wing, ML-KEM-1024, ML-KEM-768 and
-//! ML-KEM-512), with HKDF-SHA256 (`0x0001`), HKDF-SHA384 (`0x0002`), or the
-//! one-stage SHAKE128 (`0x0010`) and SHAKE256 (`0x0011`) KDFs of
+//! ML-KEM-512), with RFC 9180's two-stage HKDF-SHA256 (`0x0001`),
+//! HKDF-SHA384 (`0x0002`) and HKDF-SHA512 (`0x0003`), or the one-stage
+//! SHAKE128 (`0x0010`) and SHAKE256 (`0x0011`) KDFs of
 //! draft-ietf-hpke-hpke-06, in Base and PSK modes (draft-ietf-hpke-pq-05 KEMs
-//! do not support Auth modes). The TurboSHAKE one-stage KDFs (`0x0012` and
-//! `0x0013`) and the export-only AEAD (`0xFFFF`) are not implemented rather
-//! than half-implemented. The export interface is here.
+//! do not support Auth modes). All three RFC 9180 AEADs plus the export-only
+//! AEAD (`0xFFFF`, RFC 9180 section 5.3) are implemented, along with the
+//! export interface. Only the TurboSHAKE one-stage KDFs (`0x0012` and
+//! `0x0013`) remain unimplemented.
 //!
 //! # A recipient key held elsewhere
 //!
@@ -104,7 +107,7 @@ use ic_core::traits::{Aead as AeadTrait, Algorithm, KeyAgreement, RandomSource, 
 use ic_core::{ensure, Result, Zeroize, Zeroizing};
 use ic_ec::{EcdhP256, EcdhP384, X25519};
 use ic_hash::{Shake128, Shake256};
-use ic_mac::{HmacSha256, HmacSha384};
+use ic_mac::{HmacSha256, HmacSha384, HmacSha512};
 
 pub mod composite_kem;
 pub mod mlkem1024_frodokem1344_p384;
@@ -174,8 +177,8 @@ pub(crate) fn verify_psk_inputs(mode: Mode, psk: &[u8], psk_id: &[u8]) -> Result
 }
 
 /// The KDFs this crate implements: RFC 9180 section 7.2's two-stage HKDFs
-/// (`Sha256`, `Sha384`) and draft-ietf-hpke-hpke-06 section 7.2's one-stage
-/// SHAKE KDFs (`Shake128`, `Shake256`).
+/// (`Sha256`, `Sha384`, `Sha512`) and draft-ietf-hpke-hpke-06 section 7.2's
+/// one-stage SHAKE KDFs (`Shake128`, `Shake256`).
 ///
 /// A DHKEM suite fixes its KDF, so the DHKEM functions take none; the KEMs
 /// of [`pq`] leave it to the caller, who names it in a [`pq::Suite`].
@@ -186,6 +189,8 @@ pub enum Kdf {
     Sha256,
     /// HKDF-SHA384, identifier `0x0002` (two-stage, `Nh = 48`).
     Sha384,
+    /// HKDF-SHA512, identifier `0x0003` (two-stage, `Nh = 64`).
+    Sha512,
     /// SHAKE128, identifier `0x0010` (one-stage, `Nh = 32`,
     /// draft-ietf-hpke-hpke-06).
     Shake128,
@@ -203,6 +208,7 @@ impl Kdf {
         match self {
             Self::Sha256 => 0x0001,
             Self::Sha384 => 0x0002,
+            Self::Sha512 => 0x0003,
             Self::Shake128 => 0x0010,
             Self::Shake256 => 0x0011,
         }
@@ -210,12 +216,13 @@ impl Kdf {
 
     /// The KDF an HPKE identifier names, if this crate implements it.
     ///
-    /// `None` for anything else, including HKDF-SHA512 (`0x0003`) and the
-    /// TurboSHAKE KDFs of draft-ietf-hpke-hpke-06 (`0x0012` and `0x0013`).
+    /// `None` for anything else, including the TurboSHAKE KDFs of
+    /// draft-ietf-hpke-hpke-06 (`0x0012` and `0x0013`).
     pub const fn from_id(id: u16) -> Option<Self> {
         match id {
             0x0001 => Some(Self::Sha256),
             0x0002 => Some(Self::Sha384),
+            0x0003 => Some(Self::Sha512),
             0x0010 => Some(Self::Shake128),
             0x0011 => Some(Self::Shake256),
             _ => None,
@@ -227,6 +234,7 @@ impl Kdf {
         match self {
             Self::Sha256 => 32,
             Self::Sha384 => 48,
+            Self::Sha512 => 64,
             Self::Shake128 => 32,
             Self::Shake256 => 64,
         }
@@ -246,6 +254,7 @@ impl Kdf {
         match self {
             Self::Sha256 => 255 * 32,
             Self::Sha384 => 255 * 48,
+            Self::Sha512 => 255 * 64,
             Self::Shake128 | Self::Shake256 => u16::MAX as usize,
         }
     }
@@ -277,6 +286,14 @@ impl Kdf {
                 }
                 mac.finalize_into(out);
             }
+            Self::Sha512 => {
+                let mut slot = None;
+                let mac = HmacSha512::new_in(&mut slot, key)?;
+                for part in parts {
+                    mac.update(part);
+                }
+                mac.finalize_into(out);
+            }
             Self::Shake128 | Self::Shake256 => {
                 return Err(ic_core::err!(Internal, "hpke hmac called on one-stage kdf"));
             }
@@ -285,8 +302,10 @@ impl Kdf {
     }
 }
 
-/// The AEADs this crate implements, RFC 9180 section 7.3.
+/// The AEADs this crate implements, RFC 9180 section 7.3, including
+/// export-only (`0xFFFF`, RFC 9180 section 5.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Aead {
     /// AES-128-GCM, identifier `0x0001`.
     Aes128Gcm,
@@ -294,6 +313,9 @@ pub enum Aead {
     Aes256Gcm,
     /// ChaCha20-Poly1305, identifier `0x0003`.
     ChaCha20Poly1305,
+    /// Export-only, identifier `0xFFFF` (RFC 9180 section 5.3): establishes a
+    /// context for [`Context::export`] alone; sealing and opening are refused.
+    ExportOnly,
 }
 
 impl Aead {
@@ -303,29 +325,47 @@ impl Aead {
             Self::Aes128Gcm => 0x0001,
             Self::Aes256Gcm => 0x0002,
             Self::ChaCha20Poly1305 => 0x0003,
+            Self::ExportOnly => 0xFFFF,
         }
     }
 
     /// The AEAD an HPKE identifier names, if this crate implements it.
     ///
-    /// `None` for anything else, the export-only `0xFFFF` included: a peer
-    /// offering several suites is answered by taking the first one this
-    /// returns `Some` for.
+    /// `None` for any other identifier: a peer offering several suites is
+    /// answered by taking the first one this returns `Some` for.
     pub const fn from_id(id: u16) -> Option<Self> {
         match id {
             0x0001 => Some(Self::Aes128Gcm),
             0x0002 => Some(Self::Aes256Gcm),
             0x0003 => Some(Self::ChaCha20Poly1305),
+            0xFFFF => Some(Self::ExportOnly),
             _ => None,
         }
     }
 
-    /// The key length, `Nk`.
+    /// The key length, `Nk`: `0` for [`Self::ExportOnly`].
     pub const fn key_len(self) -> usize {
         match self {
             Self::Aes128Gcm => 16,
             Self::Aes256Gcm | Self::ChaCha20Poly1305 => 32,
+            Self::ExportOnly => 0,
         }
+    }
+
+    /// The nonce length, `Nn`: [`NONCE_LEN`] (`12`) for concrete AEADs, or `0`
+    /// for [`Self::ExportOnly`].
+    pub const fn nonce_len(self) -> usize {
+        match self {
+            Self::Aes128Gcm | Self::Aes256Gcm | Self::ChaCha20Poly1305 => NONCE_LEN,
+            Self::ExportOnly => 0,
+        }
+    }
+
+    /// Whether this identifier selects export-only mode (RFC 9180 section
+    /// 5.3), where only [`Context::export`] is permitted.
+    #[must_use]
+    pub const fn is_export_only(self) -> bool {
+        matches!(self, Self::ExportOnly)
     }
 }
 
@@ -466,6 +506,7 @@ enum Cipher {
     Aes128(Option<Aes128Gcm>),
     Aes256(Option<Aes256Gcm>),
     ChaCha(Option<ChaCha20Poly1305>),
+    ExportOnly,
 }
 
 impl Cipher {
@@ -475,6 +516,7 @@ impl Cipher {
             Aead::Aes128Gcm => Self::Aes128(None),
             Aead::Aes256Gcm => Self::Aes256(None),
             Aead::ChaCha20Poly1305 => Self::ChaCha(None),
+            Aead::ExportOnly => Self::ExportOnly,
         }
     }
 
@@ -484,6 +526,10 @@ impl Cipher {
             Self::Aes128(slot) => Aes128Gcm::new_in(slot, key).map(|_| ()),
             Self::Aes256(slot) => Aes256Gcm::new_in(slot, key).map(|_| ()),
             Self::ChaCha(slot) => ChaCha20Poly1305::new_in(slot, key).map(|_| ()),
+            Self::ExportOnly => Err(ic_core::err!(
+                Internal,
+                "hpke: export-only cipher cannot be keyed"
+            )),
         }
     }
 
@@ -492,7 +538,12 @@ impl Cipher {
             Self::Aes128(_) => Aead::Aes128Gcm,
             Self::Aes256(_) => Aead::Aes256Gcm,
             Self::ChaCha(_) => Aead::ChaCha20Poly1305,
+            Self::ExportOnly => Aead::ExportOnly,
         }
+    }
+
+    fn is_export_only(&self) -> bool {
+        matches!(self, Self::ExportOnly)
     }
 
     fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &mut [u8]) -> Result<()> {
@@ -500,6 +551,10 @@ impl Cipher {
             Self::Aes128(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
             Self::Aes256(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
             Self::ChaCha(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
+            Self::ExportOnly => Err(ic_core::err!(
+                InvalidParameter,
+                "hpke: export-only context cannot seal or open"
+            )),
             _ => Err(ic_core::err!(Internal, "hpke: aead not keyed")),
         }
     }
@@ -509,6 +564,13 @@ impl Cipher {
             Self::Aes128(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
             Self::Aes256(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
             Self::ChaCha(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
+            Self::ExportOnly => {
+                in_out.zeroize();
+                Err(ic_core::err!(
+                    InvalidParameter,
+                    "hpke: export-only context cannot seal or open"
+                ))
+            }
             _ => {
                 in_out.zeroize();
                 Err(ic_core::err!(Internal, "hpke: aead not keyed"))
@@ -586,6 +648,9 @@ impl Context {
     }
 
     /// Seal `in_out` in place under the next sequence number, writing the tag.
+    ///
+    /// Refused with `InvalidParameter` on an [`Aead::ExportOnly`] context,
+    /// without advancing the sequence number.
     pub fn seal_in_place(
         &mut self,
         aad: &[u8],
@@ -593,6 +658,11 @@ impl Context {
         tag: &mut [u8; TAG_LEN],
     ) -> Result<()> {
         ic_core::module::operational()?;
+        ensure!(
+            !self.cipher.is_export_only(),
+            InvalidParameter,
+            "hpke: export-only context cannot seal or open"
+        );
         let mut nonce = Zeroizing::new([0u8; NONCE_LEN]);
         self.nonce(nonce.get_mut())?;
         self.cipher.seal(nonce.get(), aad, in_out, tag)?;
@@ -603,7 +673,8 @@ impl Context {
     /// Open `in_out` in place under the next sequence number.
     ///
     /// On failure the sequence number does not advance, and `in_out` holds no
-    /// unauthenticated plaintext: the AEAD wipes it.
+    /// unauthenticated plaintext: the AEAD wipes it. Refused with
+    /// `InvalidParameter` (wiping `in_out`) on an [`Aead::ExportOnly`] context.
     pub fn open_in_place(
         &mut self,
         aad: &[u8],
@@ -611,6 +682,13 @@ impl Context {
         tag: &[u8; TAG_LEN],
     ) -> Result<()> {
         ic_core::module::operational()?;
+        if self.cipher.is_export_only() {
+            in_out.zeroize();
+            return Err(ic_core::err!(
+                InvalidParameter,
+                "hpke: export-only context cannot seal or open"
+            ));
+        }
         let mut nonce = Zeroizing::new([0u8; NONCE_LEN]);
         self.nonce(nonce.get_mut())?;
         self.cipher.open(nonce.get(), aad, in_out, tag)?;
@@ -619,8 +697,17 @@ impl Context {
     }
 
     /// Seal `plaintext`, returning the ciphertext with the tag appended.
+    ///
+    /// Refused with `InvalidParameter` on an [`Aead::ExportOnly`] context,
+    /// without advancing the sequence number.
     #[cfg(feature = "std")]
     pub fn seal(&mut self, aad: &[u8], plaintext: &[u8]) -> Result<std::vec::Vec<u8>> {
+        ic_core::module::operational()?;
+        ensure!(
+            !self.cipher.is_export_only(),
+            InvalidParameter,
+            "hpke: export-only context cannot seal or open"
+        );
         let mut out = std::vec::Vec::with_capacity(plaintext.len() + TAG_LEN);
         out.extend_from_slice(plaintext);
         let mut tag = [0u8; TAG_LEN];
@@ -633,9 +720,16 @@ impl Context {
     ///
     /// A ciphertext shorter than a tag is refused with `AuthenticationFailed`,
     /// like any other that does not authenticate, and does not advance the
-    /// sequence number.
+    /// sequence number. Refused with `InvalidParameter` on an
+    /// [`Aead::ExportOnly`] context.
     #[cfg(feature = "std")]
     pub fn open(&mut self, aad: &[u8], ciphertext: &[u8]) -> Result<std::vec::Vec<u8>> {
+        ic_core::module::operational()?;
+        ensure!(
+            !self.cipher.is_export_only(),
+            InvalidParameter,
+            "hpke: export-only context cannot seal or open"
+        );
         ensure!(
             ciphertext.len() >= TAG_LEN,
             AuthenticationFailed,
@@ -653,9 +747,10 @@ impl Context {
     /// and to `exporter_context`.
     ///
     /// Up to [`Kdf::max_export_len`] bytes: `255 * Nh` for two-stage HKDFs
-    /// ([`MAX_EXPORT_LEN`] for the X25519 suite, [`p384::MAX_EXPORT_LEN`] for
-    /// P-384), and `u16::MAX` (65,535) bytes for one-stage SHAKE KDFs; longer
-    /// is refused with `InvalidLength`.
+    /// (`8,160` for HKDF-SHA256 / [`MAX_EXPORT_LEN`], `12,240` for HKDF-SHA384
+    /// / [`p384::MAX_EXPORT_LEN`], `16,320` for HKDF-SHA512), and `u16::MAX`
+    /// (`65,535`) bytes for one-stage SHAKE KDFs; longer is refused with
+    /// `InvalidLength`. Works for all AEADs, including [`Aead::ExportOnly`].
     pub fn export(&self, exporter_context: &[u8], out: &mut [u8]) -> Result<()> {
         ic_core::module::operational()?;
         let secret = &self.exporter_secret.get()[..self.kdf.nh()];
@@ -1450,7 +1545,8 @@ pub(crate) fn key_schedule_mode_into(
         let mode_byte = [mode as u8];
 
         let nk = aead.key_len();
-        let total = nk + NONCE_LEN + nh;
+        let nn = aead.nonce_len();
+        let total = nk + nn + nh;
         let mut secret = Zeroizing::new([0u8; 32 + NONCE_LEN + MAX_NH]);
         let derived = &mut secret.get_mut()[..total];
         labeled_derive(
@@ -1463,8 +1559,12 @@ pub(crate) fn key_schedule_mode_into(
         )?;
 
         let context = slot.insert(Context::unkeyed(kdf, aead, suite));
+        if aead.is_export_only() {
+            context.exporter_secret.get_mut()[..nh].copy_from_slice(derived);
+            return Ok(());
+        }
         let (key, rest) = derived.split_at(nk);
-        let (base_nonce, exporter_secret) = rest.split_at(NONCE_LEN);
+        let (base_nonce, exporter_secret) = rest.split_at(nn);
         context.base_nonce.get_mut().copy_from_slice(base_nonce);
         context.exporter_secret.get_mut()[..nh].copy_from_slice(exporter_secret);
         return context.cipher.key_in_place(key);
@@ -1503,17 +1603,20 @@ pub(crate) fn key_schedule_mode_into(
         kdf,
         &suite,
         secret,
-        b"base_nonce",
+        b"exp",
         &[ksc],
-        context.base_nonce.get_mut(),
+        &mut context.exporter_secret.get_mut()[..nh],
     )?;
+    if aead.is_export_only() {
+        return Ok(());
+    }
     labeled_expand(
         kdf,
         &suite,
         secret,
-        b"exp",
+        b"base_nonce",
         &[ksc],
-        &mut context.exporter_secret.get_mut()[..nh],
+        context.base_nonce.get_mut(),
     )?;
     let mut key = Zeroizing::new([0u8; 32]);
     let key = &mut key.get_mut()[..aead.key_len()];
@@ -1602,7 +1705,7 @@ fn labeled_derive_unscrubbed(
             x.finalize_xof_in_place(out);
             Ok(())
         }
-        Kdf::Sha256 | Kdf::Sha384 => Err(ic_core::err!(
+        Kdf::Sha256 | Kdf::Sha384 | Kdf::Sha512 => Err(ic_core::err!(
             Internal,
             "hpke labeled derive called on two-stage kdf"
         )),
@@ -1800,15 +1903,25 @@ mod tests {
 
     #[test]
     fn identifiers_round_trip_and_unknown_ones_are_none() {
-        for aead in [Aead::Aes128Gcm, Aead::Aes256Gcm, Aead::ChaCha20Poly1305] {
-            assert_eq!(Aead::from_id(aead.id()), Some(aead));
+        for (aead, id, nk, nn, export_only) in [
+            (Aead::Aes128Gcm, 0x0001, 16, NONCE_LEN, false),
+            (Aead::Aes256Gcm, 0x0002, 32, NONCE_LEN, false),
+            (Aead::ChaCha20Poly1305, 0x0003, 32, NONCE_LEN, false),
+            (Aead::ExportOnly, 0xFFFF, 0, 0, true),
+        ] {
+            assert_eq!(aead.id(), id);
+            assert_eq!(Aead::from_id(id), Some(aead));
+            assert_eq!(aead.key_len(), nk);
+            assert_eq!(aead.nonce_len(), nn);
+            assert_eq!(aead.is_export_only(), export_only);
         }
-        for id in [0x0000, 0x0004, 0xFFFF] {
+        for id in [0x0000, 0x0004, 0xFFFE] {
             assert_eq!(Aead::from_id(id), None, "{id:#06x}");
         }
         for (kdf, id, nh, one_stage, max_exp) in [
             (Kdf::Sha256, 0x0001, 32, false, 255 * 32),
             (Kdf::Sha384, 0x0002, 48, false, 255 * 48),
+            (Kdf::Sha512, 0x0003, 64, false, 255 * 64),
             (Kdf::Shake128, 0x0010, 32, true, u16::MAX as usize),
             (Kdf::Shake256, 0x0011, 64, true, u16::MAX as usize),
         ] {
@@ -1818,7 +1931,7 @@ mod tests {
             assert_eq!(kdf.is_one_stage(), one_stage);
             assert_eq!(kdf.max_export_len(), max_exp);
         }
-        for id in [0x0000, 0x0003, 0x0012, 0x0013, 0xFFFF] {
+        for id in [0x0000, 0x0004, 0x0012, 0x0013, 0xFFFF] {
             assert_eq!(Kdf::from_id(id), None, "{id:#06x}");
         }
     }
@@ -2257,5 +2370,193 @@ mod tests {
             assert_eq!(rx.sequence(), 0);
         }
         assert_eq!(rx.open(b"a", &ct).unwrap(), b"payload");
+    }
+
+    /// Independent transcription of RFC 9180 §5.1/§5.3 (`Kdf::Sha512` and
+    /// `Aead::ExportOnly`) and `draft-ietf-hpke-hpke-06` §5.1 (one-stage
+    /// `ExportOnly`), checking internal `Context` fields (`base_nonce` and
+    /// `exporter_secret`) directly.
+    #[test]
+    fn sha512_and_export_only_internal_key_schedule_fields_match_spec() {
+        use std::vec;
+        use std::vec::Vec;
+
+        let hmac512 = |key: &[u8], parts: &[&[u8]]| -> Vec<u8> {
+            let mut m = HmacSha512::new(key).unwrap();
+            for p in parts {
+                m.update(p);
+            }
+            m.finalize().to_vec()
+        };
+        let extract512 = |suite: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]| -> Vec<u8> {
+            let zeros = [0u8; 64];
+            let s = if salt.is_empty() { &zeros[..] } else { salt };
+            hmac512(s, &[b"HPKE-v1", suite, label, ikm])
+        };
+        let expand512 =
+            |suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: usize| -> Vec<u8> {
+                let mut inp = (len as u16).to_be_bytes().to_vec();
+                inp.extend_from_slice(b"HPKE-v1");
+                inp.extend_from_slice(suite);
+                inp.extend_from_slice(label);
+                inp.extend_from_slice(info);
+                let mut out = Vec::new();
+                let mut prev = Vec::new();
+                for c in 1u8.. {
+                    if out.len() >= len {
+                        break;
+                    }
+                    prev = hmac512(prk, &[&prev, &inp, &[c]]);
+                    out.extend_from_slice(&prev);
+                }
+                out.truncate(len);
+                out
+            };
+
+        let kem_id = 0x0051u16;
+        let shared = [0x42u8; 32];
+        let info = b"sha512-internal-info";
+        let psk = [0x7bu8; 32];
+        let psk_id = b"sha512-psk-id";
+        let aad = b"aad";
+        let pt = b"sha512 key schedule payload";
+
+        for (mode, p, pid) in [
+            (Mode::Base, &b""[..], &b""[..]),
+            (Mode::Psk, &psk[..], &psk_id[..]),
+        ] {
+            for aead in [Aead::Aes256Gcm, Aead::ExportOnly] {
+                let suite = suite_id(kem_id, Kdf::Sha512, aead);
+                assert_eq!(&suite[6..8], &[0x00, 0x03]);
+                let mut ksc = vec![mode as u8];
+                ksc.extend_from_slice(&extract512(&suite, b"", b"psk_id_hash", pid));
+                ksc.extend_from_slice(&extract512(&suite, b"", b"info_hash", info));
+                let secret = extract512(&suite, &shared, b"secret", p);
+                let want_exp_secret = expand512(&suite, &secret, b"exp", &ksc, 64);
+
+                let mut ctx =
+                    key_schedule_mode(mode, kem_id, Kdf::Sha512, aead, &shared, info, p, pid)
+                        .unwrap();
+                assert_eq!(ctx.aead(), aead);
+                assert_eq!(ctx.exporter_secret.get().as_slice(), want_exp_secret);
+
+                if aead.is_export_only() {
+                    // RFC 9180 §5.3: base_nonce and key are skipped.
+                    assert_eq!(*ctx.base_nonce.get(), [0u8; NONCE_LEN]);
+                    let mut buf = [0xA5u8; 16];
+                    let mut tag = [0u8; TAG_LEN];
+                    assert_eq!(
+                        ctx.seal_in_place(aad, &mut buf, &mut tag)
+                            .unwrap_err()
+                            .kind(),
+                        ic_core::ErrorKind::InvalidParameter
+                    );
+                    assert_eq!(ctx.sequence(), 0);
+                    assert_eq!(
+                        ctx.open_in_place(aad, &mut buf, &tag).unwrap_err().kind(),
+                        ic_core::ErrorKind::InvalidParameter
+                    );
+                    assert!(
+                        buf.iter().all(|&b| b == 0),
+                        "open_in_place must wipe in_out"
+                    );
+                    assert_eq!(ctx.sequence(), 0);
+                } else {
+                    let want_key = expand512(&suite, &secret, b"key", &ksc, 32);
+                    let want_nonce = expand512(&suite, &secret, b"base_nonce", &ksc, NONCE_LEN);
+                    assert_eq!(ctx.base_nonce.get().as_slice(), want_nonce);
+
+                    let mut body = pt.to_vec();
+                    let mut tag = [0u8; TAG_LEN];
+                    ctx.seal_in_place(aad, &mut body, &mut tag).unwrap();
+                    let mut want_body = pt.to_vec();
+                    let mut want_tag = [0u8; TAG_LEN];
+                    Aes256Gcm::new(&want_key)
+                        .unwrap()
+                        .seal_detached(&want_nonce, aad, &mut want_body, &mut want_tag)
+                        .unwrap();
+                    assert_eq!(body, want_body);
+                    assert_eq!(tag, want_tag);
+                }
+
+                // Export matches and honours the exact 255 * 64 = 16_320 boundary.
+                let mut exp = [0u8; 64];
+                ctx.export(b"ctx", &mut exp).unwrap();
+                assert_eq!(
+                    exp.as_slice(),
+                    expand512(&suite, &want_exp_secret, b"sec", b"ctx", 64)
+                );
+                let mut max_out = vec![0u8; 16_320];
+                ctx.export(b"max", &mut max_out).unwrap();
+                let mut over = vec![0u8; 16_321];
+                assert_eq!(
+                    ctx.export(b"max", &mut over).unwrap_err().kind(),
+                    ic_core::ErrorKind::InvalidLength
+                );
+            }
+        }
+
+        // One-stage KDFs with Aead::ExportOnly: Nk = 0, Nn = 0, so L = Nh and
+        // base_nonce stays zero.
+        let lp = |x: &[u8]| -> Vec<u8> {
+            let mut v = (x.len() as u16).to_be_bytes().to_vec();
+            v.extend_from_slice(x);
+            v
+        };
+        let shake_derive = |kdf: Kdf, suite: &[u8], ikm: &[u8], ctx: &[u8], l: usize| -> Vec<u8> {
+            let mut msg = Vec::new();
+            msg.extend_from_slice(ikm);
+            msg.extend_from_slice(b"HPKE-v1");
+            msg.extend_from_slice(suite);
+            msg.extend_from_slice(&(6u16).to_be_bytes());
+            msg.extend_from_slice(b"secret");
+            msg.extend_from_slice(&(l as u16).to_be_bytes());
+            msg.extend_from_slice(ctx);
+            let mut out = vec![0u8; l];
+            match kdf {
+                Kdf::Shake128 => {
+                    let mut x = Shake128::default();
+                    <Shake128 as Xof>::update(&mut x, &msg);
+                    x.finalize_xof(&mut out);
+                }
+                Kdf::Shake256 => {
+                    let mut x = Shake256::default();
+                    <Shake256 as Xof>::update(&mut x, &msg);
+                    x.finalize_xof(&mut out);
+                }
+                _ => unreachable!(),
+            }
+            out
+        };
+
+        for kdf in [Kdf::Shake128, Kdf::Shake256] {
+            let nh = kdf.nh();
+            let suite = suite_id(kem_id, kdf, Aead::ExportOnly);
+            for (mode, p, pid) in [
+                (Mode::Base, &b""[..], &b""[..]),
+                (Mode::Psk, &psk[..], &psk_id[..]),
+            ] {
+                let mut secrets = lp(p);
+                secrets.extend_from_slice(&lp(&shared));
+                let mut ctx_bytes = vec![mode as u8];
+                ctx_bytes.extend_from_slice(&lp(pid));
+                ctx_bytes.extend_from_slice(&lp(info));
+
+                let want_exp_secret = shake_derive(kdf, &suite, &secrets, &ctx_bytes, nh);
+                let wrong_slice =
+                    shake_derive(kdf, &suite, &secrets, &ctx_bytes, 32 + NONCE_LEN + nh);
+                assert_ne!(
+                    want_exp_secret.as_slice(),
+                    &wrong_slice[32 + NONCE_LEN..],
+                    "L = Nh must domain-separate from L = Nk + Nn + Nh"
+                );
+
+                let ctx =
+                    key_schedule_mode(mode, kem_id, kdf, Aead::ExportOnly, &shared, info, p, pid)
+                        .unwrap();
+                assert_eq!(*ctx.base_nonce.get(), [0u8; NONCE_LEN]);
+                assert_eq!(&ctx.exporter_secret.get()[..nh], want_exp_secret.as_slice());
+            }
+        }
     }
 }
