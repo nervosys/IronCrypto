@@ -1435,8 +1435,12 @@ pub(crate) unsafe fn cbc_decrypt(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
 pub(crate) unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
-    let v = u128::from_be_bytes(*counter);
     let used = ctr_run(data, |p, groups, first| {
+        // Read the counter afresh inside the closure rather than keeping it
+        // live across `ctr_run`'s tail `memset`/`memcpy`: on System V AMD64,
+        // holding nonce/IV words across those calls spills them into dead
+        // stack slots that nothing wipes.
+        let v = u128::from_be_bytes(*core::hint::black_box(&*counter));
         let c = v.wrapping_add(first as u128);
         // SAFETY: AES-NI as the caller guarantees; `ctr_run` passes
         // `groups` (at least one) whole groups at `p`.
@@ -1447,6 +1451,7 @@ pub(crate) unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data
             )
         }
     });
+    let v = u128::from_be_bytes(*counter);
     *counter = v.wrapping_add(used as u128).to_be_bytes();
 }
 
@@ -1459,10 +1464,11 @@ pub(crate) unsafe fn ctr_be_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
 pub(crate) unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
-    let n = u32::from_le_bytes([counter[0], counter[1], counter[2], counter[3]]);
-    let lb = le64(counter, 0) & !0xffff_ffff;
-    let hi = le64(counter, 8);
     let used = ctr_run(data, |p, groups, first| {
+        let block = core::hint::black_box(&*counter);
+        let n = u32::from_le_bytes([block[0], block[1], block[2], block[3]]);
+        let lb = le64(block, 0) & !0xffff_ffff;
+        let hi = le64(block, 8);
         let c = n.wrapping_add(first as u32) as u64;
         // SAFETY: as in `ctr_be_xor`.
         unsafe {
@@ -1472,6 +1478,7 @@ pub(crate) unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], da
             )
         }
     });
+    let n = u32::from_le_bytes([counter[0], counter[1], counter[2], counter[3]]);
     counter[..4].copy_from_slice(&n.wrapping_add(used as u32).to_le_bytes());
 }
 
@@ -1486,10 +1493,11 @@ pub(crate) unsafe fn ctr_le32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], da
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
 pub(crate) unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
-    let n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
-    let lo = le64(counter, 0);
-    let hb = u32::from_le_bytes([counter[8], counter[9], counter[10], counter[11]]) as u64;
     let used = ctr_run(data, |p, groups, first| {
+        let block = core::hint::black_box(&*counter);
+        let n = u32::from_be_bytes([block[12], block[13], block[14], block[15]]);
+        let lo = le64(block, 0);
+        let hb = u32::from_le_bytes([block[8], block[9], block[10], block[11]]) as u64;
         let c = n.wrapping_add(first as u32) as u64;
         // SAFETY: as in `ctr_be_xor`.
         unsafe {
@@ -1499,6 +1507,7 @@ pub(crate) unsafe fn ctr32_xor(keys: &Keys, counter: &mut [u8; BLOCK_LEN], data:
             )
         }
     });
+    let n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
     counter[12..].copy_from_slice(&n.wrapping_add(used as u32).to_be_bytes());
 }
 
@@ -1556,10 +1565,14 @@ pub(crate) unsafe fn encrypt_blocks_enc(keys: &EncKeys, data: &mut [u8]) -> Resu
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "aes")]
 pub(crate) unsafe fn ctr32_xor_enc(keys: &EncKeys, counter: &mut [u8; BLOCK_LEN], data: &mut [u8]) {
-    let n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
-    let lo = le64(counter, 0);
-    let hb = u32::from_le_bytes([counter[8], counter[9], counter[10], counter[11]]) as u64;
     let used = ctr_run(data, |p, groups, first| {
+        // Read the nonce/counter afresh inside the closure so `lo` and `hb`
+        // are not held live across `ctr_run`'s tail `memset`/`memcpy` and
+        // spilled onto dead stack on System V AMD64.
+        let block = core::hint::black_box(&*counter);
+        let n = u32::from_be_bytes([block[12], block[13], block[14], block[15]]);
+        let lo = le64(block, 0);
+        let hb = u32::from_le_bytes([block[8], block[9], block[10], block[11]]) as u64;
         let c = n.wrapping_add(first as u32) as u64;
         // SAFETY: as in `ctr_be_xor`.
         unsafe {
@@ -1569,6 +1582,7 @@ pub(crate) unsafe fn ctr32_xor_enc(keys: &EncKeys, counter: &mut [u8; BLOCK_LEN]
             )
         }
     });
+    let n = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
     counter[12..].copy_from_slice(&n.wrapping_add(used as u32).to_be_bytes());
 }
 

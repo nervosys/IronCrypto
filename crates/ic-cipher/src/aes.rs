@@ -1330,16 +1330,18 @@ mod tests {
             println!("no AES-NI or PCLMULQDQ; the mode paths were not exercised");
             return;
         }
-        std::thread_local! {
-            static OUT: core::cell::RefCell<[u8; 256]> = const { core::cell::RefCell::new([0; 256]) };
+        // Pass output buffers via `residue_after`'s `ctx` pointer rather than
+        // `std::thread_local!`: on Android API 21, emulated TLS runs
+        // `pthread_getspecific` (and on first touch, bionic's allocator) after
+        // the crypto call, dirtying `xmm1..xmm3` after `vregs::Wipe` ran.
+        struct Capture {
+            out: [u8; 256],
+            object: std::vec::Vec<u8>,
         }
-        fn put(data: &[u8], tag: &[u8]) {
-            OUT.with(|o| {
-                let mut o = o.borrow_mut();
-                o.fill(0);
-                o[..data.len()].copy_from_slice(data);
-                o[data.len()..data.len() + tag.len()].copy_from_slice(tag);
-            });
+        fn put(cap: &mut Capture, data: &[u8], tag: &[u8]) {
+            cap.out.fill(0);
+            cap.out[..data.len()].copy_from_slice(data);
+            cap.out[data.len()..data.len() + tag.len()].copy_from_slice(tag);
         }
         fn cipher() -> Aes256 {
             <Aes256 as BlockCipher>::new(&[7u8; 32]).unwrap()
@@ -1350,10 +1352,7 @@ mod tests {
         // vector registers (`memcpy`) after any clear inside setup can run,
         // so its bytes are allowed, as every test here allows its outputs;
         // what may not remain is anything else the setup computed.
-        std::thread_local! {
-            static OBJECT: core::cell::RefCell<std::vec::Vec<u8>> = const { core::cell::RefCell::new(std::vec::Vec::new()) };
-        }
-        fn keep<T>(object: &T) {
+        fn keep<T>(cap: &mut Capture, object: &T) {
             // SAFETY: reads the bytes of a live value, as bytes to compare
             // against and nothing else.
             let bytes = unsafe {
@@ -1362,48 +1361,61 @@ mod tests {
                     core::mem::size_of::<T>(),
                 )
             };
-            OBJECT.with(|o| {
-                let mut o = o.borrow_mut();
-                o.clear();
-                o.extend_from_slice(bytes);
-            });
+            cap.object.clear();
+            cap.object.extend_from_slice(bytes);
         }
-        extern "sysv64" fn key_setup(_: *mut ()) {
+        extern "sysv64" fn key_setup(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let c = cipher();
-            keep(&c);
-            put(&[], &[]);
+            keep(cap, &c);
+            put(cap, &[], &[]);
         }
-        extern "sysv64" fn gcm_key_setup(_: *mut ()) {
+        extern "sysv64" fn gcm_key_setup(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let c = crate::Aes256Gcm::new(&[7u8; 32]).unwrap();
-            keep(&c);
-            put(&[], &[]);
+            keep(cap, &c);
+            put(cap, &[], &[]);
         }
-        extern "sysv64" fn decrypt(_: *mut ()) {
+        extern "sysv64" fn decrypt(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let mut data = [0x5au8; 160];
             cipher().decrypt_blocks(&mut data).unwrap();
-            put(&data, &[]);
+            put(cap, &data, &[]);
         }
-        extern "sysv64" fn cbc_enc(_: *mut ()) {
+        extern "sysv64" fn cbc_enc(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let mut data = [0x5au8; 160];
             crate::modes::cbc_encrypt(&cipher(), &[3u8; 16], &mut data).unwrap();
-            put(&data, &[]);
+            put(cap, &data, &[]);
         }
-        extern "sysv64" fn cbc_dec(_: *mut ()) {
+        extern "sysv64" fn cbc_dec(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let mut data = [0x5au8; 160];
             crate::modes::cbc_decrypt(&cipher(), &[3u8; 16], &mut data).unwrap();
-            put(&data, &[]);
+            put(cap, &data, &[]);
         }
-        extern "sysv64" fn cbc_mac(_: *mut ()) {
+        extern "sysv64" fn cbc_mac(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let mut chain = [0u8; 16];
             cipher().cbc_mac_blocks(&mut chain, &[0x5au8; 160]).unwrap();
-            put(&chain, &[]);
+            put(cap, &chain, &[]);
         }
-        extern "sysv64" fn ctr(_: *mut ()) {
+        extern "sysv64" fn ctr(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let mut data = [0x5au8; 200];
             crate::modes::ctr_xor(&cipher(), &[3u8; 16], &mut data).unwrap();
-            put(&data, &[]);
+            put(cap, &data, &[]);
         }
-        extern "sysv64" fn xts(_: *mut ()) {
+        extern "sysv64" fn xts(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let mut data = [0x5au8; 160];
             // Two different halves: XTS refuses a key whose halves match.
             let mut key = [9u8; 64];
@@ -1412,41 +1424,50 @@ mod tests {
                 .unwrap()
                 .encrypt(&[1u8; 16], &mut data)
                 .unwrap();
-            put(&data, &[]);
+            put(cap, &data, &[]);
         }
         // OCB3, POLYVAL and AES-GCM-SIV are compiled out of FIPS approved
         // mode (`--cfg ic_approved_only`).
         #[cfg(not(ic_approved_only))]
-        extern "sysv64" fn ocb(_: *mut ()) {
+        extern "sysv64" fn ocb(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let mut data = [0x5au8; 160];
             let mut tag = [0u8; 16];
             crate::Aes256Ocb3::new(&[7u8; 32])
                 .unwrap()
                 .seal_detached(&[1u8; 12], b"aad", &mut data, &mut tag)
                 .unwrap();
-            put(&data, &tag);
+            put(cap, &data, &tag);
         }
         // POLYVAL alone: in AES-GCM-SIV the counter-mode pass after it
         // clears the registers too, which would hide a missing clear here.
         #[cfg(not(ic_approved_only))]
-        extern "sysv64" fn polyval(_: *mut ()) {
+        extern "sysv64" fn polyval(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let mut p = crate::polyval::Polyval::new([0x6du8; 16]);
             p.update_padded(&[0x5au8; 200]);
-            put(&p.finish(), &[]);
+            put(cap, &p.finish(), &[]);
         }
         #[cfg(not(ic_approved_only))]
-        extern "sysv64" fn gcm_siv(_: *mut ()) {
+        extern "sysv64" fn gcm_siv(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut Capture` passed to `residue_after`.
+            let cap = unsafe { &mut *ctx.cast::<Capture>() };
             let mut data = [0x5au8; 160];
             let mut tag = [0u8; 16];
             crate::Aes256GcmSiv::new(&[7u8; 32])
                 .unwrap()
                 .seal_detached(&[1u8; 12], b"aad", &mut data, &mut tag)
                 .unwrap();
-            put(&data, &tag);
+            put(cap, &data, &tag);
         }
         let mut left = std::vec::Vec::new();
         // Reserved before the probe, so that no allocation happens inside it.
-        OBJECT.with(|o| o.borrow_mut().reserve(4096));
+        let mut cap = Capture {
+            out: [0u8; 256],
+            object: std::vec::Vec::with_capacity(4096),
+        };
         #[allow(unused_mut)]
         let mut operations = std::vec![
             (
@@ -1468,15 +1489,15 @@ mod tests {
             ("gcm-siv seal", gcm_siv),
         ]);
         for (name, run) in operations {
+            cap.out.fill(0);
+            cap.object.clear();
             let before = ic_core::mcdt::taken();
-            let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+            let Some(regs) = ic_core::vregs::residue_after(run, (&mut cap as *mut Capture).cast())
+            else {
                 return;
             };
             assert_eq!(ic_core::mcdt::taken(), before, "{name}: MCDT guards taken");
-            let out = OUT.with(|o| *o.borrow());
-            let object = OBJECT.with(|o| o.borrow().clone());
-            OBJECT.with(|o| o.borrow_mut().clear());
-            let stray = ic_core::vregs::stray_words(&regs, &[&out, &object]);
+            let stray = ic_core::vregs::stray_words(&regs, &[&cap.out, &cap.object]);
             if !stray.is_empty() {
                 left.push(std::format!("{name} left in vector registers: {stray:x?}"));
             }
@@ -1739,34 +1760,34 @@ mod tests {
             println!("no AES-NI; the bulk paths were not exercised");
             return;
         }
-        std::thread_local! {
-            static OUT: core::cell::RefCell<[u8; 256]> = const { core::cell::RefCell::new([0; 256]) };
-        }
-        extern "sysv64" fn blocks(_: *mut ()) {
+        extern "sysv64" fn blocks(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut [u8; 256]` passed to `residue_after`.
+            let out = unsafe { &mut *ctx.cast::<[u8; 256]>() };
             let c = Aes256::new(&[7u8; 32]).unwrap();
             let mut data = [0x5au8; 160];
             c.encrypt_blocks(&mut data).unwrap();
-            OUT.with(|o| o.borrow_mut()[..160].copy_from_slice(&data));
+            out[..160].copy_from_slice(&data);
         }
-        extern "sysv64" fn ctr(_: *mut ()) {
+        extern "sysv64" fn ctr(ctx: *mut ()) {
+            // SAFETY: `ctx` is `&mut [u8; 256]` passed to `residue_after`.
+            let out = unsafe { &mut *ctx.cast::<[u8; 256]>() };
             let c = Aes256::new(&[7u8; 32]).unwrap();
             let mut data = [0x5au8; 200];
             let mut counter = [1u8; 16];
             c.ctr32_xor(&mut counter, &mut data).unwrap();
-            OUT.with(|o| {
-                let mut o = o.borrow_mut();
-                o[..200].copy_from_slice(&data);
-                o[200..216].copy_from_slice(&counter);
-            });
+            out[..200].copy_from_slice(&data);
+            out[200..216].copy_from_slice(&counter);
         }
         for (name, run) in [
             ("encrypt_blocks", blocks as extern "sysv64" fn(*mut ())),
             ("ctr32_xor", ctr),
         ] {
-            let Some(regs) = ic_core::vregs::residue_after(run, core::ptr::null_mut()) else {
+            let mut out = [0u8; 256];
+            let Some(regs) =
+                ic_core::vregs::residue_after(run, (&mut out as *mut [u8; 256]).cast())
+            else {
                 return;
             };
-            let out = OUT.with(|o| *o.borrow());
             let stray = ic_core::vregs::stray_words(&regs, &[&out]);
             assert!(
                 stray.is_empty(),

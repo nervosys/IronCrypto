@@ -502,31 +502,40 @@ impl KeyPair {
 /// copied out of the frame that built them, and the context holding them
 /// copied again on every move, each copy left where nothing wipes it
 /// (docs/CONSTANT_TIME.md, "Keyed in place").
-enum Cipher {
+enum CipherInner {
     Aes128(Option<Aes128Gcm>),
     Aes256(Option<Aes256Gcm>),
     ChaCha(Option<ChaCha20Poly1305>),
     ExportOnly,
 }
 
+/// Aligned so [`Context`]'s public metadata header (`seq`, `suite`, `kdf`)
+/// precedes it past the 24-byte [`ic_core::Error`] overlay in
+/// `Result<Context, Error>`: otherwise LLVM scalarizes the first 32 bytes of
+/// `Context` along `Error`'s field boundaries and, on System V AMD64, spills
+/// `CipherInner::ChaCha`'s raw key bytes into a dead stack slot outside
+/// [`ic_core::WipedSlot`] across the bulk `memcpy`.
+#[repr(align(32))]
+struct Cipher(CipherInner);
+
 impl Cipher {
     /// `aead`, not yet keyed.
     fn unkeyed(aead: Aead) -> Self {
-        match aead {
-            Aead::Aes128Gcm => Self::Aes128(None),
-            Aead::Aes256Gcm => Self::Aes256(None),
-            Aead::ChaCha20Poly1305 => Self::ChaCha(None),
-            Aead::ExportOnly => Self::ExportOnly,
-        }
+        Self(match aead {
+            Aead::Aes128Gcm => CipherInner::Aes128(None),
+            Aead::Aes256Gcm => CipherInner::Aes256(None),
+            Aead::ChaCha20Poly1305 => CipherInner::ChaCha(None),
+            Aead::ExportOnly => CipherInner::ExportOnly,
+        })
     }
 
     /// Key this AEAD with `key`, where it lies.
     fn key_in_place(&mut self, key: &[u8]) -> Result<()> {
-        match self {
-            Self::Aes128(slot) => Aes128Gcm::new_in(slot, key).map(|_| ()),
-            Self::Aes256(slot) => Aes256Gcm::new_in(slot, key).map(|_| ()),
-            Self::ChaCha(slot) => ChaCha20Poly1305::new_in(slot, key).map(|_| ()),
-            Self::ExportOnly => Err(ic_core::err!(
+        match &mut self.0 {
+            CipherInner::Aes128(slot) => Aes128Gcm::new_in(slot, key).map(|_| ()),
+            CipherInner::Aes256(slot) => Aes256Gcm::new_in(slot, key).map(|_| ()),
+            CipherInner::ChaCha(slot) => ChaCha20Poly1305::new_in(slot, key).map(|_| ()),
+            CipherInner::ExportOnly => Err(ic_core::err!(
                 Internal,
                 "hpke: export-only cipher cannot be keyed"
             )),
@@ -534,24 +543,24 @@ impl Cipher {
     }
 
     fn aead(&self) -> Aead {
-        match self {
-            Self::Aes128(_) => Aead::Aes128Gcm,
-            Self::Aes256(_) => Aead::Aes256Gcm,
-            Self::ChaCha(_) => Aead::ChaCha20Poly1305,
-            Self::ExportOnly => Aead::ExportOnly,
+        match &self.0 {
+            CipherInner::Aes128(_) => Aead::Aes128Gcm,
+            CipherInner::Aes256(_) => Aead::Aes256Gcm,
+            CipherInner::ChaCha(_) => Aead::ChaCha20Poly1305,
+            CipherInner::ExportOnly => Aead::ExportOnly,
         }
     }
 
     fn is_export_only(&self) -> bool {
-        matches!(self, Self::ExportOnly)
+        matches!(&self.0, CipherInner::ExportOnly)
     }
 
     fn seal(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &mut [u8]) -> Result<()> {
-        match self {
-            Self::Aes128(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
-            Self::Aes256(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
-            Self::ChaCha(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
-            Self::ExportOnly => Err(ic_core::err!(
+        match &self.0 {
+            CipherInner::Aes128(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
+            CipherInner::Aes256(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
+            CipherInner::ChaCha(Some(c)) => c.seal_detached(nonce, aad, in_out, tag),
+            CipherInner::ExportOnly => Err(ic_core::err!(
                 InvalidParameter,
                 "hpke: export-only context cannot seal or open"
             )),
@@ -560,11 +569,11 @@ impl Cipher {
     }
 
     fn open(&self, nonce: &[u8], aad: &[u8], in_out: &mut [u8], tag: &[u8]) -> Result<()> {
-        match self {
-            Self::Aes128(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
-            Self::Aes256(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
-            Self::ChaCha(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
-            Self::ExportOnly => {
+        match &self.0 {
+            CipherInner::Aes128(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
+            CipherInner::Aes256(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
+            CipherInner::ChaCha(Some(c)) => c.open_detached(nonce, aad, in_out, tag),
+            CipherInner::ExportOnly => {
                 in_out.zeroize();
                 Err(ic_core::err!(
                     InvalidParameter,
@@ -584,14 +593,20 @@ impl Cipher {
 /// Seals or opens messages in order, each under the next sequence number. The
 /// AEAD key, base nonce and exporter secret are wiped when it is dropped; the
 /// AEAD types wipe their own key schedules.
+///
+/// `#[repr(C)]` keeps the public metadata (`seq`, `suite`, `kdf`) ahead of the
+/// 32-byte-aligned [`Cipher`] and the secret fields, so `Option<Context>`'s
+/// niche and `Result<Context, Error>`'s `Error` overlay fall exclusively on
+/// public metadata and never on secret key material.
+#[repr(C)]
 pub struct Context {
-    cipher: Cipher,
-    kdf: Kdf,
+    seq: u64,
     suite: [u8; 10],
+    kdf: Kdf,
+    cipher: Cipher,
     base_nonce: Zeroizing<[u8; NONCE_LEN]>,
     /// The first `Nh` bytes are the exporter secret.
     exporter_secret: Zeroizing<[u8; MAX_NH]>,
-    seq: u64,
 }
 
 impl core::fmt::Debug for Context {
@@ -1505,10 +1520,13 @@ pub(crate) fn key_schedule_mode(
         psk_id,
         context.slot(),
     )?;
-    context.take().ok_or(ic_core::err!(
-        Internal,
-        "hpke: key schedule left no context"
-    ))
+    let Some(ctx) = context.take() else {
+        return Err(ic_core::err!(
+            Internal,
+            "hpke: key schedule left no context"
+        ));
+    };
+    Ok(ctx)
 }
 
 /// `KeySchedule` in any RFC 9180 mode into `slot` (two-stage HKDF per RFC 9180

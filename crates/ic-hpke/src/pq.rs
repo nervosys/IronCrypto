@@ -402,8 +402,10 @@ impl KeyPair {
     /// then; moved in here, it would leave them behind.
     #[inline(always)]
     fn out_of(slot: &mut WipedSlot<Self>) -> Result<Self> {
-        slot.take()
-            .ok_or(Error::new(ErrorKind::Internal, "hpke-pq: no key pair"))
+        let Some(key) = slot.take() else {
+            return Err(Error::new(ErrorKind::Internal, "hpke-pq: no key pair"));
+        };
+        Ok(key)
     }
 
     /// Expand the seed into the public key and the decapsulation keys, in
@@ -704,12 +706,10 @@ fn in_slot<T, U>(
     let _wipe = ic_core::vregs::Wipe::new();
     let mut context = WipedSlot::new();
     let made = build(context.slot())?;
-    Ok(finish(
-        made,
-        context
-            .take()
-            .ok_or(Error::new(ErrorKind::Internal, "hpke-pq: no context"))?,
-    ))
+    let Some(ctx) = context.take() else {
+        return Err(Error::new(ErrorKind::Internal, "hpke-pq: no context"));
+    };
+    Ok(finish(made, ctx))
 }
 
 /// Scrubs the stack when dropped. A setup holds one from its start, so it

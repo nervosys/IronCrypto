@@ -78,7 +78,8 @@ app's own build already sets.
 Built, gated, and executed on an Android emulator (2026-12-08; re-verified
 2026-12-09 on `integrate-0.9b` `e25ff3e` plus the two `ic-mldsa` fixes below;
 re-verified 2026-12-10 after 0.10.0 Wave 1 changes on `integrate-0.10a`
-`7e22baa`); **no physical phone** has been tested.
+`7e22baa`, and 2026-12-10/11 after Waves 2-4 on `integrate-0.10d` `77d2d5f`
+plus the three fixes below); **no physical phone** has been tested.
 
 Emulator environment: Android 16 QPR2 (API 36.1), system image
 `system-images/android-36.1/google_apis_playstore/x86_64/`, model
@@ -191,6 +192,34 @@ linking at API level 21.
     zero failures across all three `scripts/android-test.sh` runs and the
     release-mode `std`/`no_std` residue and stack-scrub checks, requiring no
     code changes.
+  - The `integrate-0.10d` (`77d2d5f`) re-verification failed three tests in
+    the release-mode residue run (`x86_64-linux-android`, System V AMD64),
+    each fixed and then passing:
+    - `ic-cipher`'s AES-NI CTR paths (`ctr_be_xor`, `ctr_le32_xor`,
+      `ctr32_xor`, `ctr32_xor_enc`) held the counter block's words live
+      across `ctr_run`'s tail `memcpy`/`zeroize`, which spilled them to dead
+      stack (`gcm::tests::no_path_leaves_the_nonce_in_dead_stack`). The
+      closure now reads the counter itself.
+    - `ic-hpke`'s `Context` let `Result<Context, Error>`'s 24-byte `Error`
+      overlay fall on the ChaCha20-Poly1305 key, which LLVM then moved
+      field by field and spilled outside `WipedSlot`
+      (`pq_one_shots_leave_no_key_schedule_output`, `no_std`). `Context` is
+      now `#[repr(C)]` with its public `seq`/`suite`/`kdf` first and the
+      cipher in a 32-byte-aligned wrapper after them.
+    - `ic-cipher`'s `the_aesni_mode_paths_leave_no_vector_residue` captured
+      its outputs through `std::thread_local!` after the crypto call, the
+      emulated-TLS harness fault fixed for four other tests in 0.9.0; it
+      now passes them through `residue_after`'s `ctx` pointer.
+    After the fixes: native `x86_64-linux-android` 159/159 self-tests +
+    integrity, 124 test binaries (**2,309 passed, 0 failed**, 52 ignored, 26
+    source-tree skipped, 0 unexercised backends) and 20 release-mode
+    `std`/`no_std` residue and stack-scrub binaries (**95 passed, 0
+    failed**); translated `aarch64-linux-android` default features 159/159
+    + integrity, 124 test binaries (**2,133 passed, 0 failed**, 39 ignored,
+    26 skipped); with `aarch64-crypto` on `ic-core`/`ic-cipher`/`ic-hash`/
+    `ic-fips` 10 test binaries (**308 passed, 0 failed**, 3 ignored, 1
+    skipped; ARMv8 SHA-256 and SHA-512 not exercised under translation, as
+    before).
 
 `scripts/android-test.sh` builds the test binaries and `ic` with the NDK's
 clang as the linker, pushes them over adb to `/data/local/tmp`, runs
