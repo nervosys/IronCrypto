@@ -237,6 +237,21 @@ byte-identical outputs asserted.
     10 test binaries (**308 passed, 0 failed**, `AT_HWCAP = 0x19b`, ARMv8 AES
     and PMULL GHASH exercised, SHA-2 and DIT absent). No physical phone or
     native arm64 Android CPU has been tested; iOS remains build-and-gate-only.
+- **Waves 2-4 re-verification (`integrate-0.10d` `77d2d5f`)** found three
+  residue defects on System V AMD64, fixed here (`docs/PLATFORMS.md`):
+  - `ic-cipher`: the AES-NI CTR paths (`ctr_be_xor`, `ctr_le32_xor`,
+    `ctr32_xor`, `ctr32_xor_enc`) spilled counter-block words to dead stack
+    across `ctr_run`'s tail copy; the closure now reads the counter itself.
+  - `ic-hpke`: `Context` is `#[repr(C)]`, public `seq`/`suite`/`kdf` first
+    and the cipher 32-byte aligned after them, so `Result<Context, Error>`'s
+    `Error` overlay no longer lands on, and spills, the ChaCha20-Poly1305 key.
+  - `ic-cipher` test harness: the AES-NI vector-residue test no longer
+    captures outputs through emulated TLS.
+  - After the fixes: native `x86_64-linux-android` 124 binaries (**2,309
+    passed, 0 failed**) plus 20 release residue/stack-scrub binaries (**95
+    passed, 0 failed**); translated `aarch64-linux-android` 124 binaries
+    (**2,133 passed, 0 failed**) and `aarch64-crypto` 10 binaries (**308
+    passed, 0 failed**).
 
 ## 0.9.0
 
