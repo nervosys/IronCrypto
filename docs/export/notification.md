@@ -1008,6 +1008,36 @@ all twenty-six 0.9.0 packages live, none yanked. The first upload was
 `ic-core` at 2026-12-10 07:31:07 UTC (2026-12-09 in the maintainer's time
 zone) and the last `ic-cli` at 07:32:05 UTC.
 
+## Notification submission for 0.10.0
+
+On 2026-12-11 an updated notice for 0.10.0 was drafted and checked against
+the integrated tree, `integrate-0.10d` at `c9bd3b9`. It adds no new package
+(the twenty-six crates.io packages and the GitHub repository are unchanged
+from 0.9.0, and no manifest changed) and adds new cryptographic
+functionality, all in `ic-hpke` and `ic-sig`: HPKE with the HKDF-SHA512 KDF
+(RFC 9180) and the one-stage SHAKE128 and SHAKE256 key schedules
+(`draft-ietf-hpke-hpke-06`) over the six post-quantum and hybrid KEMs, and
+HPKE's export-only mode (RFC 9180) across every suite, in `ic-hpke`; ML-DSA-44,
+ML-DSA-65 and ML-DSA-87 in COSE_Sign1 (RFC 9964) and in RFC 3161 time-stamp
+token verification (RFC 9882), in `ic-sig`. The text, now in
+`docs/export/update-0.10.0-as-printed.md`, is addressed to
+`crypt@bis.doc.gov` and `enc@nsa.gov`. It names the GitHub repository and
+the twenty-six crates.io packages, and leaves the contact fields and the
+date of the previous notification blank. It was printed in full for the
+maintainer on 2026-12-11. The maintainer then wrote "sent" and, asked,
+confirmed it went out as printed for version 0.10.0, keeping all three
+`CHANGES` bullets.
+
+The as-printed file's "Checked against" section, which was not part of the
+printed message, says that RFC 9180, `draft-ietf-hpke-hpke-06`, RFC 9964,
+RFC 9882, FIPS 204, the IANA HPKE and COSE registries and the rows carried
+over from 0.9.0 were not re-verified against external standards documents
+for the notice: its statements about them are the repository's.
+
+This records those replies. It does not record the sent message, its
+completed fields, its sending time or its recipients, none of which have
+been supplied here.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not

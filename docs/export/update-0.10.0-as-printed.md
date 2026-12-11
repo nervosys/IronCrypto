@@ -1,15 +1,20 @@
-# Updated notification for 0.10.0: draft, not sent
+# Updated notification for 0.10.0: the text printed, reported sent
 
 The text of an updated notification under 15 CFR §742.15(b), drafted on
 2026-12-11 for IronCrypto 0.10.0 against the integrated tree,
 `integrate-0.10d` at `c9bd3b9`, whose manifests still read 0.9.0. 0.9.0 was
 published from `aa588fb`, tagged `v0.9.0`, its notice is
 `docs/export/update-0.9.0-as-printed.md`, and its publication record is
-`4c031c3` in `docs/export/notification.md`.
+`4c031c3` in `docs/export/notification.md`. It was printed in full for the
+maintainer on 2026-12-11. The maintainer then wrote "sent" and, asked,
+confirmed it went out as printed for version 0.10.0, keeping all three
+`CHANGES` bullets.
 
-**This is a draft, with its blanks.** The contact fields and the date of the
-previous notification are the maintainer's to fill in and are not inferred
-here. Whether and when it is sent, and to whom, is recorded in
+**This is the text as printed, with its blanks, not the message as sent**:
+the contact fields and the date of the previous notification are the
+maintainer's to fill in and are not inferred here. The bracketed "[to be
+confirmed by the maintainer]" after the version is as printed; the maintainer
+confirmed 0.10.0. Whether and when it was sent, and to whom, is recorded in
 `docs/export/notification.md` only as the maintainer reports it.
 
 `docs/EXPORT.md` is left as it was.
@@ -363,6 +368,11 @@ Not part of the message. Checked on 2026-12-11 with `git log`, `git diff`,
 - **Every row carried over from the 0.9.0 notice** is carried over
   unverified, including the FrodoKEM `draft-longa-cfrg-frodokem-03`
   citation.
-- **Whether the two ML-DSA protocol bullets belong in `CHANGES`** is the
-  maintainer's call. Earlier notices listed interface-only additions over
-  existing primitives, so the same is done here.
+- **Whether the two ML-DSA protocol bullets belong in `CHANGES`** was the
+  maintainer's call; they were kept as printed.
+- **Tree coverage:** drafted against `integrate-0.10d` at `c9bd3b9`. Printed
+  for the maintainer and reported sent against that tree. Three commits
+  follow it before the version commit and add no package, algorithm or
+  public cryptographic function: an `ic-rustls` test-only change for rustls
+  0.23.49's server group ranking, this notice's draft, and this notification
+  record.
