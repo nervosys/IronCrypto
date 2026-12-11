@@ -1024,6 +1024,7 @@ fn pq_psk_one_stage_shake_matches_draft06_transcription() {
                 .unwrap()
                 .seal_detached(nonce, aad, &mut body, &mut tag)
                 .unwrap(),
+            Aead::ExportOnly | _ => unreachable!(),
         }
         (body, tag)
     }
@@ -1318,6 +1319,8 @@ fn export_and_one_stage_input_length_boundaries() {
     for (kem, kdf, aead) in [
         (PqKem::MlKem768P256, Kdf::Sha256, Aead::Aes128Gcm),
         (PqKem::MlKem1024P384, Kdf::Sha384, Aead::Aes256Gcm),
+        (PqKem::MlKem1024P384, Kdf::Sha512, Aead::Aes256Gcm),
+        (PqKem::XWing, Kdf::Sha512, Aead::ExportOnly),
     ] {
         let suite = Suite::new(kem, kdf, aead);
         let kp = KeyPair::generate(kem, &mut rng).unwrap();
@@ -1336,5 +1339,657 @@ fn export_and_one_stage_input_length_boundaries() {
             ErrorKind::InvalidLength,
             "{kdf:?}: export 255 * Nh + 1"
         );
+    }
+}
+
+/// Independent transcription of RFC 9180 §5.1 & §5.3 for `Kdf::Sha512`
+/// (`0x0003`, `Nh = 64`) in Base and PSK modes with both `Aead::Aes256Gcm` and
+/// `Aead::ExportOnly`, checking ciphertexts, tags, exports, and the exact
+/// `255 * 64 = 16_320` export length boundary.
+#[test]
+fn pq_sha512_matches_rfc9180_transcription() {
+    use ic_core::traits::{Aead as AeadTrait, Mac};
+    use ic_mac::HmacSha512;
+
+    let hmac = |key: &[u8], parts: &[&[u8]]| -> Vec<u8> {
+        let mut m = HmacSha512::new(key).unwrap();
+        for p in parts {
+            m.update(p);
+        }
+        m.finalize().unwrap().to_vec()
+    };
+    let labeled_extract = |suite: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]| -> Vec<u8> {
+        let zeros = [0u8; 64];
+        let s = if salt.is_empty() { &zeros[..] } else { salt };
+        hmac(s, &[b"HPKE-v1", suite, label, ikm])
+    };
+    let labeled_expand =
+        |suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: usize| -> Vec<u8> {
+            let mut inp = (len as u16).to_be_bytes().to_vec();
+            inp.extend_from_slice(b"HPKE-v1");
+            inp.extend_from_slice(suite);
+            inp.extend_from_slice(label);
+            inp.extend_from_slice(info);
+            let mut out = Vec::new();
+            let mut prev = Vec::new();
+            for c in 1u8.. {
+                if out.len() >= len {
+                    break;
+                }
+                prev = hmac(prk, &[&prev, &inp, &[c]]);
+                out.extend_from_slice(&prev);
+            }
+            out.truncate(len);
+            out
+        };
+
+    let seed = [0x33u8; 32];
+    let info = b"pq-sha512-transcription-info";
+    let psk = [0x8au8; 32];
+    let psk_id = b"pq-sha512-psk-id";
+    let aad = b"sha512-aad";
+    let pt = b"HKDF-SHA512 HPKE payload";
+
+    for kem in [PqKem::MlKem1024P384, PqKem::XWing] {
+        let kp = KeyPair::from_private(kem, &seed).unwrap();
+        let eseed = vec![0x47u8; kem.randomness_len()];
+        let mut shared = [0u8; 32];
+        let ct_kem = match kem {
+            PqKem::MlKem1024P384 => {
+                let mut ct = [0u8; ic_hpke::mlkem1024_p384::CIPHERTEXT_LEN];
+                ic_hpke::mlkem1024_p384::encapsulate_derand(
+                    kp.public().try_into().unwrap(),
+                    eseed.as_slice().try_into().unwrap(),
+                    &mut ct,
+                    &mut shared,
+                )
+                .unwrap();
+                ct.to_vec()
+            }
+            PqKem::XWing => {
+                let mut ct = [0u8; ic_hpke::xwing::CIPHERTEXT_LEN];
+                ic_hpke::xwing::encapsulate_derand(
+                    kp.public().try_into().unwrap(),
+                    eseed.as_slice().try_into().unwrap(),
+                    &mut ct,
+                    &mut shared,
+                )
+                .unwrap();
+                ct.to_vec()
+            }
+            _ => unreachable!(),
+        };
+
+        for aead in [Aead::Aes256Gcm, Aead::ExportOnly] {
+            let suite = Suite::new(kem, Kdf::Sha512, aead);
+            let suite_id = suite.suite_id();
+            assert_eq!(&suite_id[6..8], &0x0003u16.to_be_bytes());
+            assert_eq!(&suite_id[8..10], &aead.id().to_be_bytes());
+
+            for (mode, p, pid) in [(0u8, &b""[..], &b""[..]), (1u8, &psk[..], &psk_id[..])] {
+                let mut ksc = vec![mode];
+                ksc.extend_from_slice(&labeled_extract(&suite_id, b"", b"psk_id_hash", pid));
+                ksc.extend_from_slice(&labeled_extract(&suite_id, b"", b"info_hash", info));
+                let secret = labeled_extract(&suite_id, &shared, b"secret", p);
+                let exporter_secret = labeled_expand(&suite_id, &secret, b"exp", &ksc, 64);
+
+                let (enc, mut tx, mut rx) = if mode == 0 {
+                    let (enc, tx) =
+                        pq::setup_sender_derand(suite, kp.public(), info, &eseed).unwrap();
+                    let rx = pq::setup_receiver(suite, enc.as_bytes(), &kp, info).unwrap();
+                    (enc, tx, rx)
+                } else {
+                    let (enc, tx) =
+                        pq::setup_sender_psk_derand(suite, kp.public(), info, p, pid, &eseed)
+                            .unwrap();
+                    let rx =
+                        pq::setup_receiver_psk(suite, enc.as_bytes(), &kp, info, p, pid).unwrap();
+                    (enc, tx, rx)
+                };
+                assert_eq!(enc.as_bytes(), ct_kem.as_slice());
+
+                if !aead.is_export_only() {
+                    let key = labeled_expand(&suite_id, &secret, b"key", &ksc, 32);
+                    let base_nonce = labeled_expand(&suite_id, &secret, b"base_nonce", &ksc, 12);
+                    for seq in 0u64..3 {
+                        let mut nonce = base_nonce.clone();
+                        for (n, s) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
+                            *n ^= s;
+                        }
+                        let mut body = pt.to_vec();
+                        let mut tag = [0u8; TAG_LEN];
+                        tx.seal_in_place(aad, &mut body, &mut tag).unwrap();
+
+                        let mut want_body = pt.to_vec();
+                        let mut want_tag = [0u8; TAG_LEN];
+                        ic_cipher::Aes256Gcm::new(&key)
+                            .unwrap()
+                            .seal_detached(&nonce, aad, &mut want_body, &mut want_tag)
+                            .unwrap();
+                        assert_eq!(body, want_body, "{suite:?} mode={mode} seq={seq}: ct");
+                        assert_eq!(tag, want_tag, "{suite:?} mode={mode} seq={seq}: tag");
+
+                        rx.open_in_place(aad, &mut body, &tag).unwrap();
+                        assert_eq!(body.as_slice(), pt);
+                    }
+                }
+
+                for (ec, len) in [
+                    (&b""[..], 0usize),
+                    (&b""[..], 32),
+                    (&b"sha512-exp"[..], 64),
+                    (&b"sha512-long"[..], 192),
+                ] {
+                    let want = labeled_expand(&suite_id, &exporter_secret, b"sec", ec, len);
+                    let mut tx_exp = vec![0u8; len];
+                    let mut rx_exp = vec![0u8; len];
+                    tx.export(ec, &mut tx_exp).unwrap();
+                    rx.export(ec, &mut rx_exp).unwrap();
+                    assert_eq!(tx_exp, want, "{suite:?} mode={mode} export len={len}");
+                    assert_eq!(rx_exp, want, "{suite:?} mode={mode} export len={len}");
+                }
+
+                assert_eq!(Kdf::Sha512.max_export_len(), 16_320);
+                let mut exact_max = vec![0u8; 16_320];
+                tx.export(b"boundary", &mut exact_max).unwrap();
+                let mut rx_max = vec![0u8; 16_320];
+                rx.export(b"boundary", &mut rx_max).unwrap();
+                assert_eq!(exact_max, rx_max);
+                let mut over = vec![0u8; 16_321];
+                assert_eq!(
+                    tx.export(b"boundary", &mut over).unwrap_err().kind(),
+                    ErrorKind::InvalidLength
+                );
+            }
+        }
+    }
+}
+
+/// Independent transcription of RFC 9180 §5.1/§5.3 (two-stage) and
+/// `draft-ietf-hpke-hpke-06` §5.1 (one-stage) for `Aead::ExportOnly` (`0xFFFF`)
+/// across all six PQ KEMs and all five KDFs (`Sha256`, `Sha384`, `Sha512`,
+/// `Shake128`, `Shake256`) in Base and PSK modes, plus domain-separation checks
+/// against all concrete AEADs and against the one-stage `Nk + Nn + Nh` slice.
+#[test]
+fn pq_export_only_matches_spec_across_all_kems_and_kdfs() {
+    use ic_core::traits::{Mac, Xof};
+    use ic_mac::{HmacSha256, HmacSha384, HmacSha512};
+
+    fn hmac(kdf: Kdf, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+        match kdf {
+            Kdf::Sha256 => {
+                let mut m = HmacSha256::new(key).unwrap();
+                for p in parts {
+                    m.update(p);
+                }
+                m.finalize().unwrap().to_vec()
+            }
+            Kdf::Sha384 => {
+                let mut m = HmacSha384::new(key).unwrap();
+                for p in parts {
+                    m.update(p);
+                }
+                m.finalize().unwrap().to_vec()
+            }
+            Kdf::Sha512 => {
+                let mut m = HmacSha512::new(key).unwrap();
+                for p in parts {
+                    m.update(p);
+                }
+                m.finalize().unwrap().to_vec()
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn lextract(kdf: Kdf, suite: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]) -> Vec<u8> {
+        let zeros = [0u8; 64];
+        let s = if salt.is_empty() {
+            &zeros[..kdf.nh()]
+        } else {
+            salt
+        };
+        hmac(kdf, s, &[b"HPKE-v1", suite, label, ikm])
+    }
+
+    fn lexpand(
+        kdf: Kdf,
+        suite: &[u8],
+        prk: &[u8],
+        label: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Vec<u8> {
+        let mut inp = (len as u16).to_be_bytes().to_vec();
+        inp.extend_from_slice(b"HPKE-v1");
+        inp.extend_from_slice(suite);
+        inp.extend_from_slice(label);
+        inp.extend_from_slice(info);
+        let mut out = Vec::new();
+        let mut prev = Vec::new();
+        for c in 1u8.. {
+            if out.len() >= len {
+                break;
+            }
+            prev = hmac(kdf, prk, &[&prev, &inp, &[c]]);
+            out.extend_from_slice(&prev);
+        }
+        out.truncate(len);
+        out
+    }
+
+    fn lp(x: &[u8]) -> Vec<u8> {
+        let mut out = (x.len() as u16).to_be_bytes().to_vec();
+        out.extend_from_slice(x);
+        out
+    }
+
+    fn lderive(kdf: Kdf, suite: &[u8], ikm: &[u8], label: &[u8], ctx: &[u8], l: usize) -> Vec<u8> {
+        let mut msg = Vec::new();
+        msg.extend_from_slice(ikm);
+        msg.extend_from_slice(b"HPKE-v1");
+        msg.extend_from_slice(suite);
+        msg.extend_from_slice(&(label.len() as u16).to_be_bytes());
+        msg.extend_from_slice(label);
+        msg.extend_from_slice(&(l as u16).to_be_bytes());
+        msg.extend_from_slice(ctx);
+        let mut out = vec![0u8; l];
+        match kdf {
+            Kdf::Shake128 => {
+                let mut x = ic_hash::Shake128::default();
+                x.update(&msg);
+                x.finalize_xof(&mut out).unwrap();
+            }
+            Kdf::Shake256 => {
+                let mut x = ic_hash::Shake256::default();
+                x.update(&msg);
+                x.finalize_xof(&mut out).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        out
+    }
+
+    fn raw_encap(kem: PqKem, pk: &[u8], eseed: &[u8]) -> (Vec<u8>, [u8; 32]) {
+        let mut ss = [0u8; 32];
+        let ct = match kem {
+            PqKem::MlKem1024P384 => {
+                let mut ct = [0u8; ic_hpke::mlkem1024_p384::CIPHERTEXT_LEN];
+                ic_hpke::mlkem1024_p384::encapsulate_derand(
+                    pk.try_into().unwrap(),
+                    eseed.try_into().unwrap(),
+                    &mut ct,
+                    &mut ss,
+                )
+                .unwrap();
+                ct.to_vec()
+            }
+            PqKem::MlKem768P256 => {
+                let mut ct = [0u8; ic_hpke::mlkem768_p256::CIPHERTEXT_LEN];
+                ic_hpke::mlkem768_p256::encapsulate_derand(
+                    pk.try_into().unwrap(),
+                    eseed.try_into().unwrap(),
+                    &mut ct,
+                    &mut ss,
+                )
+                .unwrap();
+                ct.to_vec()
+            }
+            PqKem::XWing => {
+                let mut ct = [0u8; ic_hpke::xwing::CIPHERTEXT_LEN];
+                ic_hpke::xwing::encapsulate_derand(
+                    pk.try_into().unwrap(),
+                    eseed.try_into().unwrap(),
+                    &mut ct,
+                    &mut ss,
+                )
+                .unwrap();
+                ct.to_vec()
+            }
+            PqKem::MlKem1024 => {
+                let mut ct = [0u8; ic_mlkem::kem1024::CIPHERTEXT_LEN];
+                ic_mlkem::MlKem1024::encapsulate_deterministic(
+                    eseed.try_into().unwrap(),
+                    pk.try_into().unwrap(),
+                    &mut ct,
+                    &mut ss,
+                )
+                .unwrap();
+                ct.to_vec()
+            }
+            PqKem::MlKem768 => {
+                let mut ct = [0u8; ic_mlkem::kem::CIPHERTEXT_LEN];
+                ic_mlkem::MlKem768::encapsulate_deterministic(
+                    eseed.try_into().unwrap(),
+                    pk.try_into().unwrap(),
+                    &mut ct,
+                    &mut ss,
+                )
+                .unwrap();
+                ct.to_vec()
+            }
+            PqKem::MlKem512 => {
+                let mut ct = [0u8; ic_mlkem::kem512::CIPHERTEXT_LEN];
+                ic_mlkem::MlKem512::encapsulate_deterministic(
+                    eseed.try_into().unwrap(),
+                    pk.try_into().unwrap(),
+                    &mut ct,
+                    &mut ss,
+                )
+                .unwrap();
+                ct.to_vec()
+            }
+            _ => unreachable!(),
+        };
+        (ct, ss)
+    }
+
+    let info = b"pq-export-only-info";
+    let psk = [0x5cu8; 32];
+    let psk_id = b"pq-export-only-psk";
+
+    let all_kems = [
+        PqKem::MlKem1024P384,
+        PqKem::MlKem768P256,
+        PqKem::XWing,
+        PqKem::MlKem1024,
+        PqKem::MlKem768,
+        PqKem::MlKem512,
+    ];
+    let all_kdfs = [
+        Kdf::Sha256,
+        Kdf::Sha384,
+        Kdf::Sha512,
+        Kdf::Shake128,
+        Kdf::Shake256,
+    ];
+
+    for kem in all_kems {
+        let seed = vec![0x24u8; kem.private_key_len()];
+        let eseed = vec![0x63u8; kem.randomness_len()];
+        let kp = KeyPair::from_private(kem, &seed).unwrap();
+        let (want_enc, shared) = raw_encap(kem, kp.public(), &eseed);
+
+        for kdf in all_kdfs {
+            let suite = Suite::new(kem, kdf, Aead::ExportOnly);
+            let suite_id = suite.suite_id();
+            assert_eq!(&suite_id[8..10], &[0xFF, 0xFF]);
+
+            for (mode, p, pid) in [(0u8, &b""[..], &b""[..]), (1u8, &psk[..], &psk_id[..])] {
+                let (enc, tx, rx) = if mode == 0 {
+                    let (enc, tx) =
+                        pq::setup_sender_derand(suite, kp.public(), info, &eseed).unwrap();
+                    let rx = pq::setup_receiver(suite, enc.as_bytes(), &kp, info).unwrap();
+                    (enc, tx, rx)
+                } else {
+                    let (enc, tx) =
+                        pq::setup_sender_psk_derand(suite, kp.public(), info, p, pid, &eseed)
+                            .unwrap();
+                    let rx =
+                        pq::setup_receiver_psk(suite, enc.as_bytes(), &kp, info, p, pid).unwrap();
+                    (enc, tx, rx)
+                };
+                assert_eq!(enc.as_bytes(), want_enc.as_slice());
+                assert_eq!(tx.aead(), Aead::ExportOnly);
+                assert_eq!(rx.aead(), Aead::ExportOnly);
+
+                let exporter_secret = if kdf.is_one_stage() {
+                    let mut secrets = lp(p);
+                    secrets.extend_from_slice(&lp(&shared));
+                    let mut ctx = vec![mode];
+                    ctx.extend_from_slice(&lp(pid));
+                    ctx.extend_from_slice(&lp(info));
+                    let exp_sec = lderive(kdf, &suite_id, &secrets, b"secret", &ctx, kdf.nh());
+                    // Confirm L = Nh differs from taking the suffix of L = 32 + 12 + Nh.
+                    let wrong_full = lderive(
+                        kdf,
+                        &suite_id,
+                        &secrets,
+                        b"secret",
+                        &ctx,
+                        32 + ic_hpke::NONCE_LEN + kdf.nh(),
+                    );
+                    assert_ne!(
+                        exp_sec.as_slice(),
+                        &wrong_full[32 + ic_hpke::NONCE_LEN..],
+                        "{suite:?} mode={mode}: one-stage L=Nh must differ from Nk+Nn+Nh slice"
+                    );
+                    exp_sec
+                } else {
+                    let mut ksc = vec![mode];
+                    ksc.extend_from_slice(&lextract(kdf, &suite_id, b"", b"psk_id_hash", pid));
+                    ksc.extend_from_slice(&lextract(kdf, &suite_id, b"", b"info_hash", info));
+                    let secret = lextract(kdf, &suite_id, &shared, b"secret", p);
+                    lexpand(kdf, &suite_id, &secret, b"exp", &ksc, kdf.nh())
+                };
+
+                for (ec, len) in [(&b""[..], 0usize), (&b"ctx"[..], 32), (&b"wide"[..], 96)] {
+                    let want = if kdf.is_one_stage() {
+                        lderive(kdf, &suite_id, &exporter_secret, b"sec", ec, len)
+                    } else {
+                        lexpand(kdf, &suite_id, &exporter_secret, b"sec", ec, len)
+                    };
+                    let mut got_tx = vec![0u8; len];
+                    let mut got_rx = vec![0u8; len];
+                    tx.export(ec, &mut got_tx).unwrap();
+                    rx.export(ec, &mut got_rx).unwrap();
+                    assert_eq!(got_tx, want, "{suite:?} mode={mode} len={len} tx");
+                    assert_eq!(got_rx, want, "{suite:?} mode={mode} len={len} rx");
+                }
+
+                // Domain separation: ExportOnly (0xFFFF) differs from concrete AEADs.
+                let mut exp_only = [0u8; 32];
+                tx.export(b"sep", &mut exp_only).unwrap();
+                for other_aead in [Aead::Aes128Gcm, Aead::Aes256Gcm, Aead::ChaCha20Poly1305] {
+                    let other_suite = Suite::new(kem, kdf, other_aead);
+                    let (_, other_tx) = if mode == 0 {
+                        pq::setup_sender_derand(other_suite, kp.public(), info, &eseed).unwrap()
+                    } else {
+                        pq::setup_sender_psk_derand(other_suite, kp.public(), info, p, pid, &eseed)
+                            .unwrap()
+                    };
+                    let mut other_val = [0u8; 32];
+                    other_tx.export(b"sep", &mut other_val).unwrap();
+                    assert_ne!(
+                        exp_only, other_val,
+                        "{suite:?} mode={mode}: ExportOnly must differ from {other_aead:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Every `pq::seal*` and `pq::open*` single-shot helper refuses
+/// `Aead::ExportOnly` upfront with `InvalidParameter` before drawing randomness
+/// or running KEM work, and wipes `in_out` on `open*_in_place`. Context-level
+/// `seal*` and `open*` also refuse `ExportOnly` without advancing `sequence`.
+#[test]
+fn pq_export_only_refuses_seal_and_open_before_rng_or_kem() {
+    struct PanicRng;
+    impl ic_core::traits::RandomSource for PanicRng {
+        fn fill(&mut self, _out: &mut [u8]) -> ic_core::Result<()> {
+            panic!("RNG must not be called for ExportOnly seal");
+        }
+    }
+
+    let mut rng = Counter(31);
+    let key = KeyPair::generate(PqKem::MlKem1024P384, &mut rng).unwrap();
+    let other_key = KeyPair::generate(PqKem::XWing, &mut rng).unwrap();
+    let psk = [0x99u8; 32];
+    let psk_id = b"export-only-psk-id";
+
+    for (kem, kdf) in [
+        (PqKem::MlKem1024P384, Kdf::Sha512),
+        (PqKem::MlKem768P256, Kdf::Shake128),
+        (PqKem::XWing, Kdf::Shake256),
+    ] {
+        let suite = Suite::new(kem, kdf, Aead::ExportOnly);
+        let mut panic_rng = PanicRng;
+
+        // Single-shot seal_in_place and seal_psk_in_place refuse BEFORE RNG or
+        // KEM validation (even with empty public key).
+        let mut body = [0xCCu8; 20];
+        let mut tag = [0x33u8; TAG_LEN];
+        assert_eq!(
+            pq::seal_in_place(
+                suite,
+                b"",
+                b"info",
+                b"aad",
+                &mut body,
+                &mut tag,
+                &mut panic_rng
+            )
+            .unwrap_err()
+            .kind(),
+            ErrorKind::InvalidParameter,
+            "{suite:?}: seal_in_place"
+        );
+        assert_eq!(
+            pq::seal_psk_in_place(
+                suite,
+                b"",
+                b"info",
+                &psk,
+                psk_id,
+                b"aad",
+                &mut body,
+                &mut tag,
+                &mut panic_rng
+            )
+            .unwrap_err()
+            .kind(),
+            ErrorKind::InvalidParameter,
+            "{suite:?}: seal_psk_in_place"
+        );
+
+        // Single-shot open_in_place and open_psk_in_place refuse with
+        // InvalidParameter (NOT AuthenticationFailed) and wipe `in_out`, even
+        // with empty `enc` and a mismatched key.
+        let mut buf = [0xEEu8; 20];
+        assert_eq!(
+            pq::open_in_place(suite, &other_key, b"", b"info", b"aad", &mut buf, &tag)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidParameter,
+            "{suite:?}: open_in_place"
+        );
+        assert!(
+            buf.iter().all(|&b| b == 0),
+            "{suite:?}: open_in_place must wipe in_out"
+        );
+
+        let mut buf_psk = [0xDDu8; 20];
+        assert_eq!(
+            pq::open_psk_in_place(
+                suite,
+                &other_key,
+                b"",
+                b"info",
+                &psk,
+                psk_id,
+                b"aad",
+                &mut buf_psk,
+                &tag
+            )
+            .unwrap_err()
+            .kind(),
+            ErrorKind::InvalidParameter,
+            "{suite:?}: open_psk_in_place"
+        );
+        assert!(
+            buf_psk.iter().all(|&b| b == 0),
+            "{suite:?}: open_psk_in_place must wipe in_out"
+        );
+
+        #[cfg(feature = "std")]
+        {
+            assert_eq!(
+                pq::seal(suite, b"", b"info", b"aad", b"pt", &mut panic_rng)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidParameter,
+                "{suite:?}: seal"
+            );
+            assert_eq!(
+                pq::seal_psk(
+                    suite,
+                    b"",
+                    b"info",
+                    &psk,
+                    psk_id,
+                    b"aad",
+                    b"pt",
+                    &mut panic_rng
+                )
+                .unwrap_err()
+                .kind(),
+                ErrorKind::InvalidParameter,
+                "{suite:?}: seal_psk"
+            );
+            // Both empty (< TAG_LEN) and full (>= TAG_LEN) ciphertexts report InvalidParameter.
+            for ct in [&b""[..], &[0x44u8; 32][..]] {
+                assert_eq!(
+                    pq::open(suite, &other_key, b"", b"info", b"aad", ct)
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::InvalidParameter,
+                    "{suite:?}: open len={}",
+                    ct.len()
+                );
+                assert_eq!(
+                    pq::open_psk(suite, &other_key, b"", b"info", &psk, psk_id, b"aad", ct)
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::InvalidParameter,
+                    "{suite:?}: open_psk len={}",
+                    ct.len()
+                );
+            }
+        }
+    }
+
+    // Context-level seal/open refusals on PQ ExportOnly contexts (two-stage + one-stage).
+    for (kem, kdf, kp) in [
+        (PqKem::MlKem1024P384, Kdf::Sha512, &key),
+        (PqKem::XWing, Kdf::Shake256, &other_key),
+    ] {
+        let suite = Suite::new(kem, kdf, Aead::ExportOnly);
+        let (enc, mut tx) = pq::setup_sender(suite, kp.public(), b"i", &mut rng).unwrap();
+        let mut rx = pq::setup_receiver(suite, enc.as_bytes(), kp, b"i").unwrap();
+        for ctx in [&mut tx, &mut rx] {
+            let mut m = [0xABu8; 16];
+            let mut tag = [0u8; TAG_LEN];
+            assert_eq!(
+                ctx.seal_in_place(b"a", &mut m, &mut tag)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidParameter
+            );
+            assert_eq!(ctx.sequence(), 0);
+            assert_eq!(
+                ctx.open_in_place(b"a", &mut m, &tag).unwrap_err().kind(),
+                ErrorKind::InvalidParameter
+            );
+            assert!(m.iter().all(|&b| b == 0));
+            assert_eq!(ctx.sequence(), 0);
+            #[cfg(feature = "std")]
+            {
+                assert_eq!(
+                    ctx.seal(b"a", b"pt").unwrap_err().kind(),
+                    ErrorKind::InvalidParameter
+                );
+                assert_eq!(
+                    ctx.open(b"a", b"").unwrap_err().kind(),
+                    ErrorKind::InvalidParameter
+                );
+                assert_eq!(
+                    ctx.open(b"a", &[0u8; 32]).unwrap_err().kind(),
+                    ErrorKind::InvalidParameter
+                );
+                assert_eq!(ctx.sequence(), 0);
+            }
+        }
     }
 }

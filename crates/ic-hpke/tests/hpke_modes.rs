@@ -955,3 +955,567 @@ fn mode_rules_and_negative_cases() {
         assert_eq!(&m, b"p384-auth-psk");
     }
 }
+
+/// Independent transcription of RFC 9180 §4.1, §5.1 and §5.3 for
+/// `Aead::ExportOnly` (`0xFFFF`) across all three DHKEMs (X25519, P-256,
+/// P-384) and all four modes (Base, PSK, Auth, AuthPSK), through both
+/// in-memory keys and external `DhPrivate` adapters (`setup_receiver*_with`).
+///
+/// Verifies byte-exact exports, domain separation against all three concrete
+/// AEADs, and refusal of `seal_in_place`, `open_in_place` (wiping `in_out`),
+/// `seal`, and `open` with `InvalidParameter` without advancing `sequence`.
+#[test]
+fn dhkem_export_only_matches_rfc9180_transcription_all_modes() {
+    use ic_mac::{HmacSha256, HmacSha384};
+
+    fn hmac(use_sha384: bool, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+        if use_sha384 {
+            let mut m = HmacSha384::new(key).unwrap();
+            for p in parts {
+                m.update(p);
+            }
+            m.finalize().unwrap().to_vec()
+        } else {
+            let mut m = HmacSha256::new(key).unwrap();
+            for p in parts {
+                m.update(p);
+            }
+            m.finalize().unwrap().to_vec()
+        }
+    }
+
+    fn labeled_extract(
+        use_sha384: bool,
+        suite: &[u8],
+        salt: &[u8],
+        label: &[u8],
+        ikm: &[u8],
+    ) -> Vec<u8> {
+        let zeros = [0u8; 48];
+        let nh = if use_sha384 { 48 } else { 32 };
+        let s = if salt.is_empty() { &zeros[..nh] } else { salt };
+        hmac(use_sha384, s, &[b"HPKE-v1", suite, label, ikm])
+    }
+
+    fn labeled_expand(
+        use_sha384: bool,
+        suite: &[u8],
+        prk: &[u8],
+        label: &[u8],
+        info: &[u8],
+        len: usize,
+    ) -> Vec<u8> {
+        let mut inp = (len as u16).to_be_bytes().to_vec();
+        inp.extend_from_slice(b"HPKE-v1");
+        inp.extend_from_slice(suite);
+        inp.extend_from_slice(label);
+        inp.extend_from_slice(info);
+        let mut out = Vec::new();
+        let mut prev = Vec::new();
+        for c in 1u8.. {
+            if out.len() >= len {
+                break;
+            }
+            prev = hmac(use_sha384, prk, &[&prev, &inp, &[c]]);
+            out.extend_from_slice(&prev);
+        }
+        out.truncate(len);
+        out
+    }
+
+    fn assert_refuses_seal_open(ctx: &mut Context) {
+        assert_eq!(ctx.aead(), Aead::ExportOnly);
+        assert_eq!(ctx.sequence(), 0);
+
+        let mut buf = [0xA5u8; 24];
+        let mut tag = [0x5Au8; TAG_LEN];
+        assert_eq!(
+            ctx.seal_in_place(b"aad", &mut buf, &mut tag)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidParameter
+        );
+        assert_eq!(ctx.sequence(), 0);
+
+        let mut in_out = [0xD3u8; 24];
+        assert_eq!(
+            ctx.open_in_place(b"aad", &mut in_out, &tag)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidParameter
+        );
+        assert!(
+            in_out.iter().all(|&b| b == 0),
+            "open_in_place must wipe in_out on ExportOnly refusal"
+        );
+        assert_eq!(ctx.sequence(), 0);
+
+        #[cfg(feature = "std")]
+        {
+            assert_eq!(
+                ctx.seal(b"aad", b"plaintext").unwrap_err().kind(),
+                ErrorKind::InvalidParameter
+            );
+            assert_eq!(ctx.sequence(), 0);
+            // Both short (< TAG_LEN) and full (>= TAG_LEN) ciphertexts must
+            // report InvalidParameter, not AuthenticationFailed.
+            assert_eq!(
+                ctx.open(b"aad", b"").unwrap_err().kind(),
+                ErrorKind::InvalidParameter
+            );
+            assert_eq!(
+                ctx.open(b"aad", &[0x11u8; 32]).unwrap_err().kind(),
+                ErrorKind::InvalidParameter
+            );
+            assert_eq!(ctx.sequence(), 0);
+        }
+    }
+
+    let info = b"dhkem-export-only-info";
+    let psk = [0x6eu8; 32];
+    let psk_id = b"dhkem-export-only-psk-id";
+
+    for kem in [Kem::X25519Sha256, Kem::P256Sha256, Kem::P384Sha384] {
+        let use_sha384 = kem == Kem::P384Sha384;
+        let nh = if use_sha384 { 48 } else { 32 };
+        let kdf_id: u16 = if use_sha384 { 0x0002 } else { 0x0001 };
+
+        let mut kem_suite = [0u8; 5];
+        kem_suite[..3].copy_from_slice(b"KEM");
+        kem_suite[3..5].copy_from_slice(&kem.id().to_be_bytes());
+
+        let mut hpke_suite = [0u8; 10];
+        hpke_suite[..4].copy_from_slice(b"HPKE");
+        hpke_suite[4..6].copy_from_slice(&kem.id().to_be_bytes());
+        hpke_suite[6..8].copy_from_slice(&kdf_id.to_be_bytes());
+        hpke_suite[8..10].copy_from_slice(&0xFFFFu16.to_be_bytes());
+
+        let sk_len = kem.dh_len();
+        let sk_r = vec![0x11u8; sk_len];
+        let sk_e = vec![0x22u8; sk_len];
+        let sk_s = vec![0x33u8; sk_len];
+        let ext_r = ExternalDh::new(kem, &sk_r);
+
+        let (pk_r, pk_e, pk_s) = match kem {
+            Kem::X25519Sha256 => (
+                hpke::KeyPair::from_private(&sk_r)
+                    .unwrap()
+                    .public()
+                    .to_vec(),
+                hpke::KeyPair::from_private(&sk_e)
+                    .unwrap()
+                    .public()
+                    .to_vec(),
+                hpke::KeyPair::from_private(&sk_s)
+                    .unwrap()
+                    .public()
+                    .to_vec(),
+            ),
+            Kem::P256Sha256 => (
+                p256::KeyPair::from_private(&sk_r)
+                    .unwrap()
+                    .public()
+                    .to_vec(),
+                p256::KeyPair::from_private(&sk_e)
+                    .unwrap()
+                    .public()
+                    .to_vec(),
+                p256::KeyPair::from_private(&sk_s)
+                    .unwrap()
+                    .public()
+                    .to_vec(),
+            ),
+            Kem::P384Sha384 => (
+                p384::KeyPair::from_private(&sk_r)
+                    .unwrap()
+                    .public()
+                    .to_vec(),
+                p384::KeyPair::from_private(&sk_e)
+                    .unwrap()
+                    .public()
+                    .to_vec(),
+                p384::KeyPair::from_private(&sk_s)
+                    .unwrap()
+                    .public()
+                    .to_vec(),
+            ),
+            other => panic!("unexpected kem {other:?}"),
+        };
+
+        let mut dh_e = vec![0u8; sk_len];
+        let mut dh_s = vec![0u8; sk_len];
+        match kem {
+            Kem::X25519Sha256 => {
+                ic_ec::X25519::agree(&sk_e, &pk_r, &mut dh_e).unwrap();
+                ic_ec::X25519::agree(&sk_s, &pk_r, &mut dh_s).unwrap();
+            }
+            Kem::P256Sha256 => {
+                ic_ec::p256::EcdhP256::agree(&sk_e, &pk_r, &mut dh_e).unwrap();
+                ic_ec::p256::EcdhP256::agree(&sk_s, &pk_r, &mut dh_s).unwrap();
+            }
+            Kem::P384Sha384 => {
+                ic_ec::p384::EcdhP384::agree(&sk_e, &pk_r, &mut dh_e).unwrap();
+                ic_ec::p384::EcdhP384::agree(&sk_s, &pk_r, &mut dh_s).unwrap();
+            }
+            other => panic!("unexpected kem {other:?}"),
+        }
+
+        let mut kem_ctx_base = Vec::new();
+        kem_ctx_base.extend_from_slice(&pk_e);
+        kem_ctx_base.extend_from_slice(&pk_r);
+        let ss_base = labeled_expand(
+            use_sha384,
+            &kem_suite,
+            &labeled_extract(use_sha384, &kem_suite, b"", b"eae_prk", &dh_e),
+            b"shared_secret",
+            &kem_ctx_base,
+            nh,
+        );
+
+        let mut dh_auth = dh_e.clone();
+        dh_auth.extend_from_slice(&dh_s);
+        let mut kem_ctx_auth = kem_ctx_base.clone();
+        kem_ctx_auth.extend_from_slice(&pk_s);
+        let ss_auth = labeled_expand(
+            use_sha384,
+            &kem_suite,
+            &labeled_extract(use_sha384, &kem_suite, b"", b"eae_prk", &dh_auth),
+            b"shared_secret",
+            &kem_ctx_auth,
+            nh,
+        );
+
+        let setup_all = |mode: u8, aead: Aead| -> (Vec<u8>, Context, Context, Context) {
+            match kem {
+                Kem::X25519Sha256 => {
+                    let r = hpke::KeyPair::from_private(&sk_r).unwrap();
+                    let e = hpke::KeyPair::from_private(&sk_e).unwrap();
+                    let s = hpke::KeyPair::from_private(&sk_s).unwrap();
+                    match mode {
+                        0 => {
+                            let (enc, tx) =
+                                hpke::setup_sender_with_ephemeral(r.public(), info, aead, &e)
+                                    .unwrap();
+                            let rx = hpke::setup_receiver(&enc, &r, info, aead).unwrap();
+                            let ext = hpke::setup_receiver_with(&enc, &ext_r, info, aead).unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        1 => {
+                            let (enc, tx) = hpke::setup_sender_psk_with_ephemeral(
+                                r.public(),
+                                info,
+                                &psk,
+                                psk_id,
+                                aead,
+                                &e,
+                            )
+                            .unwrap();
+                            let rx = hpke::setup_receiver_psk(&enc, &r, info, &psk, psk_id, aead)
+                                .unwrap();
+                            let ext = hpke::setup_receiver_psk_with(
+                                &enc, &ext_r, info, &psk, psk_id, aead,
+                            )
+                            .unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        2 => {
+                            let (enc, tx) = hpke::setup_sender_auth_with_ephemeral(
+                                r.public(),
+                                info,
+                                &s,
+                                aead,
+                                &e,
+                            )
+                            .unwrap();
+                            let rx = hpke::setup_receiver_auth(&enc, &r, info, s.public(), aead)
+                                .unwrap();
+                            let ext = hpke::setup_receiver_auth_with(
+                                &enc,
+                                &ext_r,
+                                info,
+                                s.public(),
+                                aead,
+                            )
+                            .unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        3 => {
+                            let (enc, tx) = hpke::setup_sender_auth_psk_with_ephemeral(
+                                r.public(),
+                                info,
+                                &psk,
+                                psk_id,
+                                &s,
+                                aead,
+                                &e,
+                            )
+                            .unwrap();
+                            let rx = hpke::setup_receiver_auth_psk(
+                                &enc,
+                                &r,
+                                info,
+                                &psk,
+                                psk_id,
+                                s.public(),
+                                aead,
+                            )
+                            .unwrap();
+                            let ext = hpke::setup_receiver_auth_psk_with(
+                                &enc,
+                                &ext_r,
+                                info,
+                                &psk,
+                                psk_id,
+                                s.public(),
+                                aead,
+                            )
+                            .unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                Kem::P256Sha256 => {
+                    let r = p256::KeyPair::from_private(&sk_r).unwrap();
+                    let e = p256::KeyPair::from_private(&sk_e).unwrap();
+                    let s = p256::KeyPair::from_private(&sk_s).unwrap();
+                    match mode {
+                        0 => {
+                            let (enc, tx) =
+                                p256::setup_sender_with_ephemeral(r.public(), info, aead, &e)
+                                    .unwrap();
+                            let rx = p256::setup_receiver(&enc, &r, info, aead).unwrap();
+                            let ext = hpke::setup_receiver_with(&enc, &ext_r, info, aead).unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        1 => {
+                            let (enc, tx) = p256::setup_sender_psk_with_ephemeral(
+                                r.public(),
+                                info,
+                                &psk,
+                                psk_id,
+                                aead,
+                                &e,
+                            )
+                            .unwrap();
+                            let rx = p256::setup_receiver_psk(&enc, &r, info, &psk, psk_id, aead)
+                                .unwrap();
+                            let ext = hpke::setup_receiver_psk_with(
+                                &enc, &ext_r, info, &psk, psk_id, aead,
+                            )
+                            .unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        2 => {
+                            let (enc, tx) = p256::setup_sender_auth_with_ephemeral(
+                                r.public(),
+                                info,
+                                &s,
+                                aead,
+                                &e,
+                            )
+                            .unwrap();
+                            let rx = p256::setup_receiver_auth(&enc, &r, info, s.public(), aead)
+                                .unwrap();
+                            let ext = hpke::setup_receiver_auth_with(
+                                &enc,
+                                &ext_r,
+                                info,
+                                s.public(),
+                                aead,
+                            )
+                            .unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        3 => {
+                            let (enc, tx) = p256::setup_sender_auth_psk_with_ephemeral(
+                                r.public(),
+                                info,
+                                &psk,
+                                psk_id,
+                                &s,
+                                aead,
+                                &e,
+                            )
+                            .unwrap();
+                            let rx = p256::setup_receiver_auth_psk(
+                                &enc,
+                                &r,
+                                info,
+                                &psk,
+                                psk_id,
+                                s.public(),
+                                aead,
+                            )
+                            .unwrap();
+                            let ext = hpke::setup_receiver_auth_psk_with(
+                                &enc,
+                                &ext_r,
+                                info,
+                                &psk,
+                                psk_id,
+                                s.public(),
+                                aead,
+                            )
+                            .unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                Kem::P384Sha384 => {
+                    let r = p384::KeyPair::from_private(&sk_r).unwrap();
+                    let e = p384::KeyPair::from_private(&sk_e).unwrap();
+                    let s = p384::KeyPair::from_private(&sk_s).unwrap();
+                    match mode {
+                        0 => {
+                            let (enc, tx) =
+                                p384::setup_sender_with_ephemeral(r.public(), info, aead, &e)
+                                    .unwrap();
+                            let rx = p384::setup_receiver(&enc, &r, info, aead).unwrap();
+                            let ext = hpke::setup_receiver_with(&enc, &ext_r, info, aead).unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        1 => {
+                            let (enc, tx) = p384::setup_sender_psk_with_ephemeral(
+                                r.public(),
+                                info,
+                                &psk,
+                                psk_id,
+                                aead,
+                                &e,
+                            )
+                            .unwrap();
+                            let rx = p384::setup_receiver_psk(&enc, &r, info, &psk, psk_id, aead)
+                                .unwrap();
+                            let ext = hpke::setup_receiver_psk_with(
+                                &enc, &ext_r, info, &psk, psk_id, aead,
+                            )
+                            .unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        2 => {
+                            let (enc, tx) = p384::setup_sender_auth_with_ephemeral(
+                                r.public(),
+                                info,
+                                &s,
+                                aead,
+                                &e,
+                            )
+                            .unwrap();
+                            let rx = p384::setup_receiver_auth(&enc, &r, info, s.public(), aead)
+                                .unwrap();
+                            let ext = hpke::setup_receiver_auth_with(
+                                &enc,
+                                &ext_r,
+                                info,
+                                s.public(),
+                                aead,
+                            )
+                            .unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        3 => {
+                            let (enc, tx) = p384::setup_sender_auth_psk_with_ephemeral(
+                                r.public(),
+                                info,
+                                &psk,
+                                psk_id,
+                                &s,
+                                aead,
+                                &e,
+                            )
+                            .unwrap();
+                            let rx = p384::setup_receiver_auth_psk(
+                                &enc,
+                                &r,
+                                info,
+                                &psk,
+                                psk_id,
+                                s.public(),
+                                aead,
+                            )
+                            .unwrap();
+                            let ext = hpke::setup_receiver_auth_psk_with(
+                                &enc,
+                                &ext_r,
+                                info,
+                                &psk,
+                                psk_id,
+                                s.public(),
+                                aead,
+                            )
+                            .unwrap();
+                            (enc.to_vec(), tx, rx, ext)
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                other => panic!("unexpected kem {other:?}"),
+            }
+        };
+
+        for mode in 0..=3u8 {
+            let (use_psk, use_auth) = (mode == 1 || mode == 3, mode == 2 || mode == 3);
+            let ss = if use_auth { &ss_auth } else { &ss_base };
+            let (p, pid) = if use_psk {
+                (&psk[..], &psk_id[..])
+            } else {
+                (&[][..], &[][..])
+            };
+
+            let mut ksc = vec![mode];
+            ksc.extend_from_slice(&labeled_extract(
+                use_sha384,
+                &hpke_suite,
+                b"",
+                b"psk_id_hash",
+                pid,
+            ));
+            ksc.extend_from_slice(&labeled_extract(
+                use_sha384,
+                &hpke_suite,
+                b"",
+                b"info_hash",
+                info,
+            ));
+            let secret = labeled_extract(use_sha384, &hpke_suite, ss, b"secret", p);
+            let exporter_secret =
+                labeled_expand(use_sha384, &hpke_suite, &secret, b"exp", &ksc, nh);
+
+            let (enc, mut tx, mut rx, mut ext) = setup_all(mode, Aead::ExportOnly);
+            assert_eq!(enc, pk_e);
+
+            assert_refuses_seal_open(&mut tx);
+            assert_refuses_seal_open(&mut rx);
+            assert_refuses_seal_open(&mut ext);
+
+            for (ec, len) in [
+                (&b""[..], 0usize),
+                (&b""[..], 32),
+                (&b"app-exporter"[..], 64),
+            ] {
+                let want =
+                    labeled_expand(use_sha384, &hpke_suite, &exporter_secret, b"sec", ec, len);
+                for (side, ctx) in [("sender", &tx), ("receiver", &rx), ("DhPrivate", &ext)] {
+                    let mut out = vec![0u8; len];
+                    ctx.export(ec, &mut out).unwrap();
+                    assert_eq!(out, want, "{kem:?} mode={mode} len={len} ({side})");
+                }
+            }
+
+            // Domain separation: ExportOnly (0xFFFF) differs from all concrete AEADs.
+            let mut exp_only_val = [0u8; 32];
+            tx.export(b"domain-sep", &mut exp_only_val).unwrap();
+            for other_aead in [Aead::Aes128Gcm, Aead::Aes256Gcm, Aead::ChaCha20Poly1305] {
+                let (_, other_tx, _, _) = setup_all(mode, other_aead);
+                let mut other_val = [0u8; 32];
+                other_tx.export(b"domain-sep", &mut other_val).unwrap();
+                assert_ne!(
+                    exp_only_val, other_val,
+                    "{kem:?} mode={mode}: ExportOnly must differ from {other_aead:?}"
+                );
+            }
+        }
+    }
+}

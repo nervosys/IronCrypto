@@ -505,6 +505,263 @@ fn run() -> Vec<String> {
             &mut failures,
         );
     }
+
+    // Two-stage HKDF-SHA512 (MLKEM1024-P384 + AES-256-GCM) scrubs the stack in
+    // Base and PSK modes.
+    let suite_sha512 = Suite::new(
+        PqKem::MlKem1024P384,
+        ic_hpke::Kdf::Sha512,
+        ic_hpke::Aead::Aes256Gcm,
+    );
+    check(
+        "setup_sender (sha512)",
+        SETUP_FROM,
+        &mut |w| {
+            let mut rng = Fixed(bytes[w]);
+            mark();
+            let got = pq::setup_sender(suite_sha512, keys[0].public(), INFO, &mut rng);
+            drop(black_box(got.unwrap()));
+        },
+        &mut failures,
+    );
+    check(
+        "seal_in_place (sha512)",
+        MARGIN,
+        &mut |w| {
+            let mut rng = Fixed(bytes[w]);
+            message = [0x77; 64];
+            mark();
+            let got = pq::seal_in_place(
+                suite_sha512,
+                keys[0].public(),
+                INFO,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut rng,
+            );
+            black_box(got.unwrap());
+        },
+        &mut failures,
+    );
+    let sha512_sealed: Vec<_> = keys
+        .iter()
+        .map(|k| {
+            let mut m = [0x77u8; 64];
+            let mut t = [0u8; 16];
+            let enc = pq::seal_in_place(
+                suite_sha512,
+                k.public(),
+                INFO,
+                AAD,
+                &mut m,
+                &mut t,
+                &mut Fixed(9),
+            )
+            .unwrap();
+            (enc, m, t)
+        })
+        .collect();
+    check(
+        "setup_receiver (sha512)",
+        SETUP_FROM,
+        &mut |w| {
+            let enc = sha512_sealed[w].0.as_bytes();
+            mark();
+            let got = pq::setup_receiver(suite_sha512, enc, &keys[w], INFO);
+            drop(black_box(got.unwrap()));
+        },
+        &mut failures,
+    );
+    check(
+        "open_in_place (sha512)",
+        MARGIN,
+        &mut |w| {
+            let (enc, m, t) = &sha512_sealed[w];
+            message = *m;
+            mark();
+            pq::open_in_place(
+                suite_sha512,
+                &keys[w],
+                enc.as_bytes(),
+                INFO,
+                AAD,
+                &mut message,
+                t,
+            )
+            .unwrap();
+            black_box(&message);
+        },
+        &mut failures,
+    );
+    check(
+        "seal_psk_in_place (sha512)",
+        MARGIN,
+        &mut |w| {
+            let mut rng = Fixed(bytes[w]);
+            message = [0x77; 64];
+            mark();
+            let got = pq::seal_psk_in_place(
+                suite_sha512,
+                keys[0].public(),
+                INFO,
+                &psks[w],
+                psk_id,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut rng,
+            );
+            black_box(got.unwrap());
+        },
+        &mut failures,
+    );
+    let sha512_sealed_psk: Vec<_> = keys
+        .iter()
+        .zip(psks.iter())
+        .map(|(k, psk)| {
+            let mut m = [0x77u8; 64];
+            let mut t = [0u8; 16];
+            let enc = pq::seal_psk_in_place(
+                suite_sha512,
+                k.public(),
+                INFO,
+                psk,
+                psk_id,
+                AAD,
+                &mut m,
+                &mut t,
+                &mut Fixed(9),
+            )
+            .unwrap();
+            (enc, m, t)
+        })
+        .collect();
+    check(
+        "open_psk_in_place (sha512)",
+        MARGIN,
+        &mut |w| {
+            let (enc, m, t) = &sha512_sealed_psk[w];
+            message = *m;
+            mark();
+            pq::open_psk_in_place(
+                suite_sha512,
+                &keys[w],
+                enc.as_bytes(),
+                INFO,
+                &psks[w],
+                psk_id,
+                AAD,
+                &mut message,
+                t,
+            )
+            .unwrap();
+            black_box(&message);
+        },
+        &mut failures,
+    );
+
+    // Export-only (0xFFFF) suites scrub the stack for both two-stage
+    // (HKDF-SHA512) and one-stage (SHAKE128, SHAKE256) KDFs in Base and PSK modes.
+    for (label, exp_suite, exp_keys) in [
+        (
+            "export-only sha512",
+            Suite::new(
+                PqKem::MlKem1024P384,
+                ic_hpke::Kdf::Sha512,
+                ic_hpke::Aead::ExportOnly,
+            ),
+            &keys,
+        ),
+        (
+            "export-only shake128",
+            Suite::new(
+                PqKem::MlKem768P256,
+                ic_hpke::Kdf::Shake128,
+                ic_hpke::Aead::ExportOnly,
+            ),
+            &keys768,
+        ),
+        (
+            "export-only shake256",
+            Suite::new(
+                PqKem::XWing,
+                ic_hpke::Kdf::Shake256,
+                ic_hpke::Aead::ExportOnly,
+            ),
+            &keys_xwing,
+        ),
+    ] {
+        check(
+            &format!("setup_sender ({label})"),
+            SETUP_FROM,
+            &mut |w| {
+                let mut rng = Fixed(bytes[w]);
+                mark();
+                let got = pq::setup_sender(exp_suite, exp_keys[0].public(), INFO, &mut rng);
+                drop(black_box(got.unwrap()));
+            },
+            &mut failures,
+        );
+        let exp_encs: Vec<_> = exp_keys
+            .iter()
+            .map(|k| {
+                pq::setup_sender(exp_suite, k.public(), INFO, &mut Fixed(9))
+                    .unwrap()
+                    .0
+            })
+            .collect();
+        check(
+            &format!("setup_receiver ({label})"),
+            SETUP_FROM,
+            &mut |w| {
+                let enc = exp_encs[w].as_bytes();
+                mark();
+                let got = pq::setup_receiver(exp_suite, enc, &exp_keys[w], INFO);
+                drop(black_box(got.unwrap()));
+            },
+            &mut failures,
+        );
+        check(
+            &format!("setup_sender_psk ({label})"),
+            SETUP_FROM,
+            &mut |w| {
+                let mut rng = Fixed(bytes[w]);
+                mark();
+                let got = pq::setup_sender_psk(
+                    exp_suite,
+                    exp_keys[0].public(),
+                    INFO,
+                    &psks[w],
+                    psk_id,
+                    &mut rng,
+                );
+                drop(black_box(got.unwrap()));
+            },
+            &mut failures,
+        );
+        let exp_encs_psk: Vec<_> = exp_keys
+            .iter()
+            .zip(psks.iter())
+            .map(|(k, psk)| {
+                pq::setup_sender_psk(exp_suite, k.public(), INFO, psk, psk_id, &mut Fixed(9))
+                    .unwrap()
+                    .0
+            })
+            .collect();
+        check(
+            &format!("setup_receiver_psk ({label})"),
+            SETUP_FROM,
+            &mut |w| {
+                let enc = exp_encs_psk[w].as_bytes();
+                mark();
+                let got =
+                    pq::setup_receiver_psk(exp_suite, enc, &exp_keys[w], INFO, &psks[w], psk_id);
+                drop(black_box(got.unwrap()));
+            },
+            &mut failures,
+        );
+    }
     failures
 }
 

@@ -17,9 +17,10 @@
 //! All six have `Nsecret = 32`. The identifiers are IANA's assignments. A
 //! private key is a seed, serialized as itself: the hybrids' 32 bytes, or
 //! ML-KEM's 64-byte `d || z` (FIPS 203's seed form, draft section 3). The
-//! KDF is the caller's choice -- HKDF-SHA256, HKDF-SHA384, or the one-stage
-//! SHAKE128 (`0x0010`) and SHAKE256 (`0x0011`) KDFs of
-//! draft-ietf-hpke-hpke-06 -- named with the KEM and AEAD in a [`Suite`];
+//! KDF is the caller's choice -- HKDF-SHA256 (`0x0001`), HKDF-SHA384
+//! (`0x0002`), HKDF-SHA512 (`0x0003`), or the one-stage SHAKE128 (`0x0010`)
+//! and SHAKE256 (`0x0011`) KDFs of draft-ietf-hpke-hpke-06 -- named with the
+//! KEM and AEAD (including [`Aead::ExportOnly`], `0xFFFF`) in a [`Suite`];
 //! [`Suite::CNSA`] is MLKEM1024-P384, HKDF-SHA384 and AES-256-GCM.
 //!
 //! ```
@@ -66,9 +67,8 @@
 //!
 //! # Not here
 //!
-//! The TurboSHAKE one-stage KDFs (`0x0012` and `0x0013`), the export-only
-//! AEAD (`0xFFFF`), and Auth/AuthPSK modes (draft-ietf-hpke-pq-05 KEMs do
-//! not support Auth modes).
+//! The TurboSHAKE one-stage KDFs (`0x0012` and `0x0013`), and Auth/AuthPSK
+//! modes (draft-ietf-hpke-pq-05 KEMs do not support Auth modes).
 //!
 //! # Failure
 //!
@@ -95,7 +95,7 @@ use crate::{
     verify_psk_inputs, xwing, Aead, Context, Kdf, Mode, TAG_LEN,
 };
 use ic_core::traits::{Algorithm, RandomSource, SelfTest};
-use ic_core::{ensure, Error, ErrorKind, Result, WipedSlot, Zeroizing};
+use ic_core::{ensure, Error, ErrorKind, Result, WipedSlot, Zeroize, Zeroizing};
 use ic_mlkem::kem as mlkem768;
 use ic_mlkem::kem1024 as mlkem;
 use ic_mlkem::kem512 as mlkem512;
@@ -1008,7 +1008,8 @@ fn setup_receiver_mode_unscrubbed(
 /// `recipient_public`, write the tag, and return the encapsulated key.
 ///
 /// One message per encapsulation: the context is dropped after it, so its
-/// key and nonce are never used again.
+/// key and nonce are never used again. Refused with `InvalidParameter` for
+/// [`Aead::ExportOnly`] before drawing randomness or running the KEM.
 pub fn seal_in_place<R: RandomSource + ?Sized>(
     suite: Suite,
     recipient_public: &[u8],
@@ -1036,6 +1037,12 @@ fn seal_in_place_unscrubbed<R: RandomSource + ?Sized>(
     tag: &mut [u8; TAG_LEN],
     rng: &mut R,
 ) -> Result<Enc> {
+    ic_core::module::operational()?;
+    ensure!(
+        !suite.aead.is_export_only(),
+        InvalidParameter,
+        "hpke: export-only suite cannot seal or open"
+    );
     let mut context = None;
     let enc = setup_sender_unscrubbed(suite, recipient_public, info, rng, &mut context)?;
     context
@@ -1050,9 +1057,10 @@ fn seal_in_place_unscrubbed<R: RandomSource + ?Sized>(
 /// Every failure that depends on `enc`, `aad`, the ciphertext or the tag --
 /// a wrong length, a point the curve refuses, a tag that does not verify --
 /// is the same `AuthenticationFailed`, and `in_out` then holds no
-/// unauthenticated plaintext. Two failures say what they are, since neither
-/// depends on the message: the module in its error state, and a key that is
-/// not for `suite`'s KEM (`InvalidParameter`).
+/// unauthenticated plaintext. Parameter failures that do not depend on the
+/// message say what they are: the module in its error state, an
+/// [`Aead::ExportOnly`] suite (`InvalidParameter`, wiping `in_out`), and a key
+/// that is not for `suite`'s KEM (`InvalidParameter`).
 pub fn open_in_place(
     suite: Suite,
     recipient: &KeyPair,
@@ -1063,6 +1071,13 @@ pub fn open_in_place(
     tag: &[u8; TAG_LEN],
 ) -> Result<()> {
     ic_core::module::operational()?;
+    if suite.aead.is_export_only() {
+        in_out.zeroize();
+        return Err(Error::new(
+            ErrorKind::InvalidParameter,
+            "hpke: export-only suite cannot seal or open",
+        ));
+    }
     ensure!(
         recipient.kem == suite.kem,
         InvalidParameter,
@@ -1117,7 +1132,8 @@ fn scrub_stack() {
 }
 
 /// Single-shot `Seal`: the encapsulated key, and the ciphertext with its tag
-/// appended.
+/// appended. Refused with `InvalidParameter` for [`Aead::ExportOnly`] before
+/// drawing randomness or running the KEM.
 #[cfg(feature = "std")]
 pub fn seal<R: RandomSource + ?Sized>(
     suite: Suite,
@@ -1127,6 +1143,12 @@ pub fn seal<R: RandomSource + ?Sized>(
     plaintext: &[u8],
     rng: &mut R,
 ) -> Result<(Enc, std::vec::Vec<u8>)> {
+    ic_core::module::operational()?;
+    ensure!(
+        !suite.aead.is_export_only(),
+        InvalidParameter,
+        "hpke: export-only suite cannot seal or open"
+    );
     let mut out = std::vec::Vec::with_capacity(plaintext.len() + TAG_LEN);
     out.extend_from_slice(plaintext);
     let mut tag = [0u8; TAG_LEN];
@@ -1137,7 +1159,8 @@ pub fn seal<R: RandomSource + ?Sized>(
 
 /// Single-shot `Open` of a ciphertext with its tag appended, as [`seal`]
 /// returns it. Fails as [`open_in_place`] does; a ciphertext shorter than a
-/// tag is the same `AuthenticationFailed`.
+/// tag is the same `AuthenticationFailed`. Refused with `InvalidParameter` for
+/// [`Aead::ExportOnly`].
 #[cfg(feature = "std")]
 pub fn open(
     suite: Suite,
@@ -1148,6 +1171,11 @@ pub fn open(
     ciphertext: &[u8],
 ) -> Result<std::vec::Vec<u8>> {
     ic_core::module::operational()?;
+    ensure!(
+        !suite.aead.is_export_only(),
+        InvalidParameter,
+        "hpke: export-only suite cannot seal or open"
+    );
     ensure!(
         ciphertext.len() >= TAG_LEN,
         AuthenticationFailed,
@@ -1161,7 +1189,8 @@ pub fn open(
     Ok(out)
 }
 
-/// Single-shot `Seal` in PSK mode, in place.
+/// Single-shot `Seal` in PSK mode, in place. Refused with `InvalidParameter`
+/// for [`Aead::ExportOnly`] before drawing randomness or running the KEM.
 #[allow(clippy::too_many_arguments)]
 pub fn seal_psk_in_place<R: RandomSource + ?Sized>(
     suite: Suite,
@@ -1202,6 +1231,12 @@ fn seal_psk_in_place_unscrubbed<R: RandomSource + ?Sized>(
     tag: &mut [u8; TAG_LEN],
     rng: &mut R,
 ) -> Result<Enc> {
+    ic_core::module::operational()?;
+    ensure!(
+        !suite.aead.is_export_only(),
+        InvalidParameter,
+        "hpke: export-only suite cannot seal or open"
+    );
     let mut context = None;
     let enc = setup_sender_mode_unscrubbed(
         Mode::Psk,
@@ -1222,10 +1257,10 @@ fn seal_psk_in_place_unscrubbed<R: RandomSource + ?Sized>(
 
 /// Single-shot `Open` in PSK mode, in place.
 ///
-/// Module state, KEM mismatch, and invalid PSK parameters (`psk.len() < 32`
-/// or empty `psk_id`) report their parameter error; every message failure
-/// (including a wrong PSK or `psk_id`) reports `AuthenticationFailed` and
-/// wipes `in_out`.
+/// Module state, [`Aead::ExportOnly`] (wiping `in_out`), KEM mismatch, and
+/// invalid PSK parameters (`psk.len() < 32` or empty `psk_id`) report their
+/// parameter error; every message failure (including a wrong PSK or `psk_id`)
+/// reports `AuthenticationFailed` and wipes `in_out`.
 #[allow(clippy::too_many_arguments)]
 pub fn open_psk_in_place(
     suite: Suite,
@@ -1239,6 +1274,13 @@ pub fn open_psk_in_place(
     tag: &[u8; TAG_LEN],
 ) -> Result<()> {
     ic_core::module::operational()?;
+    if suite.aead.is_export_only() {
+        in_out.zeroize();
+        return Err(Error::new(
+            ErrorKind::InvalidParameter,
+            "hpke: export-only suite cannot seal or open",
+        ));
+    }
     verify_psk_inputs(Mode::Psk, psk, psk_id)?;
     ensure!(
         recipient.kem == suite.kem,
@@ -1282,7 +1324,8 @@ fn open_psk_in_place_unscrubbed(
 }
 
 /// Single-shot `Seal` in PSK mode: the encapsulated key, and the ciphertext
-/// with its tag appended.
+/// with its tag appended. Refused with `InvalidParameter` for
+/// [`Aead::ExportOnly`] before drawing randomness or running the KEM.
 #[cfg(feature = "std")]
 #[allow(clippy::too_many_arguments)]
 pub fn seal_psk<R: RandomSource + ?Sized>(
@@ -1295,6 +1338,12 @@ pub fn seal_psk<R: RandomSource + ?Sized>(
     plaintext: &[u8],
     rng: &mut R,
 ) -> Result<(Enc, std::vec::Vec<u8>)> {
+    ic_core::module::operational()?;
+    ensure!(
+        !suite.aead.is_export_only(),
+        InvalidParameter,
+        "hpke: export-only suite cannot seal or open"
+    );
     let mut out = std::vec::Vec::with_capacity(plaintext.len() + TAG_LEN);
     out.extend_from_slice(plaintext);
     let mut tag = [0u8; TAG_LEN];
@@ -1314,6 +1363,7 @@ pub fn seal_psk<R: RandomSource + ?Sized>(
 }
 
 /// Single-shot `Open` in PSK mode of a ciphertext with its tag appended.
+/// Refused with `InvalidParameter` for [`Aead::ExportOnly`].
 #[cfg(feature = "std")]
 #[allow(clippy::too_many_arguments)]
 pub fn open_psk(
@@ -1327,6 +1377,11 @@ pub fn open_psk(
     ciphertext: &[u8],
 ) -> Result<std::vec::Vec<u8>> {
     ic_core::module::operational()?;
+    ensure!(
+        !suite.aead.is_export_only(),
+        InvalidParameter,
+        "hpke: export-only suite cannot seal or open"
+    );
     verify_psk_inputs(Mode::Psk, psk, psk_id)?;
     ensure!(
         ciphertext.len() >= TAG_LEN,
@@ -1622,14 +1677,16 @@ mod tests {
         }
         assert_eq!(Kdf::from_id(0x0001), Some(Kdf::Sha256));
         assert_eq!(Kdf::from_id(0x0002), Some(Kdf::Sha384));
+        assert_eq!(Kdf::from_id(0x0003), Some(Kdf::Sha512));
         assert_eq!(Kdf::from_id(0x0010), Some(Kdf::Shake128));
         assert_eq!(Kdf::from_id(0x0011), Some(Kdf::Shake256));
-        for id in [0x0000, 0x0003, 0x0012, 0x0013] {
+        for id in [0x0000, 0x0004, 0x0012, 0x0013] {
             assert_eq!(Kdf::from_id(id), None, "{id:#06x}");
         }
         for (kdf, id, nh, one_stage, max_exp) in [
             (Kdf::Sha256, 0x0001, 32, false, 255 * 32),
             (Kdf::Sha384, 0x0002, 48, false, 255 * 48),
+            (Kdf::Sha512, 0x0003, 64, false, 255 * 64),
             (Kdf::Shake128, 0x0010, 32, true, u16::MAX as usize),
             (Kdf::Shake256, 0x0011, 64, true, u16::MAX as usize),
         ] {

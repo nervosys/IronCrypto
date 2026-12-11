@@ -35,7 +35,7 @@ use ic_core::traits::{Aead, Mac, RandomSource, Xof};
 use ic_hpke::mlkem1024_p384 as hybrid;
 use ic_hpke::pq::{self, KeyPair, PqKem, Suite};
 use ic_hpke::{Aead as HpkeAead, Kdf};
-use ic_mac::HmacSha384;
+use ic_mac::{HmacSha384, HmacSha512};
 use std::hint::black_box;
 
 /// Bytes painted and read back below the probe: deeper than the one-shots'
@@ -422,6 +422,25 @@ fn run() -> Vec<String> {
     ] {
         check_one_stage_residue(label, suite, &mut failures);
     }
+
+    // Two-stage HKDF-SHA512 (MLKEM1024-P384 + AES-256-GCM) in Base and PSK modes.
+    check_sha512_residue(&mut failures);
+
+    // Export-only (0xFFFF) suites with two-stage (HKDF-SHA512) and one-stage
+    // (SHAKE128, SHAKE256) KDFs in Base and PSK modes.
+    check_export_only_sha512_residue(&mut failures);
+    for (label, suite) in [
+        (
+            "export-only shake128",
+            Suite::new(PqKem::MlKem768P256, Kdf::Shake128, HpkeAead::ExportOnly),
+        ),
+        (
+            "export-only shake256",
+            Suite::new(PqKem::XWing, Kdf::Shake256, HpkeAead::ExportOnly),
+        ),
+    ] {
+        check_export_only_one_stage_residue(label, suite, &mut failures);
+    }
     failures
 }
 
@@ -567,6 +586,7 @@ fn one_stage_secrets(
             .unwrap()
             .seal_detached(&base_nonce, AAD, &mut b, &mut tb)
             .unwrap(),
+        HpkeAead::ExportOnly | _ => unreachable!(),
     }
     assert_eq!((a, ta), (b, tb), "one-stage key schedule by hand");
     let (_, ctx) = if with_psk {
@@ -723,6 +743,490 @@ fn check_one_stage_residue(label: &str, suite: Suite, failures: &mut Vec<String>
         if !hits.is_empty() {
             failures.push(format!(
                 "open_psk_in_place ({label}), key {seed:#x}: {hits:?}"
+            ));
+        }
+    }
+}
+
+fn hmac512(key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    let mut m = HmacSha512::new(key).unwrap();
+    for p in parts {
+        m.update(p);
+    }
+    m.finalize().unwrap().to_vec()
+}
+
+fn labeled_extract512(suite: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]) -> Vec<u8> {
+    let zeros = [0u8; 64];
+    let salt = if salt.is_empty() { &zeros[..] } else { salt };
+    hmac512(salt, &[b"HPKE-v1", suite, label, ikm])
+}
+
+fn labeled_expand512(suite: &[u8], prk: &[u8], label: &[u8], info: &[u8], len: usize) -> Vec<u8> {
+    let mut i = (len as u16).to_be_bytes().to_vec();
+    i.extend_from_slice(b"HPKE-v1");
+    i.extend_from_slice(suite);
+    i.extend_from_slice(label);
+    i.extend_from_slice(info);
+    let mut out = Vec::new();
+    let mut prev: Vec<u8> = Vec::new();
+    for counter in 1u8.. {
+        if out.len() >= len {
+            break;
+        }
+        prev = hmac512(prk, &[&prev, &i, &[counter]]);
+        out.extend_from_slice(&prev);
+    }
+    out.truncate(len);
+    out
+}
+
+#[inline(never)]
+fn sha512_secrets(
+    suite: Suite,
+    kp: &KeyPair,
+    byte: u8,
+    with_psk: bool,
+) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+    let eseed = [byte; hybrid::ENCAPS_RANDOMNESS_LEN];
+    let mut ct = [0u8; hybrid::CIPHERTEXT_LEN];
+    let mut shared = [0u8; 32];
+    hybrid::encapsulate_derand(
+        kp.public().try_into().unwrap(),
+        &eseed,
+        &mut ct,
+        &mut shared,
+    )
+    .unwrap();
+    let suite_id = suite.suite_id();
+    let (mode, psk, psk_id): (u8, &[u8], &[u8]) = if with_psk {
+        (1, &PSK[..], PSK_ID)
+    } else {
+        (0, b"", b"")
+    };
+    let mut ksc = vec![mode];
+    ksc.extend_from_slice(&labeled_extract512(&suite_id, b"", b"psk_id_hash", psk_id));
+    ksc.extend_from_slice(&labeled_extract512(&suite_id, b"", b"info_hash", INFO));
+    let secret = labeled_extract512(&suite_id, &shared, b"secret", psk);
+    let exporter = labeled_expand512(&suite_id, &secret, b"exp", &ksc, 64);
+
+    let (enc, ctx) = if with_psk {
+        pq::setup_sender_psk_derand(suite, kp.public(), INFO, psk, psk_id, &eseed).unwrap()
+    } else {
+        pq::setup_sender_derand(suite, kp.public(), INFO, &eseed).unwrap()
+    };
+    assert_eq!(enc.as_bytes(), &ct[..], "sha512 enc by hand");
+    let mut x = [0u8; 32];
+    ctx.export(b"ctx", &mut x).unwrap();
+    assert_eq!(
+        x.to_vec(),
+        labeled_expand512(&suite_id, &exporter, b"sec", b"ctx", 32),
+        "sha512 exporter by hand"
+    );
+
+    let pads = |v: &[u8], p: u8| v.iter().map(|b| b ^ p).collect::<Vec<u8>>();
+    let mut out = vec![
+        ("secret^ipad".into(), pads(&secret, 0x36)),
+        ("secret^opad".into(), pads(&secret, 0x5c)),
+        ("secret".into(), secret.clone()),
+        ("exporter".into(), exporter),
+    ];
+    if !suite.aead.is_export_only() {
+        let key = labeled_expand512(&suite_id, &secret, b"key", &ksc, 32);
+        let base_nonce = labeled_expand512(&suite_id, &secret, b"base_nonce", &ksc, 12);
+        let mut a = [0x77u8; 64];
+        let mut ta = [0u8; 16];
+        if with_psk {
+            pq::seal_psk_in_place(
+                suite,
+                kp.public(),
+                INFO,
+                psk,
+                psk_id,
+                AAD,
+                &mut a,
+                &mut ta,
+                &mut Fixed(byte),
+            )
+            .unwrap();
+        } else {
+            pq::seal_in_place(
+                suite,
+                kp.public(),
+                INFO,
+                AAD,
+                &mut a,
+                &mut ta,
+                &mut Fixed(byte),
+            )
+            .unwrap();
+        }
+        let mut b = [0x77u8; 64];
+        let mut tb = [0u8; 16];
+        ic_cipher::Aes256Gcm::new(&key)
+            .unwrap()
+            .seal_detached(&base_nonce, AAD, &mut b, &mut tb)
+            .unwrap();
+        assert_eq!((a, ta), (b, tb), "sha512 key schedule by hand");
+        out.push(("key".into(), key));
+        if !cfg!(debug_assertions) {
+            out.push(("base_nonce".into(), base_nonce));
+        }
+    }
+    if with_psk {
+        out.push(("psk".into(), PSK.to_vec()));
+    }
+    (ct.to_vec(), out)
+}
+
+fn check_sha512_residue(failures: &mut Vec<String>) {
+    let suite = Suite::new(PqKem::MlKem1024P384, Kdf::Sha512, HpkeAead::Aes256Gcm);
+    for (seed, byte) in [(0x31u8, 0x5au8), (0xc4, 0xa3)] {
+        let kp = KeyPair::from_private(PqKem::MlKem1024P384, &[seed; 32]).unwrap();
+        let eseed = [byte; hybrid::ENCAPS_RANDOMNESS_LEN];
+
+        let (_, base_secrets) = sha512_secrets(suite, &kp, byte, false);
+        let mut setup = || {
+            let got = pq::setup_sender_derand(suite, black_box(kp.public()), INFO, &eseed);
+            black_box(&got);
+        };
+        setup();
+        let hits = found(&image(&mut setup), &base_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_sender_derand (sha512), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let mut message = [0u8; 64];
+        let mut tag = [0u8; 16];
+        let mut enc = None;
+        let mut seal = || {
+            message = [0x77; 64];
+            let got = pq::seal_in_place(
+                suite,
+                black_box(kp.public()),
+                INFO,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut Fixed(byte),
+            );
+            enc = Some(got.unwrap());
+        };
+        seal();
+        let hits = found(&image(&mut seal), &base_secrets);
+        if !hits.is_empty() {
+            failures.push(format!("seal_in_place (sha512), key {seed:#x}: {hits:?}"));
+        }
+
+        let enc = enc.unwrap();
+        let sealed = message;
+        let mut open = || {
+            message = sealed;
+            pq::open_in_place(
+                suite,
+                &kp,
+                black_box(enc.as_bytes()),
+                INFO,
+                AAD,
+                &mut message,
+                &tag,
+            )
+            .unwrap();
+        };
+        open();
+        let img = image(&mut open);
+        assert_eq!(message, [0x77; 64], "open (sha512)");
+        let hits = found(&img, &base_secrets);
+        if !hits.is_empty() {
+            failures.push(format!("open_in_place (sha512), key {seed:#x}: {hits:?}"));
+        }
+
+        let (_, psk_secrets) = sha512_secrets(suite, &kp, byte, true);
+        let mut setup_psk = || {
+            let got = pq::setup_sender_psk_derand(
+                suite,
+                black_box(kp.public()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                &eseed,
+            );
+            black_box(&got);
+        };
+        setup_psk();
+        let hits = found(&image(&mut setup_psk), &psk_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_sender_psk_derand (sha512), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let mut enc_psk = None;
+        let mut seal_psk = || {
+            message = [0x77; 64];
+            let got = pq::seal_psk_in_place(
+                suite,
+                black_box(kp.public()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                AAD,
+                &mut message,
+                &mut tag,
+                &mut Fixed(byte),
+            );
+            enc_psk = Some(got.unwrap());
+        };
+        seal_psk();
+        let hits = found(&image(&mut seal_psk), &psk_secrets);
+        if !hits.is_empty() {
+            failures.push(format!(
+                "seal_psk_in_place (sha512), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let enc_psk = enc_psk.unwrap();
+        let sealed_psk = message;
+        let mut open_psk = || {
+            message = sealed_psk;
+            pq::open_psk_in_place(
+                suite,
+                &kp,
+                black_box(enc_psk.as_bytes()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                AAD,
+                &mut message,
+                &tag,
+            )
+            .unwrap();
+        };
+        open_psk();
+        let img = image(&mut open_psk);
+        assert_eq!(message, [0x77; 64], "open_psk (sha512)");
+        let hits = found(&img, &psk_secrets);
+        if !hits.is_empty() {
+            failures.push(format!(
+                "open_psk_in_place (sha512), key {seed:#x}: {hits:?}"
+            ));
+        }
+    }
+}
+
+fn check_export_only_sha512_residue(failures: &mut Vec<String>) {
+    let suite = Suite::new(PqKem::MlKem1024P384, Kdf::Sha512, HpkeAead::ExportOnly);
+    for (seed, byte) in [(0x31u8, 0x5au8), (0xc4, 0xa3)] {
+        let kp = KeyPair::from_private(PqKem::MlKem1024P384, &[seed; 32]).unwrap();
+        let eseed = [byte; hybrid::ENCAPS_RANDOMNESS_LEN];
+
+        let (ct, base_secrets) = sha512_secrets(suite, &kp, byte, false);
+        let mut setup_s = || {
+            let got = pq::setup_sender_derand(suite, black_box(kp.public()), INFO, &eseed);
+            black_box(&got);
+        };
+        setup_s();
+        let hits = found(&image(&mut setup_s), &base_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_sender_derand (export-only sha512), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let mut setup_r = || {
+            let got = pq::setup_receiver(suite, black_box(&ct), &kp, INFO);
+            black_box(&got);
+        };
+        setup_r();
+        let hits = found(&image(&mut setup_r), &base_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_receiver (export-only sha512), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let (ct_psk, psk_secrets) = sha512_secrets(suite, &kp, byte, true);
+        let mut setup_sp = || {
+            let got = pq::setup_sender_psk_derand(
+                suite,
+                black_box(kp.public()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                &eseed,
+            );
+            black_box(&got);
+        };
+        setup_sp();
+        let hits = found(&image(&mut setup_sp), &psk_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_sender_psk_derand (export-only sha512), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let mut setup_rp = || {
+            let got = pq::setup_receiver_psk(
+                suite,
+                black_box(&ct_psk),
+                &kp,
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+            );
+            black_box(&got);
+        };
+        setup_rp();
+        let hits = found(&image(&mut setup_rp), &psk_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_receiver_psk (export-only sha512), key {seed:#x}: {hits:?}"
+            ));
+        }
+    }
+}
+
+#[inline(never)]
+fn one_stage_export_only_secrets(
+    suite: Suite,
+    kp: &KeyPair,
+    byte: u8,
+    with_psk: bool,
+) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+    let eseed = vec![byte; suite.kem.randomness_len()];
+    let mut shared = [0u8; 32];
+    let ct = match suite.kem {
+        PqKem::MlKem768P256 => {
+            let mut ct = [0u8; ic_hpke::mlkem768_p256::CIPHERTEXT_LEN];
+            ic_hpke::mlkem768_p256::encapsulate_derand(
+                kp.public().try_into().unwrap(),
+                eseed.as_slice().try_into().unwrap(),
+                &mut ct,
+                &mut shared,
+            )
+            .unwrap();
+            ct.to_vec()
+        }
+        PqKem::XWing => {
+            let mut ct = [0u8; ic_hpke::xwing::CIPHERTEXT_LEN];
+            ic_hpke::xwing::encapsulate_derand(
+                kp.public().try_into().unwrap(),
+                eseed.as_slice().try_into().unwrap(),
+                &mut ct,
+                &mut shared,
+            )
+            .unwrap();
+            ct.to_vec()
+        }
+        _ => unreachable!(),
+    };
+    let suite_id = suite.suite_id();
+    let (mode, psk, psk_id): (u8, &[u8], &[u8]) = if with_psk {
+        (1, &PSK[..], PSK_ID)
+    } else {
+        (0, b"", b"")
+    };
+    let mut secrets = length_prefixed(psk);
+    secrets.extend_from_slice(&length_prefixed(&shared));
+    let mut ctx_bytes = vec![mode];
+    ctx_bytes.extend_from_slice(&length_prefixed(psk_id));
+    ctx_bytes.extend_from_slice(&length_prefixed(INFO));
+    let exporter = one_stage_labeled_derive(
+        suite.kdf,
+        &suite_id,
+        &secrets,
+        b"secret",
+        &ctx_bytes,
+        suite.kdf.nh(),
+    );
+
+    let (enc, ctx) = if with_psk {
+        pq::setup_sender_psk_derand(suite, kp.public(), INFO, psk, psk_id, &eseed).unwrap()
+    } else {
+        pq::setup_sender_derand(suite, kp.public(), INFO, &eseed).unwrap()
+    };
+    assert_eq!(enc.as_bytes(), ct.as_slice(), "one-stage export-only enc");
+    let mut x = [0u8; 32];
+    ctx.export(b"ctx", &mut x).unwrap();
+    assert_eq!(
+        x.to_vec(),
+        one_stage_labeled_derive(suite.kdf, &suite_id, &exporter, b"sec", b"ctx", 32),
+        "one-stage export-only exporter by hand"
+    );
+
+    let mut out = vec![("exporter".into(), exporter)];
+    if with_psk {
+        out.push(("psk".into(), PSK.to_vec()));
+    }
+    (ct, out)
+}
+
+fn check_export_only_one_stage_residue(label: &str, suite: Suite, failures: &mut Vec<String>) {
+    for (seed, byte) in [(0x31u8, 0x5au8), (0xc4, 0xa3)] {
+        let kp = KeyPair::from_private(suite.kem, &[seed; 32]).unwrap();
+        let eseed = vec![byte; suite.kem.randomness_len()];
+
+        let (ct, base_secrets) = one_stage_export_only_secrets(suite, &kp, byte, false);
+        let mut setup_s = || {
+            let got = pq::setup_sender_derand(suite, black_box(kp.public()), INFO, &eseed);
+            black_box(&got);
+        };
+        setup_s();
+        let hits = found(&image(&mut setup_s), &base_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_sender_derand ({label}), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let mut setup_r = || {
+            let got = pq::setup_receiver(suite, black_box(&ct), &kp, INFO);
+            black_box(&got);
+        };
+        setup_r();
+        let hits = found(&image(&mut setup_r), &base_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!("setup_receiver ({label}), key {seed:#x}: {hits:?}"));
+        }
+
+        let (ct_psk, psk_secrets) = one_stage_export_only_secrets(suite, &kp, byte, true);
+        let mut setup_sp = || {
+            let got = pq::setup_sender_psk_derand(
+                suite,
+                black_box(kp.public()),
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+                &eseed,
+            );
+            black_box(&got);
+        };
+        setup_sp();
+        let hits = found(&image(&mut setup_sp), &psk_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_sender_psk_derand ({label}), key {seed:#x}: {hits:?}"
+            ));
+        }
+
+        let mut setup_rp = || {
+            let got = pq::setup_receiver_psk(
+                suite,
+                black_box(&ct_psk),
+                &kp,
+                INFO,
+                black_box(&PSK),
+                PSK_ID,
+            );
+            black_box(&got);
+        };
+        setup_rp();
+        let hits = found(&image(&mut setup_rp), &psk_secrets);
+        if !hits.is_empty() && !cfg!(debug_assertions) {
+            failures.push(format!(
+                "setup_receiver_psk ({label}), key {seed:#x}: {hits:?}"
             ));
         }
     }
