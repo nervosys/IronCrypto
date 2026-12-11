@@ -593,11 +593,11 @@ impl Cipher {
 /// Seals or opens messages in order, each under the next sequence number. The
 /// AEAD key, base nonce and exporter secret are wiped when it is dropped; the
 /// AEAD types wipe their own key schedules.
-///
-/// `#[repr(C)]` keeps the public metadata (`seq`, `suite`, `kdf`) ahead of the
-/// 32-byte-aligned [`Cipher`] and the secret fields, so `Option<Context>`'s
-/// niche and `Result<Context, Error>`'s `Error` overlay fall exclusively on
-/// public metadata and never on secret key material.
+//
+// `#[repr(C)]` keeps the public metadata (`seq`, `suite`, `kdf`) ahead of the
+// 32-byte-aligned `Cipher` and the secret fields, so `Option<Context>`'s
+// niche and `Result<Context, Error>`'s `Error` overlay fall exclusively on
+// public metadata and never on secret key material.
 #[repr(C)]
 pub struct Context {
     seq: u64,
