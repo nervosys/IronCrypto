@@ -8546,7 +8546,11 @@ secret paths (no existing checker rule or existing symbol ceiling was widened):
   four `GF(2^521 - 1)` lanes in 11x52-bit Mersenne-folded limbs using only
   `ymm0..ymm15` (declared via `out("xmm0")..out("xmm15")`, zero opmask
   registers, zero spills in `mul4_asm`), three-round homogeneous projective
-  doubling (`double4`), four-round full projective addition (`add4`), and
+  doubling (`double4`), four-round full projective addition (`add4`) whose
+  lane shuffles are asm `vpermq`/`vpblendd`/`vpxor` (as intrinsics, LLVM
+  rewrote them into `vblendps`, `vunpcklpd`, `vunpckhpd` and `vmovlhps`, which
+  are not on Intel's DOIT list; the census of both functions is now integer
+  domain only), and
   constant-time 16-entry AVX2 window selection (`select_window` via `ScanMasks`
   and `vpand`/`vpaddq` + branch-free `cond_negate_y`). `mul_scalar_bytes`
   guards `vpmadd52*` with `ic_core::mcdt::Guard` and clears vector registers on
@@ -8560,9 +8564,12 @@ secret paths (no existing checker rule or existing symbol ceiling was widened):
   `ic_core::vregs::Wipe` is audited on every path separately by `ct_vregs_wipe`
   in `X86_WIPED_ALL`). Exact x86-64 counts: `ct_p521_ifma_mul4` has 0 findings
   and 0 excuses; `ct_p521_ifma_select` excuses 1 `counter loop` (the 16-entry
-  scan); `ct_p521_ifma_mul_scalar` excuses 11 `counter loop`s (scalar's 66
+  scan); `ct_p521_ifma_mul_scalar` excuses 16 `counter loop`s (scalar's 66
   bytes, 105 five-bit windows, `load_point`'s two 9-row `Fp::mul` loops, 104
-  middle digits, `double4` and `add4` 9-limb carry-fold loops, `select_window`'s
+  middle digits; in `double4` two 9-limb carry-fold loops and one 11-limb
+  round loop, and in `add4` two of each, every one stepping 32 bytes to a
+  fixed 288 or 352 (the asm shuffles stopped LLVM unrolling three of them);
+  `select_window`'s
   16-entry scan, `store_point`'s two 9-row `Fp::mul` loops, and final `Fp::mul`),
   1 `constant memset` (2,112-byte `Scratch`), and 12 `stack copy` calls
   (5,280-byte `w[1..16]` memset, nine 352-byte `Lanes11` window-build copies,

@@ -16,6 +16,19 @@ all of them.
   said more than could be checked. The mask is now broadcast in `asm!` by
   `vbroadcastsd` from memory, as P-256's scan compiles, and the tail uses its
   low half. A new test checks one mask, none, and every pair.
+- **P-521's AVX-512 IFMA doubling and addition no longer compile to
+  floating-point shuffles.** `double4` and `add4` were written with integer
+  intrinsics, but LLVM turned their lane shuffles into `vblendps`,
+  `vunpcklpd`, `vunpckhpd` and `vmovlhps`. Those four are not on Intel's list
+  of data-operand-independent timing instructions, so IronProof could not
+  prove `ct_p521_ifma_mul_scalar` constant-time. The shuffles are now
+  `vpermq`, `vpblendd` and `vpxor` in `asm!`, and neither function's listing
+  has a floating-point shuffle left. A new test checks each asm shuffle
+  against its intrinsic at every immediate used. This costs about 3%: the
+  scalar multiplication measured 133–135 µs before and 138–143 µs after,
+  alternating runs on one machine. Three loops LLVM used to unroll now run
+  as loops over fixed limb counts, so the probe's reviewed loop count rises
+  from 11 to 16.
 - **The 0.3.0 entry on ChaCha20 keystream reuse named the wrong first
   version.** It said 0.2.7. Every release before 0.3.0 is affected, 0.1.0 to
   0.2.24: each ships the overflow guard that cannot fail in front of the

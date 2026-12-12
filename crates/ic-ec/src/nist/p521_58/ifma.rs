@@ -652,6 +652,51 @@ unsafe fn st(out: &mut Lanes11, k: usize, v: __m256i) {
     unsafe { _mm256_store_si256(out.0[k].as_mut_ptr().cast(), v) };
 }
 
+// The lane shuffles of `double4` and `add4` are written in asm. As intrinsics
+// (`_mm256_permute4x64_epi64`, `_mm256_blend_epi32`), LLVM's shuffle combiner
+// rewrote them into floating-point-domain forms (`vblendps`, `vunpcklpd`,
+// `vunpckhpd`, `vmovlhps`, `vpermilps`), and four of those are not on Intel's
+// DOIT list of data-operand-independent-timing instructions, so the
+// constant-time claim for these secret-carrying shuffles would rest on
+// instructions Intel does not document as such. `vpermq` and `vpblendd` are on
+// the list. Each macro must be expanded inside an `unsafe` block, on a CPU
+// with AVX2.
+
+/// `_mm256_permute4x64_epi64(a, imm)`, emitted as exactly `vpermq`.
+macro_rules! vpermq {
+    ($a:expr, $imm:literal) => {{
+        let a: __m256i = $a;
+        let r: __m256i;
+        asm!("vpermq {r}, {a}, {i}", r = lateout(ymm_reg) r, a = in(ymm_reg) a,
+            i = const $imm, options(pure, nomem, nostack, preserves_flags));
+        r
+    }};
+}
+
+/// `_mm256_blend_epi32(a, b, imm)`, emitted as exactly `vpblendd`: 32-bit
+/// element `i` comes from `b` where bit `i` of `imm` is set, else from `a`.
+macro_rules! vpblendd {
+    ($a:expr, $b:expr, $imm:literal) => {{
+        let a: __m256i = $a;
+        let b: __m256i = $b;
+        let r: __m256i;
+        asm!("vpblendd {r}, {a}, {b}, {i}", r = lateout(ymm_reg) r, a = in(ymm_reg) a,
+            b = in(ymm_reg) b, i = const $imm, options(pure, nomem, nostack, preserves_flags));
+        r
+    }};
+}
+
+/// `_mm256_setzero_si256()`, emitted as exactly `vpxor`: once the zero vector
+/// is an asm operand, LLVM materializes it as `vxorps`.
+macro_rules! vzero {
+    () => {{
+        let r: __m256i;
+        asm!("vpxor {r}, {r}, {r}", r = out(ymm_reg) r,
+            options(pure, nomem, nostack, preserves_flags));
+        r
+    }};
+}
+
 /// Pack 4 single-limb lanes `(l0[0], l1[1], l2[2], l3[3])` using 3 `vpblendd`s.
 ///
 /// # Safety
@@ -660,9 +705,12 @@ unsafe fn st(out: &mut Lanes11, k: usize, v: __m256i) {
 #[target_feature(enable = "avx2")]
 #[inline]
 unsafe fn pack4(l0: __m256i, l1: __m256i, l2: __m256i, l3: __m256i) -> __m256i {
-    let lo = _mm256_blend_epi32(l0, l1, 0x0c);
-    let hi = _mm256_blend_epi32(l2, l3, 0xc0);
-    _mm256_blend_epi32(lo, hi, 0xf0)
+    // SAFETY: caller guaranteed AVX2.
+    unsafe {
+        let lo = vpblendd!(l0, l1, 0x0c);
+        let hi = vpblendd!(l2, l3, 0xc0);
+        vpblendd!(lo, hi, 0xf0)
+    }
 }
 
 /// `k * p` at limb index `limb`: `k * M52` for `limb < 10`, `k` for `limb == 10`.
@@ -743,35 +791,27 @@ unsafe fn store_carry_fold(dst: &mut Lanes11, eval: impl FnMut(usize) -> __m256i
 unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scratch) {
     // SAFETY: caller guaranteed AVX2 and AVX-512 IFMA.
     unsafe {
-        let zero = _mm256_setzero_si256();
+        let zero = vzero!();
 
         // Round 1: sc.a = (X - Z, Y, X, 0), sc.b = (X + Z, Z, Y, 0)
         //       -> sc.s1 = (u = w/3, s = Y*Z, X*Y, 0).
         carry_fold_each(
             |k| {
                 let pv = ld(p, k);
-                let x = _mm256_permute4x64_epi64(pv, 0x00);
-                let z = _mm256_permute4x64_epi64(pv, 0xaa);
+                let x = vpermq!(pv, 0x00);
+                let z = vpermq!(pv, 0xaa);
                 let sub = _mm256_sub_epi64(_mm256_add_epi64(x, kp_limb(4, k)), z);
                 let add = _mm256_add_epi64(x, z);
-                _mm256_blend_epi32(sub, add, 0x0c)
+                vpblendd!(sub, add, 0x0c)
             },
             |k, xz| {
                 let pv = ld(p, k);
-                let x = _mm256_permute4x64_epi64(pv, 0x00);
-                let y = _mm256_permute4x64_epi64(pv, 0x55);
-                let z = _mm256_permute4x64_epi64(pv, 0xaa);
+                let x = vpermq!(pv, 0x00);
+                let y = vpermq!(pv, 0x55);
+                let z = vpermq!(pv, 0xaa);
                 // `pv` already holds Y in lane 1 and 0 in lane 3.
-                st(
-                    &mut sc.a,
-                    k,
-                    _mm256_blend_epi32(_mm256_blend_epi32(pv, xz, 0x03), x, 0x30),
-                );
-                st(
-                    &mut sc.b,
-                    k,
-                    pack4(_mm256_permute4x64_epi64(xz, 0x55), z, y, zero),
-                );
+                st(&mut sc.a, k, vpblendd!(vpblendd!(pv, xz, 0x03), x, 0x30));
+                st(&mut sc.b, k, pack4(vpermq!(xz, 0x55), z, y, zero));
             },
         );
         mul4_asm(&sc.a, &sc.b, &mut sc.s1);
@@ -780,11 +820,11 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
         //       -> sc.m2 = (u^2, B = X*Y*s, Y*s, s^2).
         for k in 0..11 {
             let s1 = ld(&sc.s1, k);
-            let s = _mm256_permute4x64_epi64(s1, 0x55);
-            let xy = _mm256_permute4x64_epi64(s1, 0xaa);
-            let y = _mm256_permute4x64_epi64(ld(p, k), 0x55);
+            let s = vpermq!(s1, 0x55);
+            let xy = vpermq!(s1, 0xaa);
+            let y = vpermq!(ld(p, k), 0x55);
             st(&mut sc.a, k, pack4(s1, xy, y, s));
-            st(&mut sc.b, k, _mm256_blend_epi32(s, s1, 0x03));
+            st(&mut sc.b, k, vpblendd!(s, s1, 0x03));
         }
         mul4_asm(&sc.a, &sc.b, &mut sc.m2);
 
@@ -794,8 +834,8 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
         carry_fold_each(
             |k| {
                 let m2 = ld(&sc.m2, k);
-                let u2 = _mm256_permute4x64_epi64(m2, 0x00);
-                let b = _mm256_permute4x64_epi64(m2, 0x55);
+                let u2 = vpermq!(m2, 0x00);
+                let b = vpermq!(m2, 0x55);
                 let u2_3 = _mm256_add_epi64(u2, _mm256_slli_epi64(u2, 1));
                 let u2_9 = _mm256_add_epi64(u2, _mm256_slli_epi64(u2, 3));
                 let u2_27 = _mm256_add_epi64(u2_3, _mm256_slli_epi64(u2_3, 3));
@@ -803,20 +843,16 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
                 let b36 = _mm256_add_epi64(_mm256_slli_epi64(b, 5), _mm256_slli_epi64(b, 2));
                 let h = _mm256_sub_epi64(_mm256_add_epi64(u2_9, kp_limb(16, k)), b8);
                 let bm3 = _mm256_sub_epi64(_mm256_add_epi64(b36, kp_limb(64, k)), u2_27);
-                let s = _mm256_permute4x64_epi64(ld(&sc.s1, k), 0x55);
+                let s = vpermq!(ld(&sc.s1, k), 0x55);
                 let s2 = _mm256_slli_epi64(s, 1);
                 let s8 = _mm256_slli_epi64(s, 3);
                 pack4(h, bm3, s2, s8)
             },
             |k, v| {
                 let m2 = ld(&sc.m2, k);
-                let u = _mm256_permute4x64_epi64(ld(&sc.s1, k), 0x00);
-                st(&mut sc.a, k, _mm256_blend_epi32(v, m2, 0xf0));
-                st(
-                    &mut sc.b,
-                    k,
-                    pack4(_mm256_permute4x64_epi64(v, 0xaa), u, m2, v),
-                );
+                let u = vpermq!(ld(&sc.s1, k), 0x00);
+                st(&mut sc.a, k, vpblendd!(v, m2, 0xf0));
+                st(&mut sc.b, k, pack4(vpermq!(v, 0xaa), u, m2, v));
             },
         );
         mul4_asm(&sc.a, &sc.b, &mut sc.m3);
@@ -824,9 +860,9 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
         // Output: (X3, w*(4*B - h) - 8*(Y*s)^2, Z3, 0).
         store_carry_fold(out, |k| {
             let m3 = ld(&sc.m3, k);
-            let ys2_8 = _mm256_slli_epi64(_mm256_permute4x64_epi64(m3, 0xaa), 3);
+            let ys2_8 = _mm256_slli_epi64(vpermq!(m3, 0xaa), 3);
             let y3 = _mm256_sub_epi64(_mm256_add_epi64(m3, kp_limb(16, k)), ys2_8);
-            let z3 = _mm256_permute4x64_epi64(m3, 0xff);
+            let z3 = vpermq!(m3, 0xff);
             pack4(m3, y3, z3, zero)
         });
     }
@@ -844,7 +880,7 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
 unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc: &mut Scratch) {
     // SAFETY: caller guaranteed AVX2 and AVX-512 IFMA.
     unsafe {
-        let zero = _mm256_setzero_si256();
+        let zero = vzero!();
 
         // Round 1: sc.a = (Y2, Y1, X2, X1), sc.b = (Z1, Z2, Z1, Z2)
         //       -> sc.s1 = (Y2*Z1, Y1*Z2, X2*Z1, X1*Z2).
@@ -854,19 +890,10 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
             st(
                 &mut sc.a,
                 k,
-                pack4(
-                    _mm256_permute4x64_epi64(v2, 0x55),
-                    v1,
-                    _mm256_permute4x64_epi64(v2, 0x00),
-                    _mm256_permute4x64_epi64(v1, 0x00),
-                ),
+                pack4(vpermq!(v2, 0x55), v1, vpermq!(v2, 0x00), vpermq!(v1, 0x00)),
             );
-            let z2 = _mm256_permute4x64_epi64(v2, 0xaa);
-            st(
-                &mut sc.b,
-                k,
-                pack4(_mm256_permute4x64_epi64(v1, 0xaa), z2, v1, z2),
-            );
+            let z2 = vpermq!(v2, 0xaa);
+            st(&mut sc.b, k, pack4(vpermq!(v1, 0xaa), z2, v1, z2));
         }
         mul4_asm(&sc.a, &sc.b, &mut sc.s1);
 
@@ -877,20 +904,16 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
             |k| {
                 let s1 = ld(&sc.s1, k);
                 let p4 = kp_limb(4, k);
-                let u = _mm256_sub_epi64(
-                    _mm256_add_epi64(_mm256_permute4x64_epi64(s1, 0x00), p4),
-                    _mm256_permute4x64_epi64(s1, 0x55),
-                );
-                let v = _mm256_sub_epi64(
-                    _mm256_add_epi64(_mm256_permute4x64_epi64(s1, 0xaa), p4),
-                    _mm256_permute4x64_epi64(s1, 0xff),
-                );
-                _mm256_blend_epi32(u, v, 0x0c)
+                let u =
+                    _mm256_sub_epi64(_mm256_add_epi64(vpermq!(s1, 0x00), p4), vpermq!(s1, 0x55));
+                let v =
+                    _mm256_sub_epi64(_mm256_add_epi64(vpermq!(s1, 0xaa), p4), vpermq!(s1, 0xff));
+                vpblendd!(u, v, 0x0c)
             },
             |k, uv| {
                 st(&mut sc.t1, k, uv);
-                st(&mut sc.a, k, _mm256_blend_epi32(uv, ld(p1, k), 0xf0));
-                st(&mut sc.b, k, _mm256_blend_epi32(uv, ld(p2, k), 0xf0));
+                st(&mut sc.a, k, vpblendd!(uv, ld(p1, k), 0xf0));
+                st(&mut sc.b, k, vpblendd!(uv, ld(p2, k), 0xf0));
             },
         );
         mul4_asm(&sc.a, &sc.b, &mut sc.m2);
@@ -899,19 +922,15 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
         //       -> sc.m3 = (v^3, R = v^2*X1*Z2, u^2*w, 0).
         for k in 0..11 {
             let m2 = ld(&sc.m2, k);
-            let vv = _mm256_permute4x64_epi64(m2, 0x55);
-            let uu = _mm256_permute4x64_epi64(m2, 0x00);
-            st(
-                &mut sc.a,
-                k,
-                _mm256_blend_epi32(_mm256_blend_epi32(vv, uu, 0x30), zero, 0xc0),
-            );
+            let vv = vpermq!(m2, 0x55);
+            let uu = vpermq!(m2, 0x00);
+            st(&mut sc.a, k, vpblendd!(vpblendd!(vv, uu, 0x30), zero, 0xc0));
             st(
                 &mut sc.b,
                 k,
                 pack4(
-                    _mm256_permute4x64_epi64(ld(&sc.t1, k), 0x55),
-                    _mm256_permute4x64_epi64(ld(&sc.s1, k), 0xff),
+                    vpermq!(ld(&sc.t1, k), 0x55),
+                    vpermq!(ld(&sc.s1, k), 0xff),
                     m2,
                     zero,
                 ),
@@ -925,9 +944,9 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
         carry_fold_each(
             |k| {
                 let m3 = ld(&sc.m3, k);
-                let vvv = _mm256_permute4x64_epi64(m3, 0x00);
-                let r = _mm256_permute4x64_epi64(m3, 0x55);
-                let uuw = _mm256_permute4x64_epi64(m3, 0xaa);
+                let vvv = vpermq!(m3, 0x00);
+                let r = vpermq!(m3, 0x55);
+                let uuw = vpermq!(m3, 0xaa);
                 let r2 = _mm256_slli_epi64(r, 1);
                 let r3 = _mm256_add_epi64(r, r2);
                 let a = _mm256_sub_epi64(
@@ -938,19 +957,15 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
                     _mm256_add_epi64(_mm256_add_epi64(r3, vvv), kp_limb(4, k)),
                     uuw,
                 );
-                _mm256_blend_epi32(a, ra, 0x0c)
+                vpblendd!(a, ra, 0x0c)
             },
             |k, ar| {
-                let vu = _mm256_permute4x64_epi64(ld(&sc.t1, k), 0x01);
-                let vvv = _mm256_permute4x64_epi64(ld(&sc.m3, k), 0x00);
-                let y1z2 = _mm256_permute4x64_epi64(ld(&sc.s1, k), 0x55);
-                let w = _mm256_permute4x64_epi64(ld(&sc.m2, k), 0xaa);
-                st(&mut sc.a, k, _mm256_blend_epi32(vu, vvv, 0xf0));
-                st(
-                    &mut sc.b,
-                    k,
-                    _mm256_blend_epi32(ar, _mm256_blend_epi32(y1z2, w, 0xc0), 0xf0),
-                );
+                let vu = vpermq!(ld(&sc.t1, k), 0x01);
+                let vvv = vpermq!(ld(&sc.m3, k), 0x00);
+                let y1z2 = vpermq!(ld(&sc.s1, k), 0x55);
+                let w = vpermq!(ld(&sc.m2, k), 0xaa);
+                st(&mut sc.a, k, vpblendd!(vu, vvv, 0xf0));
+                st(&mut sc.b, k, vpblendd!(ar, vpblendd!(y1z2, w, 0xc0), 0xf0));
             },
         );
         mul4_asm(&sc.a, &sc.b, &mut sc.s1);
@@ -958,11 +973,8 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
         // Output: (X3, u*(R - A) - v^3*Y1*Z2, Z3, 0).
         store_carry_fold(out, |k| {
             let s = ld(&sc.s1, k);
-            let y3 = _mm256_sub_epi64(
-                _mm256_add_epi64(s, kp_limb(4, k)),
-                _mm256_permute4x64_epi64(s, 0xaa),
-            );
-            let z3 = _mm256_permute4x64_epi64(s, 0xff);
+            let y3 = _mm256_sub_epi64(_mm256_add_epi64(s, kp_limb(4, k)), vpermq!(s, 0xaa));
+            let z3 = vpermq!(s, 0xff);
             pack4(s, y3, z3, zero)
         });
     }
@@ -1356,6 +1368,58 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The asm shuffles against the intrinsics they replace, at every immediate
+    /// `double4` and `add4` use. `vzero!` needs its own check: the zero only
+    /// fills lane 3, which no result reads, so the point tests pass even when
+    /// it is wrong.
+    #[test]
+    fn asm_shuffles_match_the_intrinsics() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        // SAFETY: AVX2 checked above.
+        unsafe { asm_shuffles_match_the_intrinsics_avx2() }
+    }
+
+    /// The body of `asm_shuffles_match_the_intrinsics`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support AVX2.
+    #[target_feature(enable = "avx2")]
+    unsafe fn asm_shuffles_match_the_intrinsics_avx2() {
+        // Every 32-bit element distinct, so any misplaced element shows.
+        let a = _mm256_setr_epi32(1, 2, 3, 4, 5, 6, 7, 8);
+        let b = _mm256_setr_epi32(11, 12, 13, 14, 15, 16, 17, 18);
+        let eq = |x: __m256i, y: __m256i| {
+            let (mut p, mut q) = ([0u64; 4], [0u64; 4]);
+            // SAFETY: AVX2 enabled; unaligned stores into 32-byte arrays.
+            unsafe {
+                _mm256_storeu_si256(p.as_mut_ptr().cast(), x);
+                _mm256_storeu_si256(q.as_mut_ptr().cast(), y);
+            }
+            assert_eq!(p, q);
+        };
+        // SAFETY: AVX2 enabled.
+        unsafe {
+            eq(vpermq!(a, 0x00), _mm256_permute4x64_epi64(a, 0x00));
+            eq(vpermq!(a, 0x01), _mm256_permute4x64_epi64(a, 0x01));
+            eq(vpermq!(a, 0x55), _mm256_permute4x64_epi64(a, 0x55));
+            eq(vpermq!(a, 0xaa), _mm256_permute4x64_epi64(a, 0xaa));
+            eq(vpermq!(a, 0xff), _mm256_permute4x64_epi64(a, 0xff));
+            eq(vpblendd!(a, b, 0x03), _mm256_blend_epi32(a, b, 0x03));
+            eq(vpblendd!(a, b, 0x0c), _mm256_blend_epi32(a, b, 0x0c));
+            eq(vpblendd!(a, b, 0x30), _mm256_blend_epi32(a, b, 0x30));
+            eq(vpblendd!(a, b, 0xc0), _mm256_blend_epi32(a, b, 0xc0));
+            eq(vpblendd!(a, b, 0xf0), _mm256_blend_epi32(a, b, 0xf0));
+            eq(vzero!(), _mm256_setzero_si256());
+            eq(
+                pack4(a, b, a, b),
+                _mm256_setr_epi32(1, 2, 13, 14, 5, 6, 17, 18),
+            );
         }
     }
 

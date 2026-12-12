@@ -574,17 +574,20 @@ X86_EXCUSE_CEILINGS = {
     # straight-line and needs no excuse.) Read on 2026-12-10, rustc 1.100.0.
     "ct_p521_ifma_select": {"counter loop": 1},
     # P-521's four-lane AVX-512 IFMA variable-base scalar multiplication
-    # (`p521_58::ifma::mul_scalar_impl`): eleven counter loops (in
+    # (`p521_58::ifma::mul_scalar_impl`): sixteen counter loops (in
     # `mul_scalar_impl`: the scalar's 66 bytes, the 105 five-bit windows,
     # `load_point`'s two 9-row `Fp::mul` products, and the 104 middle digits;
-    # one 9-limb carry-fold loop each in `double4` and `add4`; `select_window`'s
+    # in `double4` two 9-limb carry-fold loops (`cmpq $288`) and one 11-limb
+    # round loop (`cmpq $352`), and in `add4` two of each, all stepping
+    # `addq $32`: the asm `vpermq`/`vpblendd` shuffles stopped LLVM unrolling
+    # them; `select_window`'s
     # 16-entry scan; `store_point`'s two 9-row `Fp::mul` products; and `Fp::mul`
     # in the final complete addition), one constant memset (2112-byte `Scratch`),
     # and twelve stack copies (5280-byte memset of `w[1..16]`, nine 352-byte
     # `Lanes11` copies building `w`, and two 352-byte `*acc = *tmp` copies in
     # `double5`). All stack wipes are unrolled straight-line volatile zero
-    # stores. Read on 2026-12-10, rustc 1.100.0.
-    "ct_p521_ifma_mul_scalar": {"counter loop": 11, "constant memset": 1,
+    # stores. Read on 2026-12-12, rustc 1.100.0.
+    "ct_p521_ifma_mul_scalar": {"counter loop": 16, "constant memset": 1,
                                 "stack copy": 12},
     # P-521's ECDH multiplication on the 58-bit field. Its own body: the
     # scalar's 66 bytes into words (`cmpq $66`), the recoding's 105 windows
