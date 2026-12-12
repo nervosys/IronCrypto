@@ -75,9 +75,17 @@ fn has_avx2() -> bool {
     }
 }
 
-/// Constant-time masked scan over 18-word (`AffinePoint<P521>`) entries using
-/// AVX2 (`vpand`/`vpor`/`vmovdqu` on four 256-bit lanes and one 128-bit tail
-/// so every instruction is on Intel's DOIT list).
+/// Constant-time masked scan over 18-word (`AffinePoint<P521>`) entries in
+/// AVX2: four 256-bit lanes and one 128-bit tail, masked with `vpand` and
+/// `vpor` and stored with `vmovdqu`, all in `asm!`.
+///
+/// The mask is broadcast in `asm!` too, by `vbroadcastsd` straight from
+/// memory, the form P-256's scan compiles to. As `_mm256_set1_epi64x`, whose
+/// low half the tail also used, LLVM loaded it with `vmovsd` first, and
+/// IronProof could not confirm `vmovsd` against Intel's list of
+/// data-operand-independent timing instructions; its constant-time result for
+/// `ct_p521_adx_scan_affine` was "unknown". The tail now names the broadcast
+/// register's low half (`{m:x}`).
 ///
 /// # Safety
 ///
@@ -89,9 +97,17 @@ unsafe fn scan_avx2_18(out: &mut [u64; 18], entries: &[[u64; 18]], masks: &[u64]
     use core::arch::x86_64::*;
     let mut y = [_mm256_setzero_si256(); 4];
     let mut tail = _mm_setzero_si128();
-    for (entry, &mask) in entries.iter().zip(masks) {
-        let my = _mm256_set1_epi64x(mask as i64);
-        let mx = _mm256_castsi256_si128(my);
+    for (entry, mask) in entries.iter().zip(masks) {
+        let my: __m256i;
+        // SAFETY: `mask` is a live `u64`, read once; nothing is written.
+        unsafe {
+            asm!(
+                "vbroadcastsd {m}, qword ptr [{p}]",
+                m = out(ymm_reg) my,
+                p = in(reg) core::ptr::from_ref(mask),
+                options(pure, readonly, nostack, preserves_flags),
+            );
+        }
         for (j, lane) in y.iter_mut().enumerate() {
             // SAFETY: `entry` has 18 words and `4 * j + 3 < 16 < 18`.
             unsafe {
@@ -109,10 +125,10 @@ unsafe fn scan_avx2_18(out: &mut [u64; 18], entries: &[[u64; 18]], masks: &[u64]
         // SAFETY: words 16 and 17 lie inside the 18-word `entry`.
         unsafe {
             asm!(
-                "vpand {t}, {m}, xmmword ptr [{e}]",
+                "vpand {t}, {m:x}, xmmword ptr [{e}]",
                 "vpor {l}, {l}, {t}",
                 l = inout(xmm_reg) tail,
-                m = in(xmm_reg) mx,
+                m = in(ymm_reg) my,
                 e = in(reg) entry.as_ptr().add(16),
                 t = out(xmm_reg) _,
                 options(pure, readonly, nostack, preserves_flags),
@@ -656,6 +672,38 @@ mod tests {
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
+    }
+
+    /// The AVX2 scan takes exactly the masked entry, every word of it, the
+    /// two-word tail included, and nothing under no mask; and under two masks,
+    /// their OR, which one mask cannot tell from XOR or from overwriting.
+    #[test]
+    fn the_avx2_scan_selects_the_masked_entries() {
+        if !std::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let entries: [[u64; 18]; 32] = core::array::from_fn(|i| {
+            core::array::from_fn(|j| (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ j as u64)
+        });
+        for pick in 0..=32 {
+            let masks: [u64; 32] = core::array::from_fn(|i| if i == pick { !0 } else { 0 });
+            let want = entries.get(pick).copied().unwrap_or([0; 18]);
+            // Every word of `out` is written, whatever it held.
+            let mut out = [0xa5a5_a5a5_a5a5_a5a5u64; 18];
+            // SAFETY: AVX2 was just detected.
+            unsafe { scan_avx2_18(&mut out, &entries, &masks) };
+            assert_eq!(out, want, "{pick}");
+        }
+        for pick in 0..32 {
+            let other = (pick + 5) % 32;
+            let masks: [u64; 32] =
+                core::array::from_fn(|i| if i == pick || i == other { !0 } else { 0 });
+            let want: [u64; 18] = core::array::from_fn(|j| entries[pick][j] | entries[other][j]);
+            let mut out = [0u64; 18];
+            // SAFETY: AVX2 was just detected.
+            unsafe { scan_avx2_18(&mut out, &entries, &masks) };
+            assert_eq!(out, want, "{pick} and {other}");
+        }
     }
 
     /// Nine-word operands below the product's bound, 2^525: the extremes
