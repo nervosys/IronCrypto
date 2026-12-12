@@ -29,6 +29,19 @@ all of them.
   alternating runs on one machine. Three loops LLVM used to unroll now run
   as loops over fixed limb counts, so the probe's reviewed loop count rises
   from 11 to 16.
+- **P-521's AVX-512 IFMA scalar multiplication no longer moves secrets with
+  floating-point instructions.** IronProof's check of the shuffle change above
+  found 84 more instructions with a secret operand that are not on Intel's
+  list: `double4` and `add4` loaded and stored their limbs with `vmovaps`
+  (68) and reloaded one spilled limb with `vmovups`, and `mul_scalar_impl`
+  copied its result to the caller with `vmovups` (14) and cleared a register
+  that had held it with `vxorps`. The two functions now load and store with
+  `vmovdqa` in `asm!`. The only floating-point moves left in them carry the
+  zero vector. `mul_scalar_impl` now writes its result into an out-parameter
+  through `Point::cmov`, which compiles to scalar `xor` and `and`. The
+  instructions IronProof named are gone from the listing. Whether
+  constant time now proves is IronProof's to confirm. This costs about 2%
+  more (135–137 µs to 138–139.5 µs), about 5% since 0.10.0.
 - **The 0.3.0 entry on ChaCha20 keystream reuse named the wrong first
   version.** It said 0.2.7. Every release before 0.3.0 is affected, 0.1.0 to
   0.2.24: each ships the overflow guard that cannot fail in front of the

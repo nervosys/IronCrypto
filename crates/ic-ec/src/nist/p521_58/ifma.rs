@@ -697,6 +697,45 @@ macro_rules! vzero {
     }};
 }
 
+/// `ld` as exactly `vmovdqa`, for `double4` and `add4`. Next to their asm
+/// shuffles LLVM emitted `_mm256_load_si256` as `vmovaps`, which is not on
+/// Intel's DOIT list. The other callers keep `ld`: there the intrinsic loads
+/// feed integer intrinsics and compile to `vmovdqa` with the address folded,
+/// while an asm load needs it in a register, and in `mul_scalar_impl`'s digit
+/// loop that pushed the loop counter onto the stack.
+///
+/// # Safety
+///
+/// The CPU must support AVX2, and `k < 11`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn ld_dq(x: &Lanes11, k: usize) -> __m256i {
+    let r: __m256i;
+    // SAFETY: `Lanes11` is `align(32)` over 11 rows of 4 `u64`s, and the
+    // caller guaranteed AVX2.
+    unsafe {
+        asm!("vmovdqa {r}, ymmword ptr [{p}]", r = out(ymm_reg) r,
+            p = in(reg) x.0[k].as_ptr(), options(pure, readonly, nostack, preserves_flags));
+    }
+    r
+}
+
+/// `st` as exactly `vmovdqa`, for `double4` and `add4`; see `ld_dq`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2, and `k < 11`.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn st_dq(out: &mut Lanes11, k: usize, v: __m256i) {
+    // SAFETY: `Lanes11` is `align(32)` over 11 rows of 4 `u64`s, and the
+    // caller guaranteed AVX2.
+    unsafe {
+        asm!("vmovdqa ymmword ptr [{p}], {v}", p = in(reg) out.0[k].as_mut_ptr(),
+            v = in(ymm_reg) v, options(nostack, preserves_flags));
+    }
+}
+
 /// Pack 4 single-limb lanes `(l0[0], l1[1], l2[2], l3[3])` using 3 `vpblendd`s.
 ///
 /// # Safety
@@ -771,7 +810,7 @@ unsafe fn carry_fold_each(
 unsafe fn store_carry_fold(dst: &mut Lanes11, eval: impl FnMut(usize) -> __m256i) {
     // SAFETY: caller guaranteed AVX2; `dst` is `align(32)`.
     unsafe {
-        carry_fold_each(eval, |k, v| st(dst, k, v));
+        carry_fold_each(eval, |k, v| st_dq(dst, k, v));
     }
 }
 
@@ -797,7 +836,7 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
         //       -> sc.s1 = (u = w/3, s = Y*Z, X*Y, 0).
         carry_fold_each(
             |k| {
-                let pv = ld(p, k);
+                let pv = ld_dq(p, k);
                 let x = vpermq!(pv, 0x00);
                 let z = vpermq!(pv, 0xaa);
                 let sub = _mm256_sub_epi64(_mm256_add_epi64(x, kp_limb(4, k)), z);
@@ -805,13 +844,13 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
                 vpblendd!(sub, add, 0x0c)
             },
             |k, xz| {
-                let pv = ld(p, k);
+                let pv = ld_dq(p, k);
                 let x = vpermq!(pv, 0x00);
                 let y = vpermq!(pv, 0x55);
                 let z = vpermq!(pv, 0xaa);
                 // `pv` already holds Y in lane 1 and 0 in lane 3.
-                st(&mut sc.a, k, vpblendd!(vpblendd!(pv, xz, 0x03), x, 0x30));
-                st(&mut sc.b, k, pack4(vpermq!(xz, 0x55), z, y, zero));
+                st_dq(&mut sc.a, k, vpblendd!(vpblendd!(pv, xz, 0x03), x, 0x30));
+                st_dq(&mut sc.b, k, pack4(vpermq!(xz, 0x55), z, y, zero));
             },
         );
         mul4_asm(&sc.a, &sc.b, &mut sc.s1);
@@ -819,12 +858,12 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
         // Round 2 (no carry-fold needed): sc.a = (u, XY, Y, s), sc.b = (u, s, s, s)
         //       -> sc.m2 = (u^2, B = X*Y*s, Y*s, s^2).
         for k in 0..11 {
-            let s1 = ld(&sc.s1, k);
+            let s1 = ld_dq(&sc.s1, k);
             let s = vpermq!(s1, 0x55);
             let xy = vpermq!(s1, 0xaa);
-            let y = vpermq!(ld(p, k), 0x55);
-            st(&mut sc.a, k, pack4(s1, xy, y, s));
-            st(&mut sc.b, k, vpblendd!(s, s1, 0x03));
+            let y = vpermq!(ld_dq(p, k), 0x55);
+            st_dq(&mut sc.a, k, pack4(s1, xy, y, s));
+            st_dq(&mut sc.b, k, vpblendd!(s, s1, 0x03));
         }
         mul4_asm(&sc.a, &sc.b, &mut sc.m2);
 
@@ -833,7 +872,7 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
         //   -> sc.m3 = (X3 = 2*h*s, w*(4*B - h), (Y*s)^2, Z3 = 8*s^3).
         carry_fold_each(
             |k| {
-                let m2 = ld(&sc.m2, k);
+                let m2 = ld_dq(&sc.m2, k);
                 let u2 = vpermq!(m2, 0x00);
                 let b = vpermq!(m2, 0x55);
                 let u2_3 = _mm256_add_epi64(u2, _mm256_slli_epi64(u2, 1));
@@ -843,23 +882,23 @@ unsafe extern "sysv64" fn double4(p: &Lanes11, out: &mut Lanes11, sc: &mut Scrat
                 let b36 = _mm256_add_epi64(_mm256_slli_epi64(b, 5), _mm256_slli_epi64(b, 2));
                 let h = _mm256_sub_epi64(_mm256_add_epi64(u2_9, kp_limb(16, k)), b8);
                 let bm3 = _mm256_sub_epi64(_mm256_add_epi64(b36, kp_limb(64, k)), u2_27);
-                let s = vpermq!(ld(&sc.s1, k), 0x55);
+                let s = vpermq!(ld_dq(&sc.s1, k), 0x55);
                 let s2 = _mm256_slli_epi64(s, 1);
                 let s8 = _mm256_slli_epi64(s, 3);
                 pack4(h, bm3, s2, s8)
             },
             |k, v| {
-                let m2 = ld(&sc.m2, k);
-                let u = vpermq!(ld(&sc.s1, k), 0x00);
-                st(&mut sc.a, k, vpblendd!(v, m2, 0xf0));
-                st(&mut sc.b, k, pack4(vpermq!(v, 0xaa), u, m2, v));
+                let m2 = ld_dq(&sc.m2, k);
+                let u = vpermq!(ld_dq(&sc.s1, k), 0x00);
+                st_dq(&mut sc.a, k, vpblendd!(v, m2, 0xf0));
+                st_dq(&mut sc.b, k, pack4(vpermq!(v, 0xaa), u, m2, v));
             },
         );
         mul4_asm(&sc.a, &sc.b, &mut sc.m3);
 
         // Output: (X3, w*(4*B - h) - 8*(Y*s)^2, Z3, 0).
         store_carry_fold(out, |k| {
-            let m3 = ld(&sc.m3, k);
+            let m3 = ld_dq(&sc.m3, k);
             let ys2_8 = _mm256_slli_epi64(vpermq!(m3, 0xaa), 3);
             let y3 = _mm256_sub_epi64(_mm256_add_epi64(m3, kp_limb(16, k)), ys2_8);
             let z3 = vpermq!(m3, 0xff);
@@ -885,15 +924,15 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
         // Round 1: sc.a = (Y2, Y1, X2, X1), sc.b = (Z1, Z2, Z1, Z2)
         //       -> sc.s1 = (Y2*Z1, Y1*Z2, X2*Z1, X1*Z2).
         for k in 0..11 {
-            let v1 = ld(p1, k);
-            let v2 = ld(p2, k);
-            st(
+            let v1 = ld_dq(p1, k);
+            let v2 = ld_dq(p2, k);
+            st_dq(
                 &mut sc.a,
                 k,
                 pack4(vpermq!(v2, 0x55), v1, vpermq!(v2, 0x00), vpermq!(v1, 0x00)),
             );
             let z2 = vpermq!(v2, 0xaa);
-            st(&mut sc.b, k, pack4(vpermq!(v1, 0xaa), z2, v1, z2));
+            st_dq(&mut sc.b, k, pack4(vpermq!(v1, 0xaa), z2, v1, z2));
         }
         mul4_asm(&sc.a, &sc.b, &mut sc.s1);
 
@@ -902,7 +941,7 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
         //   -> sc.m2 = (u^2, v^2, w = Z1*Z2, 0).
         carry_fold_each(
             |k| {
-                let s1 = ld(&sc.s1, k);
+                let s1 = ld_dq(&sc.s1, k);
                 let p4 = kp_limb(4, k);
                 let u =
                     _mm256_sub_epi64(_mm256_add_epi64(vpermq!(s1, 0x00), p4), vpermq!(s1, 0x55));
@@ -911,9 +950,9 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
                 vpblendd!(u, v, 0x0c)
             },
             |k, uv| {
-                st(&mut sc.t1, k, uv);
-                st(&mut sc.a, k, vpblendd!(uv, ld(p1, k), 0xf0));
-                st(&mut sc.b, k, vpblendd!(uv, ld(p2, k), 0xf0));
+                st_dq(&mut sc.t1, k, uv);
+                st_dq(&mut sc.a, k, vpblendd!(uv, ld_dq(p1, k), 0xf0));
+                st_dq(&mut sc.b, k, vpblendd!(uv, ld_dq(p2, k), 0xf0));
             },
         );
         mul4_asm(&sc.a, &sc.b, &mut sc.m2);
@@ -921,16 +960,16 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
         // Round 3: sc.a = (v^2, v^2, u^2, 0), sc.b = (v, X1*Z2, w, 0)
         //       -> sc.m3 = (v^3, R = v^2*X1*Z2, u^2*w, 0).
         for k in 0..11 {
-            let m2 = ld(&sc.m2, k);
+            let m2 = ld_dq(&sc.m2, k);
             let vv = vpermq!(m2, 0x55);
             let uu = vpermq!(m2, 0x00);
-            st(&mut sc.a, k, vpblendd!(vpblendd!(vv, uu, 0x30), zero, 0xc0));
-            st(
+            st_dq(&mut sc.a, k, vpblendd!(vpblendd!(vv, uu, 0x30), zero, 0xc0));
+            st_dq(
                 &mut sc.b,
                 k,
                 pack4(
-                    vpermq!(ld(&sc.t1, k), 0x55),
-                    vpermq!(ld(&sc.s1, k), 0xff),
+                    vpermq!(ld_dq(&sc.t1, k), 0x55),
+                    vpermq!(ld_dq(&sc.s1, k), 0xff),
                     m2,
                     zero,
                 ),
@@ -943,7 +982,7 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
         //   -> sc.s1 = (X3 = v*A, u*(R - A), v^3*Y1*Z2, Z3 = v^3*w).
         carry_fold_each(
             |k| {
-                let m3 = ld(&sc.m3, k);
+                let m3 = ld_dq(&sc.m3, k);
                 let vvv = vpermq!(m3, 0x00);
                 let r = vpermq!(m3, 0x55);
                 let uuw = vpermq!(m3, 0xaa);
@@ -960,19 +999,19 @@ unsafe extern "sysv64" fn add4(p1: &Lanes11, p2: &Lanes11, out: &mut Lanes11, sc
                 vpblendd!(a, ra, 0x0c)
             },
             |k, ar| {
-                let vu = vpermq!(ld(&sc.t1, k), 0x01);
-                let vvv = vpermq!(ld(&sc.m3, k), 0x00);
-                let y1z2 = vpermq!(ld(&sc.s1, k), 0x55);
-                let w = vpermq!(ld(&sc.m2, k), 0xaa);
-                st(&mut sc.a, k, vpblendd!(vu, vvv, 0xf0));
-                st(&mut sc.b, k, vpblendd!(ar, vpblendd!(y1z2, w, 0xc0), 0xf0));
+                let vu = vpermq!(ld_dq(&sc.t1, k), 0x01);
+                let vvv = vpermq!(ld_dq(&sc.m3, k), 0x00);
+                let y1z2 = vpermq!(ld_dq(&sc.s1, k), 0x55);
+                let w = vpermq!(ld_dq(&sc.m2, k), 0xaa);
+                st_dq(&mut sc.a, k, vpblendd!(vu, vvv, 0xf0));
+                st_dq(&mut sc.b, k, vpblendd!(ar, vpblendd!(y1z2, w, 0xc0), 0xf0));
             },
         );
         mul4_asm(&sc.a, &sc.b, &mut sc.s1);
 
         // Output: (X3, u*(R - A) - v^3*Y1*Z2, Z3, 0).
         store_carry_fold(out, |k| {
-            let s = ld(&sc.s1, k);
+            let s = ld_dq(&sc.s1, k);
             let y3 = _mm256_sub_epi64(_mm256_add_epi64(s, kp_limb(4, k)), vpermq!(s, 0xaa));
             let z3 = vpermq!(s, 0xff);
             pack4(s, y3, z3, zero)
@@ -1141,7 +1180,7 @@ unsafe fn double5(acc: &mut Lanes11, tmp: &mut Lanes11, sc: &mut Scratch) {
 /// P-521 scalar `< n` in big-endian bytes.
 #[target_feature(enable = "avx2")]
 #[inline(never)]
-unsafe fn mul_scalar_impl(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> {
+unsafe fn mul_scalar_impl(p: &Point<P521>, scalar: &[u8; 66], out: &mut Point<P521>) {
     let mut digits = Secret::new([0i8; 106]);
     digits5(scalar, &mut digits);
 
@@ -1201,9 +1240,6 @@ unsafe fn mul_scalar_impl(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> {
     let last_zero_choice = ic_core::ct::Choice::from_u8((last_zero & 1) as u8);
     Point::cmov(&mut last_pt, &Point::identity(), last_zero_choice);
 
-    let mut out = acc_pt.add(&last_pt);
-    Point::cmov(&mut out, &Point::identity(), p.is_identity());
-
     // Wipe all stack buffers before returning.
     for entry in w.iter_mut() {
         entry.0.as_flattened_mut().zeroize();
@@ -1215,7 +1251,12 @@ unsafe fn mul_scalar_impl(p: &Point<P521>, scalar: &[u8; 66]) -> Point<P521> {
     tmp.0.as_flattened_mut().zeroize();
     sc.zeroize_all();
 
-    out
+    // Into `out` by `cmov`, not returned or assigned: either way LLVM built
+    // the sum on the stack and copied it out with `vmovups`, which is not on
+    // Intel's DOIT list, where `cmov` is scalar `xor`/`and` and plain stores.
+    let sum = acc_pt.add(&last_pt);
+    *out = Point::identity();
+    Point::cmov(out, &sum, p.is_identity().not());
 }
 
 /// `scalar * p` on four-lane AVX-512 IFMA, or `None` without AVX-512 IFMA.
@@ -1228,9 +1269,11 @@ pub(super) fn mul_scalar_bytes(p: &Point<P521>, scalar: &[u8; 66]) -> Option<Poi
     // registers; `_mcdt` covers `vpmadd52luq`/`vpmadd52huq` under Intel MCDT.
     let _wipe = ic_core::vregs::Wipe::new();
     let _mcdt = ic_core::mcdt::Guard::enter();
+    let mut out = Point::identity();
     // SAFETY: `crate::avx512::ifma()` confirmed AVX2, AVX-512F, -DQ, -VL, IFMA
     // and OS XCR0 state; `scalar` encodes a canonical P-521 scalar `< n`.
-    Some(unsafe { mul_scalar_impl(p, scalar) })
+    unsafe { mul_scalar_impl(p, scalar, &mut out) };
+    Some(out)
 }
 
 /// The compiled IFMA P-521 field kernel, window select, and full variable-base
@@ -1273,8 +1316,9 @@ pub mod probes {
     /// P-521 scalar `< n` in big-endian bytes.
     pub unsafe fn mul_scalar(p: &[[u64; 9]; 3], k: &[u8; 66]) -> [[u64; 9]; 3] {
         let p = Point::<P521>::from_coordinates(Fp(p[0]), Fp(p[1]), Fp(p[2]));
+        let mut r = Point::<P521>::identity();
         // SAFETY: forwards the `# Safety` precondition above.
-        let r = unsafe { super::mul_scalar_impl(&p, k) };
+        unsafe { super::mul_scalar_impl(&p, k, &mut r) };
         [r.x().0, r.y().0, r.z().0]
     }
 }

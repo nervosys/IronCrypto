@@ -8550,7 +8550,13 @@ secret paths (no existing checker rule or existing symbol ceiling was widened):
   lane shuffles are asm `vpermq`/`vpblendd`/`vpxor` (as intrinsics, LLVM
   rewrote them into `vblendps`, `vunpcklpd`, `vunpckhpd` and `vmovlhps`, which
   are not on Intel's DOIT list; the census of both functions is now integer
-  domain only), and
+  domain only) and whose limb loads and stores are asm `vmovdqa` (`ld_dq`,
+  `st_dq`; next to the asm shuffles LLVM emitted the intrinsics as
+  `vmovaps`, and only `double4` and `add4` use them, because an asm load
+  needs its address in a register and elsewhere that pushed
+  `mul_scalar_impl`'s digit counter onto the stack), with the result written
+  into an out-parameter through `Point::cmov` (returned, it was copied out
+  with `vmovups`), and
   constant-time 16-entry AVX2 window selection (`select_window` via `ScanMasks`
   and `vpand`/`vpaddq` + branch-free `cond_negate_y`). `mul_scalar_bytes`
   guards `vpmadd52*` with `ic_core::mcdt::Guard` and clears vector registers on
