@@ -3,6 +3,28 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Fixed
+
+- **P-521's AVX2 table scan no longer loads its mask with `vmovsd`.** The
+  mask was built with `_mm256_set1_epi64x` and its low half reused for the
+  two-word tail, so LLVM loaded it with `vmovsd` before broadcasting it.
+  IronProof could not confirm `vmovsd` against Intel's list of
+  data-operand-independent timing instructions, so `ct_p521_adx_scan_affine`
+  was "unknown" there, and the comment that every instruction was on the list
+  said more than could be checked. The mask is now broadcast in `asm!` by
+  `vbroadcastsd` from memory, as P-256's scan compiles, and the tail uses its
+  low half. A new test checks one mask, none, and every pair.
+- **The 0.3.0 entry on ChaCha20 keystream reuse named the wrong first
+  version.** It said 0.2.7. Every release before 0.3.0 is affected, 0.1.0 to
+  0.2.24: each ships the overflow guard that cannot fail in front of the
+  AVX2 eight-block path. Run on an AVX2 CPU, `chacha20_xor` with counter
+  `2^32 - 4` and 1,024 bytes accepted the call and repeated counter 0's
+  keystream in 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.2.4, 0.2.5, 0.2.19, 0.2.20 and
+  0.2.24, and 0.3.0 refused it with `CounterExhausted`. The 0.1.x releases,
+  all yanked, were read from the published crates, not run.
+
 ## 0.10.0
 
 ### For reviewers: constant-time audit rule changes
@@ -4368,7 +4390,8 @@ ChaCha20 on AVX2 CPUs; see **Security**.
 
 ### Security
 
-- **ChaCha20 could reuse keystream on AVX2 CPUs, in 0.2.7 to 0.2.24.**
+- **ChaCha20 could reuse keystream on AVX2 CPUs, in every release before
+  0.3.0** (0.1.0 to 0.2.24; this entry first said 0.2.7 to 0.2.24).
   The guard before the eight-block path added the counter and the block
   count in 64 bits and checked for overflow, which cannot happen, so a call
   whose blocks ran past counter `2^32 - 1` wrapped to 0 and reused
