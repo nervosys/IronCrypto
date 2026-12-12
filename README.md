@@ -170,7 +170,7 @@ one-stage `Kdf::Shake128` and `Kdf::Shake256` for the post-quantum/hybrid
 suites (`ic_hpke::pq::Suite`), RFC 9180 export-only contexts across every
 HPKE suite, ML-DSA-44/65/87 in `COSE_Sign1` (`ic_sig::cose`, RFC 9964), and
 ML-DSA verification of RFC 3161 time-stamp tokens (`ic_sig::tsp`, RFC 9882).
-It speeds up SLH-DSA-SHAKE 5.0-7.6x on AVX-512 and 3.1-4.9x on AVX2 with
+It speeds up SLH-DSA-SHAKE 4.5-7.6x on AVX-512 and 3.1-4.9x on AVX2 with
 batched Keccak, and ML-DSA key generation and signing, ML-KEM encapsulation
 and decapsulation, the X25519 ladder and P-256 on AVX-512 IFMA, RSA's IFMA
 private operations and short-message ChaCha20-Poly1305 on x86-64; fixes

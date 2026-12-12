@@ -216,7 +216,7 @@ byte-identical outputs asserted.
   - Interleaved A/B medians: RSA-2048 PKCS#1 sign `207.0 -> 171.0 µs`
     (`1.21x`), RSA-2048 PSS sign `198.8 -> 154.7 µs` (`1.29x`), with
     RSA-3072/4096 signing also faster and zero regressions on verification.
-- **`ic_slhdsa`: 5.0–7.6x faster SLH-DSA-SHAKE keygen, signing, and verification via batched `KeccakX8`/`KeccakX4`.**
+- **`ic_slhdsa`: 4.5–7.6x (AVX-512) and 3.1–4.9x (AVX2) faster SLH-DSA-SHAKE keygen, signing, and verification via batched `KeccakX8`/`KeccakX4`.**
   - Added safe (`#![forbid(unsafe_code)]`), allocation-free `std`-gated batching
     in `crates/ic-slhdsa/src/batch.rs` over `ic_hash::KeccakX8` (AVX-512) and
     `ic_hash::KeccakX4` (AVX2) for `wots_pk_gen`, constant-time `cmov`
