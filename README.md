@@ -159,23 +159,31 @@ to one that still does not.
 
 ```toml
 [dependencies]
-ironcrypto = "0.10.0"
+ironcrypto = "0.10.1"
 ```
 
-The current release is **0.10.0**, published for all twenty-six crates on
-crates.io. It is **breaking** for code that matches `ic_hpke::Aead`
-exhaustively: `Aead` is now `#[non_exhaustive]` and gains `ExportOnly`
-(`0xFFFF`). It adds RFC 9180 `Kdf::Sha512` and the draft-ietf-hpke-hpke-06
+The current release is **0.10.1**, published for all twenty-six crates on
+crates.io, and is backwards-compatible with 0.10.0: it changes no API and adds
+no algorithm. P-521's AVX2 table scan and its four-lane AVX-512 IFMA scalar
+multiplication now move secrets only with instructions on Intel's list of
+data-operand-independent timing instructions, where LLVM had chosen
+`vmovsd`, floating-point shuffles and `vmovaps`, which are not on it; this
+costs the IFMA scalar multiplication about 5%. The changelog now says that
+the ChaCha20 keystream reuse fixed in 0.3.0 affects every release before it
+(GHSA-g52v-8fc9-g87r).
+**0.10.0** was **breaking** for code that matched `ic_hpke::Aead`
+exhaustively: `Aead` became `#[non_exhaustive]` and gained `ExportOnly`
+(`0xFFFF`). It added RFC 9180 `Kdf::Sha512` and the draft-ietf-hpke-hpke-06
 one-stage `Kdf::Shake128` and `Kdf::Shake256` for the post-quantum/hybrid
 suites (`ic_hpke::pq::Suite`), RFC 9180 export-only contexts across every
 HPKE suite, ML-DSA-44/65/87 in `COSE_Sign1` (`ic_sig::cose`, RFC 9964), and
 ML-DSA verification of RFC 3161 time-stamp tokens (`ic_sig::tsp`, RFC 9882).
-It speeds up SLH-DSA-SHAKE 4.5-7.6x on AVX-512 and 3.1-4.9x on AVX2 with
+It sped up SLH-DSA-SHAKE 4.5-7.6x on AVX-512 and 3.1-4.9x on AVX2 with
 batched Keccak, and ML-DSA key generation and signing, ML-KEM encapsulation
 and decapsulation, the X25519 ladder and P-256 on AVX-512 IFMA, RSA's IFMA
-private operations and short-message ChaCha20-Poly1305 on x86-64; fixes
+private operations and short-message ChaCha20-Poly1305 on x86-64; fixed
 three dead-stack residue defects found on the Android x86-64 emulator (AES
-counter mode and the HPKE context); and extends the compiled-code CT probes
+counter mode and the HPKE context); and extended the compiled-code CT probes
 to `1,229` checks across 9 targets plus 5 feature builds.
 **0.9.0** was backwards-compatible with 0.8.0. It added the
 `MLKEM768-P256` hybrid KEM (`ic_hpke::mlkem768_p256`,
@@ -294,18 +302,18 @@ directly if you want a smaller graph:
 
 ```toml
 [dependencies]
-ic-cipher = "0.10.0"  # AES, ChaCha20, the AEADs
-ic-hash = "0.10.0"    # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
-ic-ec = "0.10.0"      # the NIST curves, X25519, Ed25519
-ic-hpke = "0.10.0"    # HPKE, RFC 9180
-ic-sig = "0.10.0"     # verify any signature over an X.509 public key
-ic-lms = "0.10.0"     # verify HSS/LMS hash-based signatures
-ic-xmss = "0.10.0"    # verify XMSS and XMSS^MT hash-based signatures
-ic-slhdsa = "0.10.0"  # SLH-DSA, FIPS 205
+ic-cipher = "0.10.1"  # AES, ChaCha20, the AEADs
+ic-hash = "0.10.1"    # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
+ic-ec = "0.10.1"      # the NIST curves, X25519, Ed25519
+ic-hpke = "0.10.1"    # HPKE, RFC 9180
+ic-sig = "0.10.1"     # verify any signature over an X.509 public key
+ic-lms = "0.10.1"     # verify HSS/LMS hash-based signatures
+ic-xmss = "0.10.1"    # verify XMSS and XMSS^MT hash-based signatures
+ic-slhdsa = "0.10.1"  # SLH-DSA, FIPS 205
 ```
 
 ```console
-$ cargo install ic-cli --version 0.10.0  # the `ic` CLI and MCP server
+$ cargo install ic-cli --version 0.10.1  # the `ic` CLI and MCP server
 ```
 
 **The facade was renamed in 0.2.8.** It was `iron-crypto`, imported as
@@ -382,7 +390,7 @@ one.
 
 | job | product | status |
 |---|---|---|
-| primitives | IronCrypto | public; 0.10.0 published, with the CNSA 2.0 defaults above |
+| primitives | IronCrypto | public; 0.10.1 published, with the CNSA 2.0 defaults above |
 | TLS servers and clients | [IronSocketLayer](https://github.com/nervosys/IronSocketLayer), or rustls with `ic_rustls::provider()` | IronSocketLayer: public repository, v0.8.0 tagged; SecP384r1MLKEM1024 in its `cnsa-2` and `post-quantum-hybrid` profiles, not in its default. `ic-rustls`: part of IronCrypto |
 | web stack | [SPINE](https://github.com/nervosys/SPINE) | public, v2.0.2; runs rustls with ring today and is being moved onto `ic-rustls`, CNSA 2.0 first |
 | SSH | IronSecureShell | private repository, in development |
@@ -390,9 +398,9 @@ one.
 | files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
 | PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
 | key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
-| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.10.0, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
-| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.10.0, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
-| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.10.0, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
+| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.10.1, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
+| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.10.1, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
+| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.10.1, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
 | browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
 | VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
 
