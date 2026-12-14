@@ -377,11 +377,15 @@ pub(super) fn invert(x: [u64; 4]) -> [u64; 4] {
     // constant-time gate to have to tell from a secret one. All ten are the
     // same `round`, including the first (whose constant `d = 0, e = 1,
     // f = P` an inlined copy could fold) and the last (whose `g` and `e` are
-    // dead): one shape is what IronProof's chain of ten proved rounds
-    // covers, and the inversion measured the same either way (about 840 ns).
-    // The tenth round matters only for inputs needing more than 540 divsteps
-    // (the bound is 590); no test input does, and 20,000 random ones needed
-    // at most 529, so the tests cannot tell nine rounds from ten.
+    // dead): one shape is what IronProof's chain target covers, and the
+    // inversion measured the same either way (about 840 ns). That chain
+    // proves each round's entry and exit conditions across all ten calls and
+    // that the result is reduced below p; it does not prove the result is
+    // the inverse, and it pins the ten calls rather than showing nine fail.
+    // That ten rounds suffice (600 >= 590 divsteps) is Bernstein and Yang's
+    // bound, which neither the tests nor IronProof checks: the tenth round
+    // matters only for inputs needing more than 540 divsteps, no test input
+    // does, and 20,000 random ones needed at most 529.
     round(&mut st);
     round(&mut st);
     round(&mut st);

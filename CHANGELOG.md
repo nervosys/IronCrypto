@@ -10,12 +10,16 @@ all of them.
 - **The fe64 inversion runs all ten of its rounds through one function.**
   Since 0.9.0 its first round was inlined so the constant starting state
   could fold, and its last skipped the dead `g` and `e`. Neither copy
-  matched the round IronProof proves, so its proof of the whole inversion,
-  a chain of ten proved rounds, no longer applied to the code. Now all ten
-  call `round`. The inversion measured the same (about 840 ns, against
-  16.5 µs for an X25519 agreement's ladder). The tests cannot detect a
-  missing tenth round: it matters only for inputs needing more than 540
-  divsteps, and 20,000 random inputs needed at most 529.
+  matched the round IronProof proves, so its chain target for the
+  inversion no longer applied to the code. Now all ten call `round`, and
+  the chain proves again: each round's entry and exit conditions across
+  the ten calls, and a result reduced below p. It does not prove the
+  result is the inverse. Its target pins the ten calls (code with nine is
+  refused). That ten rounds suffice (600 >= 590 divsteps) is Bernstein and
+  Yang's bound, which neither the tests nor IronProof checks: the tenth
+  round matters only for inputs needing more than 540 divsteps, and 20,000
+  random inputs needed at most 529. The inversion measured the same (about
+  840 ns, against 16.5 µs for an X25519 agreement's ladder).
 
 ## 0.10.1
 
