@@ -1069,6 +1069,31 @@ all twenty-six 0.10.0 packages live, none yanked. The first upload was
 `ic-core` at 2026-12-11 23:37:49 UTC (15:37 the same day in the maintainer's
 time zone) and the last `ic-cli` at 23:38:43 UTC.
 
+## 0.10.1 release authorization
+
+0.10.1 adds no package: the locations are the twenty-six already named, and
+no manifest adds or renames one. It adds no algorithm and no cryptographic
+functionality, and changes no public API. What it changes is how existing
+P-521 code compiles: the AVX2 table scan broadcasts its mask with
+`vbroadcastsd` (`4fd13b5`), and the four-lane AVX-512 IFMA doubling and
+addition move and shuffle their limbs with `vmovdqa`, `vpermq`, `vpblendd`
+and `vpxor` in `asm!`, writing the scalar multiplication's result through a
+scalar conditional move (`c898345`, `22b5594`), so that secrets pass only
+through instructions on Intel's data-operand-independent timing list. It
+also corrects CHANGELOG and README text (`9d8f359`, `e22594a`) and bumps the
+version (`8136bc9`).
+
+On 2026-12-14 the maintainer, asked whether to prepare a release from
+master `22b5594`, chose "Prepare 0.10.1". They were then asked: "Does the
+earlier BIS/NSA export notice cover 0.10.1? 0.10.1 publishes the same
+twenty-six crates as 0.10.0, adds no package and no algorithm, and changes
+how existing P-521 code compiles plus CHANGELOG/README text." They answered
+"Earlier notice suffices", against the option described as: "I record that
+answer, then give you the push, tag and publish commands for 0.10.1."
+
+This records that instruction and that determination. No notice was printed
+or sent for this release. Publication proceeds on them.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
