@@ -1094,6 +1094,20 @@ answer, then give you the push, tag and publish commands for 0.10.1."
 This records that instruction and that determination. No notice was printed
 or sent for this release. Publication proceeds on them.
 
+`cargo package --workspace` at `8136bc9` packaged and built all twenty-six.
+The authorization record was committed as `ac89f93`. The maintainer ran the
+release. The first attempt created the tag `v0.10.1` at `ac89f93` locally;
+its push was stopped during the pre-push check, before anything was sent,
+because the machine ran low on memory, and nothing was pushed or published.
+The second attempt pushed `master` from `22b5594` to `ac89f93` and the tag
+`v0.10.1` at `ac89f93` in one push, after the pre-push hook ran the full
+check and passed, and then ran `cargo publish --workspace` from that tree.
+
+GitHub shows `master` and `v0.10.1` at `ac89f93`. The crates.io API confirmed
+all twenty-six 0.10.1 packages live, none yanked. The first upload was
+`ic-core` at 2026-12-14 20:33:42 UTC (12:33 the same day in the maintainer's
+time zone) and the last `ic-cli` at 20:34:44 UTC.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
