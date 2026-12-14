@@ -3,6 +3,20 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Changed
+
+- **The fe64 inversion runs all ten of its rounds through one function.**
+  Since 0.9.0 its first round was inlined so the constant starting state
+  could fold, and its last skipped the dead `g` and `e`. Neither copy
+  matched the round IronProof proves, so its proof of the whole inversion,
+  a chain of ten proved rounds, no longer applied to the code. Now all ten
+  call `round`. The inversion measured the same (about 840 ns, against
+  16.5 µs for an X25519 agreement's ladder). The tests cannot detect a
+  missing tenth round: it matters only for inputs needing more than 540
+  divsteps, and 20,000 random inputs needed at most 529.
+
 ## 0.10.1
 
 ### Fixed
