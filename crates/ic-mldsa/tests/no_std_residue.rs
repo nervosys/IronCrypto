@@ -8,8 +8,9 @@
 //! 2. Dead-stack residue (optimised builds, both `std` and `no_std`):
 //!    `PreparedSigningKey::new`, `new_streamed` (including malformed-key error
 //!    paths) and `sign` / `sign_deterministic` / `sign_prehash` / `sign_mu`
-//!    leave no eight-byte run of `K`, `s1`/`NTT(s1)`, `s2`/`NTT(s2)`,
-//!    `t0`/`NTT(t0)` or `rho'` in dead stack below the caller.
+//!    leave no eight-byte run of `K`, `NTT(s1)`, `NTT(s2)`, `t0`/`NTT(t0)`
+//!    or `rho'`, and no 32-byte run of `s1` or `s2`, in dead stack below the
+//!    caller. See [`run_len`] for why the raw `s1` and `s2` runs are longer.
 //! 3. `std` stack scrubbing differential check (matching
 //!    `ic-mlkem/tests/stack_scrub.rs`): `PreparedSigningKey::new`,
 //!    `new_streamed`, `sign` and `sign_mu` leave zero secret-dependent bytes
@@ -69,10 +70,32 @@ fn key_needles(
     needles
 }
 
-fn found_runs(haystack: &[u8], needle: &[u8]) -> usize {
-    let runs: HashSet<&[u8]> = haystack.windows(8).collect();
+/// The length of a run that counts as a copy of the needle `label`.
+///
+/// Eight bytes for everything except the raw `s1` and `s2`. Their
+/// coefficients lie in `[-eta, eta]`, so an eight-byte run is a pair of small
+/// integers, of which there are only 25 (eta 2) or 81 (eta 4), and a key's
+/// `s1` holds nearly all of them. Any eight bytes of the stack that read as
+/// such a pair then match. One did: a saved stack pointer whose high half is
+/// 1 to 4 (where ASLR put the thread's stack below 0x5_0000_0000), followed
+/// by an `i64` of -2, reads as the pair `(n, -2)`, and failed this test about
+/// once in a hundred runs, in every signing call at once (2026-12-14,
+/// `the_saved_pointer_that_failed_this_test_is_not_a_run_of_s1`). Thirty-two
+/// bytes is eight coefficients: 5^8 or 9^8 patterns, against at most 1280
+/// in a needle. A copy the code made of `s1` is a whole polynomial, 1 KiB,
+/// so the longer run still finds one (`a_copy_of_s1_is_still_found`).
+fn run_len(label: &str) -> usize {
+    match label {
+        "s1" | "s2" => 32,
+        _ => 8,
+    }
+}
+
+fn found_runs(haystack: &[u8], label: &str, needle: &[u8]) -> usize {
+    let len = run_len(label);
+    let runs: HashSet<&[u8]> = haystack.windows(len).collect();
     needle
-        .windows(8)
+        .windows(len)
         .filter(|run| {
             let mut d = run.to_vec();
             d.sort_unstable();
@@ -115,7 +138,7 @@ macro_rules! check_drop_wipe {
             for (nlabel, needle) in &needles {
                 if matches!(*nlabel, "K" | "tr" | "NTT(s1)" | "NTT(s2)" | "NTT(t0)") {
                     assert!(
-                        found_runs(&before, needle) > 0,
+                        found_runs(&before, nlabel, needle) > 0,
                         "{} ({label}): sanity check failed — {nlabel} not seen before drop",
                         $name
                     );
@@ -137,7 +160,7 @@ macro_rules! check_drop_wipe {
             }
             for (nlabel, needle) in &needles {
                 if matches!(*nlabel, "K" | "tr" | "NTT(s1)" | "NTT(s2)" | "NTT(t0)") {
-                    let survived = found_runs(&after, needle);
+                    let survived = found_runs(&after, nlabel, needle);
                     assert_eq!(
                         survived, 0,
                         "{} ({label}): {survived} runs of {nlabel} survived Drop",
@@ -161,6 +184,78 @@ fn prepared_signing_key_drop_wipes_all_secrets() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// The run that failed the dead-stack test, at both offsets it was seen at:
+/// the high half of a saved stack pointer (`n` 00 00 00), an `i64` of -2, and
+/// the two pointers that followed it in the frame.
+#[test]
+fn the_saved_pointer_that_failed_this_test_is_not_a_run_of_s1() {
+    use ic_mldsa::sign::*;
+    let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+    assert!(keygen(&[0x6b; 32], &mut pk, &mut sk));
+    let needles = key_needles(&sk, K, L, ETA, ETA4_BITS);
+    let s1 = &needles.iter().find(|(l, _)| *l == "s1").unwrap().1;
+    for n in 1u8..=4 {
+        let mut frame = vec![0xA5u8; 4096];
+        let at = 2048;
+        frame[at..at + 4].copy_from_slice(&[0x20, 0xd1, 0x3e, 0x36]);
+        frame[at + 4..at + 8].copy_from_slice(&[n, 0, 0, 0]);
+        frame[at + 8..at + 16].copy_from_slice(&(-2i64).to_le_bytes());
+        frame[at + 16..at + 24].copy_from_slice(&0x7ff7_9aaf_dd78u64.to_le_bytes());
+        frame[at + 24..at + 32].copy_from_slice(&0x7ff7_9aaf_dda1u64.to_le_bytes());
+        // At eight bytes it matched: (n, -2) is a pair of s1 coefficients.
+        let pair: Vec<u8> = [i32::from(n), -2]
+            .iter()
+            .flat_map(|c| c.to_ne_bytes())
+            .collect();
+        assert!(s1.windows(8).any(|w| w == pair.as_slice()), "n = {n}");
+        assert_eq!(found_runs(&frame, "s1", s1), 0, "n = {n}");
+    }
+}
+
+/// The longer run still finds a copy of `s1`: a whole polynomial, and any
+/// eight consecutive coefficients of one, but not seven.
+#[test]
+fn a_copy_of_s1_is_still_found() {
+    use ic_mldsa::sign44::*;
+    let (mut pk, mut sk) = ([0u8; PUBLIC_KEY_LEN], [0u8; SECRET_KEY_LEN]);
+    assert!(keygen(&[0x6b; 32], &mut pk, &mut sk));
+    let needles = key_needles(&sk, K, L, ETA, ETA2_BITS);
+    for label in ["s1", "s2"] {
+        let raw = &needles.iter().find(|(l, _)| *l == label).unwrap().1;
+        let poly = &raw[1024..2048];
+        let mut stack = vec![0xA5u8; 8192];
+        stack[3000..3000 + poly.len()].copy_from_slice(poly);
+        assert!(
+            found_runs(&stack, label, raw) > 0,
+            "{label}: whole polynomial"
+        );
+        // Eight coefficients from somewhere in the middle, where at least
+        // four distinct bytes occur.
+        let start = (0..poly.len() / 4 - 8)
+            .map(|i| i * 4)
+            .find(|&i| {
+                let mut d = poly[i..i + 32].to_vec();
+                d.sort_unstable();
+                d.dedup();
+                d.len() >= 4
+            })
+            .unwrap();
+        let mut eight = vec![0xA5u8; 8192];
+        eight[100..132].copy_from_slice(&poly[start..start + 32]);
+        assert!(
+            found_runs(&eight, label, raw) > 0,
+            "{label}: eight coefficients"
+        );
+        let mut seven = vec![0xA5u8; 8192];
+        seven[100..128].copy_from_slice(&poly[start..start + 28]);
+        assert_eq!(
+            found_runs(&seven, label, raw),
+            0,
+            "{label}: seven coefficients"
+        );
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -281,7 +376,7 @@ mod dead_stack_residue {
                              ns: &[(&'static str, Vec<u8>)],
                              failures: &mut Vec<String>| {
                 for (label, needle) in ns {
-                    let hits = found_runs(img, needle);
+                    let hits = found_runs(img, label, needle);
                     if hits > 0 {
                         failures.push(format!("{} {op}: {hits} runs of {label}", $name));
                     }

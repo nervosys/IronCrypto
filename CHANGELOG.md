@@ -21,6 +21,22 @@ all of them.
   random inputs needed at most 529. The inversion measured the same (about
   840 ns, against 16.5 µs for an X25519 agreement's ladder).
 
+### Fixed
+
+- **ML-DSA's dead-stack residue test no longer fails about one run in a
+  hundred.** It looked for any eight-byte run of the raw `s1` and `s2` in
+  the stack below a signing call. Their coefficients lie in `[-eta, eta]`,
+  so eight bytes are a pair of small integers, and a key's `s1` holds
+  nearly every such pair. Where ASLR put the test thread's stack below
+  0x5_0000_0000, a saved stack pointer's high half (1 to 4) followed by an
+  `i64` of -2 read as one, in every signing call at once; it refused a
+  push on 2026-12-14. The bytes were the test's own frame, not key
+  material. Raw `s1` and `s2` are now matched at 32 bytes, eight
+  coefficients; every other needle stays at eight. A test pins the run
+  that failed, and another shows a copied polynomial, and any eight
+  coefficients of one, is still found. 600 runs under load, which failed
+  about ten before, all pass. The library is unchanged.
+
 ## 0.10.1
 
 ### Fixed
