@@ -159,16 +159,23 @@ to one that still does not.
 
 ```toml
 [dependencies]
-ironcrypto = "0.10.1"
+ironcrypto = "0.10.2"
 ```
 
-The current release is **0.10.1**, published for all twenty-six crates on
-crates.io, and is backwards-compatible with 0.10.0: it changes no API and adds
+The current release is **0.10.2**, published for all twenty-six crates on
+crates.io, and is backwards-compatible with 0.10.1: it changes no API and adds
+no algorithm. The four-limb Curve25519 field inversion (X25519 and Ed25519
+on x86-64 with ADX) again runs all ten of its rounds through one function, so
+IronProof's chain proof of it applies to the shipped code; it measured the
+same. A test that failed about one run in a hundred, matching its own stack
+frame as ML-DSA key material, now matches at 32 bytes; the library is
+unchanged.
+**0.10.1** was backwards-compatible with 0.10.0: it changed no API and added
 no algorithm. P-521's AVX2 table scan and its four-lane AVX-512 IFMA scalar
-multiplication now move secrets only with instructions on Intel's list of
+multiplication began to move secrets only with instructions on Intel's list of
 data-operand-independent timing instructions, where LLVM had chosen
 `vmovsd`, floating-point shuffles and `vmovaps`, which are not on it; this
-costs the IFMA scalar multiplication about 5%. The changelog now says that
+cost the IFMA scalar multiplication about 5%. Its changelog said that
 the ChaCha20 keystream reuse fixed in 0.3.0 affects every release before it
 (GHSA-g52v-8fc9-g87r).
 **0.10.0** was **breaking** for code that matched `ic_hpke::Aead`
@@ -302,18 +309,18 @@ directly if you want a smaller graph:
 
 ```toml
 [dependencies]
-ic-cipher = "0.10.1"  # AES, ChaCha20, the AEADs
-ic-hash = "0.10.1"    # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
-ic-ec = "0.10.1"      # the NIST curves, X25519, Ed25519
-ic-hpke = "0.10.1"    # HPKE, RFC 9180
-ic-sig = "0.10.1"     # verify any signature over an X.509 public key
-ic-lms = "0.10.1"     # verify HSS/LMS hash-based signatures
-ic-xmss = "0.10.1"    # verify XMSS and XMSS^MT hash-based signatures
-ic-slhdsa = "0.10.1"  # SLH-DSA, FIPS 205
+ic-cipher = "0.10.2"  # AES, ChaCha20, the AEADs
+ic-hash = "0.10.2"    # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
+ic-ec = "0.10.2"      # the NIST curves, X25519, Ed25519
+ic-hpke = "0.10.2"    # HPKE, RFC 9180
+ic-sig = "0.10.2"     # verify any signature over an X.509 public key
+ic-lms = "0.10.2"     # verify HSS/LMS hash-based signatures
+ic-xmss = "0.10.2"    # verify XMSS and XMSS^MT hash-based signatures
+ic-slhdsa = "0.10.2"  # SLH-DSA, FIPS 205
 ```
 
 ```console
-$ cargo install ic-cli --version 0.10.1  # the `ic` CLI and MCP server
+$ cargo install ic-cli --version 0.10.2  # the `ic` CLI and MCP server
 ```
 
 **The facade was renamed in 0.2.8.** It was `iron-crypto`, imported as
@@ -390,7 +397,7 @@ one.
 
 | job | product | status |
 |---|---|---|
-| primitives | IronCrypto | public; 0.10.1 published, with the CNSA 2.0 defaults above |
+| primitives | IronCrypto | public; 0.10.2 published, with the CNSA 2.0 defaults above |
 | TLS servers and clients | [IronSocketLayer](https://github.com/nervosys/IronSocketLayer), or rustls with `ic_rustls::provider()` | IronSocketLayer: public repository, v0.8.0 tagged; SecP384r1MLKEM1024 in its `cnsa-2` and `post-quantum-hybrid` profiles, not in its default. `ic-rustls`: part of IronCrypto |
 | web stack | [SPINE](https://github.com/nervosys/SPINE) | public, v2.0.2; runs rustls with ring today and is being moved onto `ic-rustls`, CNSA 2.0 first |
 | SSH | IronSecureShell | private repository, in development |
@@ -398,9 +405,9 @@ one.
 | files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
 | PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
 | key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
-| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.10.1, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
-| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.10.1, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
-| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.10.1, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
+| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.10.2, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
+| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.10.2, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
+| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.10.2, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
 | browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
 | VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
 
