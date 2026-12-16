@@ -1134,6 +1134,21 @@ the push, tag and publish commands for 0.10.2 once the full check passes."
 This records that instruction and that determination. No notice was printed
 or sent for this release. Publication proceeds on them.
 
+`cargo package --workspace --offline` built all twenty-six packages at
+`c6a2018`. The first release attempt created the tag `v0.10.2` locally.
+The pre-push hook ran in the 0.4.0 worktree and stopped at Clippy, before
+the push or publication. On the maintainer's instruction to proceed,
+Codex retried from the clean `release-0.10.2` worktree. The full pre-push
+check passed. The atomic push advanced `master` from `93e001d` to `c6a2018`
+and published `v0.10.2` at that commit. Codex verified both refs on GitHub
+and ran `cargo publish --workspace` from the tagged tree.
+
+The crates.io API confirmed all twenty-six 0.10.2 packages live at
+publication. Every checksum matched the corresponding local archive.
+The first upload was `ic-core` at 2026-12-16 03:11:54 UTC (19:11:54 on
+2026-12-15 in the maintainer's time zone) and the last was `ic-cli` at
+03:12:46 UTC.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
