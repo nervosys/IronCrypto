@@ -803,8 +803,8 @@ leaving the stronger claim to stand for all of them.
 
 ## What isn't — and why that's written down
 
-The ontology registers algorithms this library does **not** provide, marked
-`planned` or `excluded`, so that querying for them yields an honest answer:
+The ontology records `planned` and `excluded` algorithms so queries can explain
+why the registry does not offer them.
 
 - **MD5, SHA-1 and Triple DES** — `excluded`, permanently. They are in the
   registry only so that a request for one resolves to a refusal with a reason,
@@ -821,21 +821,16 @@ The ontology registers algorithms this library does **not** provide, marked
   helps it get chosen by mistake, and an agent choosing from a list is the
   likeliest to make that mistake, so the list does not include them.
 
-  Leaving them out has a cost: some legacy uses need SHA-1, and none of them
-  work here. These are signatures on old `sha1WithRSAEncryption` certificates;
-  TOTP as most authenticator apps run it, since RFC 6238's default is
-  HMAC-SHA1; PBKDF2-HMAC-SHA1 in older key files; and SHA-1 as a name rather
-  than a defence, as in git object IDs. Only the first relies on collision
-  resistance. If one of these matters to you, keep it outside this library.
-  If a protocol requires SHA-1 for security, that protocol needs replacing,
-  not a SHA-1 implementation.
+  `ic_hash::Sha1Dc` checks public data already named by SHA-1, such as Git
+  objects. It returns the SHA-1 digest or refuses the input if the collision
+  detector matches. The exclusions cover SHA-1 signatures, HMAC-SHA1 for
+  TOTP, and PBKDF2-HMAC-SHA1.
 
   The registry marks SHA-1 `disallowed`, which is stricter than NIST is today.
   SP 800-131A disallows SHA-1 for generating digital signatures but still
   allows it for HMAC and key derivation, and for verifying existing
   signatures as legacy use. NIST has announced that it will withdraw SHA-1
-  entirely by the end of 2030. A library begun now does not need it for the
-  years that remain.
+  entirely by the end of 2030.
 - **RC4, RC2, IDEA, CAST5, SEED, DSA and P-192** — `excluded`, and not
   planned. Other libraries offer them; this one answers a request for one with
   the reason it refuses. RC4's keystream is biased (RFC 7465 bans it from

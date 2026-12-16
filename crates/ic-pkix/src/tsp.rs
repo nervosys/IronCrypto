@@ -94,7 +94,7 @@ impl DigestAlgorithm {
             x if x == oid::SHA256 => Ok(Self::Sha256),
             x if x == oid::SHA384 => Ok(Self::Sha384),
             x if x == oid::SHA512 => Ok(Self::Sha512),
-            x if x == oid::SHA1 => Err(err!(Unsupported, "sha-1 is not implemented")),
+            x if x == oid::SHA1 => Err(err!(Unsupported, "sha-1 is not offered")),
             _ => Err(err!(Unsupported, "unsupported hash algorithm")),
         }
     }

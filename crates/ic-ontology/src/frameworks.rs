@@ -180,7 +180,7 @@ pub static CONTROLS: &[Control] = &[
         framework: Framework::Cwe,
         title: "Use of Weak Hash",
         description: "A hash function is used whose collision or preimage resistance is inadequate for the purpose.",
-        bearing: "Neither MD5 nor SHA-1 is implemented. Both are registered as excluded so that a request for either is refused with a reason rather than met with silence, and an approved-mode check refuses them as unsupported. They are reachable through neither the policy nor recommend.",
+        bearing: "MD5 is not implemented. SHA-1 is implemented once, as ic_hash::Sha1Dc, a collision-detecting SHA-1 that exists only to check data already named by SHA-1 (a Git object id) and refuses input that is half of a known collision attack; it does not implement Digest, so no MAC, KDF or signature can take it. Both are registered as excluded, with no path to call, so that a request for either is refused with a reason rather than met with silence, and an approved-mode check refuses them as unsupported. They are reachable through neither the policy nor recommend.",
         compliance: Compliance::Met {
             file: "crates/ic-fips/src/lib.rs",
             symbol: "unknown algorithm",

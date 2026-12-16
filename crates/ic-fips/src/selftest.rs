@@ -92,6 +92,8 @@ static CASTS: &[Cast] = &[
     ("blake2s", blake2s_self_test),
     #[cfg(not(ic_approved_only))]
     ("blake3", blake3_self_test),
+    #[cfg(not(ic_approved_only))]
+    ("sha-1", sha_1_self_test),
     // Block ciphers and AEADs
     ("aes-128", ic_cipher::Aes128::self_test),
     ("aes-192", ic_cipher::Aes192::self_test),
@@ -552,6 +554,14 @@ fn blake3_self_test() -> Result<()> {
     )?;
     ic_core::ensure!(ic_core::ct::verify(&want, &got), SelfTestFailed, "blake3");
     Ok(())
+}
+
+/// SHA-1 known-answer test, through `ic_hash::Sha1Dc`, the collision-detecting
+/// SHA-1 kept for checking data already named by SHA-1. Its ontology entry is
+/// Excluded and names no path, so the CAST is named for the id.
+#[cfg(not(ic_approved_only))]
+fn sha_1_self_test() -> Result<()> {
+    <ic_hash::Sha1Dc as SelfTest>::self_test()
 }
 
 /// Hash-to-curve known-answer test: RFC 9380 appendix J.1.1, the message
@@ -1092,7 +1102,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 159;
+pub const TEST_COUNT: usize = 160;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1197,7 +1207,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "f8940bc62a19e219338b97245bb22e186f5ffae79a16735fadfafa570dac53d8";
+const INTEGRITY_TAG: &str = "f974c903f2cf79a83237b5313e2dcaf7cbd3157897fe404cfc0fa38b4e547531";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

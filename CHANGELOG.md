@@ -3,6 +3,19 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Added
+
+- **SHA-1 collision detection for existing object IDs.**
+  `ic_hash::Sha1Dc` verifies public data already identified by SHA-1,
+  including Git objects. It supports streaming and one-shot hashing and
+  refuses inputs when the collision detector matches. Tests compare digest
+  output against published vectors and the detection filter against Stevens
+  and Shumow's reference implementation. SHA-1 remains excluded from the
+  algorithm registry's recommendations and is absent from approved-only
+  builds.
+
 ## 0.10.2
 
 ### Changed

@@ -503,9 +503,10 @@ pub fn verify<C: EcdsaCurve>(public_key: &[u8], message: &[u8], signature: &[u8]
 /// [`crate::p256::EcdsaP256Sha256::verify_prehash`]): those of SHA-224, SHA-256,
 /// SHA-384 and SHA-512, and of SHA-3 and SHA-512/t at the same widths.
 ///
-/// SHA-1's 20 bytes are not among them. This library implements no SHA-1 and
-/// registers it as excluded, and accepting its width here would make this the
-/// one way to verify a signature over it.
+/// SHA-1's 20 bytes are not among them. This library offers no SHA-1 for
+/// signatures: its registry entry is excluded, and its one SHA-1,
+/// `ic_hash::Sha1Dc`, exists to check data already named by SHA-1. Accepting
+/// the width here would make this the one way to verify a signature over it.
 pub const PREHASH_LENS: [usize; 4] = [28, 32, 48, 64];
 
 /// Verify a fixed-width `r || s` signature over a digest the caller computed.

@@ -2984,7 +2984,8 @@ pub static REGISTRY: &[Entry] = &[
         id: "sha-1",
         name: "SHA-1",
         aliases: &["sha1"],
-        summary: "Broken hash. Listed so that a request for it resolves to an explicit refusal.",
+        summary: "Broken hash. Never offered; implemented with collision detection only to check data \
+                  already named by its SHA-1, such as a Git object.",
         class: Class::Hash,
         family: "SHA-1",
         purposes: &[Purpose::Integrity],
@@ -2998,9 +2999,18 @@ pub static REGISTRY: &[Entry] = &[
         performance: Performance::Fast,
         rust_path: "",
         example: "",
-        notes: "Chosen-prefix collisions are practical. Not implemented, and not planned. If a \
-                legacy protocol requires it, that protocol needs replacing, not a SHA-1 \
-                implementation.",
+        notes: "Chosen-prefix collisions are practical. Not offered for anything new: no policy, \
+                recommendation, approved mode, CLI or protocol in this library selects it, and \
+                the entry stays Excluded and names no path to call. A protocol that still \
+                requires it needs replacing. \
+                What it cannot replace is data already named by SHA-1, such as every object in \
+                a SHA-1 Git repository: checking that data against its name needs SHA-1. \
+                `ic_hash::Sha1Dc` exists for that. It is Stevens and Shumow's collision \
+                detection (USENIX Security 2017; the code Git has used since 2.13): input \
+                that is half of a collision attack built on any of the 32 known disturbance \
+                vectors is refused rather than hashed, and SHAttered and SHA-1 is a Shambles \
+                are both refused in the tests. It does not implement `Digest`, so it cannot be \
+                put into HMAC, HKDF or a signature.",
     },
     Entry {
         id: "md5",
@@ -4625,7 +4635,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 Ed25519 (RFC 8419), and pure ML-DSA-44/65/87 (RFC 9882, absent parameters, \
                 Table 1 SHA-2 digest floors: SHA-256/384/512 for ML-DSA-44, SHA-384/512 for \
                 ML-DSA-65, SHA-512 for ML-DSA-87; available in approved-only builds). Hashes \
-                SHA-256, -384 and -512; SHA-1 is not implemented, so an ESSCertID-only token \
+                SHA-256, -384 and -512; SHA-1 is not offered, so an ESSCertID-only token \
                 is unsupported. The certificate comes from the token or the caller. \
                 ic_sig::cose::verify_sig_tst2 verifies C2PA 2.2's v2 time-stamps over a \
                 COSE_Sign1's countersignature structure, including end-to-end ML-DSA-87 \
@@ -8690,8 +8700,11 @@ mod tests {
 
     #[test]
     fn unavailable_entries_explain_themselves() {
-        // Planned and Excluded entries have no code behind them, so a rust_path
-        // would be a lie. Experimental entries *do* have code — that is the
+        // Planned and Excluded entries name no code, so that nothing reading
+        // the registry is handed a path to call. Planned ones have none;
+        // Excluded ones are refused whether or not code exists (sha-1 has
+        // ic_hash::Sha1Dc, for checking names already given, which its notes
+        // describe). Experimental entries *do* have code — that is the
         // difference between "not written" and "written but not vouched for" —
         // so they are held to the Available rule instead, below.
         for e in REGISTRY
@@ -8771,7 +8784,7 @@ mod tests {
     }
 
     #[test]
-    fn broken_algorithms_are_marked_and_not_implemented() {
+    fn broken_algorithms_are_excluded_by_the_registry() {
         for id in ["sha-1", "md5", "3des"] {
             let e = REGISTRY.iter().find(|e| e.id == id).unwrap();
             assert_eq!(e.fips, FipsStatus::Disallowed, "{id}");
@@ -8782,7 +8795,7 @@ mod tests {
 
     /// The legacy algorithms other libraries offer and this one refuses each
     /// resolve, by id and by a common alias, to an `Excluded` entry with no
-    /// code behind it and a reason. Without the entry, `recommend` and
+    /// callable registry path and a reason. Without the entry, `recommend` and
     /// `ontology show` answered "unknown", which reads as not written yet.
     #[test]
     fn legacy_algorithms_resolve_to_a_refusal() {

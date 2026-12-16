@@ -245,8 +245,10 @@ mod tests {
     use std::string::{String, ToString};
     use std::vec::Vec;
 
-    /// SHA-1 (FIPS 180-4 section 6.1), for the tests alone: this library has
-    /// no SHA-1 and must not, but NIST's SHA-1 SSH vectors are the only ones
+    /// SHA-1 (FIPS 180-4 section 6.1), for the tests alone: this library
+    /// offers no SHA-1 for key derivation and must not (`ic_hash::Sha1Dc`
+    /// exists only to check data already named by SHA-1, and this crate does
+    /// not depend on it), but NIST's SHA-1 SSH vectors are the only ones
     /// that extend a key past one digest. Its correctness is checked by the
     /// same file: every IV and integrity key there is a single SHA-1 output.
     #[derive(Clone)]
