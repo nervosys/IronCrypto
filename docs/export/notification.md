@@ -1108,6 +1108,32 @@ all twenty-six 0.10.1 packages live, none yanked. The first upload was
 `ic-core` at 2026-12-14 20:33:42 UTC (12:33 the same day in the maintainer's
 time zone) and the last `ic-cli` at 20:34:44 UTC.
 
+## 0.10.2 release authorization
+
+0.10.2 adds no package: the locations are the twenty-six already named, and
+no manifest adds or renames one. It adds no algorithm and no cryptographic
+functionality, and changes no public API. What it changes is the structure of
+the existing four-limb Curve25519 field inversion on x86-64: all ten of its
+rounds now call one function, where the first and last had been inlined
+copies (`f7195b0`), with the same results and the same measured speed, and a
+comment on what IronProof's proof of it covers (`f782b45`). It also fixes a
+test that matched its own stack frame as ML-DSA key material (`93e001d`),
+leaving the library unchanged, and bumps the version (`bffdaaf`).
+
+On 2026-12-15 the maintainer, asked whether to release master's two
+unreleased changes as 0.10.2, chose "Prepare 0.10.2". They were then asked:
+"Does the earlier BIS/NSA export notice cover IronCrypto 0.10.2? 0.10.2
+publishes the same twenty-six crates as 0.10.1, adds no package, no
+algorithm and no API. It changes how the existing Curve25519 field inversion
+is structured (all ten rounds through one function, same results and speed)
+and fixes a test (ML-DSA residue matching at 32 bytes)." They answered
+"Earlier notice suffices", against the option described as: "I record that
+answer in docs/export/notification.md on the release branch, then give you
+the push, tag and publish commands for 0.10.2 once the full check passes."
+
+This records that instruction and that determination. No notice was printed
+or sent for this release. Publication proceeds on them.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
