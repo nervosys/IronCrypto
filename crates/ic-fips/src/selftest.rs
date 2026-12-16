@@ -344,6 +344,12 @@ static CASTS: &[Cast] = &[
     ("slh-dsa", ic_slhdsa::SlhDsa::self_test),
     #[cfg(not(ic_approved_only))]
     ("shamir-gf256", ic_cipher::shamir::Shamir::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("one-time-pad", ic_core::its::OneTimePad::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("wegman-carter-mac", ic_core::its::WegmanCarter::self_test),
+    #[cfg(not(ic_approved_only))]
+    ("toeplitz-extractor", ic_core::its::Toeplitz::self_test),
     // RSA
     //
     // Six 2048-bit private-key operations, which dominate the runtime of this
@@ -1102,7 +1108,7 @@ fn argon2i_self_test() -> Result<()> {
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
 /// algorithms approved mode does not permit and their tests with them.
 #[cfg(not(ic_approved_only))]
-pub const TEST_COUNT: usize = 160;
+pub const TEST_COUNT: usize = 163;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1207,7 +1213,7 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(not(ic_approved_only))]
-const INTEGRITY_TAG: &str = "f974c903f2cf79a83237b5313e2dcaf7cbd3157897fe404cfc0fa38b4e547531";
+const INTEGRITY_TAG: &str = "1820763c26ae809f37b37babfdbe9e333a29cafb9dccbed758e91eb27fe55e29";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]

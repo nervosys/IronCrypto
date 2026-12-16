@@ -8,6 +8,20 @@
 
 use crate::types::*;
 
+const EXPERIMENTAL_STATUS: ImplStatus = if cfg!(ic_approved_only) {
+    ImplStatus::Excluded
+} else {
+    ImplStatus::Experimental
+};
+
+const EXPERIMENT_ONLY: Constraint = Constraint {
+    id: "not-interoperability-tested",
+    requirement:
+        "Use for experiments only pending independent review and interoperability testing.",
+    consequence: "Internal checks alone cannot establish security or interoperability.",
+    severity: Severity::Critical,
+};
+
 /// The status of an algorithm that is implemented here but not permitted in
 /// FIPS approved mode.
 ///
@@ -3300,12 +3314,41 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
                 one-time key per message.",
     },
     Entry {
+        id: "toeplitz-extractor",
+        name: "Toeplitz extractor",
+        aliases: &["binary-toeplitz-extractor"],
+        summary: "Seeded extraction from assessed physical entropy. No expansion.",
+        class: Class::Kdf,
+        family: "Toeplitz",
+        purposes: &[Purpose::RandomGeneration],
+        strength: Strength { classical: 128, quantum: 128 },
+        fips: FipsStatus::NotApproved,
+        status: EXPERIMENTAL_STATUS,
+        standards: &["Ma et al. 2013"],
+        params: &NO_PARAMS,
+        constraints: &[
+            EXPERIMENT_ONLY,
+            Constraint {
+                id: "toeplitz-independent-seed",
+                requirement: "Supply a fresh uniform seed independent of the source and at least \
+                              256 bits of conditional min-entropy beyond the output.",
+                consequence: "Predictable or correlated inputs invalidate the statistical bound.",
+                severity: Severity::Critical,
+            },
+        ],
+        edges: &[],
+        performance: Performance::Slow,
+        rust_path: if_built("ic_core::its::Toeplitz"),
+        example: if_built("ic_core::its::extract(input, seed, evidence, &mut out)?;"),
+        notes: "Experimental. The length in bytes of the public seed is the sum of the input and output lengths. The last bit is ignored.",
+    },
+    Entry {
         id: "wegman-carter-mac",
         name: "Wegman-Carter MAC",
         aliases: &["wegman-carter", "universal-hash-mac"],
         summary: "A one-time MAC from a strongly universal hash family, whose forgery \
                   probability is bounded whatever the forger's computing power (Wegman and \
-                  Carter 1981). Planned: not implemented.",
+                  Carter 1981). Experimental, offline use only.",
         class: Class::Mac,
         family: "Wegman-Carter",
         purposes: &[Purpose::Authentication, Purpose::Integrity],
@@ -3314,10 +3357,11 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         // against a classical or a quantum forger alike.
         strength: Strength { classical: 128, quantum: 128 },
         fips: FipsStatus::NotApproved,
-        status: ImplStatus::Planned,
+        status: EXPERIMENTAL_STATUS,
         standards: &["Wegman-Carter 1981"],
         params: &NO_PARAMS,
         constraints: &[
+            EXPERIMENT_ONLY,
             Constraint {
                 id: "wegman-carter-one-time-key",
                 requirement: "Use each key for one message only. Where the hash key is reused \
@@ -3343,24 +3387,10 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             CT_COMPARE,
         ],
         edges: &[Edge { relation: Relation::PairsWith, target: "one-time-pad" }],
-        // Not measured here: there is no code. Universal hashing is fast; the
-        // key material it consumes is the cost.
         performance: Performance::Fast,
-        rust_path: "",
-        example: "",
-        notes: "Planned, not implemented. Wegman and Carter (1981) authenticate a message by \
-                hashing it with a function drawn at random from a strongly universal family: \
-                a forger who sees one tag succeeds with probability bounded by the family, \
-                whatever their computing power. It is the authentication that survives if \
-                one-way functions do not exist, the question `ic recommend --without \
-                one-way-functions` asks, and the way to authenticate a one-time-pad \
-                ciphertext. Poly1305, which is implemented (poly1305), is a construction of \
-                this kind: a polynomial-evaluation hash masked by a one-time value, whose \
-                forgery probability Bernstein bounds by 8*ceil(L/16)/2^106 for an L-byte \
-                message under a uniformly random one-time key; as ChaCha20-Poly1305 uses it, \
-                that key comes from ChaCha20, so the AEAD is computational. This entry is the \
-                general construction, keyed from physical randomness for a threat model that \
-                excludes one-way functions. Not FIPS approved.",
+        rust_path: if_built("ic_core::its::WegmanCarter"),
+        example: if_built("receiver.open(&frame, body)?;"),
+        notes: "Experimental. A fresh binary Toeplitz matrix and independent 16-byte mask per page. One verification attempt, authenticated header and ciphertext.",
     },
     // -- Block ciphers and modes -------------------------------------------
     Entry {
@@ -3470,7 +3500,7 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         aliases: &["vernam", "vernam-cipher"],
         summary: "XOR with a uniformly random pad as long as the message, used once: perfectly \
                   secret against an unbounded adversary (Shannon 1949). Not a mode of a block \
-                  cipher, and unauthenticated. Planned: not implemented.",
+                  cipher, and unauthenticated. Experimental, offline use only.",
         class: Class::CipherMode,
         family: "One-time pad",
         purposes: &[Purpose::Confidentiality],
@@ -3479,10 +3509,11 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         // registry's ceiling, as for shamir-gf256.
         strength: Strength { classical: 256, quantum: 256 },
         fips: FipsStatus::NotApproved,
-        status: ImplStatus::Planned,
+        status: EXPERIMENTAL_STATUS,
         standards: &["Shannon 1949"],
         params: &NO_PARAMS,
         constraints: &[
+            EXPERIMENT_ONLY,
             Constraint {
                 id: "one-time-pad-never-reused",
                 requirement: "Use each pad bit for exactly one message bit: hold at least as much \
@@ -3506,23 +3537,10 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
             KEY_DISTRIBUTION_OUT_OF_BAND,
         ],
         edges: &[Edge { relation: Relation::PairsWith, target: "wegman-carter-mac" }],
-        // Not measured here: there is no code. One XOR per byte; the pad is
-        // the cost.
         performance: Performance::Fast,
-        rust_path: "",
-        example: "",
-        notes: "Planned, not implemented. Shannon (1949) proved that adding a uniformly random \
-                key as long as the message, used once, gives perfect secrecy: the ciphertext \
-                is independent of the plaintext, so no amount of computation helps an \
-                adversary. He also proved the price: perfect secrecy needs at least as much \
-                key as message. It is the encryption that survives if one-way functions do not \
-                exist, the question `ic recommend --without one-way-functions` asks, and is \
-                registered so that the question has an answer to name. It gives no integrity; \
-                pair it with wegman-carter-mac. Keys can only be distributed in advance: \
-                quantum key distribution, which this library does not implement, distributes \
-                them with security resting on quantum mechanics rather than on computational \
-                hardness, and still needs an authenticated classical channel. Not FIPS \
-                approved.",
+        rust_path: if_built("ic_core::its::OneTimePad"),
+        example: if_built("let frame = sender.seal(body)?;"),
+        notes: "Experimental. Fixed-width payload, one independent pad per frame. Only accessible through authenticated Book operations.",
     },
     // -- AEADs --------------------------------------------------------------
     Entry {

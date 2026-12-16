@@ -43,6 +43,8 @@ pub mod dit;
 // ask for it.
 #[allow(unsafe_code)]
 pub mod entropy;
+#[cfg(not(ic_approved_only))]
+pub mod its;
 // Intel's MXCSR mitigation is a register load, which only inline assembly
 // can do.
 #[allow(unsafe_code)]

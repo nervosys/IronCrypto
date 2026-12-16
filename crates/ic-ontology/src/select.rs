@@ -423,6 +423,13 @@ const TRIPLE_RATIONALE: &str = "This policy rules out MLKEM1024-P384 and X-Wing,
 /// telling a caller to obtain HQC or FrodoKEM elsewhere would be a
 /// recommendation of something this library has not accepted.
 fn suitable_elsewhere(e: &Entry) -> bool {
+    // Standalone use would bypass mandatory offline provisioning.
+    if matches!(
+        e.id,
+        "one-time-pad" | "wegman-carter-mac" | "toeplitz-extractor"
+    ) {
+        return false;
+    }
     match e.status {
         ImplStatus::Available | ImplStatus::Experimental => true,
         ImplStatus::Planned => e.fips == FipsStatus::Approved,
@@ -3305,7 +3312,7 @@ mod exclusion_tests {
     /// With one-way functions excluded, no answer, alternative or
     /// unavailable name rests on any assumption. Every computational
     /// primitive falls, so most intents have nothing, and the one-time pad
-    /// and the Wegman-Carter MAC are never named: they are planned and not
+    /// and the Wegman-Carter MAC are never named: they require offline provisioning and are not
     /// FIPS approved, which `suitable_elsewhere` requires. The one answer is
     /// Poly1305, which rests on nothing, for authenticating a message under
     /// the rankings before CNSA 2.0, whose generic fallback reaches it,

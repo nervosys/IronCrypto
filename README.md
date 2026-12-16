@@ -549,7 +549,7 @@ and use them correctly, and refuses what it should not do:
 - **Refusals, not silence.** RC4, RC2, IDEA, CAST5, SEED, DSA and P-192 are in
   the ontology as excluded, with reasons; none is implemented.
 - **Self-tests that latch.** `ic_fips::initialize` runs the pre-operational
-  self-tests (`TEST_COUNT` 160, known-answer and pairwise-consistency tests),
+  self-tests (`TEST_COUNT` 163, known-answer and pairwise-consistency tests),
   and a failure latches the module in an error state that refuses service.
 - **A compiled-code constant-time gate.** `scripts/check-ct.py` inspects the
   compiled probes on x86-64, aarch64, thumbv6m, thumbv7em and riscv32imac, and
@@ -862,12 +862,10 @@ why the registry does not offer them.
   it in its process, and BSI's note of 2026-09-29 says it "should currently no
   longer be used in new developments or when planning new cryptographic
   applications". It rests on `goppa-decoding`.
-- **The one-time pad and the Wegman-Carter MAC** — `planned`, not
-  implemented, and not FIPS approved. They are secure against an unbounded
-  adversary, and are registered so that `ic recommend --without
-  one-way-functions`, which asks what is left if no hardness assumption holds,
-  has something to name besides Shamir's scheme and Poly1305. `recommend`
-  never offers either, with or without that exclusion.
+- **Offline emergency cryptography** is experimental. See the
+  [NERVOSYS resilience checklist](docs/RESILIENCE.md) for the physical
+  entropy, pre-distribution and trusted counter assumptions. The normal
+  recommendation path never offers the channel components.
 - **Blowfish, the Salsa20/8 core and HChaCha20** — `excluded` as primitives
   of their own. Each is implemented only inside something else: Blowfish in
   bcrypt verification, Salsa20/8 in scrypt and yescrypt, HChaCha20 in
@@ -1081,20 +1079,20 @@ $ ic capabilities
 
 ## Supplying test vectors
 
-An algorithm is `experimental` when it is implemented and nobody has checked it
-against values produced by something other than itself. That is a missing
-*file*, not missing code: drop an ACVP or RFC vector file into `testvectors/`
-and the matching test starts running. Without one it skips and says so.
+An `experimental` entry needs independent verification. For algorithms
+already supported by a vector loader, supplying a matching ACVP or RFC file
+under `testvectors/` enables the corresponding test.
 
-It worked three times, and there is nothing left waiting. ML-KEM-768 and
+ML-KEM-768 and
 ML-DSA-65 were `experimental` until NIST's published ACVP vectors were dropped
 in — 105 cases across key generation, encapsulation and signing. AES-GCM-SIV
 followed, on RFC 8452 appendix C's 50 cases. Every case in each set rather than
 a selection, and no code changed for any of them.
 
-**No algorithm in the registry is `experimental`.** Every one that is
-implemented has been checked against values produced by something other than
-itself.
+**Three entries are experimental.** The offline channel's one-time pad,
+Wegman-Carter MAC and Toeplitz extractor have property and construction
+tests. They still need independent review and interoperability evidence.
+See [the checklist and limitations](docs/RESILIENCE.md).
 
 `testvectors/README.md` has the format, the field names, and `jq` recipes for
 converting ACVP output.
@@ -1102,8 +1100,8 @@ converting ACVP output.
 ## Honest limits
 
 **This is not a CMVP-validated module.** [FIPS.md](docs/FIPS.md) describes what
-is implemented (approved-mode policy, pre-operational self-tests, 160 algorithm
-known-answer tests (96 in an approved-only build), a latching error state, service indicators) and what
+is implemented (approved-mode policy, pre-operational self-tests, 163 algorithm
+self-tests (96 in an approved-only build), a latching error state, service indicators) and what
 validation would still require. `ic capabilities` reports
 `fips-validated: false` and will keep reporting it until a certificate exists.
 

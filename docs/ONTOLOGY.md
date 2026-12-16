@@ -125,7 +125,8 @@ degraded answer:
 - `KnownButUnavailable { id }` — the registry knows the right algorithm, this
   build does not have it. Go and get it elsewhere; do not substitute. Only an
   `experimental` entry, or a `planned` one that a published FIPS approves, is
-  named this way.
+  named this way. The offline primitives require separate provisioning and
+  are never offered as substitutes.
 - `NothingSatisfiesPolicy` — no algorithm, anywhere in the registry, meets
   these constraints. An `excluded` entry never counts, and nor does a
   `planned` one with no published standard approving it: HQC, FrodoKEM and
@@ -164,7 +165,7 @@ figure is a claim about. Primitives declare their assumptions in
 `specializes` edges, so a composite's list follows from what the registry
 already says it is built from. The reading is conservative: an entry rests on
 an assumption if a break would affect any parameter set or suite it offers.
-Poly1305, Shamir's scheme, and the planned one-time pad and Wegman-Carter MAC
+Poly1305, Shamir's scheme, the Toeplitz extractor, the one-time pad and Wegman-Carter MAC
 assume no hard problem and are listed as unconditional; `rests_on` returns `None` for a name it does not know, so an
 unknown name is never read as one of them. `ic ontology assumptions [<id>]`, the `crypto_assumptions` MCP
 tool, and the `restsOn` field of `ic ontology show --json` give the same answer.
@@ -245,26 +246,20 @@ run in polynomial time, not fast ones, and the exclusion takes every
 computational primitive as broken. The converse does not hold, so excluding
 `aes` leaves `one-way-functions` alone.
 
-What stands is the unconditional list: Shamir's scheme, Poly1305 with a
-one-time key, and the planned `one-time-pad` (Shannon 1949) and
-`wegman-carter-mac` (Wegman and Carter 1981), whose papers are cited as
-literature, not as standards. Every hybrid falls, since each of its components
-does. Each of the four is secure against an unbounded adversary only if its
-key is uniformly random, which a DRBG's output is not without a hardness
-assumption of its own; each carries a constraint to draw keys from a physical
-entropy source through an information-theoretic extractor (critical on the
-planned entries, serious on the implemented ones, where it binds only under
-that threat model). Without one-way functions there is no key agreement or
-signature, so keys are distributed out of band; quantum key distribution,
-whose security rests on standard quantum mechanics, is one way, and is not in
-this library.
+Five entries have no computational hardness assumption. Shamir sharing and
+one-time Poly1305 need independent uniform coefficients and keys respectively.
+The experimental pad and Wegman-Carter authenticator are inseparable in the
+offline channel. Its Toeplitz extractor relies on an independent uniform seed
+and a justified bound on conditional min-entropy. No deterministic expansion
+from a short seed can meet that requirement. Each hybrid loses its computational
+components under this scenario. See [resilience](RESILIENCE.md) for the
+pre-distribution, physical entropy and counter requirements.
 
 `recommend` with the exclusion answers nothing under the CNSA 2.0 ranking.
 Under `--compat`, outside FIPS and with no quantum floor, it answers
 `authenticate-message` with Poly1305, the only implemented entry that matches,
 through the generic fallback; every other intent gets `NothingSatisfiesPolicy`.
-The planned entries are never named, since `KnownButUnavailable` names only a
-planned entry a published FIPS approves.
+The experimental services require offline provisioning and are excluded from automatic selection.
 
 ## Exports
 

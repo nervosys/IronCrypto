@@ -46,7 +46,7 @@ edition = "2021"
 rust-version = "1.87"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/nervosys/IronCrypto"
-authors = ["Nervosys"]
+authors = ["NERVOSYS"]
 keywords = ["cryptography", "fips", "no-std", "agentic", "post-quantum"]
 categories = ["cryptography", "no-std"]
 # Every package carries the README, so its crates.io page says what it is and

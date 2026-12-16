@@ -182,6 +182,8 @@ extern crate std;
 
 pub use ic_cipher as cipher;
 pub use ic_core as core_types;
+#[cfg(not(ic_approved_only))]
+pub use ic_core::its;
 pub use ic_drbg as drbg;
 pub use ic_ec as ec;
 pub use ic_fips as fips;
@@ -265,6 +267,7 @@ pub mod prelude {
     pub use ic_ontology::{Class, FipsStatus, Purpose, Query};
 }
 
+pub mod resilience;
 pub use ic_fips::assumption_allowed;
 pub use ic_ontology::select::{Intent, Policy, Preference};
 
@@ -281,6 +284,9 @@ pub fn recommend(
     intent: Intent,
     policy: Policy,
 ) -> Result<ic_ontology::select::Recommendation, ic_ontology::select::NoRecommendation> {
+    if ic_core::module::information_only() || ic_core::module::in_error_state() {
+        return Err(ic_ontology::select::NoRecommendation::NothingSatisfiesPolicy);
+    }
     ic_ontology::select::recommend(intent, ic_fips::policy_with_disabled(policy))
 }
 

@@ -302,6 +302,7 @@ mod tests {
     fn every_available_entry_names_a_real_module_path() {
         // The path must at least point into one of the workspace crates.
         let prefixes = [
+            "ic_core::",
             "ic_hash::",
             "ic_mac::",
             "ic_cipher::",

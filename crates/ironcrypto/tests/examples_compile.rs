@@ -2317,3 +2317,65 @@ other_curve_examples! {
         ec::brainpool::p512r1::EcdsaBrainpoolP512r1Sha512, ec::brainpool::p512r1::EcdhBrainpoolP512r1,
         "EcdsaBrainpoolP512r1Sha512", "EcdhBrainpoolP512r1", 64;
 }
+
+#[test]
+fn offline_examples_compile_and_match() -> Result<()> {
+    use ic_core::its::*;
+    // Constructed fixture. No persistent state or real entropy in this test.
+    struct First;
+    impl Counter for First {
+        fn next(&self, _: Binding) -> Result<u64> {
+            Ok(0)
+        }
+        fn advance(&mut self, _: Binding, index: u64) -> Result<()> {
+            assert_eq!(index, 0);
+            Ok(())
+        }
+    }
+    let mut source = core::array::from_fn::<_, 91, _>(|i| i as u8);
+    let input = &mut source[..];
+    let seed = &core::array::from_fn::<_, 150, _>(|i| i.wrapping_mul(19) as u8)[..];
+    let evidence = Evidence {
+        source: 1,
+        batch: 2,
+        min_bits: 728,
+    };
+    let mut out = ic_core::Zeroizing::new([0u8; 59]);
+    ic_core::its::extract(input, seed, evidence, &mut out)?;
+    check_example(
+        "toeplitz-extractor",
+        "ic_core::its::extract(input, seed, evidence, &mut out)?;",
+    );
+    let mut other = ic_core::Zeroizing::new(*out);
+    let id = Identity {
+        stream: 1,
+        direction: Direction::Forward,
+    };
+    let mut sender = Book::mount(
+        Endpoint {
+            id,
+            role: Role::Send,
+        },
+        evidence,
+        1,
+        &mut out[..],
+        First,
+    )?;
+    let mut receiver = Book::mount(
+        Endpoint {
+            id,
+            role: Role::Receive,
+        },
+        evidence,
+        1,
+        &mut other[..],
+        First,
+    )?;
+    let body = &mut [0x92u8][..];
+    let frame = sender.seal(body)?;
+    check_example("one-time-pad", "let frame = sender.seal(body)?;");
+    receiver.open(&frame, body)?;
+    check_example("wegman-carter-mac", "receiver.open(&frame, body)?;");
+    assert_eq!(body, &[0x92]);
+    Ok(())
+}
