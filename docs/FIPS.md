@@ -255,7 +255,7 @@ rustdocflags = ["--cfg", "ic_approved_only"]
   not approved takes its status from one constant, and a test that runs only
   in this build fails if any entry not approved still says `available`.
 - **The self-tests agree.** The CAST table drops the same sixty-three entries:
-  96 tests rather than 159, with an integrity tag of its own. A test checks that
+  96 tests rather than 160, with an integrity tag of its own. A test checks that
   a row is behind the cfg exactly when the ontology says its algorithm is not
   approved.
 - **`ic_fips::check`** refuses those algorithms with `NotApprovedInFipsMode`,
@@ -345,7 +345,7 @@ validates the module; the code is there, and the status is one line per entry.
 
 ### Cryptographic algorithm self-tests
 
-159 known-answer tests in the default build (96 under `--cfg ic_approved_only`),
+160 known-answer tests in the default build (96 under `--cfg ic_approved_only`),
 one per implemented algorithm except six variants whose computation another test
 covers (listed in `selftest.rs`), run by `initialize()` and individually
 addressable:
@@ -361,7 +361,7 @@ $ ic selftest
   PASS ecdh-p384
   PASS ecdsa-p384-sha384
 
-159 passed, 0 failed; integrity check passed
+160 passed, 0 failed; integrity check passed
 ```
 
 Each test is the algorithm's own `SelfTest::self_test()` — the same code path

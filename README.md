@@ -159,17 +159,20 @@ to one that still does not.
 
 ```toml
 [dependencies]
-ironcrypto = "0.10.2"
+ironcrypto = "0.11.0"
 ```
 
-The current release is **0.10.2**, published for all twenty-six crates on
-crates.io, and is backwards-compatible with 0.10.1: it changes no API and adds
-no algorithm. The four-limb Curve25519 field inversion (X25519 and Ed25519
-on x86-64 with ADX) again runs all ten of its rounds through one function, so
-IronProof's chain proof of it applies to the shipped code; it measured the
-same. A test that failed about one run in a hundred, matching its own stack
-frame as ML-DSA key material, now matches at 32 bytes; the library is
-unchanged.
+**0.11.0** adds `ic_hash::Sha1Dc` for checking public data against existing
+SHA-1 identifiers, including Git object IDs. It accepts streaming or one-shot
+input and returns an error if it detects a collision. It is excluded from
+approved-only builds and from algorithm recommendations.
+
+**0.10.2** kept the 0.10.1 API and algorithm set. The four-limb Curve25519
+field inversion (X25519 and Ed25519 on x86-64 with ADX) returned to a single
+function for all ten rounds, so IronProof's chain proof applies to the
+shipped code. Measured speed stayed the same. The ML-DSA residue test began
+matching 32 bytes to avoid false positives from its own stack frame.
+
 **0.10.1** was backwards-compatible with 0.10.0: it changed no API and added
 no algorithm. P-521's AVX2 table scan and its four-lane AVX-512 IFMA scalar
 multiplication began to move secrets only with instructions on Intel's list of
@@ -309,18 +312,18 @@ directly if you want a smaller graph:
 
 ```toml
 [dependencies]
-ic-cipher = "0.10.2"  # AES, ChaCha20, the AEADs
-ic-hash = "0.10.2"    # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
-ic-ec = "0.10.2"      # the NIST curves, X25519, Ed25519
-ic-hpke = "0.10.2"    # HPKE, RFC 9180
-ic-sig = "0.10.2"     # verify any signature over an X.509 public key
-ic-lms = "0.10.2"     # verify HSS/LMS hash-based signatures
-ic-xmss = "0.10.2"    # verify XMSS and XMSS^MT hash-based signatures
-ic-slhdsa = "0.10.2"  # SLH-DSA, FIPS 205
+ic-cipher = "0.11.0"  # AES, ChaCha20, the AEADs
+ic-hash = "0.11.0"    # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
+ic-ec = "0.11.0"      # the NIST curves, X25519, Ed25519
+ic-hpke = "0.11.0"    # HPKE, RFC 9180
+ic-sig = "0.11.0"     # verify any signature over an X.509 public key
+ic-lms = "0.11.0"     # verify HSS/LMS hash-based signatures
+ic-xmss = "0.11.0"    # verify XMSS and XMSS^MT hash-based signatures
+ic-slhdsa = "0.11.0"  # SLH-DSA, FIPS 205
 ```
 
 ```console
-$ cargo install ic-cli --version 0.10.2  # the `ic` CLI and MCP server
+$ cargo install ic-cli --version 0.11.0  # the `ic` CLI and MCP server
 ```
 
 **The facade was renamed in 0.2.8.** It was `iron-crypto`, imported as
@@ -397,7 +400,7 @@ one.
 
 | job | product | status |
 |---|---|---|
-| primitives | IronCrypto | public; 0.10.2 published, with the CNSA 2.0 defaults above |
+| primitives | IronCrypto | public; 0.11.0, with the CNSA 2.0 defaults above |
 | TLS servers and clients | [IronSocketLayer](https://github.com/nervosys/IronSocketLayer), or rustls with `ic_rustls::provider()` | IronSocketLayer: public repository, v0.8.0 tagged; SecP384r1MLKEM1024 in its `cnsa-2` and `post-quantum-hybrid` profiles, not in its default. `ic-rustls`: part of IronCrypto |
 | web stack | [SPINE](https://github.com/nervosys/SPINE) | public, v2.0.2; runs rustls with ring today and is being moved onto `ic-rustls`, CNSA 2.0 first |
 | SSH | IronSecureShell | private repository, in development |
@@ -405,9 +408,9 @@ one.
 | files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
 | PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
 | key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
-| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.10.2, on crates.io; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
-| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.10.2, on crates.io; not yet externally reviewed, and not to carry real messages until it is |
-| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.10.2, on crates.io; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
+| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.11.0; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
+| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.11.0; not yet externally reviewed, and not to carry real messages until it is |
+| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.11.0; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
 | browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
 | VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
 
@@ -546,7 +549,7 @@ and use them correctly, and refuses what it should not do:
 - **Refusals, not silence.** RC4, RC2, IDEA, CAST5, SEED, DSA and P-192 are in
   the ontology as excluded, with reasons; none is implemented.
 - **Self-tests that latch.** `ic_fips::initialize` runs the pre-operational
-  self-tests (`TEST_COUNT` 159, known-answer and pairwise-consistency tests),
+  self-tests (`TEST_COUNT` 160, known-answer and pairwise-consistency tests),
   and a failure latches the module in an error state that refuses service.
 - **A compiled-code constant-time gate.** `scripts/check-ct.py` inspects the
   compiled probes on x86-64, aarch64, thumbv6m, thumbv7em and riscv32imac, and
@@ -1099,7 +1102,7 @@ converting ACVP output.
 ## Honest limits
 
 **This is not a CMVP-validated module.** [FIPS.md](docs/FIPS.md) describes what
-is implemented (approved-mode policy, pre-operational self-tests, 159 algorithm
+is implemented (approved-mode policy, pre-operational self-tests, 160 algorithm
 known-answer tests (96 in an approved-only build), a latching error state, service indicators) and what
 validation would still require. `ic capabilities` reports
 `fips-validated: false` and will keep reporting it until a certificate exists.

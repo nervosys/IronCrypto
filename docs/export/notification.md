@@ -1149,6 +1149,17 @@ The first upload was `ic-core` at 2026-12-16 03:11:54 UTC (19:11:54 on
 2026-12-15 in the maintainer's time zone) and the last was `ic-cli` at
 03:12:46 UTC.
 
+## Notification submission for 0.11.0
+
+On 2026-12-15 the maintainer replied "Sent" after the
+[0.11.0 notification](update-0.11.0-as-printed.md) was printed in full.
+The draft covers SHA-1 collision detection for existing object IDs in
+`ic-hash` at `63ef7f0`. It lists the same repository and twenty-six
+crates.io packages as the 0.10.0 notice.
+
+The linked copy preserves the text as printed, including the placeholders.
+The completed message, actual recipients and sending time were not supplied.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
