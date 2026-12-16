@@ -1346,13 +1346,13 @@ by the separate project below.
 
 [IronProof](https://github.com/nervosys/IronProof) proves properties of the
 machine code that rustc emits for this library's `asm!` kernels. It works
-on the compiled probe functions of `scripts/ct-audit` (rustc 1.99.1,
-release profile, `x86_64-unknown-linux-gnu`), not on the Rust source. Each
+on the compiled probe functions of `scripts/ct-audit` (release profile,
+`x86_64-unknown-linux-gnu`, rustc 1.99.1 unless otherwise stated). Each
 proof is symbolic execution of the instructions, then queries to Bitwuzla
 (bit vectors) and Z3 (integers). A long kernel is split into stages, and an
-integer composition joins them. Its `docs/RESULTS.md` records every result
-below, with its times, mutants and assumptions. The functional proofs, for
-every input inside the kernel's documented contract:
+integer composition joins them. IronProof's `docs/RESULTS.md` records the
+published results, timings, mutants and assumptions. Each functional proof
+covers the inputs allowed by the kernel's documented contract.
 
 - Curve25519 (`fe64`): addition, subtraction, multiplication, squaring and
   the multiplication by 121666, as their `asm!` blocks and as the whole
@@ -1402,6 +1402,17 @@ every input inside the kernel's documented contract:
   sign and sa, sb the two conditional additions of P: the canonical
   residue of +-D. Widening the entry bound to -3P, or claiming W < P - 1,
   is refuted.
+  [IronProof c3fefb7](https://github.com/nervosys/IronProof/blob/c3fefb76a45b8c8618cd6b38e15f9f68109ca818/docs/RESULTS.md#L17771-L17853)
+  reports the ten-round chain for IronCrypto v0.10.2. The
+  [v0.11.0 run](https://github.com/nervosys/IronProof/blob/6d4ccc2498863ba12db45fb35077ff7e365eb850/docs/RESULTS.md#L17915-L17945)
+  on `af39363` used the same compiler, rustc 1.100.0. In both
+  x86-64 listings, `ironcrypto.ic-ec.fe64.inv.invert` proves that all ten
+  calls meet the round contract's preconditions and that the output is
+  the canonical residue of d after round ten, with the sign set by f[4].
+  On v0.11.0, Z3 confirmed 266 Bitwuzla answers for `invert` and 15 each
+  for `normalize` and `normalize_range`. The 296 confirmations exclude
+  the cached round proof and integer composition. All three results are
+  uncertified.
 - P-256 and P-384: Montgomery multiplication and squaring on MULX/ADX
   (`2^k out == a b mod p`, canonical), the P-384 scalar-field
   multiplication, and the Jacobian doubling, in-place doubling, addition
@@ -1494,13 +1505,17 @@ Where this stops, and where Graviola remains ahead:
   proved for the counts the probes pass, with the induction over other
   counts argued. The AES key schedule and the algebra that joins GHASH's
   aggregated sum to the one-block recurrence are outside the kernels.
-- **Coverage.** Not proved: the X25519 ladder loop; the rest of the field
-  inversion (that the f and g, and the d and e,
-  bounds hold at every round's entry, since the targets prove one round
-  and not the loop of rounds; zeta's bound at each entry, argued, as
-  zeta moves by at most 2 a divstep, so |zeta| <= 1201 over 600 of them)
-  and the bound of 590 divsteps that makes its 600 enough, leaving f[4]
-  +-1 and so W the inverse, which is Bernstein and Yang's, argued;
+- **Field inversion.** [IronProof's integer enclosure](https://github.com/nervosys/IronProof/blob/6d4ccc2498863ba12db45fb35077ff7e365eb850/docs/RESULTS.md#curve25519-half-delta-divstep-bound-2026-12-16)
+  gives g = 0 by step 588 of 600 from `(zeta, f, g) = (-1, P, x)` for
+  canonical x. An independent [Lean proof](PROOFS.md#curve25519-inversion)
+  establishes that the implemented 600 steps suffice, proves P prime and
+  connects the packed equations to full-width steps. Each round preserves
+  `d*x ≡ f` and `e*x ≡ g` modulo P. Lean proves that the executable
+  arithmetic model returns the canonical inverse for nonzero reduced x
+  and zero for x = 0, including the limb carries and normalization.
+  Applying the separate contract proof to the compiled listing still
+  relies on the translation and uncertified solver evidence.
+- **Other coverage.** The proofs leave open the X25519 ladder loop,
   the IFMA kernels (P-256, P-384, X25519 and RSA) beyond the pieces the
   table above names, the AVX-512 IFMA
   Poly1305, which has no IronProof result, the code around the ChaCha20

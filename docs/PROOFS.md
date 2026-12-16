@@ -22,6 +22,38 @@ run with `crates/ic-ec/proofs/smt/run.sh` (the `mont-*.smt2` files are generated
 the [Bitwuzla](https://bitwuzla.github.io) binary on `PATH` (0.9.1 was used,
 the static Linux release, installed under `$HOME/.local`).
 
+## Curve25519 inversion
+
+The [fe64 proof and reproduction instructions](../scripts/fe64_proof_map/README.md)
+cover the four-limb x86-64 inversion in `ic-ec`. Lean proves that the field
+modulus is prime, three packed batches give 60 full-width divsteps, and
+the ten rounds preserve both coefficient congruences and finish with g = 0.
+The 600-step proof uses a rational polygon checked in Lean. IronProof's
+separate 588-step calculation gives a tighter upper bound.
+
+[`Fe64.run_spec`](../scripts/fe64_proof_map/Run.lean) takes four input
+words and proves that the executable arithmetic model returns the canonical
+inverse of every nonzero reduced input and maps zero to zero. The proof
+includes the conditional moves, wrapped low words, signed limb carries,
+normalization and output packing. It needs no solver results or assumptions
+about the rounds. The checker compares all five state values at each round
+against a temporary instrumented Rust build.
+
+[`Fe64.recorded`](../scripts/fe64_proof_map/Entry.lean) separately proves
+the result given the recorded round and output contracts. The archive
+checker matches the entry translation, packed instruction sequences and
+solver evidence to the v0.11.0 listing. Applying this result to machine
+code relies on the translators and IronProof's uncertified solver results.
+
+### Security scope
+
+The theorem establishes arithmetic correctness. The difficulty of recovering
+a scalar from a public point is a separate question. The
+[ECDLP explainer](https://ecdlp.live/subexponential) illustrates a proposed
+approach on a small example. A demonstration at that scale gives no recovery
+cost for Curve25519. The [UK NCSC's post-quantum migration guidance](https://www.ncsc.gov.uk/blogs/supporting-the-uk-through-the-migration-to-post-quantum-cryptography)
+addresses the distinct operational question of migrating deployed systems.
+
 ## What is proved
 
 | crate | function | property | domain |
