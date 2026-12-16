@@ -810,7 +810,7 @@ fn ssh_kdf_matches_cavp() {
 /// derives 128 bits with no SharedInfo, or 1024 bits under a 128-bit
 /// SharedInfo: five blocks under SHA-224, down to two under SHA-512. The
 /// SHA-512 group with SharedInfo has a 521-bit Z, a P-521 x-coordinate. The
-/// SHA-1 records are counted, as there is no SHA-1 here.
+/// SHA-1 records are counted, as no SHA-1 is offered for key derivation.
 #[test]
 fn x963_kdf_matches_cavp() {
     let mut tally = Tally::new();

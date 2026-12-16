@@ -43,6 +43,8 @@ extern crate std;
 pub mod blake2;
 #[cfg(not(ic_approved_only))]
 pub mod blake3;
+#[cfg(not(ic_approved_only))]
+pub mod sha1dc;
 // SHA-NI, behind runtime detection. See `sha2::x86`.
 #[allow(unsafe_code)]
 mod sha2;
@@ -53,6 +55,8 @@ pub mod sp800_185;
 pub use blake2::{blake2b_long, Blake2b, Blake2s};
 #[cfg(not(ic_approved_only))]
 pub use blake3::{Blake3, Blake3Reader};
+#[cfg(not(ic_approved_only))]
+pub use sha1dc::Sha1Dc;
 pub use sha2::{Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256};
 // HMAC fast paths on SHA-NI (SHA-256) and AVX2+BMI2 (64-bit SHA-2), for
 // `ic_mac`. Not API.
