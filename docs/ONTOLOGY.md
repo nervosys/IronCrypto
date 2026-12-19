@@ -129,12 +129,13 @@ degraded answer:
   are never offered as substitutes.
 - `NothingSatisfiesPolicy` — no algorithm, anywhere in the registry, meets
   these constraints. An `excluded` entry never counts, and nor does a
-  `planned` one with no published standard approving it: HQC, FrodoKEM and
-  FN-DSA are listed so that a request for one by name is answered, not so
-  that `recommend` sends a caller to find one elsewhere. FrodoKEM-1344 is
-  implemented (`frodokem-1344-shake`, `frodokem-1344-aes`) but belongs only
-  in a hybrid, so `recommend` drops it before ranking
-  (`select::NEVER_STANDALONE`) and never answers with it.
+  `planned` one with no published standard approving it: HQC and FN-DSA
+  are listed so that a request for one by name is answered, not so that
+  `recommend` sends a caller to find one elsewhere. FrodoKEM is implemented,
+  all twelve sets (`frodokem-640-shake` to `frodokem-1344-aes` and
+  `efrodokem-640-shake` to `efrodokem-1344-aes`), but belongs only in a
+  hybrid, so `recommend` drops every set before ranking
+  (`select::NEVER_STANDALONE`) and never answers with one.
 
 ### 3. Traverse — "what is this related to?"
 

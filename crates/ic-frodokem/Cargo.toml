@@ -1,6 +1,6 @@
 [package]
 name = "ic-frodokem"
-description = "FrodoKEM-1344 (SHAKE and AES), post-quantum key encapsulation from plain LWE, for IronCrypto; checked against the designers' known-answer tests, not FIPS approved, for use in a hybrid only"
+description = "FrodoKEM and eFrodoKEM at 640, 976 and 1344 (SHAKE and AES), post-quantum key encapsulation from plain LWE, for IronCrypto; checked against the designers' known-answer tests, not FIPS approved, for use in a hybrid only"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

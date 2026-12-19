@@ -1957,6 +1957,66 @@ ic_frodokem::FrodoKem1344Aes::decapsulate_slices(&sk, &ct, &mut secret)?;",
     Ok(())
 }
 
+/// The other FrodoKEM and eFrodoKEM sets: each example's calls, compiled
+/// from the same macro that writes the text compared with the registry, and
+/// the two secrets shown to agree. Each example declares its own `secret`,
+/// since the sets' shared secrets differ in length.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn frodokem_other_sets_examples_compile_and_match() -> Result<()> {
+    let mut rng = drbg::Rng::from_entropy(&[0x5c; 48], b"frodokem sets example")?;
+    macro_rules! frodo_example {
+        ($id:literal, $t:ident) => {{
+            let mut pk = vec![0u8; ic_frodokem::$t::PUBLIC_KEY_LEN];
+            let mut sk = vec![0u8; ic_frodokem::$t::SECRET_KEY_LEN];
+            ic_frodokem::$t::keygen_slices(&mut rng, &mut pk, &mut sk)?;
+            let mut ct = vec![0u8; ic_frodokem::$t::CIPHERTEXT_LEN];
+            let mut secret = [0u8; ic_frodokem::$t::SHARED_SECRET_LEN];
+            ic_frodokem::$t::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;
+            let sent = secret;
+            ic_frodokem::$t::decapsulate_slices(&sk, &ct, &mut secret)?;
+            assert_eq!(sent, secret, $id);
+            check_example(
+                $id,
+                concat!(
+                    "let mut pk = vec![0u8; ic_frodokem::",
+                    stringify!($t),
+                    "::PUBLIC_KEY_LEN];\n",
+                    "let mut sk = vec![0u8; ic_frodokem::",
+                    stringify!($t),
+                    "::SECRET_KEY_LEN];\n",
+                    "ic_frodokem::",
+                    stringify!($t),
+                    "::keygen_slices(&mut rng, &mut pk, &mut sk)?;\n",
+                    "let mut ct = vec![0u8; ic_frodokem::",
+                    stringify!($t),
+                    "::CIPHERTEXT_LEN];\n",
+                    "let mut secret = [0u8; ic_frodokem::",
+                    stringify!($t),
+                    "::SHARED_SECRET_LEN];\n",
+                    "ic_frodokem::",
+                    stringify!($t),
+                    "::encapsulate_slices(&mut rng, &pk, &mut ct, &mut secret)?;\n",
+                    "ic_frodokem::",
+                    stringify!($t),
+                    "::decapsulate_slices(&sk, &ct, &mut secret)?;",
+                ),
+            );
+        }};
+    }
+    frodo_example!("frodokem-640-shake", FrodoKem640Shake);
+    frodo_example!("frodokem-640-aes", FrodoKem640Aes);
+    frodo_example!("frodokem-976-shake", FrodoKem976Shake);
+    frodo_example!("frodokem-976-aes", FrodoKem976Aes);
+    frodo_example!("efrodokem-640-shake", EFrodoKem640Shake);
+    frodo_example!("efrodokem-640-aes", EFrodoKem640Aes);
+    frodo_example!("efrodokem-976-shake", EFrodoKem976Shake);
+    frodo_example!("efrodokem-976-aes", EFrodoKem976Aes);
+    frodo_example!("efrodokem-1344-shake", EFrodoKem1344Shake);
+    frodo_example!("efrodokem-1344-aes", EFrodoKem1344Aes);
+    Ok(())
+}
+
 /// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384: the example's calls,
 /// compiled, and the two secrets shown to agree.
 #[cfg(not(ic_approved_only))]

@@ -391,16 +391,30 @@ pub enum NoRecommendation {
     NothingSatisfiesPolicy,
 }
 
-/// Entries implemented here that are never an answer on their own:
-/// FrodoKEM-1344, whose shared secret belongs only in a hybrid that includes
-/// a classical (ECDH) share (its `frodokem-only-in-a-hybrid` constraint).
+/// Entries implemented here that are never an answer on their own: every
+/// FrodoKEM and eFrodoKEM set, whose shared secret belongs only in a hybrid
+/// that includes a classical (ECDH) share (their `frodokem-only-in-a-hybrid`
+/// constraint).
 /// [`recommend`] drops them before it ranks anything, so no policy and no
 /// exclusion makes one the primary, the alternative, or the algorithm
 /// `KnownButUnavailable` names. With Module-LWE excluded, post-quantum key
 /// agreement answers the hybrid that carries FrodoKEM-1344-SHAKE,
 /// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384, instead. They stay in the
 /// registry, where a request for one by name finds it.
-pub const NEVER_STANDALONE: &[&str] = &["frodokem-1344-shake", "frodokem-1344-aes"];
+pub const NEVER_STANDALONE: &[&str] = &[
+    "frodokem-640-shake",
+    "frodokem-640-aes",
+    "frodokem-976-shake",
+    "frodokem-976-aes",
+    "frodokem-1344-shake",
+    "frodokem-1344-aes",
+    "efrodokem-640-shake",
+    "efrodokem-640-aes",
+    "efrodokem-976-shake",
+    "efrodokem-976-aes",
+    "efrodokem-1344-shake",
+    "efrodokem-1344-aes",
+];
 
 /// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384, the hybrid key agreement
 /// offered only where a policy rules out the smaller ones.
@@ -2929,7 +2943,7 @@ mod exclusion_tests {
     /// would otherwise be the only thing left.
     #[test]
     fn unbuilt_post_quantum_schemes_are_never_an_answer() {
-        const UNBUILT: [&str; 4] = ["hqc", "frodokem", "fn-dsa", "classic-mceliece"];
+        const UNBUILT: [&str; 3] = ["hqc", "fn-dsa", "classic-mceliece"];
         use Assumption::*;
         let lattices = Assumptions::EMPTY.with(ModuleLwe).with(ModuleSis);
         let classical = Assumptions::EMPTY
@@ -2996,8 +3010,8 @@ mod exclusion_tests {
         );
     }
 
-    /// FrodoKEM-1344 is implemented but belongs only in a hybrid that is not
-    /// yet provided, so it is never an answer: not the primary, not the
+    /// FrodoKEM, every one of its twelve sets, is implemented but belongs
+    /// only in a hybrid, so no set is ever an answer: not the primary, not the
     /// alternative, not the algorithm to obtain elsewhere, under any intent,
     /// any policy (FIPS or not, either ranking, any AES-hardware setting, any
     /// quantum floor) and any exclusion. With Module-LWE excluded it is the
@@ -3005,6 +3019,23 @@ mod exclusion_tests {
     /// `NothingSatisfiesPolicy`.
     #[test]
     fn frodokem_is_never_recommended() {
+        // Every FrodoKEM set is filtered, not only the ones named when the
+        // list was written: a set added to the registry and not to the list
+        // would otherwise be recommendable, FrodoKEM-640 among them.
+        let family: std::vec::Vec<&str> = crate::REGISTRY
+            .iter()
+            .filter(|e| e.family == "FrodoKEM")
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(family.len(), 12, "{family:?}");
+        for id in &family {
+            assert!(
+                NEVER_STANDALONE.contains(id),
+                "{id} is not in NEVER_STANDALONE"
+            );
+        }
+        assert_eq!(NEVER_STANDALONE.len(), family.len());
+
         use Assumption::*;
         let lattices = Assumptions::EMPTY.with(ModuleLwe).with(ModuleSis);
         let classical = Assumptions::EMPTY

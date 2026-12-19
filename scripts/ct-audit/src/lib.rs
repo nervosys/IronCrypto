@@ -176,6 +176,40 @@ pub fn ct_frodo_verify_select(
     ic_frodokem::ct_probes::verify_select(packed, words, k, s, out)
 }
 
+// The other FrodoKEM sets' tables and (D, B), and FrodoKEM-640's comparison
+// of 15-bit packed entries. eFrodoKEM shares each with the salted set of its
+// size.
+#[no_mangle]
+pub fn ct_frodo_sample_976(r: u16) -> u16 {
+    ic_frodokem::ct_probes::sample_976(r)
+}
+
+#[no_mangle]
+pub fn ct_frodo_sample_640(r: u16) -> u16 {
+    ic_frodokem::ct_probes::sample_640(r)
+}
+
+#[no_mangle]
+pub fn ct_frodo_decode_976(c: u16) -> u8 {
+    ic_frodokem::ct_probes::decode_976(c)
+}
+
+#[no_mangle]
+pub fn ct_frodo_decode_640(c: u16) -> u8 {
+    ic_frodokem::ct_probes::decode_640(c)
+}
+
+#[no_mangle]
+pub fn ct_frodo_verify_select_640(
+    packed: &[u8; 15],
+    words: &[u16; 8],
+    k: &[u8; 16],
+    s: &[u8; 16],
+    out: &mut [u8; 16],
+) {
+    ic_frodokem::ct_probes::verify_select_640(packed, words, k, s, out)
+}
+
 #[no_mangle]
 pub fn ct_select_u32(flag: u8, a: u32, b: u32) -> u32 {
     ic_core::ct::select_u32(ic_core::ct::Choice::from_u8(flag), a, b)

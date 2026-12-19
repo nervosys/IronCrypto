@@ -111,9 +111,9 @@ pub enum Assumption {
     /// entry; nothing implemented rests on it.
     Ntru,
     /// Plain learning with errors, over an unstructured matrix. For
-    /// FrodoKEM: the implemented `frodokem-1344-shake` and
-    /// `frodokem-1344-aes`, which are never recommended, and the planned
-    /// `frodokem` entry for the smaller sets.
+    /// FrodoKEM: the twelve implemented sets (`frodokem-640-shake` to
+    /// `efrodokem-1344-aes`), which are never recommended, and the hybrid
+    /// built on FrodoKEM-1344-SHAKE.
     Lwe,
     /// Syndrome decoding of quasi-cyclic codes in the Hamming metric. For the
     /// planned `hqc` entry; nothing implemented rests on it.
@@ -584,9 +584,18 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
     ("ml-dsa-87", &[Assumption::ModuleLwe, Assumption::ModuleSis]),
     // the post-quantum schemes the registry lists without implementing
     ("fn-dsa", &[Assumption::Ntru]),
-    ("frodokem", &[Assumption::Lwe]),
     ("frodokem-1344-shake", &[Assumption::Lwe]),
     ("frodokem-1344-aes", &[Assumption::Lwe]),
+    ("frodokem-640-shake", &[Assumption::Lwe]),
+    ("frodokem-640-aes", &[Assumption::Lwe]),
+    ("frodokem-976-shake", &[Assumption::Lwe]),
+    ("frodokem-976-aes", &[Assumption::Lwe]),
+    ("efrodokem-640-shake", &[Assumption::Lwe]),
+    ("efrodokem-640-aes", &[Assumption::Lwe]),
+    ("efrodokem-976-shake", &[Assumption::Lwe]),
+    ("efrodokem-976-aes", &[Assumption::Lwe]),
+    ("efrodokem-1344-shake", &[Assumption::Lwe]),
+    ("efrodokem-1344-aes", &[Assumption::Lwe]),
     ("hqc", &[Assumption::QcSyndromeDecoding]),
     ("classic-mceliece", &[Assumption::GoppaDecoding]),
     // RSA
@@ -1243,18 +1252,27 @@ mod tests {
     /// The assumptions added for the post-quantum schemes this build does not
     /// contain: each is reachable by its id, and reaches exactly its one
     /// scheme, none of which has code here. Plain LWE is the exception, since
-    /// FrodoKEM-1344 is implemented: it reaches the planned entry for the
-    /// smaller sets, the two FrodoKEM-1344 variants, and the three-way hybrid
-    /// built on the SHAKE one, and nothing else.
+    /// FrodoKEM is implemented: it reaches the twelve FrodoKEM and eFrodoKEM
+    /// sets and the three-way hybrid built on FrodoKEM-1344-SHAKE, and
+    /// nothing else.
     #[test]
     fn the_unbuilt_schemes_assumptions_reach_only_them() {
         assert_eq!(Assumption::from_id("lwe"), Some(Assumption::Lwe));
         assert_eq!(
             ids(Assumption::Lwe),
             [
-                "frodokem",
                 "frodokem-1344-shake",
                 "frodokem-1344-aes",
+                "frodokem-640-shake",
+                "frodokem-640-aes",
+                "frodokem-976-shake",
+                "frodokem-976-aes",
+                "efrodokem-640-shake",
+                "efrodokem-640-aes",
+                "efrodokem-976-shake",
+                "efrodokem-976-aes",
+                "efrodokem-1344-shake",
+                "efrodokem-1344-aes",
                 "mlkem1024-frodokem1344-ecdh-p384"
             ]
         );

@@ -300,8 +300,9 @@ static CASTS: &[Cast] = &[
     ("hpke-ml-kem-512", ic_hpke::pq::HpkeMlKem512::self_test),
     #[cfg(not(ic_approved_only))]
     ("x-wing", ic_hpke::xwing::XWing::self_test),
-    // FrodoKEM-1344: each runs the designers' known-answer case 0 through
-    // key generation, encapsulation and decapsulation.
+    // FrodoKEM and eFrodoKEM, every set: each runs the designers'
+    // known-answer case 0 through key generation, encapsulation and
+    // decapsulation.
     #[cfg(not(ic_approved_only))]
     (
         "frodokem-1344-shake",
@@ -309,6 +310,44 @@ static CASTS: &[Cast] = &[
     ),
     #[cfg(not(ic_approved_only))]
     ("frodokem-1344-aes", ic_frodokem::FrodoKem1344Aes::self_test),
+    #[cfg(not(ic_approved_only))]
+    (
+        "frodokem-640-shake",
+        ic_frodokem::FrodoKem640Shake::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    ("frodokem-640-aes", ic_frodokem::FrodoKem640Aes::self_test),
+    #[cfg(not(ic_approved_only))]
+    (
+        "frodokem-976-shake",
+        ic_frodokem::FrodoKem976Shake::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    ("frodokem-976-aes", ic_frodokem::FrodoKem976Aes::self_test),
+    #[cfg(not(ic_approved_only))]
+    (
+        "efrodokem-640-shake",
+        ic_frodokem::EFrodoKem640Shake::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    ("efrodokem-640-aes", ic_frodokem::EFrodoKem640Aes::self_test),
+    #[cfg(not(ic_approved_only))]
+    (
+        "efrodokem-976-shake",
+        ic_frodokem::EFrodoKem976Shake::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    ("efrodokem-976-aes", ic_frodokem::EFrodoKem976Aes::self_test),
+    #[cfg(not(ic_approved_only))]
+    (
+        "efrodokem-1344-shake",
+        ic_frodokem::EFrodoKem1344Shake::self_test,
+    ),
+    #[cfg(not(ic_approved_only))]
+    (
+        "efrodokem-1344-aes",
+        ic_frodokem::EFrodoKem1344Aes::self_test,
+    ),
     #[cfg(not(ic_approved_only))]
     (
         "mlkem1024-p384",
@@ -1117,7 +1156,7 @@ fn argon2i_self_test() -> Result<()> {
 /// three more with `--cfg ic_experimental`, the information-theoretic
 /// constructions.
 #[cfg(all(not(ic_approved_only), not(ic_experimental)))]
-pub const TEST_COUNT: usize = 160;
+pub const TEST_COUNT: usize = 170;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1125,7 +1164,7 @@ pub const TEST_COUNT: usize = 160;
 /// three more with `--cfg ic_experimental`, the information-theoretic
 /// constructions.
 #[cfg(all(not(ic_approved_only), ic_experimental))]
-pub const TEST_COUNT: usize = 163;
+pub const TEST_COUNT: usize = 173;
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
@@ -1276,11 +1315,11 @@ const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
 #[cfg(all(not(ic_approved_only), not(ic_experimental)))]
-const INTEGRITY_TAG: &str = "f974c903f2cf79a83237b5313e2dcaf7cbd3157897fe404cfc0fa38b4e547531";
+const INTEGRITY_TAG: &str = "4b0db4e404c3d7058c2fb0cc7d617517e0f31c78c82156552fda84605bdf7469";
 /// The expected integrity tag over the CAST table of an `ic_experimental`
 /// build, which adds the information-theoretic constructions' tests.
 #[cfg(all(not(ic_approved_only), ic_experimental))]
-const INTEGRITY_TAG: &str = "1820763c26ae809f37b37babfdbe9e333a29cafb9dccbed758e91eb27fe55e29";
+const INTEGRITY_TAG: &str = "272f563f428c07150fbd593330fc984f7e5dd49f52434f69082f270103e539a2";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
 #[cfg(ic_approved_only)]
