@@ -1513,8 +1513,18 @@ Where this stops, and where Graviola remains ahead:
   `d*x ≡ f` and `e*x ≡ g` modulo P. Lean proves that the executable
   arithmetic model returns the canonical inverse for nonzero reduced x
   and zero for x = 0, including the limb carries and normalization.
-  Applying the separate contract proof to the compiled listing still
-  relies on the translation and uncertified solver evidence.
+  A second Lean proof follows the 21-word stack frame and the caller's
+  final reduction. Matching that model to the v0.11.0 listing trusts the
+  Python translation. Unpatched IronProof `6d4ccc2` checked LRAT
+  certificates for 265 of 266 caller queries before query 266 exceeded
+  6,144 MiB; with the Lean-proved `signed_unit` and `signed_tail`
+  multiplier encodings (`SignedUnit.lean`), `scripts/fe64_proof_map/certify.py`
+  independently LRAT-checks all 266/266 caller and 1,863/1,863 round QF_BV
+  stage queries (2,129/2,129 total) under the original 256 MiB cap. The
+  `QF_NIA` integer composition between round stages, and the `normalize`
+  and `normalize_range` obligations, are proved in Lean against the pinned
+  targets (`Fe64.round_composition`, `Fe64.round_stage_obligations`,
+  `Fe64.normalize_composition`, `Fe64.normalize_range_composition`).
 - **Other coverage.** The proofs leave open the X25519 ladder loop,
   the IFMA kernels (P-256, P-384, X25519 and RSA) beyond the pieces the
   table above names, the AVX-512 IFMA

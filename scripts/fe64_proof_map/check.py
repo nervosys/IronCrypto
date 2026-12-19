@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+import compose_spec
 import mapping
 import recording
 
@@ -16,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[1] / "crates/ic-ec/src/fe64/inv.rs"
 P = 2**255 - 19
 RADIX = 2**62
+RUST_DIGEST = "055891dc5f61ca97c9c1ef41108c2766f05ff4385c2f4217d2bdc5df43adcd79"
 
 
 def require(value, message):
@@ -42,6 +44,10 @@ def check_targets(root):
     mapping.check(json.loads(round_spec), (HERE / "Inverse.lean").read_text(encoding="utf-8"))
     mapping.caller(json.loads(caller))
     print("IronProof targets matched the packed equations, matrix, row updates and caller")
+    # The composition proofs' statements, generated afresh from the round,
+    # normalize and normalize_range targets and compared byte for byte.
+    compose_spec.check_targets(root, HERE)
+    print("RoundSpec.lean and NormalizeSpec.lean matched the round, normalize and normalize_range targets")
 
 
 def check_bound(root):
@@ -61,18 +67,38 @@ def check_lean(lean, mathlib, traces):
         paths = [lake / "build/lib/lean", *sorted(lake.glob("packages/*/.lake/build/lib/lean"))]
         env["LEAN_PATH"] = os.pathsep.join(map(str, paths))
     expected = {
+        "SignedUnit": (
+            "'Fe64.signed_unit' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+            "'Fe64.signed_tail' depends on axioms: [propext, Classical.choice, Quot.sound]"
+        ),
         "Bound": "'Fe64.inverse' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "Entry": "'Fe64.recorded' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "Compute": "'Fe64.machine_spec' depends on axioms: [propext, Classical.choice, Quot.sound]",
         "Run": "'Fe64.run_spec' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "Suffix": "'Fe64.callerOutput' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "Listing": "'Fe64.listing_spec' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "RoundPre": "'Fe64.round_stage_preconditions' depends on axioms: [propext, Classical.choice, Quot.sound]",
+        "RoundCompose": (
+            "'Fe64.round_stage_obligations' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+            "'Fe64.round_composition' depends on axioms: [propext, Classical.choice, Quot.sound]"
+        ),
+        "NormalizeCompose": (
+            "'Fe64.normalize_composition' does not depend on any axioms\n"
+            "'Fe64.normalize_range_composition' depends on axioms: [propext, Classical.choice, Quot.sound]"
+        ),
     }
+    for path in sorted(HERE.glob("*.lean")):
+        compose_spec.check_forbidden(path)
     if Path(lean).is_file():
         lean = str(Path(lean).resolve())
     # Compile from source in dependency order, never consume stale project objects.
     with tempfile.TemporaryDirectory() as out:
         env["LEAN_PATH"] = os.pathsep.join(filter(None, [out, env.get("LEAN_PATH")]))
-        modules = ("Inverse", "Polygon", "Bound", "Entry", "Packed", "Product",
-                   "Compute", "Select", "Carry", "Output", "Run")
+        modules = ("SignedUnit", "Inverse", "Polygon", "Bound", "Entry", "Packed", "Product",
+                   "Compute", "Select", "Carry", "Pairs", "Output", "Run", "Suffix", "Listing",
+                   # IronProof's integer composition obligations, in Lean core alone.
+                   "ComposeLib", "RoundSpec", "RoundPre", "RoundMatrix", "RoundFg", "RoundDe",
+                   "RoundCompose", "NormalizeSpec", "NormalizeCompose")
         for module in modules:
             result = subprocess.run([lean, "-o", str(Path(out) / (module + ".olean")),
                                      module + ".lean"], cwd=HERE, env=env,
@@ -84,11 +110,16 @@ def check_lean(lean, mathlib, traces):
 
         # The private Rust routine expects canonical inputs. Also test the
         # caller's reduction for every noncanonical 255-bit value and bit 255.
-        cases = list(traces) + [P+i for i in range(19)] + [2**255+x for x in (0, 1, P-1, P, P+18)]
+        cases = caller_cases(traces)
         result = subprocess.run([lean, "--run", "Compare.lean"], cwd=HERE, env=env,
                                 input="".join(f"{x}\n" for x in cases), encoding="utf-8",
                                 stdout=subprocess.PIPE, check=True)
         check_states(traces, cases, result.stdout.splitlines())
+
+
+def caller_cases(traces):
+    values = [*traces, *range(P, 2**255)]
+    return [x + bit for bit in (0, 2**255) for x in values]
 
 
 def check_states(traces, cases, output):
@@ -180,18 +211,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ironproof", type=Path, help="also cross-check IronProof targets and the 588-step bound")
     parser.add_argument("--recording", type=Path, help="also audit the v0.11.0 evidence directory")
+    parser.add_argument("--listing", type=Path, help="check the pinned listing without solver logs")
     parser.add_argument("--mathlib", type=Path, help="built mathlib checkout (otherwise LEAN_PATH)")
     parser.add_argument("--lean", default="lean")
     parser.add_argument("--rust-only", action="store_true", help="only run differential tests")
     args = parser.parse_args()
-    if args.rust_only and (args.ironproof or args.recording):
+    if args.rust_only and (args.ironproof or args.recording or args.listing):
         parser.error("--rust-only cannot be combined with external checks")
+    if args.recording and args.listing:
+        parser.error("--recording already checks the listing")
     if args.recording and not args.ironproof:
         parser.error("--recording requires --ironproof")
-    source = pinned(SOURCE, "055891dc5f61ca97c9c1ef41108c2766f05ff4385c2f4217d2bdc5df43adcd79")
+    source = pinned(SOURCE, RUST_DIGEST)
     traces = check_rust(source)
     if not args.rust_only:
         check_lean(args.lean, args.mathlib, traces)
+        if args.listing:
+            recording.pinned_listing(args.listing)
         if args.ironproof:
             check_targets(args.ironproof)
             check_bound(args.ironproof)

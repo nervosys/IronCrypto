@@ -3,6 +3,7 @@ import ast
 from collections import Counter
 import hashlib
 import json
+import listing
 import re
 import struct
 from pathlib import Path
@@ -181,6 +182,7 @@ def check_steps(asm, source):
         ("rsi", "r12", "r8", "r13", "rcx", "r11", "rbp", "rbx"),
         ("r9", "r13", "r10", "r15", "rax", "rbx", "r14", "r8"),
     ]
+    batches = []
     for i, (z, f, g, nz, nf, ng, minus, dec) in zip(starts, layouts):
         actual = [" ".join(s.split()) for s in body[i+1:body.index("#NO_APP", i)] if s]
         expected = [".p2align 6"]
@@ -194,6 +196,7 @@ def check_steps(asm, source):
             ])
             z, f, g, nz, nf, ng = nz, nf, ng, z, f, g
         require(actual == expected, "packed instruction or register mismatch")
+        batches.append(((z, f, g, nz, nf, ng, minus, dec), actual[1:]))
     require("""def cmovStep (w : State) : State :=
   let plus := wrap (w.g + w.f)
   let minus := wrap (w.g - w.f)
@@ -204,14 +207,26 @@ def check_steps(asm, source):
   let z := if 0 ≤ w.z then nextZ else swapZ
   let even := w.g % 2 = 0
   ⟨if even then nextZ else z, if even then w.f else f, (if even then wrap w.g else g) / 2⟩""" in source, "packed step translation differs from Lean")
+    return batches
+
+
+def check_listing(asm):
+    entry = Path(__file__).with_name("Entry.lean").read_text(encoding="utf-8")
+    require(translate(asm) in entry, "entry translation differs from Lean")
+    batches = check_steps(asm, Path(__file__).with_name("Select.lean").read_text(encoding="utf-8"))
+    return listing.check(asm, batches)
+
+
+def pinned_listing(path):
+    asm = path.read_bytes()
+    require(hashlib.sha256(asm).hexdigest() == LISTING, "unexpected release listing")
+    caller, body = check_listing(asm.decode())
+    print(f"Listing matched {caller} caller and {body} round instructions")
+    return asm.decode()
 
 
 def audit(directory, root):
-    asm = (directory / "ct-audit.x86_64.intel.s").read_bytes()
-    require(hashlib.sha256(asm).hexdigest() == LISTING, "unexpected release listing")
-    source = Path(__file__).with_name("Entry.lean").read_text(encoding="utf-8")
-    require(translate(asm.decode()) in source, "entry translation differs from Lean")
-    check_steps(asm.decode(), Path(__file__).with_name("Select.lean").read_text(encoding="utf-8"))
+    pinned_listing(directory / "ct-audit.x86_64.intel.s")
     for name, key, action in (("invert", CALLER, "prove"), ("round", ROUND, "reuse")):
         plan, = json.loads((directory / f"{name}-plan.json").read_bytes())["plan"]
         require((plan["target"], plan["action"], plan["key"]) == (PREFIX+name, action, key),

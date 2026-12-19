@@ -48,17 +48,17 @@ theorem selected20 {i z : ℤ} (x y : ℤ) (h : Control i z) (limit : i + 20 ≤
   simp only [selectedBlock, block, run20, eq, readWords, unpack, true_and]
   exact c
 
-def selectedMatrix (s : State) : ℤ × Matrix :=
-  let a := selectedBlock s.z (s.f%R) (s.g%R)
+def selectedFrom (z x y : ℤ) : ℤ × Matrix :=
+  let a := selectedBlock z x y
   let b := selectedBlock a.z a.x a.y
   let c := selectedBlock b.z b.x b.y
   (c.z, assembled a.mat b.mat c.mat)
 
-theorem selected60 {s : State} {i : ℤ} (h : Control i s.z) (limit : i+60 ≤ 600) :
-    selectedMatrix s = run60 s ∧ Control (i+60) (run60 s).1 := by
-  let a := block s.z (s.f%R) (s.g%R)
+theorem selectedFrom_spec {z i : ℤ} (x y : ℤ) (h : Control i z) (limit : i+60 ≤ 600) :
+    selectedFrom z x y = runFrom z x y ∧ Control (i+60) (runFrom z x y).1 := by
+  let a := block z x y
   let b := block a.z a.x a.y
-  obtain ⟨e1,c1⟩ := selected20 (s.f%R) (s.g%R) h (by omega)
+  obtain ⟨e1,c1⟩ := selected20 x y h (by omega)
   change Control (i+20) a.z at c1
   obtain ⟨e2,c2⟩ := selected20 a.x a.y c1 (by omega)
   change Control (i+20+20) b.z at c2
@@ -66,7 +66,13 @@ theorem selected60 {s : State} {i : ℤ} (h : Control i s.z) (limit : i+60 ≤ 6
   rw [show i+20+20+20 = i+60 by omega] at c3
   unfold a at e2
   unfold b a at e3 c3
-  simp only [selectedMatrix,run60,e1,e2,e3,true_and]
+  simp only [selectedFrom,runFrom,e1,e2,e3,true_and]
   exact c3
+
+def selectedMatrix (s : State) := selectedFrom s.z (s.f%R) (s.g%R)
+
+theorem selected60 {s : State} {i : ℤ} (h : Control i s.z) (limit : i+60 ≤ 600) :
+    selectedMatrix s = run60 s ∧ Control (i+60) (run60 s).1 :=
+  selectedFrom_spec _ _ h limit
 
 end Fe64

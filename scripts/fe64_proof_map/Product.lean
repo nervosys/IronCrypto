@@ -59,11 +59,13 @@ def block (z x y : ℤ) : Block :=
   let m := negated w.mat
   ⟨w.low.z,lowWord m.u m.v x y,lowWord m.q m.r x y,m⟩
 
-def run60 (s : State) : ℤ × Matrix :=
-  let a := block s.z (s.f%R) (s.g%R)
+def runFrom (z x y : ℤ) : ℤ × Matrix :=
+  let a := block z x y
   let b := block a.z a.x a.y
   let c := block b.z b.x b.y
   (c.z, assembled a.mat b.mat c.mat)
+
+def run60 (s : State) := runFrom s.z (s.f%R) (s.g%R)
 
 theorem blockSpec {s : State} {x y k : ℤ} (odd : s.f%2 = 1)
     (d : k ∣ 2^44)
@@ -90,14 +92,13 @@ theorem blockEntry {z x y : ℤ} (odd : x%2 = 1) :
   simp only [block]
   exact run20_spec odd
 
-theorem run60_spec {s : State} (odd : s.f%2 = 1) :
-    Schedule s (run60 s).1 (run60 s).2 ∧ Rows R (run60 s).2 := by
-  let a := block s.z (s.f%R) (s.g%R)
+theorem runFrom_spec {s : State} {x y : ℤ} (odd : s.f%2 = 1)
+    (hx : x ≡ s.f [ZMOD R]) (hy : y ≡ s.g [ZMOD R]) :
+    Schedule s (runFrom s.z x y).1 (runFrom s.z x y).2 ∧ Rows R (runFrom s.z x y).2 := by
+  let a := block s.z x y
   let b := block a.z a.x a.y
   let c := block b.z b.x b.y
-  have hx : s.f%R ≡ s.f [ZMOD R] := Int.emod_emod _ _
-  have hy : s.g%R ≡ s.g [ZMOD R] := Int.emod_emod _ _
-  obtain ⟨first,fa,za,oa,xa,ya⟩ := blockSpec (k:=2^40) (s:=s) (x:=s.f%R) (y:=s.g%R)
+  obtain ⟨first,fa,za,oa,xa,ya⟩ := blockSpec (k:=2^40) (s:=s) (x:=x) (y:=y)
     odd (by decide) (hx.of_dvd (by decide)) (hy.of_dvd (by decide))
   change a.z = _ at za
   change a.x ≡ _ [ZMOD (2:ℤ)^40] at xa
@@ -108,10 +109,14 @@ theorem run60_spec {s : State} (odd : s.f%2 = 1) :
   change b.x ≡ _ [ZMOD B] at xb
   have parity : b.x%2 = 1 := Eq.trans (xb.of_dvd (by decide : (2:ℤ) ∣ B)) ob
   obtain ⟨third,fc⟩ := blockEntry (z:=b.z) (y:=b.y) parity
-  simp only [run60]
-  exact ⟨⟨s.f%R,s.g%R,a.z,a.x,a.y,b.z,b.x,b.y,a.mat,b.mat,c.mat,hx,hy,first,
-    lowShift a.mat.u a.mat.v (s.f%R) (s.g%R) (2^40) (by decide),lowShift a.mat.q a.mat.r (s.f%R) (s.g%R) (2^40) (by decide),
+  simp only [runFrom]
+  exact ⟨⟨x,y,a.z,a.x,a.y,b.z,b.x,b.y,a.mat,b.mat,c.mat,hx,hy,first,
+    lowShift a.mat.u a.mat.v x y (2^40) (by decide),lowShift a.mat.q a.mat.r x y (2^40) (by decide),
     second,lowShift b.mat.u b.mat.v a.x a.y B (by decide),lowShift b.mat.q b.mat.r a.x a.y B (by decide),
     third,rfl⟩, rows60 fa fb fc⟩
+
+theorem run60_spec {s : State} (odd : s.f%2 = 1) :
+    Schedule s (run60 s).1 (run60 s).2 ∧ Rows R (run60 s).2 :=
+  runFrom_spec (x:=s.f%R) (y:=s.g%R) odd (Int.emod_emod _ _) (Int.emod_emod _ _)
 
 end Fe64
