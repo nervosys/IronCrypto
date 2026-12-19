@@ -3,6 +3,20 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
+## Unreleased
+
+### Fixed
+
+- **HKDF-SHA-384 left the last word of a block of output in dead stack**,
+  without `std`, in an unoptimised build without debug information: the
+  configuration the 0.11.0 publication record lists as unresolved, which
+  reproduced on 0.10.2. SHA-2's finalizers converted the digest with
+  `to_be_bytes` in their own frame, which an unoptimised build does not
+  inline and whose temporaries kept the last word converted. They now
+  convert in a function of their own and, unoptimised, scrub the stack it
+  used; optimised builds are unchanged. `scripts/check.sh` now runs the
+  ic-kdf residue test in that configuration as well.
+
 ## 0.11.0
 
 ### Added

@@ -145,6 +145,13 @@ for crate in ic-cipher ic-core ic-drbg ic-ec ic-fips ic-frodokem ic-hash ic-hpke
     echo "-- $crate"
     cargo test -p "$crate" --no-default-features
 done
+# Without debug information an unoptimised build lays its frames out
+# differently, and in that layout HKDF-SHA-384 left the last word of its
+# output where the default profile's later frames happen to overwrite it
+# (docs/CONSTANT_TIME.md, "SHA-2's digest conversion, unoptimised").
+echo "-- ic-kdf no_std residue, unoptimised without debug information"
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+    cargo test -p ic-kdf --no-default-features --test no_std_residue
 # What dead stack keeps without std depends on the optimiser, so these run
 # optimised as well: the ic-rsa one only so, and the ic-ec and ic-kdf ones
 # catch in release what the unoptimised build hides (docs/CONSTANT_TIME.md,

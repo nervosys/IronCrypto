@@ -593,10 +593,47 @@ impl Core256 {
         // state. They used to be wiped here as well, so every hash wiped its
         // state twice; HMAC finishes two hashes per tag, so that was four
         // wipes of 96 bytes where two do the same job.
-        for (o, w) in out.chunks_mut(4).zip(self.h.iter()) {
-            o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
-        }
+        be32_into(&self.h, out);
+        scrub_conversion();
     }
+}
+
+// Unoptimised, `to_be_bytes` and the functions it calls are not inlined, and
+// each conversion leaves the bytes it made in temporaries and dead frames:
+// after a finalizer, the digest's last word. Without `std`, where nothing
+// else scrubs the stack, that was the last eight bytes of HKDF-SHA-384's
+// final block of output, wherever no later frame happened to land on them
+// (docs/CONSTANT_TIME.md, "HMAC, SHA-2 and HPKE residue"). The temporaries
+// were in the finalizer's own frame, beyond the reach of a scrub it runs,
+// so the finalizers convert in `be32_into` and `be64_into`, which are not
+// inlined there, and then scrub the stack below them. Writing the bytes by
+// shifting instead only left the whole word in a spill slot. Optimised, the
+// conversions are inlined to byte swaps and no scrub is compiled.
+
+/// The words' bytes, most significant first, into `out`, as many as it
+/// holds (a truncated digest takes fewer). See above.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn be32_into(words: &[u32], out: &mut [u8]) {
+    for (o, w) in out.chunks_mut(4).zip(words) {
+        o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
+    }
+}
+
+/// As [`be32_into`], for 64-bit words.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn be64_into(words: &[u64], out: &mut [u8]) {
+    for (o, w) in out.chunks_mut(8).zip(words) {
+        o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
+    }
+}
+
+/// Unoptimised, clear the stack a conversion just used. See above.
+#[inline(always)]
+fn scrub_conversion() {
+    #[cfg(debug_assertions)]
+    ic_core::stack_scrub::<1024>();
 }
 
 /// The padded final block or two of a SHA-256 message: `rest`, the bytes
@@ -1065,9 +1102,8 @@ impl Core512 {
         }
         self.buf[112..].copy_from_slice(&bit_len.to_be_bytes());
         Self::compress_hw(&mut self.h, &mut self.w, &self.buf);
-        for (o, w) in out.chunks_mut(8).zip(self.h.iter()) {
-            o.copy_from_slice(&w.to_be_bytes()[..o.len()]);
-        }
+        be64_into(&self.h, out);
+        scrub_conversion();
     }
 
     /// The chaining value after all of `data`, padded, from the starting

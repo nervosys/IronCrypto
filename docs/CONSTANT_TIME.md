@@ -8749,3 +8749,58 @@ rejection on every single new probe: injecting a secret-dependent branch into
 each of the 29 kernels failed all 29 corresponding probes on x86-64 and all 9
 `PQ_ENCODE_64` probes on aarch64, and injecting an uncleared stack store into
 `scan16_p256_asm` additionally tripped `STACK_CLEAN` on `ct_p256_proj_scan16`.
+
+## SHA-2's digest conversion, unoptimised, 2026-12-18
+
+The 0.11.0 publication record (docs/export/) lists one finding as
+unresolved: with debug information turned off in the dev and test profiles,
+`ic-kdf`'s `no_std_residue` test found bytes of HKDF-SHA-384's third block of
+output in dead stack after `derive` returned. It reproduced on 0.10.2, and
+with the default debug information the test passed.
+
+### What was left, and where
+
+Instrumenting the test's image showed two adjacent copies of the same eight
+bytes: bytes 40 to 47 of `T(3)`, the last word of the SHA-384 digest, in
+big-endian order. That is a `u64::to_be_bytes` result. `Core512::finalize_into`
+converted each word of the chaining value with `to_be_bytes`, and in an
+unoptimised build neither it nor the functions it calls (`to_be`,
+`to_ne_bytes`) is inlined, so each conversion leaves its bytes in
+temporaries. The last conversion is the digest's last word, and nothing
+wipes it. Whether a later frame overwrites it depends only on layout:
+debug information changes how an unoptimised build lays out its frames, and
+with it on, a later frame happened to land on those bytes. Adding a marker
+local to a few frames moved them enough that the test passed without any
+fix, so the default profile's pass was luck. SHA-256 does the same with
+four-byte words, which the test's eight-byte runs do not see.
+
+### What did not work
+
+- **Wiping the converted array** (`let mut b = w.to_be_bytes(); ...;
+  b.zeroize()`): the copies made inside the callees, and the call's own
+  temporary, were still there.
+- **Shifting each byte out of the word** instead of converting: the bytes
+  form went, and the whole word, as the schedule-word form the test also
+  looks for, was left in a spill slot instead, under both profiles.
+- **`ic_core::stack_scrub` at the end of `finalize_into`**: a scrub clears
+  only the stack below the frame it runs in, and the temporaries were in
+  `finalize_into`'s own frame.
+
+### What changed
+
+The finalizers convert in `be32_into` and `be64_into`, which are
+`inline(never)` when debug assertions are on and `inline(always)` otherwise,
+and then call `scrub_conversion`, which in the same builds clears the 1 KiB
+below the finalizer, where those functions' frames and their callees' were.
+Optimised, the conversion is inlined into the finalizer exactly as before
+and no scrub is compiled.
+
+### Evidence
+
+- The test passes with debug information off and on, without `std`.
+- Removing the scrub, or inlining the conversion back into the finalizer,
+  brings the residue back with debug information off: the same two copies
+  of `T(3)`'s last word.
+- `scripts/check.sh` runs the test with debug information off as well, so
+  the layout that showed the residue is checked from now on.
+
