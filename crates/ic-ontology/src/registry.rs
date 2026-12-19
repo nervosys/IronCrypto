@@ -8,11 +8,27 @@
 
 use crate::types::*;
 
-const EXPERIMENTAL_STATUS: ImplStatus = if cfg!(ic_approved_only) {
-    ImplStatus::Excluded
-} else {
+/// Whether the experimental information-theoretic constructions are in this
+/// build: only with `--cfg ic_experimental`, and never with
+/// `--cfg ic_approved_only`.
+const EXPERIMENTAL_BUILT: bool = cfg!(ic_experimental) && !cfg!(ic_approved_only);
+
+/// Their status: `Experimental` where they are built, `Excluded` where their
+/// code is left out.
+const EXPERIMENTAL_STATUS: ImplStatus = if EXPERIMENTAL_BUILT {
     ImplStatus::Experimental
+} else {
+    ImplStatus::Excluded
 };
+
+/// Their `rust_path` or `example`, or `""` where their code is left out.
+const fn if_experimental(text: &'static str) -> &'static str {
+    if EXPERIMENTAL_BUILT {
+        text
+    } else {
+        ""
+    }
+}
 
 const EXPERIMENT_ONLY: Constraint = Constraint {
     id: "not-interoperability-tested",
@@ -3338,8 +3354,8 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         ],
         edges: &[],
         performance: Performance::Slow,
-        rust_path: if_built("ic_core::its::Toeplitz"),
-        example: if_built("ic_core::its::extract(input, seed, evidence, &mut out)?;"),
+        rust_path: if_experimental("ic_core::its::extract"),
+        example: if_experimental("ic_core::its::extract(input, seed, evidence, &mut out)?;"),
         notes: "Experimental. The length in bytes of the public seed is the sum of the input and output lengths. The last bit is ignored.",
     },
     Entry {
@@ -3388,8 +3404,8 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         ],
         edges: &[Edge { relation: Relation::PairsWith, target: "one-time-pad" }],
         performance: Performance::Fast,
-        rust_path: if_built("ic_core::its::WegmanCarter"),
-        example: if_built("receiver.open(&frame, body)?;"),
+        rust_path: if_experimental("ic_core::its::Book::open"),
+        example: if_experimental("receiver.open(&frame, body)?;"),
         notes: "Experimental. A fresh binary Toeplitz matrix and independent 16-byte mask per page. One verification attempt, authenticated header and ciphertext.",
     },
     // -- Block ciphers and modes -------------------------------------------
@@ -3504,10 +3520,13 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         class: Class::CipherMode,
         family: "One-time pad",
         purposes: &[Purpose::Confidentiality],
-        // Perfect secrecy, so not a key length: an adversary learns nothing
-        // about the message at any computational cost. Quoted at the
-        // registry's ceiling, as for shamir-gf256.
-        strength: Strength { classical: 256, quantum: 256 },
+        // A perfect pad is not a key length: an adversary learns nothing at
+        // any computational cost. But the only way this library uses one is
+        // through `Book`, whose pads come from the Toeplitz extractor at
+        // statistical distance 2^-128 from uniform and whose frames carry a
+        // Wegman-Carter tag forged with probability 2^-128 per attempt, so
+        // what this code delivers is quoted: 128, not the ceiling.
+        strength: Strength { classical: 128, quantum: 128 },
         fips: FipsStatus::NotApproved,
         status: EXPERIMENTAL_STATUS,
         standards: &["Shannon 1949"],
@@ -3538,8 +3557,8 @@ let tag = ic_mac::HmacSha512_224::mac(key, msg)?;",
         ],
         edges: &[Edge { relation: Relation::PairsWith, target: "wegman-carter-mac" }],
         performance: Performance::Fast,
-        rust_path: if_built("ic_core::its::OneTimePad"),
-        example: if_built("let frame = sender.seal(body)?;"),
+        rust_path: if_experimental("ic_core::its::Book::seal"),
+        example: if_experimental("let frame = sender.seal(body)?;"),
         notes: "Experimental. Fixed-width payload, one independent pad per frame. Only accessible through authenticated Book operations.",
     },
     // -- AEADs --------------------------------------------------------------

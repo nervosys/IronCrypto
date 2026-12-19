@@ -9,6 +9,7 @@
 mod lint;
 mod mcp;
 mod ops;
+#[cfg(ic_experimental)]
 mod resilience;
 mod sbom;
 mod timing;
@@ -43,6 +44,7 @@ DISCOVERY
     profile <id>                A named suite and what it chooses: cnsa-2.0
     lint <path>...              Find misuses of those rules in Rust source
         --tests                     Include test code, skipped by default
+    resilience ...              Experimental; only in a build with --cfg ic_experimental:
     resilience assess --scenario p-equals-np [--scanner | --ironkeys]
     resilience inventory [--scanner | --ironkeys]
     resilience simulate --without <assumption> [--profile <profile>]
@@ -185,7 +187,19 @@ pub fn run(args: &[&str]) -> Result<String, String> {
     let pos = positionals(args);
 
     match pos.first().copied().unwrap_or("") {
-        "resilience" => resilience::run(&args[1..]),
+        #[cfg(ic_experimental)]
+        "resilience" => {
+            // The subcommand and its options follow the word; flags given
+            // before it (`ic --json resilience inventory`) are passed on too.
+            let at = args.iter().position(|a| *a == "resilience").unwrap_or(0);
+            let mut sub = args[at + 1..].to_vec();
+            sub.extend_from_slice(&args[..at]);
+            resilience::run(&sub)
+        }
+        #[cfg(not(ic_experimental))]
+        "resilience" => Err("`resilience` is experimental and is built only with \
+             RUSTFLAGS=\"--cfg ic_experimental\"; see docs/RESILIENCE.md"
+            .into()),
         "recommend" => {
             let intent = pos
                 .get(1)
@@ -993,6 +1007,16 @@ mod tests {
         assert!(run(&["--help"]).unwrap().contains("USAGE"));
         assert!(run(&["version"]).unwrap().contains("ic"));
         assert!(run(&["--version"]).unwrap().contains("ontology"));
+    }
+
+    #[test]
+    #[cfg(ic_experimental)]
+    fn resilience_takes_global_flags_before_the_word() {
+        // `--json` before the command used to be passed on as the
+        // subcommand's own first argument, and `resilience` as its name.
+        let after = run(&["resilience", "inventory", "--json"]).unwrap();
+        assert_eq!(run(&["--json", "resilience", "inventory"]).unwrap(), after);
+        assert!(run(&["--json", "resilience"]).is_err());
     }
 
     #[test]

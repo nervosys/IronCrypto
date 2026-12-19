@@ -423,8 +423,8 @@ const LATTICE_GOV_STATEMENT_2026_12_02: Finding = Finding {
     summary: "Neither NSA's 2026-12-02 press release nor the ONCD, NSA and CISA joint statement \
               names the cryptographic systems that the disclosed discoveries affect, and nothing \
               in them is specific to module lattices. Recorded here because NSA's direction is \
-              CNSA 2.0, whose key establishment and signatures (ML-KEM-1024 and ML-DSA-87, per \
-              NSA's 2022 CNSA 2.0 announcement) rest on this assumption; the joint statement \
+              CNSA 2.0, whose key establishment and signatures (ML-KEM-1024 and ML-DSA-87, in \
+              Table I of NSA advisory PP-26-4956) rest on this assumption; the joint statement \
               assessed no immediate and widespread threat.",
     reaches_implemented_parameters: false,
     sources: NSA_ONCD_CISA_2026_12_02_SOURCES,
@@ -1451,17 +1451,20 @@ mod tests {
             ),
         ] {
             let e = crate::get(id).unwrap();
+            // Built only with `--cfg ic_experimental`, and never in an
+            // approved-only build.
+            let built = cfg!(ic_experimental) && !cfg!(ic_approved_only);
             assert_eq!(
                 e.status,
-                if cfg!(ic_approved_only) {
-                    ImplStatus::Excluded
-                } else {
+                if built {
                     ImplStatus::Experimental
+                } else {
+                    ImplStatus::Excluded
                 },
                 "{id}"
             );
-            assert_eq!(e.rust_path.is_empty(), cfg!(ic_approved_only), "{id}");
-            assert_eq!(e.example.is_empty(), cfg!(ic_approved_only), "{id}");
+            assert_eq!(e.rust_path.is_empty(), !built, "{id}");
+            assert_eq!(e.example.is_empty(), !built, "{id}");
             assert!(!e.fips.permitted_in_approved_mode(), "{id}");
             assert_eq!(rests_on(id), Some(Assumptions::EMPTY), "{id}");
             assert_eq!(severity(id, reuse), Severity::Critical);

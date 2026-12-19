@@ -5,10 +5,14 @@ No external review. Do not use the prototypes for real messages.
 
 ## Checklist
 
-- [x] 0.12.0 — authentication, pad encryption, seeded extraction, entropy accounting, threshold custody and ontology
-- [x] 0.13.0 — single-use pages, directional channels, crash recovery, rollback detection and exhaustion
-- [x] 0.14.0 — runtime restrictions, profiles, inventory, simulation, assessment and budgets
-- [x] 0.15.0 — IronKeys custody and IronComplianceScanner evidence integration
+Implemented and unreleased. The packages are numbered, not versioned: none
+has shipped in a release yet, and each will take the version of the release
+that first contains it.
+
+- [x] Package 1 — authentication, pad encryption, seeded extraction, entropy accounting, threshold custody and ontology
+- [x] Package 2 — single-use pages, directional channels, crash recovery, rollback detection and exhaustion
+- [x] Package 3 — runtime restrictions, profiles, inventory, simulation, assessment and budgets
+- [x] Package 4 — IronKeys custody and IronComplianceScanner evidence integration
 - [x] Verification — negative tests, mutation checks, self-tests, integrity, lint, workspace and embedded builds
 - [ ] Deployment gates — independent cryptographic review, measured physical entropy, external rollback anchor and operational drill
 
@@ -17,7 +21,13 @@ The scenario assumes practical attacks against all computational assumptions. A 
 ## Scope and trust boundary
 
 The dependency-free implementation lives in `ic_core::its`, re-exported as
-`ironcrypto::its`. Build just `ic-core` without default features for a small
+`ironcrypto::its`. It is built only on request, with
+`RUSTFLAGS="--cfg ic_experimental"`: without that flag the crates contain none
+of it, nor `ironcrypto::resilience`, `ic resilience` or the restriction to it,
+and the ontology reports the three constructions as excluded. A compiler flag
+rather than a Cargo feature, as for `ic_approved_only`, so that no dependency
+can turn it on for a build that did not ask (`scripts/experimental.sh` checks
+that configuration). Build just `ic-core` without default features for a small
 offline image. There is no new dependency in the published workspace. The
 `ic_approved_only` configuration omits the experimental API. The new
 algorithms have component self-tests, and the automatic selector never offers
@@ -132,7 +142,7 @@ this process. `lockdown()` also stops the emergency channel. The gates cannot
 revoke output already copied, raw block operations on an existing cipher,
 internal APIs or other copies of the library in the process. Persist policy
 outside the host's rollback domain. For an offline image build just the core
-with `RUSTFLAGS="--cfg ic_information_only"` and `cargo build -p ic-core
+with `RUSTFLAGS="--cfg ic_experimental --cfg ic_information_only"` and `cargo build -p ic-core
 --no-default-features`. Verify that image independently and enforce its
 selection at boot. Never rely on a running process flag surviving a reset.
 

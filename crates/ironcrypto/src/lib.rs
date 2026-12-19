@@ -182,7 +182,7 @@ extern crate std;
 
 pub use ic_cipher as cipher;
 pub use ic_core as core_types;
-#[cfg(not(ic_approved_only))]
+#[cfg(all(ic_experimental, not(ic_approved_only)))]
 pub use ic_core::its;
 pub use ic_drbg as drbg;
 pub use ic_ec as ec;
@@ -267,6 +267,7 @@ pub mod prelude {
     pub use ic_ontology::{Class, FipsStatus, Purpose, Query};
 }
 
+#[cfg(ic_experimental)]
 pub mod resilience;
 pub use ic_fips::assumption_allowed;
 pub use ic_ontology::select::{Intent, Policy, Preference};

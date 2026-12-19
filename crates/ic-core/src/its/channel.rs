@@ -112,7 +112,9 @@ fn header(id: Identity, sequence: u64, len: usize) -> [u8; 25] {
 impl<'a, C: Counter> Book<'a, C> {
     /// Bind the entire original book, including any already consumed prefix.
     /// Use only assessed, independently extracted bytes, pre-shared offline.
-    /// Evidence describes the physical source before extraction. The counter
+    /// Evidence describes the physical source before extraction: for a book
+    /// extracted in several batches, [`Evidence::combine`] of their records,
+    /// which must claim at least `8 * pages.len() + 256` bits. The counter
     /// must be provisioned for this exact book, frame width and endpoint.
     pub fn mount(
         endpoint: Endpoint,

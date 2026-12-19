@@ -26,6 +26,6 @@ aarch64-crypto = []
 # `ic_approved_only` leaves out every algorithm FIPS approved mode does not
 # permit; see docs/FIPS.md.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ic_approved_only)", "cfg(ic_startup_gate_off)", "cfg(ic_information_only)", "cfg(kani)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ic_approved_only)", "cfg(ic_startup_gate_off)", "cfg(ic_information_only)", "cfg(ic_experimental)", "cfg(kani)"] }
 
 [dependencies]

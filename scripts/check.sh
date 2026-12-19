@@ -118,6 +118,11 @@ step "approved-only build"
 # builds. See scripts/approved-only.sh.
 "$(dirname "${BASH_SOURCE[0]}")/approved-only.sh"
 
+step "experimental build"
+# The same crates built with --cfg ic_experimental, the information-theoretic
+# constructions nothing above builds. See scripts/experimental.sh.
+"$(dirname "${BASH_SOURCE[0]}")/experimental.sh"
+
 step "compiled-code constant-time probes"
 # Fail if a required target is absent: a skipped probe is not verification.
 # Its compiler is pinned, with its nine targets, in

@@ -862,7 +862,8 @@ why the registry does not offer them.
   it in its process, and BSI's note of 2026-09-29 says it "should currently no
   longer be used in new developments or when planning new cryptographic
   applications". It rests on `goppa-decoding`.
-- **Offline emergency cryptography** is experimental. See the
+- **Offline emergency cryptography** is experimental, and built only with
+  `RUSTFLAGS="--cfg ic_experimental"`. See the
   [NERVOSYS resilience checklist](docs/RESILIENCE.md) for the physical
   entropy, pre-distribution and trusted counter assumptions. The normal
   recommendation path never offers the channel components.

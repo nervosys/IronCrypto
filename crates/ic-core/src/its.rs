@@ -24,6 +24,51 @@ pub struct Evidence {
     pub min_bits: u64,
 }
 
+impl Evidence {
+    /// The evidence for a book extracted in several batches, from the records
+    /// of those batches: what [`Book::mount`] takes.
+    ///
+    /// A book is too large to extract at once, and [`extract`] requires of
+    /// each batch at least `8 * N + 256` bits for its `N` bytes of output, so
+    /// the batches' bounds added together cover the `8 * len + 256` bits a
+    /// book of `len` bytes needs. Adding them assumes what each record already
+    /// claims: that the batches are independent given the adversary's side
+    /// information.
+    ///
+    /// The batches must come from one source, in strictly increasing batch
+    /// order, so that no batch is counted twice. The result names that source
+    /// and the first batch. Refused with `EntropyFailure` otherwise, and for
+    /// no batches or a total that overflows.
+    pub fn combine(batches: &[Evidence]) -> Result<Evidence> {
+        let (first, rest) = batches
+            .split_first()
+            .ok_or(crate::err!(EntropyFailure, "no batches"))?;
+        ensure!(
+            first.source != 0 && first.batch != 0,
+            EntropyFailure,
+            "missing provenance"
+        );
+        let mut total = first.min_bits;
+        let mut last = first.batch;
+        for b in rest {
+            ensure!(
+                b.source == first.source && b.batch > last,
+                EntropyFailure,
+                "batches from another source, repeated or out of order"
+            );
+            last = b.batch;
+            total = total
+                .checked_add(b.min_bits)
+                .ok_or(crate::err!(EntropyFailure, "entropy total overflows"))?;
+        }
+        Ok(Evidence {
+            source: first.source,
+            batch: first.batch,
+            min_bits: total,
+        })
+    }
+}
+
 /// Binary Toeplitz universal hashing (input bits and seed bits, MSB first).
 /// Row r, column c uses seed bit (input_bits - 1 - c + r). The padded
 /// last seed bit is ignored. No input bit selects a branch or address.

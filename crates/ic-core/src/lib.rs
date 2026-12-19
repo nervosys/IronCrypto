@@ -43,7 +43,11 @@ pub mod dit;
 // ask for it.
 #[allow(unsafe_code)]
 pub mod entropy;
-#[cfg(not(ic_approved_only))]
+// Experimental and unreviewed (docs/RESILIENCE.md), so built only on request:
+// `--cfg ic_experimental`. A cfg rather than a Cargo feature, as for
+// `ic_approved_only`: a feature any dependency turned on would turn this on
+// for the whole build, and the ontology and self-tests could not follow it.
+#[cfg(all(ic_experimental, not(ic_approved_only)))]
 pub mod its;
 // Intel's MXCSR mitigation is a register load, which only inline assembly
 // can do.

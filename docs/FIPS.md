@@ -254,8 +254,8 @@ rustdocflags = ["--cfg", "ic_approved_only"]
   answers ECDH and ECDSA on P-256. An entry that is
   not approved takes its status from one constant, and a test that runs only
   in this build fails if any entry not approved still says `available`.
-- **The self-tests agree.** The CAST table drops the same sixty-three entries:
-  96 tests rather than 163, with an integrity tag of its own. A test checks that
+- **The self-tests agree.** The CAST table drops the same entries, 64 of
+  them: 96 tests rather than 160 (163 with `--cfg ic_experimental`), with an integrity tag of its own. A test checks that
   a row is behind the cfg exactly when the ontology says its algorithm is not
   approved.
 - **`ic_fips::check`** refuses those algorithms with `NotApprovedInFipsMode`,

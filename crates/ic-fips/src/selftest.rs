@@ -19,6 +19,10 @@ pub struct TestOutcome {
     pub algorithm: &'static str,
     /// Whether its known-answer test passed.
     pub passed: bool,
+    /// Whether it was skipped rather than run: once the module is restricted
+    /// to information-theoretic operation, the computational tests refuse
+    /// by design, so they are not run and not counted as failures.
+    pub skipped: bool,
 }
 
 /// The outcome of a full self-test run.
@@ -28,6 +32,9 @@ pub struct SelfTestReport {
     pub passed: usize,
     /// How many failed.
     pub failed: usize,
+    /// How many were skipped: the computational tests, in a module
+    /// restricted to information-theoretic operation.
+    pub skipped: usize,
     /// Per-algorithm results, in table order.
     pub outcomes: [TestOutcome; TEST_COUNT],
 }
@@ -35,7 +42,7 @@ pub struct SelfTestReport {
 impl SelfTestReport {
     /// The algorithms whose tests failed.
     pub fn failures(&self) -> impl Iterator<Item = &TestOutcome> {
-        self.outcomes.iter().filter(|o| !o.passed)
+        self.outcomes.iter().filter(|o| !o.passed && !o.skipped)
     }
 
     /// Whether every test passed.
@@ -344,12 +351,12 @@ static CASTS: &[Cast] = &[
     ("slh-dsa", ic_slhdsa::SlhDsa::self_test),
     #[cfg(not(ic_approved_only))]
     ("shamir-gf256", ic_cipher::shamir::Shamir::self_test),
-    #[cfg(not(ic_approved_only))]
-    ("one-time-pad", ic_core::its::OneTimePad::self_test),
-    #[cfg(not(ic_approved_only))]
-    ("wegman-carter-mac", ic_core::its::WegmanCarter::self_test),
-    #[cfg(not(ic_approved_only))]
-    ("toeplitz-extractor", ic_core::its::Toeplitz::self_test),
+    #[cfg(all(ic_experimental, not(ic_approved_only)))]
+    ("one-time-pad", one_time_pad_self_test),
+    #[cfg(all(ic_experimental, not(ic_approved_only)))]
+    ("wegman-carter-mac", wegman_carter_mac_self_test),
+    #[cfg(all(ic_experimental, not(ic_approved_only)))]
+    ("toeplitz-extractor", toeplitz_extractor_self_test),
     // RSA
     //
     // Six 2048-bit private-key operations, which dominate the runtime of this
@@ -1106,8 +1113,18 @@ fn argon2i_self_test() -> Result<()> {
 /// The number of known-answer tests in the suite.
 ///
 /// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
-/// algorithms approved mode does not permit and their tests with them.
-#[cfg(not(ic_approved_only))]
+/// algorithms approved mode does not permit and their tests with them, and
+/// three more with `--cfg ic_experimental`, the information-theoretic
+/// constructions.
+#[cfg(all(not(ic_approved_only), not(ic_experimental)))]
+pub const TEST_COUNT: usize = 160;
+/// The number of known-answer tests in the suite.
+///
+/// Fewer in a build with `--cfg ic_approved_only`, which leaves out the
+/// algorithms approved mode does not permit and their tests with them, and
+/// three more with `--cfg ic_experimental`, the information-theoretic
+/// constructions.
+#[cfg(all(not(ic_approved_only), ic_experimental))]
 pub const TEST_COUNT: usize = 163;
 /// The number of known-answer tests in the suite.
 ///
@@ -1125,15 +1142,28 @@ pub fn run_all_self_tests() -> SelfTestReport {
     let mut outcomes = [TestOutcome {
         algorithm: "",
         passed: false,
+        skipped: false,
     }; TEST_COUNT];
     let mut passed = 0;
     let mut failed = 0;
+    let mut skipped = 0;
+    let restricted = ic_core::module::information_only();
 
     for (i, (name, test)) in CASTS.iter().enumerate() {
+        if restricted && !INFORMATION_THEORETIC.contains(name) {
+            outcomes[i] = TestOutcome {
+                algorithm: name,
+                passed: false,
+                skipped: true,
+            };
+            skipped += 1;
+            continue;
+        }
         let ok = test().is_ok();
         outcomes[i] = TestOutcome {
             algorithm: name,
             passed: ok,
+            skipped: false,
         };
         if ok {
             passed += 1;
@@ -1145,8 +1175,41 @@ pub fn run_all_self_tests() -> SelfTestReport {
     SelfTestReport {
         passed,
         failed,
+        skipped,
         outcomes,
     }
+}
+
+/// The self-tests that still run once the module is restricted to
+/// information-theoretic operation
+/// ([`ic_core::module::restrict_to_information_theoretic`]): the
+/// constructions that restriction keeps. Every other test exercises a
+/// computational service, which the restriction refuses.
+const INFORMATION_THEORETIC: &[&str] = &["one-time-pad", "wegman-carter-mac", "toeplitz-extractor"];
+
+// The experimental constructions' known-answer tests, named for their
+// entries: the entries' `rust_path`s are the functions a caller uses
+// (`ic_core::its::extract`, `Book::seal`, `Book::open`), not the types these
+// tests hang on.
+#[cfg(all(ic_experimental, not(ic_approved_only)))]
+fn one_time_pad_self_test() -> Result<()> {
+    ic_core::its::OneTimePad::self_test()
+}
+#[cfg(all(ic_experimental, not(ic_approved_only)))]
+fn wegman_carter_mac_self_test() -> Result<()> {
+    ic_core::its::WegmanCarter::self_test()
+}
+#[cfg(all(ic_experimental, not(ic_approved_only)))]
+fn toeplitz_extractor_self_test() -> Result<()> {
+    ic_core::its::Toeplitz::self_test()
+}
+
+/// Whether this build has any self-test that runs under the restriction: none
+/// without `--cfg ic_experimental`, or with `--cfg ic_approved_only`.
+pub(crate) fn has_information_theoretic_tests() -> bool {
+    CASTS
+        .iter()
+        .any(|(name, _)| INFORMATION_THEORETIC.contains(name))
 }
 
 /// Run the known-answer test for a single algorithm.
@@ -1212,7 +1275,11 @@ pub fn integrity_check() -> Result<()> {
 const INTEGRITY_KEY: &[u8] = b"IronCrypto/integrity/v1";
 
 /// The expected integrity tag over the CAST table.
-#[cfg(not(ic_approved_only))]
+#[cfg(all(not(ic_approved_only), not(ic_experimental)))]
+const INTEGRITY_TAG: &str = "f974c903f2cf79a83237b5313e2dcaf7cbd3157897fe404cfc0fa38b4e547531";
+/// The expected integrity tag over the CAST table of an `ic_experimental`
+/// build, which adds the information-theoretic constructions' tests.
+#[cfg(all(not(ic_approved_only), ic_experimental))]
 const INTEGRITY_TAG: &str = "1820763c26ae809f37b37babfdbe9e333a29cafb9dccbed758e91eb27fe55e29";
 /// The expected integrity tag over the CAST table of an `ic_approved_only` build,
 /// which is a different table.
@@ -1315,11 +1382,19 @@ mod tests {
         // A row behind `ic_approved_only` is marked rather than dropped: it is
         // in the compiled table of a build without the cfg and not of one with
         // it, and which rows carry the mark is itself checked below.
+        //
+        // A row behind `ic_experimental` as well is marked twice: it is gated
+        // like any unapproved row, and compiled only with that cfg.
         const GATE: &str = "#[cfg(not(ic_approved_only))]";
+        const EXPERIMENTAL: &str = "#[cfg(all(ic_experimental, not(ic_approved_only)))]";
         let flat: String = table
             .lines()
             .map(|l| l.split("//").next().unwrap_or("").trim())
-            .map(|l| if l == GATE { "@gated@" } else { l })
+            .map(|l| match l {
+                GATE => "@gated@",
+                EXPERIMENTAL => "@gated@ @experimental@",
+                _ => l,
+            })
             .collect::<Vec<_>>()
             .join(" ");
 
@@ -1354,6 +1429,10 @@ mod tests {
             if is_gated && cfg!(ic_approved_only) {
                 // Not compiled into this build's table, and its entry has no
                 // path to compare with.
+                continue;
+            }
+            if row.contains("@experimental@") && !cfg!(ic_experimental) {
+                // Likewise, without `--cfg ic_experimental`.
                 continue;
             }
 

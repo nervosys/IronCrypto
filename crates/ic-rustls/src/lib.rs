@@ -313,11 +313,12 @@ pub fn post_quantum_provider<K: MlKem1024 + 'static>() -> CryptoProvider {
 /// | key exchange | SecP384r1MLKEM1024 ([RFC 10024]): ML-KEM-1024 with ECDH on P-384 |
 /// | signatures, verified and made | `ecdsa_secp384r1_sha384` |
 ///
-/// This is the profile the NSA's cybersecurity advisory PP-26-4956
-/// ("Immediate Actions to Push Toward Post-Quantum", December 2026,
-/// <https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF>)
-/// asks for in its action 5, "configure the product to exclusively use the
-/// approved cryptography profile", built from its Table I (CNSA 2.0: AES-256,
+/// It is this library's answer to action 5 of the NSA's cybersecurity
+/// advisory PP-26-4956 ("Immediate Actions to Push Toward Post-Quantum",
+/// December 2026,
+/// <https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF>),
+/// "configure the product to exclusively use the approved cryptography
+/// profile". It is built from the advisory's Table I (CNSA 2.0: AES-256,
 /// ML-KEM-1024, SHA-384) with P-384 from its Table II (CNSA 1.0) as the
 /// hybrid's classical half and as the signature, since this library deploys
 /// no lattice scheme alone. Authentication is ECDSA P-384, CNSA 1.0, until a

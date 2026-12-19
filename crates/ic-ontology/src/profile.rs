@@ -151,8 +151,9 @@ pub const CNSA_2_0: Profile = Profile {
              (PDF SHA-256 5a77407358a0a585ac3821895e3aeba12503cc3f55a0ee152f4c0d1ebbce786a). \
              Consistent with draft-jenkins-cnsa2-pkix-profile-05 section 3 and \
              draft-becker-cnsa2-tls-profile-05 sections 3 and 4, both NSA-authored, read on \
-             2026-10-08. NSA Press Release Article 4662430 (2026-12-02) directs National \
-             Security Systems to prioritize CNSA 2.0; the advisory, its companion, was read \
+             2026-10-08. NSA Press Release Article 4662430 (2026-12-02) says NSS owners and \
+             operators \"must prioritize implementation of\" CNSA 2.0; the advisory, its \
+             companion, was read \
              on 2026-12-03. NSA's FAQ is not a source here, and no transition date is recorded. \
              The advisory's disclaimer: it shall not be used for advertising or product \
              endorsement purposes.",

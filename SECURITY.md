@@ -348,14 +348,17 @@ owner supplied, as noted.
 3. **ONCD, NSA and CISA joint statement, 2026-12-02:** *Joint Statement from
    ONCD, NSA, and CISA on Recent Advances in Cryptographic and Cybersecurity
    Capabilities* ([Article 4662453](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662453/joint-statement-from-oncd-nsa-and-cisa-on-recent-advances-in-cryptographic-and/);
-   text from a search engine's crawl, truncated). CISA published the same
+   the page refuses automated retrieval). CISA published the same
    statement on 2026-12-02 as *Joint Statement on Recent Advances in
    Cryptographic and Cybersecurity Capabilities*, subtitled *Importance of
    Coordination Across Industries to Protect our Digital Infrastructure and the
    American People*, from ONCD, NSA and CISA
-   ([CISA](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities)).
-   It cites Executive Order 14412 ("Securing the Nation Against Advanced
-   Cryptographic Attacks").
+   ([CISA](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities)),
+   and the White House posted it as a PDF
+   ([PDF](https://www.whitehouse.gov/wp-content/uploads/2026/12/Encryption-Statement.pdf)).
+   The quotations here were checked against the full text of the PDF on
+   2026-12-19. It cites Executive Order 14412 ("Securing the Nation Against
+   Advanced Cryptographic Attacks").
 4. **UK National Cyber Security Centre statement, 2026-12-02:** *NCSC advises
    urgent action on migration to post-quantum cryptography*
    ([news](https://www.ncsc.gov.uk/news/ncsc-advises-urgent-action-on-migration-to-post-quantum-cryptography)),

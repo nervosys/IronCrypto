@@ -7,15 +7,40 @@ all of them.
 
 ### Added
 
-- Added an experimental authenticated offline channel, physical entropy
-  extraction with an explicit entropy budget, and threshold provisioning.
-  This requires independent review and external custody infrastructure.
-- Added `ic resilience` inventory, assessment, simulation and key budgeting,
-  one-way runtime restrictions, and a restricted core build option.
-- Added local adapters for IronKeys inventory and counter custody and
-  IronComplianceScanner evidence. See the [resilience checklist](docs/RESILIENCE.md).
+- **Experimental offline cryptography, built only on request.** An
+  authenticated one-time-pad channel (`ic_core::its`), a Toeplitz extractor
+  with an explicit entropy budget (`Evidence::combine` adds up the batches a
+  book is extracted in), threshold provisioning, a one-way restriction to
+  these constructions, and `ic resilience` inventory, assessment, simulation
+  and key budgeting. None of it is in a default build: it needs
+  `RUSTFLAGS="--cfg ic_experimental"`, a compiler flag rather than a Cargo
+  feature so that no dependency can turn it on, and `scripts/experimental.sh`
+  checks that build. It has had no independent review and is not for real
+  messages; see the [resilience checklist](docs/RESILIENCE.md). Local
+  adapters for IronKeys counter custody and IronComplianceScanner evidence
+  are in `integrations/resilience`.
+- **`ic_fips::SelfTestReport::skipped`** and `TestOutcome::skipped`: tests
+  not run, which `failures()` no longer lists.
 
 ### Fixed
+
+- **A host restricted to the offline constructions could not start.**
+  Applying the restriction before `ic_fips::initialize`, as its
+  documentation asks on every restart, made the computational self-tests
+  refuse; `initialize` counted that as failure and latched the error state,
+  which shut the offline channel down too. Under the restriction it now runs
+  only the three information-theoretic self-tests and reports the rest as
+  skipped. Unreleased code; found in review.
+- **`ic --json resilience inventory`** passed `resilience` to the subcommand
+  as its own name; flags before the command are now passed on.
+- **Attributions to the December 2026 advisories** were corrected where they
+  said more than the sources: NSA's press release says owners and operators
+  "must prioritize implementation of" CNSA 2.0 rather than that it directs
+  National Security Systems; the CNSA 2.0 algorithm names are cited to the
+  advisory's Table I, not to the 2022 announcement, which named
+  CRYSTALS-Kyber and -Dilithium; and the rustls CNSA 2.0 profile is this
+  library's answer to the advisory's action 5, not something the advisory
+  names. SECURITY.md now cites the joint statement's full text.
 
 - **HKDF-SHA-384 left the last word of a block of output in dead stack**,
   without `std`, in an unoptimised build without debug information: the

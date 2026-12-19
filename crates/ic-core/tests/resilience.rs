@@ -1,4 +1,4 @@
-#![cfg(not(ic_approved_only))]
+#![cfg(all(ic_experimental, not(ic_approved_only)))]
 use ic_core::{its::*, ErrorKind, Result, Zeroizing};
 use std::{cell::Cell, rc::Rc};
 
@@ -163,20 +163,38 @@ fn malformed_books_are_rejected_and_wiped() {
 
 // Reconstruct the complete authenticated transcript using individual bits.
 // No call into the implementation of either hash or header serialization.
+//
+// Both directions: the direction byte is the field these frames differ in
+// that no other check reaches (a frame for the wrong direction is refused by
+// routing before its tag is computed), so a header that wrote 0 for both
+// would pass a forward transcript alone. The bytes are docs/RESILIENCE.md's:
+// "a direction byte (forward 0 or reverse 1)".
 #[test]
 fn wire_format_and_affine_tag_match_each_page() {
+    for (direction, byte) in [(Direction::Forward, 0u8), (Direction::Reverse, 1)] {
+        transcript_matches(direction, byte);
+    }
+}
+
+fn transcript_matches(direction: Direction, direction_byte: u8) {
     let raw = data();
     let mut sending = raw;
-    let mut tx = book(&mut sending, Role::Send, Witness::default());
+    let id = Identity { direction, ..ID };
+    let endpoint = Endpoint {
+        id,
+        role: Role::Send,
+    };
+    let mut tx = Book::mount(endpoint, E, WIDTH, &mut sending, Witness::default()).unwrap();
     for seq in 0..2 {
         let mut msg = *b"sample";
         let frame = tx.seal(&mut msg).unwrap();
+        assert_eq!(frame.id.direction, direction);
         let page = &raw[seq * PAGE..(seq + 1) * PAGE];
         for (i, b) in msg.iter().enumerate() {
             assert_eq!(*b, b"sample"[i] ^ page[i]);
         }
         let mut transcript = 17u64.to_be_bytes().to_vec();
-        transcript.push(0);
+        transcript.push(direction_byte);
         transcript.extend_from_slice(&(seq as u64).to_be_bytes());
         transcript.extend_from_slice(&6u64.to_be_bytes());
         transcript.extend_from_slice(&msg);
@@ -221,6 +239,59 @@ fn invalid_evidence_or_seed_length_wipes_buffers() {
     )
     .is_err());
     assert_eq!(a, [0; PAGE * 2]);
+}
+
+// A book extracted in batches is mounted with their combined records, and
+// only a combination that counts each batch of one source once is accepted.
+#[test]
+fn batch_evidence_combines_once_per_batch() {
+    // Two batches of 700 bits each: neither alone covers this book's
+    // 8 * 138 + 256 = 1360 bits; together they do.
+    let half = Evidence { min_bits: 700, ..E };
+    let next = Evidence {
+        batch: E.batch + 1,
+        ..half
+    };
+    let both = Evidence::combine(&[half, next]).unwrap();
+    assert_eq!(
+        both,
+        Evidence {
+            min_bits: 1400,
+            ..E
+        }
+    );
+    let mut a = data();
+    assert!(Book::mount(
+        Endpoint {
+            id: ID,
+            role: Role::Send
+        },
+        both,
+        WIDTH,
+        &mut a,
+        Witness::default()
+    )
+    .is_ok());
+
+    for refused in [
+        &[][..],
+        &[half, half][..],
+        &[next, half][..],
+        &[half, Evidence { source: 6, ..next }][..],
+        &[Evidence { source: 0, ..half }][..],
+        &[
+            Evidence {
+                min_bits: u64::MAX,
+                ..half
+            },
+            next,
+        ][..],
+    ] {
+        assert_eq!(
+            Evidence::combine(refused).unwrap_err().kind(),
+            ErrorKind::EntropyFailure
+        );
+    }
 }
 
 #[cfg(ic_information_only)]

@@ -424,6 +424,7 @@ pub fn selftest_json(only: Option<&str>) -> Result<Json, String> {
     Ok(Json::object([
         ("passed", Json::num(report.passed as f64)),
         ("failed", Json::num(report.failed as f64)),
+        ("skipped", Json::num(report.skipped as f64)),
         ("allPassed", Json::Bool(report.all_passed())),
         (
             "outcomes",
@@ -435,6 +436,7 @@ pub fn selftest_json(only: Option<&str>) -> Result<Json, String> {
                         Json::object([
                             ("algorithm", Json::str(o.algorithm)),
                             ("passed", Json::Bool(o.passed)),
+                            ("skipped", Json::Bool(o.skipped)),
                         ])
                     })
                     .collect(),

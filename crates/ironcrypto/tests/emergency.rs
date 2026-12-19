@@ -1,5 +1,5 @@
 //! One process per transition test. No global reset.
-#![cfg(not(ic_approved_only))]
+#![cfg(all(ic_experimental, not(ic_approved_only)))]
 use ic_core::Zeroizing;
 use ironcrypto::{
     its,

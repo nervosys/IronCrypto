@@ -30,3 +30,8 @@ ic-pkix = { workspace = true, features = ["std"] }
 ic-ec = { workspace = true, features = ["std"] }
 ic-mlkem = { workspace = true, features = ["std"] }
 ic-rsa = { workspace = true, features = ["std"] }
+
+# `--cfg ic_experimental` builds the `resilience` command; see
+# scripts/experimental.sh.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ic_experimental)"] }

@@ -62,7 +62,9 @@
 //!
 //! # Cost
 //!
-//! One relaxed load of one byte per operation.
+//! Two loads per operation: the error flag, relaxed, and the
+//! information-only flag, sequentially consistent (a plain load on x86-64,
+//! `ldar` on AArch64). A build with the startup gate adds a third, relaxed.
 
 use crate::{Error, ErrorKind, Result};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -146,7 +148,9 @@ pub fn in_error_state() -> bool {
     FAILED.load(Ordering::Relaxed)
 }
 
-/// `Ok(())` unless the module is in its error state -- or, in a build with
+/// `Ok(())` unless the module is in its error state, or restricted to
+/// information-theoretic operation
+/// ([`restrict_to_information_theoretic`]) -- or, in a build with
 /// `--cfg ic_approved_only`, has not yet passed its self-tests.
 ///
 /// The first line of every operation that can refuse:
@@ -177,6 +181,10 @@ static INFORMATION_ONLY: AtomicBool = AtomicBool::new(cfg!(ic_information_only))
 /// Irreversibly stop ordinary gated services in this process. Invoke before
 /// starting workers and repeat on each restart. Only the offline channel
 /// and extractor have their own gate. Lockdown overrides this restriction.
+///
+/// Experimental: built only with `--cfg ic_experimental`, with the channel
+/// it keeps (docs/RESILIENCE.md).
+#[cfg(ic_experimental)]
 pub fn restrict_to_information_theoretic() {
     INFORMATION_ONLY.store(true, Ordering::SeqCst);
 }

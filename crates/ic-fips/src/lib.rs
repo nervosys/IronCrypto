@@ -174,6 +174,14 @@ pub fn mode() -> Option<Mode> {
 /// [`Mode::Approved`] instead, and stays there: that decision was made when the
 /// build was configured, and the algorithms unrestricted mode would add are not
 /// in the build.
+///
+/// In a module restricted to information-theoretic operation
+/// ([`ic_core::module::restrict_to_information_theoretic`], or a build with
+/// `--cfg ic_information_only`), only the self-tests of the constructions the
+/// restriction keeps are run; the rest are reported as skipped. A restricted
+/// build with none of those constructions in it refuses to come up with
+/// [`ErrorKind::AssumptionDisabled`] rather than come up having tested
+/// nothing.
 pub fn initialize() -> Result<SelfTestReport> {
     match state() {
         State::Error => {
@@ -184,6 +192,13 @@ pub fn initialize() -> Result<SelfTestReport> {
         }
         State::Operational(_) => return Ok(run_all_self_tests()),
         _ => {}
+    }
+
+    if ic_core::module::information_only() && !selftest::has_information_theoretic_tests() {
+        return Err(Error::new(
+            ErrorKind::AssumptionDisabled,
+            "restricted to information-theoretic operation, which this build does not include",
+        ));
     }
 
     STATE.store(STATE_TESTING, Ordering::SeqCst);

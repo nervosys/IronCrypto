@@ -2319,6 +2319,7 @@ other_curve_examples! {
 }
 
 #[test]
+#[cfg(all(ic_experimental, not(ic_approved_only)))]
 fn offline_examples_compile_and_match() -> Result<()> {
     use ic_core::its::*;
     // Constructed fixture. No persistent state or real entropy in this test.
