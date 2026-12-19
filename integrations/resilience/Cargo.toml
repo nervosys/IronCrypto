@@ -1,0 +1,16 @@
+# Local cross-repository harness. This is outside the published workspace.
+[workspace]
+
+[package]
+name = "nervosys-resilience"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ic-core = { path = "../../crates/ic-core" }
+ic-json = { path = "../../crates/ic-json" }
+ironkeys = { path = "../../../IronKeys", default-features = false }
+
+[dev-dependencies]
+ics-core = { path = "../../../IronComplianceScanner/crates/ics-core" }

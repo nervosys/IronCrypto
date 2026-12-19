@@ -25,6 +25,13 @@ is a prerequisite for pursuing validation and is not validation. Do not use it
 where a contract requires validated cryptography; CMMC `SC.L2-3.13.11` is
 recorded as unmet for exactly this reason.
 
+**The offline channel is experimental.** A deployment must independently
+verify physical entropy and key distribution, protect both endpoints and
+provide a durable counter outside the rollback domain. A file journal alone
+cannot prevent reuse after a snapshot restore. Review the
+[operational limits](docs/RESILIENCE.md) before any experiment. Do not use
+this channel for production traffic.
+
 **The post-quantum schemes are vector-tested.** This section used to say that
 ML-KEM-768, ML-DSA-65 and AES-GCM-SIV were experimental and checked against
 nothing but themselves. That stopped being true when the vectors went in, and

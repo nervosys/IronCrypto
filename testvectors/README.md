@@ -9,8 +9,9 @@ That arrangement exists for a specific reason. Algorithms are registered
 been checked against values produced by something other than themselves.
 Supplying a file is what closes that gap, and it takes no code.
 
-It has now closed for all of them, and nothing in the registry is
-`experimental`:
+The table covers the entries promoted using this loader. The experimental
+offline primitives have separate [test and review requirements](../docs/RESILIENCE.md).
+
 
 | algorithm | vectors | cases |
 |---|---|---|

@@ -5,6 +5,16 @@ all of them.
 
 ## Unreleased
 
+### Added
+
+- Added an experimental authenticated offline channel, physical entropy
+  extraction with an explicit entropy budget, and threshold provisioning.
+  This requires independent review and external custody infrastructure.
+- Added `ic resilience` inventory, assessment, simulation and key budgeting,
+  one-way runtime restrictions, and a restricted core build option.
+- Added local adapters for IronKeys inventory and counter custody and
+  IronComplianceScanner evidence. See the [resilience checklist](docs/RESILIENCE.md).
+
 ### Fixed
 
 - **HKDF-SHA-384 left the last word of a block of output in dead stack**,

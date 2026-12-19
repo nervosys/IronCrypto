@@ -1160,6 +1160,32 @@ crates.io packages as the 0.10.0 notice.
 The linked copy preserves the text as printed, including the placeholders.
 The completed message, actual recipients and sending time were not supplied.
 
+## 0.11.0 release authorization and publication
+
+After initially asking to keep 0.11.0 local, the maintainer wrote
+"When it is ready, publish 0.11.0". The crate sources at `af39363`
+match `63ef7f0`, the revision covered by the printed notice. The twenty-six
+packages built with `cargo package --workspace --offline` at `af39363`.
+
+The first pre-push run stopped in `ic-kdf`. To save space Codex had disabled
+debug information in the unoptimized dev and test profiles. In that
+configuration the stack-residue test found bytes of the third HKDF-SHA-384
+output block after return for both test inputs. The same test reproduced
+the finding on 0.10.2 with those settings. The finding in that configuration
+remains unresolved.
+
+With Cargo's normal debug information restored, the unchanged test passed
+on 0.11.0. It also passed in optimized builds with and without `std`. The
+full pre-push hook passed on the same commit. The ARM backends compiled,
+but the Windows host skipped running them under QEMU.
+
+On 2026-12-16 the atomic push advanced GitHub's `master` from `c6a2018` to
+`af39363` and published `v0.11.0` at that commit. After checking both refs,
+Codex ran `cargo publish --workspace`. The crates.io API showed all twenty-six
+packages available and unyanked, from `ic-core` at 15:33:06 UTC through
+`ic-cli` at 15:33:56 UTC. Each registry checksum matched both the offline
+archive and the archive Cargo produced for publication.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not

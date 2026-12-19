@@ -621,8 +621,8 @@ pub static DIRECT: &[(&str, &[Assumption])] = &[
 ];
 
 /// Entries whose security assumes no hard problem: Poly1305 with a one-time
-/// key, Shamir's scheme over GF(2^8), and the two planned information-
-/// theoretic entries, the one-time pad and the Wegman-Carter MAC. Each is
+/// key, Shamir's scheme over GF(2^8), the Toeplitz extractor, the one-time pad
+/// and the Wegman-Carter MAC. Under their stated conditions each is
 /// secure against an unbounded adversary, so no result about hardness can
 /// touch it, and each still stands with `one-way-functions` excluded.
 ///
@@ -635,6 +635,7 @@ pub static UNCONDITIONAL: &[&str] = &[
     "poly1305",
     "shamir-gf256",
     "one-time-pad",
+    "toeplitz-extractor",
     "wegman-carter-mac",
 ];
 
@@ -1409,6 +1410,7 @@ mod tests {
                 "one-time-pad",
                 "poly1305",
                 "shamir-gf256",
+                "toeplitz-extractor",
                 "wegman-carter-mac"
             ]
         );
@@ -1422,7 +1424,7 @@ mod tests {
         assert_eq!(stands("mlkem1024-p384", both), Some(false));
     }
 
-    /// The information-theoretic entries are planned, rest on nothing, and
+    /// The information-theoretic entries are experimental, rest on nothing, and
     /// say what their security needs: each key used once and drawn from a
     /// physical source, not a DRBG, both critical, and keys distributed out
     /// of band, serious. Shamir's scheme and Poly1305, which are implemented
@@ -1449,8 +1451,17 @@ mod tests {
             ),
         ] {
             let e = crate::get(id).unwrap();
-            assert_eq!(e.status, ImplStatus::Planned, "{id}");
-            assert!(e.rust_path.is_empty() && e.example.is_empty(), "{id}");
+            assert_eq!(
+                e.status,
+                if cfg!(ic_approved_only) {
+                    ImplStatus::Excluded
+                } else {
+                    ImplStatus::Experimental
+                },
+                "{id}"
+            );
+            assert_eq!(e.rust_path.is_empty(), cfg!(ic_approved_only), "{id}");
+            assert_eq!(e.example.is_empty(), cfg!(ic_approved_only), "{id}");
             assert!(!e.fips.permitted_in_approved_mode(), "{id}");
             assert_eq!(rests_on(id), Some(Assumptions::EMPTY), "{id}");
             assert_eq!(severity(id, reuse), Severity::Critical);
@@ -1465,7 +1476,7 @@ mod tests {
             assert_eq!(e.standards, [paper], "{id}");
             let s = crate::standards::standard(paper).unwrap();
             assert_eq!(s.body, crate::standards::Body::Literature, "{paper}");
-            assert!(e.notes.starts_with("Planned, not implemented."), "{id}");
+            assert!(e.notes.starts_with("Experimental."), "{id}");
         }
         assert_eq!(
             severity(

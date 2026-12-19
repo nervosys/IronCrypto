@@ -162,6 +162,32 @@ pub fn in_error_state() -> bool {
 /// ```
 #[inline]
 pub fn operational() -> Result<()> {
+    emergency_operational()?;
+    if information_only() {
+        return Err(Error::new(
+            ErrorKind::AssumptionDisabled,
+            "computational services disabled",
+        ));
+    }
+    Ok(())
+}
+
+static INFORMATION_ONLY: AtomicBool = AtomicBool::new(cfg!(ic_information_only));
+
+/// Irreversibly stop ordinary gated services in this process. Invoke before
+/// starting workers and repeat on each restart. Only the offline channel
+/// and extractor have their own gate. Lockdown overrides this restriction.
+pub fn restrict_to_information_theoretic() {
+    INFORMATION_ONLY.store(true, Ordering::SeqCst);
+}
+
+/// Whether the computational service gate is closed by emergency policy.
+#[must_use]
+pub fn information_only() -> bool {
+    INFORMATION_ONLY.load(Ordering::SeqCst)
+}
+
+pub(crate) fn emergency_operational() -> Result<()> {
     if in_error_state() {
         return Err(Error::new(
             ErrorKind::ModuleErrorState,

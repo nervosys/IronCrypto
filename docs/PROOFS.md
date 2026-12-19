@@ -22,6 +22,66 @@ run with `crates/ic-ec/proofs/smt/run.sh` (the `mont-*.smt2` files are generated
 the [Bitwuzla](https://bitwuzla.github.io) binary on `PATH` (0.9.1 was used,
 the static Linux release, installed under `$HOME/.local`).
 
+## Curve25519 inversion
+
+The [fe64 proof and reproduction instructions](../scripts/fe64_proof_map/README.md)
+cover the four-limb x86-64 inversion in `ic-ec`. Lean proves that the field
+modulus is prime, three packed batches give 60 full-width divsteps, and
+the ten rounds preserve both coefficient congruences and finish with g = 0.
+The 600-step proof uses a rational polygon checked in Lean. IronProof's
+separate 588-step calculation gives a tighter upper bound.
+
+[`Fe64.run_spec`](../scripts/fe64_proof_map/Run.lean) takes four input
+words and proves that the executable arithmetic model returns the canonical
+inverse of every nonzero reduced input and maps zero to zero. The proof
+includes the conditional moves, wrapped low words, signed limb carries,
+normalization and output packing. It needs no solver results or assumptions
+about the rounds. The checker compares all five state values at each round
+against a temporary instrumented Rust build.
+
+[`Fe64.listing_spec`](../scripts/fe64_proof_map/Listing.lean) proves the
+same result for the 21-word stack frame, starting with the signed low
+limb of the modulus. [`Fe64.callerOutput`](../scripts/fe64_proof_map/Suffix.lean)
+proves the output range and congruence for the modeled caller epilogue.
+The listing check covers the 212 caller and 1,520 round instructions in
+the pinned v0.11.0 assembly. Applying this theorem to that listing trusts
+the Python instruction translation and the calling convention. Native
+replay matched 3,980 round states and 834 caller outputs.
+
+[`Fe64.recorded`](../scripts/fe64_proof_map/Entry.lean) separately proves
+the result given the IronProof round and output contracts. Unpatched
+IronProof `6d4ccc2` verified LRAT proofs for 265 of 266 caller queries
+before query 266 exceeded 6,144 MiB. With the Lean-proved `±1` and
+repeated-sign-tail multiplier encodings in
+[`SignedUnit.lean`](../scripts/fe64_proof_map/SignedUnit.lean)
+(`Fe64.signed_unit`, `Fe64.signed_tail`),
+[`certify.py`](../scripts/fe64_proof_map/certify.py) independently
+LRAT-checks all 266/266 archived caller QF_BV queries (last proof 144 MiB)
+and all 1,863/1,863 archived round QF_BV stage queries across the 74
+non-empty of 75 stages (max proof 43 MiB, using sound hypothesis subsetting
+on 1,840 queries), all under the original 256 MiB proof cap (2,129/2,129
+QF_BV queries total). The `QF_NIA` integer composition obligations that
+connect the round stages, and those of the `normalize` and `normalize_range`
+targets, are proved in Lean instead of trusted from the solver:
+[`Fe64.round_composition`](../scripts/fe64_proof_map/RoundCompose.lean)
+(all 461 of the round's composition postconditions),
+[`Fe64.round_stage_obligations`](../scripts/fe64_proof_map/RoundCompose.lean)
+(the 1,466 preconditions of its 75 stages) and
+[`Fe64.normalize_composition`](../scripts/fe64_proof_map/NormalizeCompose.lean)
+and `Fe64.normalize_range_composition` (15 and 42), in Lean core without
+mathlib. Their statements are generated from the pinned `6d4ccc2` targets
+and compared byte for byte. The Lean proofs of the 21-word frame and output
+congruence are independent of all of these solver runs.
+
+### Security scope
+
+The theorem establishes arithmetic correctness. The difficulty of recovering
+a scalar from a public point is a separate question. The
+[ECDLP explainer](https://ecdlp.live/subexponential) illustrates a proposed
+approach on a small example. A demonstration at that scale gives no recovery
+cost for Curve25519. The [UK NCSC's post-quantum migration guidance](https://www.ncsc.gov.uk/blogs/supporting-the-uk-through-the-migration-to-post-quantum-cryptography)
+addresses the distinct operational question of migrating deployed systems.
+
 ## What is proved
 
 | crate | function | property | domain |

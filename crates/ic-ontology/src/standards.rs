@@ -1791,6 +1791,18 @@ pub static STANDARDS: &[Standard] = &[
         requirements: &NO_REQS,
     },
     Standard {
+        id: "Ma et al. 2013",
+        title: "Postprocessing for quantum random number generators: entropy evaluation and randomness extraction",
+        body: Body::Literature,
+        scope: Scope::Algorithm,
+        year: 2013,
+        status: StandardStatus::Current,
+        superseded_by: &[],
+        url: "https://doi.org/10.1103/PhysRevA.87.062327",
+        summary: "Ma et al. describe min-entropy evaluation and a seeded Toeplitz extractor. This paper is not a standard.",
+        requirements: &NO_REQS,
+    },
+    Standard {
         id: "Shannon 1949",
         title: "Communication Theory of Secrecy Systems",
         body: Body::Literature,

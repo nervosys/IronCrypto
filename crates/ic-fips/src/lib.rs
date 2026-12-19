@@ -367,6 +367,9 @@ pub fn assumption_allowed(algorithm_id: &str) -> bool {
 /// the assumption, for one that does not [`stand`](ic_ontology::stands)
 /// without the disabled assumptions.
 pub fn check_assumptions(algorithm_id: &str) -> Result<()> {
+    if ic_core::module::information_only() || ic_core::module::in_error_state() {
+        ic_core::module::operational()?;
+    }
     check_assumptions_under(algorithm_id, disabled_assumptions())
 }
 

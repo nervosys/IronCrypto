@@ -9,6 +9,7 @@
 mod lint;
 mod mcp;
 mod ops;
+mod resilience;
 mod sbom;
 mod timing;
 
@@ -42,6 +43,10 @@ DISCOVERY
     profile <id>                A named suite and what it chooses: cnsa-2.0
     lint <path>...              Find misuses of those rules in Rust source
         --tests                     Include test code, skipped by default
+    resilience assess --scenario p-equals-np [--scanner | --ironkeys]
+    resilience inventory [--scanner | --ironkeys]
+    resilience simulate --without <assumption> [--profile <profile>]
+    resilience key-budget --days <n> [--bytes <frame> --frames <per-day> --directions <1|2>]
     capabilities                What this build can and cannot do
 
 OPERATIONS
@@ -180,6 +185,7 @@ pub fn run(args: &[&str]) -> Result<String, String> {
     let pos = positionals(args);
 
     match pos.first().copied().unwrap_or("") {
+        "resilience" => resilience::run(&args[1..]),
         "recommend" => {
             let intent = pos
                 .get(1)
@@ -1443,7 +1449,7 @@ mod tests {
 
     /// `--without one-way-functions` asks what is left with no hardness
     /// assumption at all. Under the default ranking no intent has an answer,
-    /// and no answer names a computational primitive or the planned
+    /// and no answer names a computational primitive or the experimental
     /// information-theoretic entries; under `--compat` a message is
     /// authenticated with Poly1305, which rests on nothing. The assumption
     /// lists what implies it, and everything but the unconditional entries

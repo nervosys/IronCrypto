@@ -32,12 +32,18 @@ pub struct OsEntropy;
 
 impl RandomSource for OsEntropy {
     fn fill(&mut self, out: &mut [u8]) -> Result<()> {
+        if crate::module::information_only() || crate::module::in_error_state() {
+            crate::module::operational()?;
+        }
         fill_impl(out)
     }
 }
 
 /// Fill `out` with bytes from the operating system entropy source.
 pub fn fill(out: &mut [u8]) -> Result<()> {
+    if crate::module::information_only() || crate::module::in_error_state() {
+        crate::module::operational()?;
+    }
     fill_impl(out)
 }
 
