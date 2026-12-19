@@ -92,12 +92,16 @@ release profile; this is not the workspace binary's overflow-checked profile.
   sampling a word at a time for eta 2 and 3, the twelve-bit field
   reduction modulo q, packing and unpacking eight twelve-bit fields, and
   Barrett and Montgomery reduction.
-- FrodoKEM-1344's helpers that see secrets: the CDT sampler, which compares
-  against all six bounds of the table every time and applies the sign with
-  arithmetic; the decoding of one entry of M = C - B'S into four message
-  bits; and decapsulation's comparison of the ciphertext with its
-  re-encryption, folded into the choice between k' and the rejection value
-  s, on eight entries (sixteen packed bytes). The matrix products themselves are not
+- FrodoKEM's helpers that see secrets: the CDT sampler, which compares
+  against every bound of the table every time (six for FrodoKEM-1344, ten
+  for -976, twelve for -640: `ct_frodo_sample`, `_976`, `_640`) and applies
+  the sign with arithmetic; the decoding of one entry of M = C - B'S into
+  four, three or two message bits (`ct_frodo_decode`, `_976`, `_640`); and
+  decapsulation's comparison of the ciphertext with its re-encryption,
+  folded into the choice between k' and the rejection value s, on eight
+  entries (sixteen packed bytes, or fifteen for FrodoKEM-640's 15-bit
+  entries: `ct_frodo_verify_select`, `_640`). eFrodoKEM shares every one of
+  these with the salted set of its size. The matrix products themselves are not
   probed: their loops run over public dimensions and index only by them. The probes call the real `kem::verify`, `select_key`, `sample` and
   `decode_coeff`, but on small instances (`verify` on eight entries). The
   copy compiled inside decapsulation, on 10,752 entries and possibly

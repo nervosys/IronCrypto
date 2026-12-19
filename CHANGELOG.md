@@ -14,6 +14,28 @@ all of them.
   one-way runtime restrictions, and a restricted core build option.
 - Added local adapters for IronKeys inventory and counter custody and
   IronComplianceScanner evidence. See the [resilience checklist](docs/RESILIENCE.md).
+- **FrodoKEM-640 and FrodoKEM-976, and eFrodoKEM**, in `ic-frodokem`: all
+  twelve parameter sets of draft-longa-cfrg-frodokem-04 section 9, as
+  `FrodoKem640Shake`, `FrodoKem640Aes`, `FrodoKem976Shake`, `FrodoKem976Aes`
+  and `EFrodoKem640Shake` to `EFrodoKem1344Aes`, beside the existing
+  FrodoKEM-1344 types, from one body generic over the parameter set. Each
+  reproduces every byte of all 100 of the designers' known-answer cases
+  (microsoft/PQCrypto-LWEKE at 6f92cb7, `FrodoKEM/KAT/` and `eFrodoKEM/KAT/`;
+  `testvectors/frodokem-*.json` and `efrodokem-*.json`). Each type carries
+  its sizes as associated constants; the crate-level constants stay
+  FrodoKEM-1344's. Not FIPS approved, and for use only in a hybrid with an
+  ECDH share: `recommend` never offers any set on its own, and this library
+  has no hybrid built on the new sets. eFrodoKEM must not be used for 2^8 or
+  more ciphertexts to one public key (critical constraint
+  `efrodokem-fewer-than-256-ciphertexts`), which the API cannot enforce.
+- **Ontology entries** for the ten new sets, replacing the planned
+  `frodokem` entry; its aliases `frodo` and `frodokem` now name
+  `frodokem-1344-shake`, `efrodokem` names `efrodokem-1344-shake`, and
+  `frodokem-640` and `frodokem-976` name the SHAKE sets.
+- **Ten self-tests**, one per new set, each the designers' known-answer case
+  0 through key generation, encapsulation and decapsulation: 173 in the
+  default build (96 under `--cfg ic_approved_only`, unchanged), with a new
+  integrity tag.
 
 ### Fixed
 

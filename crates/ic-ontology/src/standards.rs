@@ -1462,7 +1462,7 @@ pub static STANDARDS: &[Standard] = &[
                   be considered further for standardization, and that FrodoKEM's security \
                   depends on plain LWE rather than on Module-LWE or Ring-LWE. It lists the \
                   FALCON submission's parameter sets, FALCON-512 and FALCON-1024. Cited by the \
-                  planned frodokem and fn-dsa entries; it specifies neither.",
+                  FrodoKEM entries and the planned fn-dsa entry; it specifies neither.",
         requirements: &NO_REQS,
     },
     Standard {

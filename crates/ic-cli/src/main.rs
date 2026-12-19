@@ -1325,7 +1325,7 @@ mod tests {
     /// answered with its status and the assumption it rests on, and
     /// `--without` accepts the new assumption ids. Excluding the lattices
     /// still leaves post-quantum key agreement with no answer: a planned KEM
-    /// is not one, and nor is FrodoKEM-1344, which is implemented but only
+    /// is not one, and nor is any FrodoKEM set, each implemented but only
     /// for a hybrid.
     #[test]
     fn unbuilt_post_quantum_schemes_are_shown_and_not_recommended() {
@@ -1339,13 +1339,32 @@ mod tests {
                 "planned",
                 &["qc-syndrome-decoding", "one-way-functions"][..],
             ),
+            // Built on SHAKE (and AES), so Keccak (and AES) through its edges.
+            // The aliases of the old planned entry now name built sets.
             (
                 "frodokem-976",
-                "frodokem",
-                "planned",
-                &["lwe", "one-way-functions"],
+                "frodokem-976-shake",
+                built,
+                &["keccak", "lwe", "one-way-functions"],
             ),
-            // Built on SHAKE (and AES), so Keccak (and AES) through its edges.
+            (
+                "frodokem-640-aes",
+                "frodokem-640-aes",
+                built,
+                &["aes", "keccak", "lwe", "one-way-functions"],
+            ),
+            (
+                "efrodokem",
+                "efrodokem-1344-shake",
+                built,
+                &["keccak", "lwe", "one-way-functions"],
+            ),
+            (
+                "frodokem",
+                "frodokem-1344-shake",
+                built,
+                &["keccak", "lwe", "one-way-functions"],
+            ),
             (
                 "frodokem-1344",
                 "frodokem-1344-shake",
@@ -1416,8 +1435,18 @@ mod tests {
         for id in [
             "hqc",
             "frodokem",
+            "frodokem-640-shake",
+            "frodokem-640-aes",
+            "frodokem-976-shake",
+            "frodokem-976-aes",
             "frodokem-1344-shake",
             "frodokem-1344-aes",
+            "efrodokem-640-shake",
+            "efrodokem-640-aes",
+            "efrodokem-976-shake",
+            "efrodokem-976-aes",
+            "efrodokem-1344-shake",
+            "efrodokem-1344-aes",
             "classic-mceliece",
         ] {
             assert!(!out.contains(&format!("\"{id}\"")), "{id}: {out}");

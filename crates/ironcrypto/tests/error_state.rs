@@ -2458,6 +2458,64 @@ fn every_implemented_algorithm_refuses_in_the_error_state() {
         assert_eq!(ss, [0u8; 32], "frodokem: no shared secret written");
     }
 
+    // The other FrodoKEM and eFrodoKEM sets, each with buffers of its own
+    // sizes: the same refusals, and nothing written.
+    {
+        macro_rules! frodo_set_refuses {
+            ($id:literal, $t:ident) => {{
+                use ironcrypto::frodokem::$t as T;
+                let mut pk = vec![0u8; T::PUBLIC_KEY_LEN];
+                let mut sk = vec![0u8; T::SECRET_KEY_LEN];
+                let mut ct = vec![0u8; T::CIPHERTEXT_LEN];
+                let mut ss = vec![0u8; T::SHARED_SECRET_LEN];
+                seen.refused($id, "keygen", T::keygen_slices(&mut rng, &mut pk, &mut sk));
+                seen.refused(
+                    $id,
+                    "keygen_deterministic",
+                    T::keygen_deterministic(
+                        &[7u8; T::KEYGEN_RANDOMNESS_LEN],
+                        (&mut pk[..]).try_into().unwrap(),
+                        (&mut sk[..]).try_into().unwrap(),
+                    ),
+                );
+                seen.refused(
+                    $id,
+                    "encapsulate",
+                    T::encapsulate_slices(&mut rng, &pk, &mut ct, &mut ss),
+                );
+                seen.refused(
+                    $id,
+                    "encapsulate_deterministic",
+                    T::encapsulate_deterministic(
+                        &[9u8; T::ENCAPS_RANDOMNESS_LEN],
+                        (&pk[..]).try_into().unwrap(),
+                        (&mut ct[..]).try_into().unwrap(),
+                        (&mut ss[..]).try_into().unwrap(),
+                    ),
+                );
+                seen.refused($id, "decapsulate", T::decapsulate_slices(&sk, &ct, &mut ss));
+                for (what, buf) in [
+                    ("public key", &pk),
+                    ("secret key", &sk),
+                    ("ciphertext", &ct),
+                    ("shared secret", &ss),
+                ] {
+                    assert!(buf.iter().all(|&b| b == 0), "{}: no {what} written", $id);
+                }
+            }};
+        }
+        frodo_set_refuses!("frodokem-640-shake", FrodoKem640Shake);
+        frodo_set_refuses!("frodokem-640-aes", FrodoKem640Aes);
+        frodo_set_refuses!("frodokem-976-shake", FrodoKem976Shake);
+        frodo_set_refuses!("frodokem-976-aes", FrodoKem976Aes);
+        frodo_set_refuses!("efrodokem-640-shake", EFrodoKem640Shake);
+        frodo_set_refuses!("efrodokem-640-aes", EFrodoKem640Aes);
+        frodo_set_refuses!("efrodokem-976-shake", EFrodoKem976Shake);
+        frodo_set_refuses!("efrodokem-976-aes", EFrodoKem976Aes);
+        frodo_set_refuses!("efrodokem-1344-shake", EFrodoKem1344Shake);
+        frodo_set_refuses!("efrodokem-1344-aes", EFrodoKem1344Aes);
+    }
+
     // MLKEM1024-P384: no key from a seed, no encapsulation, no decapsulation,
     // and no shared secret written by any of them.
     use hpke::mlkem1024_p384 as hk;

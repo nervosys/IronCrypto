@@ -1,47 +1,227 @@
-//! FrodoKEM-1344's behaviour where the known-answer tests do not reach: the
-//! KAT files hold only valid ciphertexts, so they never exercise implicit
-//! rejection, and they never pass a buffer of the wrong length. Each test
-//! here checks a rule of section 7.3, or of this crate's API, rather than a
-//! value.
+//! FrodoKEM's and eFrodoKEM's behaviour where the known-answer tests do not
+//! reach: the KAT files hold only valid ciphertexts, so they never exercise
+//! implicit rejection, and they never pass a buffer of the wrong length.
+//! Each test here checks a rule of section 7.3, or of this crate's API,
+//! rather than a value, for every parameter set and both generators of `A`.
 
 #![cfg(not(ic_approved_only))]
 
 use ic_core::ErrorKind;
 use ic_frodokem::{
-    FrodoKem1344Aes, FrodoKem1344Shake, CIPHERTEXT_LEN, PUBLIC_KEY_LEN, SECRET_KEY_LEN,
-    SHARED_SECRET_LEN,
+    EFrodoKem1344Aes, EFrodoKem1344Shake, EFrodoKem640Aes, EFrodoKem640Shake, EFrodoKem976Aes,
+    EFrodoKem976Shake, FrodoKem1344Aes, FrodoKem1344Shake, FrodoKem640Aes, FrodoKem640Shake,
+    FrodoKem976Aes, FrodoKem976Shake,
 };
-
-/// Bytes of `c1`, then of `c2`; the salt is the rest of the ciphertext.
-const C1_LEN: usize = 2 * 8 * 1344;
-const C2_LEN: usize = 2 * 8 * 8;
 
 type Keygen = fn(&mut ic_drbg::Rng, &mut [u8], &mut [u8]) -> ic_core::Result<()>;
 type Encaps = fn(&mut ic_drbg::Rng, &[u8], &mut [u8], &mut [u8]) -> ic_core::Result<()>;
 type Decaps = fn(&[u8], &[u8], &mut [u8]) -> ic_core::Result<()>;
 
-/// One variant's slice API.
+/// One variant's slice API, and what the tests need of its parameters,
+/// from Tables 1 to 3 and 6 of draft-longa-cfrg-frodokem-04, written here
+/// rather than read from the crate.
 struct Variant {
     name: &'static str,
     keygen: Keygen,
     encaps: Encaps,
     decaps: Decaps,
+    /// `n`.
+    n: usize,
+    /// `D`: entries are `D` bits packed.
+    d: usize,
+    /// `lensec / 8`, the shared secret's and `s`'s length.
+    sec: usize,
+    /// `lensalt / 8`.
+    salt: usize,
+    /// Whether the set hashes with SHAKE256 (SHAKE128 for n = 640).
+    shake256: bool,
+    pk: usize,
+    sk: usize,
+    ct: usize,
 }
 
-const VARIANTS: [Variant; 2] = [
-    Variant {
-        name: "shake",
-        keygen: FrodoKem1344Shake::keygen_slices::<ic_drbg::Rng>,
-        encaps: FrodoKem1344Shake::encapsulate_slices::<ic_drbg::Rng>,
-        decaps: FrodoKem1344Shake::decapsulate_slices,
-    },
-    Variant {
-        name: "aes",
-        keygen: FrodoKem1344Aes::keygen_slices::<ic_drbg::Rng>,
-        encaps: FrodoKem1344Aes::encapsulate_slices::<ic_drbg::Rng>,
-        decaps: FrodoKem1344Aes::decapsulate_slices,
-    },
-];
+impl Variant {
+    fn c1_len(&self) -> usize {
+        self.d * 8 * self.n / 8
+    }
+    fn c2_len(&self) -> usize {
+        self.d * 8
+    }
+}
+
+macro_rules! variant {
+    ($t:ident, n = $n:literal, d = $d:literal, sec = $sec:literal, salt = $salt:literal,
+     shake256 = $s:literal, pk = $pk:literal, sk = $sk:literal, ct = $ct:literal) => {
+        Variant {
+            name: stringify!($t),
+            keygen: $t::keygen_slices::<ic_drbg::Rng>,
+            encaps: $t::encapsulate_slices::<ic_drbg::Rng>,
+            decaps: $t::decapsulate_slices,
+            n: $n,
+            d: $d,
+            sec: $sec,
+            salt: $salt,
+            shake256: $s,
+            pk: $pk,
+            sk: $sk,
+            ct: $ct,
+        }
+    };
+}
+
+fn variants() -> [Variant; 12] {
+    [
+        variant!(
+            FrodoKem640Shake,
+            n = 640,
+            d = 15,
+            sec = 16,
+            salt = 32,
+            shake256 = false,
+            pk = 9616,
+            sk = 19888,
+            ct = 9752
+        ),
+        variant!(
+            FrodoKem640Aes,
+            n = 640,
+            d = 15,
+            sec = 16,
+            salt = 32,
+            shake256 = false,
+            pk = 9616,
+            sk = 19888,
+            ct = 9752
+        ),
+        variant!(
+            FrodoKem976Shake,
+            n = 976,
+            d = 16,
+            sec = 24,
+            salt = 48,
+            shake256 = true,
+            pk = 15632,
+            sk = 31296,
+            ct = 15792
+        ),
+        variant!(
+            FrodoKem976Aes,
+            n = 976,
+            d = 16,
+            sec = 24,
+            salt = 48,
+            shake256 = true,
+            pk = 15632,
+            sk = 31296,
+            ct = 15792
+        ),
+        variant!(
+            FrodoKem1344Shake,
+            n = 1344,
+            d = 16,
+            sec = 32,
+            salt = 64,
+            shake256 = true,
+            pk = 21520,
+            sk = 43088,
+            ct = 21696
+        ),
+        variant!(
+            FrodoKem1344Aes,
+            n = 1344,
+            d = 16,
+            sec = 32,
+            salt = 64,
+            shake256 = true,
+            pk = 21520,
+            sk = 43088,
+            ct = 21696
+        ),
+        variant!(
+            EFrodoKem640Shake,
+            n = 640,
+            d = 15,
+            sec = 16,
+            salt = 0,
+            shake256 = false,
+            pk = 9616,
+            sk = 19888,
+            ct = 9720
+        ),
+        variant!(
+            EFrodoKem640Aes,
+            n = 640,
+            d = 15,
+            sec = 16,
+            salt = 0,
+            shake256 = false,
+            pk = 9616,
+            sk = 19888,
+            ct = 9720
+        ),
+        variant!(
+            EFrodoKem976Shake,
+            n = 976,
+            d = 16,
+            sec = 24,
+            salt = 0,
+            shake256 = true,
+            pk = 15632,
+            sk = 31296,
+            ct = 15744
+        ),
+        variant!(
+            EFrodoKem976Aes,
+            n = 976,
+            d = 16,
+            sec = 24,
+            salt = 0,
+            shake256 = true,
+            pk = 15632,
+            sk = 31296,
+            ct = 15744
+        ),
+        variant!(
+            EFrodoKem1344Shake,
+            n = 1344,
+            d = 16,
+            sec = 32,
+            salt = 0,
+            shake256 = true,
+            pk = 21520,
+            sk = 43088,
+            ct = 21632
+        ),
+        variant!(
+            EFrodoKem1344Aes,
+            n = 1344,
+            d = 16,
+            sec = 32,
+            salt = 0,
+            shake256 = true,
+            pk = 21520,
+            sk = 43088,
+            ct = 21632
+        ),
+    ]
+}
+
+/// The sizes the types declare are Table 6's, and the crate-level constants
+/// are FrodoKEM-1344's.
+#[test]
+fn the_declared_sizes_are_table_6() {
+    for v in variants() {
+        assert_eq!(v.c1_len() + v.c2_len() + v.salt, v.ct, "{}", v.name);
+        assert_eq!(16 + v.c1_len(), v.pk, "{}", v.name);
+        assert_eq!(2 * v.sec + v.pk + 2 * 8 * v.n, v.sk, "{}", v.name);
+    }
+    assert_eq!(FrodoKem640Shake::PUBLIC_KEY_LEN, 9616);
+    assert_eq!(EFrodoKem976Aes::CIPHERTEXT_LEN, 15744);
+    assert_eq!(FrodoKem976Shake::SHARED_SECRET_LEN, 24);
+    assert_eq!(EFrodoKem1344Shake::ENCAPS_RANDOMNESS_LEN, 32);
+    assert_eq!(ic_frodokem::CIPHERTEXT_LEN, FrodoKem1344Aes::CIPHERTEXT_LEN);
+    assert_eq!(ic_frodokem::PUBLIC_KEY_LEN, 21520);
+}
 
 fn rng(label: &[u8]) -> ic_drbg::Rng {
     ic_drbg::Rng::from_entropy(&[0x42u8; 32], label).unwrap()
@@ -51,67 +231,79 @@ fn rng(label: &[u8]) -> ic_drbg::Rng {
 struct Session {
     sk: Vec<u8>,
     ct: Vec<u8>,
-    ss: [u8; SHARED_SECRET_LEN],
+    ss: Vec<u8>,
 }
 
 fn session(v: &Variant, label: &[u8]) -> Session {
     let mut r = rng(label);
-    let mut pk = vec![0u8; PUBLIC_KEY_LEN];
-    let mut sk = vec![0u8; SECRET_KEY_LEN];
+    let mut pk = vec![0u8; v.pk];
+    let mut sk = vec![0u8; v.sk];
     (v.keygen)(&mut r, &mut pk, &mut sk).unwrap();
     assert_eq!(
-        &sk[32..32 + PUBLIC_KEY_LEN],
+        &sk[v.sec..v.sec + v.pk],
         &pk[..],
         "the secret key carries pk"
     );
-    let mut ct = vec![0u8; CIPHERTEXT_LEN];
-    let mut ss = [0u8; SHARED_SECRET_LEN];
+    let mut ct = vec![0u8; v.ct];
+    let mut ss = vec![0u8; v.sec];
     (v.encaps)(&mut r, &pk, &mut ct, &mut ss).unwrap();
-    let mut got = [0u8; SHARED_SECRET_LEN];
+    let mut got = vec![0u8; v.sec];
     (v.decaps)(&sk, &ct, &mut got).unwrap();
     assert_eq!(got, ss, "{}: a valid ciphertext decapsulates", v.name);
     Session { sk, ct, ss }
 }
 
 /// The implicit-rejection secret of section 7.3, computed here from its
-/// definition and nothing in the crate: `SHAKE256(c1 || c2 || salt || s,
-/// 256)`, with `s` the first 32 bytes of the secret key.
-fn rejection(sk: &[u8], ct: &[u8]) -> [u8; SHARED_SECRET_LEN] {
+/// definition and nothing in the crate: `SHAKE(c1 || c2 || salt || s,
+/// lensec)`, with `s` the first `lensec / 8` bytes of the secret key and
+/// SHAKE the set's (Table 1).
+fn rejection(v: &Variant, sk: &[u8], ct: &[u8]) -> Vec<u8> {
     let mut input = ct.to_vec();
-    input.extend_from_slice(&sk[..32]);
-    let mut out = [0u8; SHARED_SECRET_LEN];
-    ic_hash::Shake256::xof(&input, &mut out).unwrap();
+    input.extend_from_slice(&sk[..v.sec]);
+    let mut out = vec![0u8; v.sec];
+    if v.shake256 {
+        ic_hash::Shake256::xof(&input, &mut out).unwrap();
+    } else {
+        ic_hash::Shake128::xof(&input, &mut out).unwrap();
+    }
     out
 }
 
-fn decapsulated(v: &Variant, sk: &[u8], ct: &[u8]) -> [u8; SHARED_SECRET_LEN] {
-    let mut out = [0u8; SHARED_SECRET_LEN];
+fn decapsulated(v: &Variant, sk: &[u8], ct: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; v.sec];
     (v.decaps)(sk, ct, &mut out).unwrap();
     out
 }
 
-/// Offset of `S^T` in the secret key: after `s` and the public key.
-const SK_ST: usize = 32 + PUBLIC_KEY_LEN;
-
-/// Columns `j` of `S` whose eight entries are all even. Adding 2^15 to
-/// entry `(k, j)` of `B'` adds `2^15 * S[j, l]` to each `M[k, l]`, which is
-/// 0 mod 2^16 exactly when every `S[j, l]` is even: such a change leaves
-/// the decoded message, and so the re-encryption, untouched, and only the
-/// comparison can see it. About one column in 256 qualifies.
-fn even_columns(sk: &[u8]) -> Vec<usize> {
-    let st = &sk[SK_ST..SK_ST + 2 * 8 * 1344];
-    (0..1344)
-        .filter(|&j| (0..8).all(|l| st[2 * (l * 1344 + j)] & 1 == 0))
+/// Columns `j` of `S` whose eight entries are all even. Adding 2^(D-1) to
+/// entry `(k, j)` of `B'` adds `2^(D-1) * S[j, l]` to each `M[k, l]`, which
+/// is 0 mod q = 2^D exactly when every `S[j, l]` is even: such a change
+/// leaves the decoded message, and so the re-encryption, untouched, and only
+/// the comparison can see it. About one column in 256 qualifies.
+fn even_columns(v: &Variant, sk: &[u8]) -> Vec<usize> {
+    let at = v.sec + v.pk;
+    let st = &sk[at..at + 2 * 8 * v.n];
+    (0..v.n)
+        .filter(|&j| (0..8).all(|l| st[2 * (l * v.n + j)] & 1 == 0))
         .collect()
 }
 
+/// Byte and bit mask of bit `k` (0 the most significant) of packed entry
+/// `e` of a matrix starting at byte `base`: the entry is bits `e D ..
+/// (e + 1) D` of the string, most significant first, and string bit `t` is
+/// bit `7 - t mod 8` of byte `t / 8` (sections 6.2 and 6.4).
+fn entry_bit(v: &Variant, base: usize, e: usize, k: usize) -> (usize, u8) {
+    let t = e * v.d + k;
+    (base + t / 8, 0x80 >> (t % 8))
+}
+
 /// A ciphertext that differs from a valid one only in the most significant
-/// bit of one 16-bit entry is rejected. Saarinen (2020) found the designers'
+/// bit of one entry is rejected. Saarinen (2020) found the designers'
 /// `ct_verify` folding each 16-bit difference to its low byte's sign, so a
 /// difference confined to some bits of an entry passed; such a ciphertext
-/// must give the implicit-rejection secret, not the real one. Pack writes an
-/// entry's top bit first (section 6.2), so it is bit 7 of the entry's first
-/// byte.
+/// must give the implicit-rejection secret, not the real one. For D = 15
+/// the entries do not start on byte boundaries, and the bit is found by
+/// [`entry_bit`].
 ///
 /// Most such flips change the decoded message, and are then rejected
 /// whatever the comparison does. The ones that test the comparison are in a
@@ -121,26 +313,27 @@ fn even_columns(sk: &[u8]) -> Vec<usize> {
 /// absorbs, is tried too.
 #[test]
 fn a_difference_only_in_an_entrys_top_bit_is_rejected() {
-    for v in &VARIANTS {
+    for v in &variants() {
         let mut label = 0u8;
         let (s, columns) = loop {
             let s = session(v, &[b't', b'o', b'p', label]);
-            let columns = even_columns(&s.sk);
+            let columns = even_columns(v, &s.sk);
             if !columns.is_empty() {
                 break (s, columns);
             }
             label += 1;
         };
+        let (c1, c2) = (0, v.c1_len());
         let mut flips = vec![
-            (0, 0x80u8),
-            (C1_LEN - 2, 0x80),
-            (C1_LEN, 0x80),
-            (C1_LEN + C2_LEN - 2, 0x80),
-            (C1_LEN + 1, 0x01),
-            (2 * 5000 + 1, 0x01),
+            entry_bit(v, c1, 0, 0),
+            entry_bit(v, c1, 8 * v.n - 1, 0),
+            entry_bit(v, c2, 0, 0),
+            entry_bit(v, c2, 63, 0),
+            entry_bit(v, c2, 0, v.d - 1),
+            entry_bit(v, c1, 5000 % (8 * v.n), v.d - 1),
         ];
         for (k, j) in [(0, columns[0]), (7, columns[columns.len() - 1])] {
-            flips.push((2 * (k * 1344 + j), 0x80));
+            flips.push(entry_bit(v, c1, k * v.n + j, 0));
         }
         for (at, mask) in flips {
             let mut ct = s.ct.clone();
@@ -149,7 +342,7 @@ fn a_difference_only_in_an_entrys_top_bit_is_rejected() {
             assert_ne!(got, s.ss, "{}: byte {at} ^ {mask:#x} was accepted", v.name);
             assert_eq!(
                 got,
-                rejection(&s.sk, &ct),
+                rejection(v, &s.sk, &ct),
                 "{}: byte {at} ^ {mask:#x}",
                 v.name
             );
@@ -157,27 +350,31 @@ fn a_difference_only_in_an_entrys_top_bit_is_rejected() {
     }
 }
 
-/// Tampering with the salt, `c1` or `c2` each gives `SHAKE256(c1 || c2 ||
+/// Tampering with the salt, `c1` or `c2` each gives `SHAKE(c1 || c2 ||
 /// salt || s)` over the tampered ciphertext, computed independently, and
 /// that differs from the real secret and from one tampering to the next. The
 /// salt enters `seedSE' || k'` (section 7.3), so changing it alone changes
-/// the re-encryption and must be caught too.
+/// the re-encryption and must be caught too; eFrodoKEM has none.
 #[test]
 fn tampering_gives_the_implicit_rejection_secret() {
-    for v in &VARIANTS {
+    for v in &variants() {
         let s = session(v, b"tamper");
-        let mut seen = vec![s.ss];
-        for (part, at) in [
-            ("c1", 100),
-            ("c1", C1_LEN - 1),
-            ("c2", C1_LEN + 3),
-            ("salt", C1_LEN + C2_LEN),
-            ("salt", CIPHERTEXT_LEN - 1),
-        ] {
+        let mut seen = vec![s.ss.clone()];
+        let mut places = vec![("c1", 100), ("c1", v.c1_len() - 1), ("c2", v.c1_len() + 3)];
+        if v.salt > 0 {
+            places.push(("salt", v.c1_len() + v.c2_len()));
+            places.push(("salt", v.ct - 1));
+        }
+        for (part, at) in places {
             let mut ct = s.ct.clone();
             ct[at] ^= 0x10;
             let got = decapsulated(v, &s.sk, &ct);
-            assert_eq!(got, rejection(&s.sk, &ct), "{}: {part} byte {at}", v.name);
+            assert_eq!(
+                got,
+                rejection(v, &s.sk, &ct),
+                "{}: {part} byte {at}",
+                v.name
+            );
             assert!(
                 !seen.contains(&got),
                 "{}: {part} byte {at} repeated a secret",
@@ -191,7 +388,7 @@ fn tampering_gives_the_implicit_rejection_secret() {
         let got = decapsulated(v, &s.sk, &other.ct);
         assert_eq!(
             got,
-            rejection(&s.sk, &other.ct),
+            rejection(v, &s.sk, &other.ct),
             "{}: foreign ciphertext",
             v.name
         );
@@ -201,17 +398,30 @@ fn tampering_gives_the_implicit_rejection_secret() {
 
 /// Buffers of the wrong length are refused with `InvalidLength`, by every
 /// slice entry point, for each argument, whether short, long or empty; and
-/// nothing panics.
+/// nothing panics. A buffer the right length for another set is refused
+/// too.
 #[test]
 fn wrong_lengths_are_errors_not_panics() {
     let mut r = rng(b"lengths");
-    let lens = |n: usize| [0, 1, n - 1, n + 1];
-    for v in &VARIANTS {
+    let all = variants();
+    for v in &all {
+        let lens = |n: usize| {
+            let mut l = vec![0, 1, n - 1, n + 1];
+            // Another set's length for the same buffer.
+            l.extend(all.iter().map(|o| match n {
+                n if n == v.pk => o.pk,
+                n if n == v.sk => o.sk,
+                n if n == v.ct => o.ct,
+                _ => o.sec,
+            }));
+            l.retain(|&x| x != n);
+            l
+        };
         let s = session(v, b"lengths");
-        let pk = s.sk[32..32 + PUBLIC_KEY_LEN].to_vec();
-        for n in lens(PUBLIC_KEY_LEN) {
+        let pk = s.sk[v.sec..v.sec + v.pk].to_vec();
+        for n in lens(v.pk) {
             let mut pk_bad = vec![0u8; n];
-            let mut sk = vec![0u8; SECRET_KEY_LEN];
+            let mut sk = vec![0u8; v.sk];
             let e = (v.keygen)(&mut r, &mut pk_bad, &mut sk).unwrap_err();
             assert_eq!(
                 e.kind(),
@@ -219,8 +429,8 @@ fn wrong_lengths_are_errors_not_panics() {
                 "{}: keygen pk {n}",
                 v.name
             );
-            let mut ct = vec![0u8; CIPHERTEXT_LEN];
-            let mut ss = [0u8; SHARED_SECRET_LEN];
+            let mut ct = vec![0u8; v.ct];
+            let mut ss = vec![0u8; v.sec];
             let e = (v.encaps)(&mut r, &pk_bad, &mut ct, &mut ss).unwrap_err();
             assert_eq!(
                 e.kind(),
@@ -229,8 +439,8 @@ fn wrong_lengths_are_errors_not_panics() {
                 v.name
             );
         }
-        for n in lens(SECRET_KEY_LEN) {
-            let mut pk_out = vec![0u8; PUBLIC_KEY_LEN];
+        for n in lens(v.sk) {
+            let mut pk_out = vec![0u8; v.pk];
             let mut sk_bad = vec![0u8; n];
             let e = (v.keygen)(&mut r, &mut pk_out, &mut sk_bad).unwrap_err();
             assert_eq!(
@@ -239,7 +449,7 @@ fn wrong_lengths_are_errors_not_panics() {
                 "{}: keygen sk {n}",
                 v.name
             );
-            let mut ss = [0u8; SHARED_SECRET_LEN];
+            let mut ss = vec![0u8; v.sec];
             let e = (v.decaps)(&sk_bad, &s.ct, &mut ss).unwrap_err();
             assert_eq!(
                 e.kind(),
@@ -248,9 +458,9 @@ fn wrong_lengths_are_errors_not_panics() {
                 v.name
             );
         }
-        for n in lens(CIPHERTEXT_LEN) {
+        for n in lens(v.ct) {
             let mut ct_bad = vec![0u8; n];
-            let mut ss = [0u8; SHARED_SECRET_LEN];
+            let mut ss = vec![0u8; v.sec];
             let e = (v.encaps)(&mut r, &pk, &mut ct_bad, &mut ss).unwrap_err();
             assert_eq!(
                 e.kind(),
@@ -266,8 +476,11 @@ fn wrong_lengths_are_errors_not_panics() {
                 v.name
             );
         }
-        for n in lens(SHARED_SECRET_LEN) {
-            let mut ct = vec![0u8; CIPHERTEXT_LEN];
+        for n in [0, 1, v.sec - 1, v.sec + 1, 16, 24, 32] {
+            if n == v.sec {
+                continue;
+            }
+            let mut ct = vec![0u8; v.ct];
             let mut ss_bad = vec![0u8; n];
             let e = (v.encaps)(&mut r, &pk, &mut ct, &mut ss_bad).unwrap_err();
             assert_eq!(
@@ -292,44 +505,47 @@ fn wrong_lengths_are_errors_not_panics() {
 /// bytes run to an answer, not an error or a panic. The last makes every
 /// entry of the secret key's `S^T` 0x5a5a, far outside the sampler's range,
 /// which decapsulation must read as the 16-bit value it is rather than
-/// assume small.
+/// assume small; all-ones makes every 15-bit entry of FrodoKEM-640's
+/// ciphertext q - 1.
 #[test]
 fn arbitrary_bytes_of_the_right_length_are_accepted() {
     let mut r = rng(b"arbitrary");
-    for v in &VARIANTS {
+    for v in &variants() {
         for fill in [0x00u8, 0xff, 0x5a] {
-            let pk = vec![fill; PUBLIC_KEY_LEN];
-            let sk = vec![fill; SECRET_KEY_LEN];
-            let mut ct = vec![fill; CIPHERTEXT_LEN];
-            let mut ss = [0u8; SHARED_SECRET_LEN];
+            let pk = vec![fill; v.pk];
+            let sk = vec![fill; v.sk];
+            let mut ct = vec![fill; v.ct];
+            let mut ss = vec![0u8; v.sec];
             (v.decaps)(&sk, &ct, &mut ss).unwrap();
-            assert_eq!(ss, rejection(&sk, &ct), "{}: fill {fill:#x}", v.name);
+            assert_eq!(ss, rejection(v, &sk, &ct), "{}: fill {fill:#x}", v.name);
             (v.encaps)(&mut r, &pk, &mut ct, &mut ss).unwrap();
         }
     }
 }
 
-/// The two variants are different algorithms: the same randomness gives
-/// different keys, since only the generation of `A` differs and it does.
+/// The AES and SHAKE variants of a set are different algorithms: the same
+/// randomness gives different keys, since only the generation of `A`
+/// differs and it does. FrodoKEM and eFrodoKEM of a size are different
+/// algorithms too: the same `s || seedSE || z` cannot even be given to
+/// both, since their `seedSE` lengths differ.
 #[test]
 fn the_variants_differ() {
-    let randomness = [7u8; 112];
-    let mut pk_s = vec![0u8; PUBLIC_KEY_LEN];
-    let mut pk_a = vec![0u8; PUBLIC_KEY_LEN];
-    let mut sk = vec![0u8; SECRET_KEY_LEN];
-    FrodoKem1344Shake::keygen_deterministic(
-        &randomness,
-        (&mut pk_s[..]).try_into().unwrap(),
-        (&mut sk[..]).try_into().unwrap(),
-    )
-    .unwrap();
-    FrodoKem1344Aes::keygen_deterministic(
-        &randomness,
-        (&mut pk_a[..]).try_into().unwrap(),
-        (&mut sk[..]).try_into().unwrap(),
-    )
-    .unwrap();
-    // seedA is SHAKE256(z) in both, so the first 16 bytes agree and b differs.
-    assert_eq!(pk_s[..16], pk_a[..16]);
-    assert_ne!(pk_s[16..], pk_a[16..]);
+    fn pair(shake: Keygen, aes: Keygen, v: &Variant) {
+        let mut pk_s = vec![0u8; v.pk];
+        let mut pk_a = vec![0u8; v.pk];
+        let mut sk = vec![0u8; v.sk];
+        (shake)(&mut rng(b"differ"), &mut pk_s, &mut sk).unwrap();
+        (aes)(&mut rng(b"differ"), &mut pk_a, &mut sk).unwrap();
+        // seedA is SHAKE(z) in both, so the first 16 bytes agree and b differs.
+        assert_eq!(pk_s[..16], pk_a[..16], "{}", v.name);
+        assert_ne!(pk_s[16..], pk_a[16..], "{}", v.name);
+    }
+    let all = variants();
+    for pairs in all.chunks_exact(2) {
+        pair(pairs[0].keygen, pairs[1].keygen, &pairs[0]);
+    }
+    assert_ne!(
+        FrodoKem640Shake::KEYGEN_RANDOMNESS_LEN,
+        EFrodoKem640Shake::KEYGEN_RANDOMNESS_LEN
+    );
 }

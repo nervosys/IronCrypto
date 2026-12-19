@@ -1125,6 +1125,16 @@ fn hammered_here() -> Vec<&'static str> {
         "mlkem768-p256",
         "frodokem-1344-shake",
         "frodokem-1344-aes",
+        "frodokem-640-shake",
+        "frodokem-640-aes",
+        "frodokem-976-shake",
+        "frodokem-976-aes",
+        "efrodokem-640-shake",
+        "efrodokem-640-aes",
+        "efrodokem-976-shake",
+        "efrodokem-976-aes",
+        "efrodokem-1344-shake",
+        "efrodokem-1344-aes",
         "mlkem1024-frodokem1344-ecdh-p384",
         "mlkem768-ecdh-p256-sha3-256",
         "mlkem768-ecdh-p384-sha3-256",
@@ -2185,6 +2195,53 @@ fn frodokem_1344_is_total_on_hostile_input() {
         decaps(&sk, &ct, &mut secret).unwrap();
         assert_eq!(sent, secret, "{name}");
     }
+}
+
+/// The other FrodoKEM and eFrodoKEM sets are total on hostile input in the
+/// same way as FrodoKEM-1344: random ciphertexts decapsulate to a secret,
+/// random public keys encapsulate, and a genuine pair still agrees.
+#[cfg(not(ic_approved_only))]
+#[test]
+fn frodokem_other_sets_are_total_on_hostile_input() {
+    let mut rng = Rng::new(0xf20e);
+    macro_rules! frodo_total {
+        ($id:literal, $t:ident) => {{
+            use ironcrypto::frodokem::$t as T;
+            let mut drbg = drbg::Rng::from_entropy(&[0x5cu8; 32], $id.as_bytes()).unwrap();
+            let mut pk = vec![0u8; T::PUBLIC_KEY_LEN];
+            let mut sk = vec![0u8; T::SECRET_KEY_LEN];
+            T::keygen_slices(&mut drbg, &mut pk, &mut sk).unwrap();
+            let mut secret = vec![0u8; T::SHARED_SECRET_LEN];
+            for _ in 0..3 {
+                let mut ct = vec![0u8; T::CIPHERTEXT_LEN];
+                rng.fill(&mut ct);
+                T::decapsulate_slices(&sk, &ct, &mut secret)
+                    .unwrap_or_else(|e| panic!("{}: a random ciphertext gave {e:?}", $id));
+            }
+            for _ in 0..2 {
+                let mut hostile = vec![0u8; T::PUBLIC_KEY_LEN];
+                rng.fill(&mut hostile);
+                let mut ct = vec![0u8; T::CIPHERTEXT_LEN];
+                T::encapsulate_slices(&mut drbg, &hostile, &mut ct, &mut secret)
+                    .unwrap_or_else(|e| panic!("{}: a random public key gave {e:?}", $id));
+            }
+            let mut ct = vec![0u8; T::CIPHERTEXT_LEN];
+            let mut sent = vec![0u8; T::SHARED_SECRET_LEN];
+            T::encapsulate_slices(&mut drbg, &pk, &mut ct, &mut sent).unwrap();
+            T::decapsulate_slices(&sk, &ct, &mut secret).unwrap();
+            assert_eq!(sent, secret, "{}", $id);
+        }};
+    }
+    frodo_total!("frodokem-640-shake", FrodoKem640Shake);
+    frodo_total!("frodokem-640-aes", FrodoKem640Aes);
+    frodo_total!("frodokem-976-shake", FrodoKem976Shake);
+    frodo_total!("frodokem-976-aes", FrodoKem976Aes);
+    frodo_total!("efrodokem-640-shake", EFrodoKem640Shake);
+    frodo_total!("efrodokem-640-aes", EFrodoKem640Aes);
+    frodo_total!("efrodokem-976-shake", EFrodoKem976Shake);
+    frodo_total!("efrodokem-976-aes", EFrodoKem976Aes);
+    frodo_total!("efrodokem-1344-shake", EFrodoKem1344Shake);
+    frodo_total!("efrodokem-1344-aes", EFrodoKem1344Aes);
 }
 
 /// ML-KEM-1024 + FrodoKEM-1344-SHAKE + ECDH P-384 is total on the bytes an

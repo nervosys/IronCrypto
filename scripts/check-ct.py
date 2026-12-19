@@ -49,8 +49,11 @@ SYMBOLS = (
     "ct_base64url_encode_nopad", "ct_base64url_decode_nopad",
     "ct_select_u8", "ct_eq_4", "ct_zero_4", "ct_lt_be_4", "ct_cmov_4", "ct_cswap_4",
     # FrodoKEM-1344: the sampler, the decoding of M, and decapsulation's
-    # comparison and selection.
+    # comparison and selection; the other sets' tables and (D, B), and
+    # FrodoKEM-640's 15-bit comparison.
     "ct_frodo_sample", "ct_frodo_decode", "ct_frodo_verify_select",
+    "ct_frodo_sample_976", "ct_frodo_sample_640", "ct_frodo_decode_976",
+    "ct_frodo_decode_640", "ct_frodo_verify_select_640",
 )
 # P-256 field and scalar operations: what hashing to the curve, the OPRF,
 # ECDH and ECDSA are built from.
