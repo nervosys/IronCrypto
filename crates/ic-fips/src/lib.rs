@@ -176,7 +176,7 @@ pub fn mode() -> Option<Mode> {
 /// in the build.
 ///
 /// In a module restricted to information-theoretic operation
-/// ([`ic_core::module::restrict_to_information_theoretic`], or a build with
+/// (`ic_core::module::restrict_to_information_theoretic` with `--cfg ic_experimental`, or a build with
 /// `--cfg ic_information_only`), only the self-tests of the constructions the
 /// restriction keeps are run; the rest are reported as skipped. A restricted
 /// build with none of those constructions in it refuses to come up with

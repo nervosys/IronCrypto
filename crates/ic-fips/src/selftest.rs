@@ -1221,7 +1221,7 @@ pub fn run_all_self_tests() -> SelfTestReport {
 
 /// The self-tests that still run once the module is restricted to
 /// information-theoretic operation
-/// ([`ic_core::module::restrict_to_information_theoretic`]): the
+/// (`ic_core::module::restrict_to_information_theoretic`): the
 /// constructions that restriction keeps. Every other test exercises a
 /// computational service, which the restriction refuses.
 const INFORMATION_THEORETIC: &[&str] = &["one-time-pad", "wegman-carter-mac", "toeplitz-extractor"];

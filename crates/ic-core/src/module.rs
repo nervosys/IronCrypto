@@ -150,7 +150,7 @@ pub fn in_error_state() -> bool {
 
 /// `Ok(())` unless the module is in its error state, or restricted to
 /// information-theoretic operation
-/// ([`restrict_to_information_theoretic`]) -- or, in a build with
+/// (`restrict_to_information_theoretic`, in a build with `--cfg ic_experimental`) -- or, in a build with
 /// `--cfg ic_approved_only`, has not yet passed its self-tests.
 ///
 /// The first line of every operation that can refuse:
