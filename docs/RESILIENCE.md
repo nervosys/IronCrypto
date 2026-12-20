@@ -175,12 +175,15 @@ atomic reservations in memory. A production device implementation and
 physical tests are outstanding.
 
 ```powershell
+$env:RUSTFLAGS = '--cfg ic_experimental'
 cargo build -p ic-cli
 $env:IC_RESILIENCE_BIN = (Resolve-Path 'target/debug/ic.exe').Path
 cargo test --manifest-path integrations/resilience/Cargo.toml
 ```
 
-If Cargo uses a custom target directory, set `IC_RESILIENCE_BIN` to its
+Both builds need `--cfg ic_experimental`: without it `ic_core::its` is not
+in `ic-core`, so the harness does not compile, and `ic` has no
+`resilience` command for its tests to call. If Cargo uses a custom target directory, set `IC_RESILIENCE_BIN` to its
 newly built executable. Run the workspace tests separately. The constructed
 fixtures compare the full frame tag and extractor with independent bit-level
 products, simulate stale mounts and lost acknowledgements, and exercise

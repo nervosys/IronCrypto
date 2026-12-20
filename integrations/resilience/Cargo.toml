@@ -1,4 +1,6 @@
 # Local cross-repository harness. This is outside the published workspace.
+# Build and test it with RUSTFLAGS="--cfg ic_experimental": it uses ic_core::its.
+# See docs/RESILIENCE.md, "Sibling adapters and verification".
 [workspace]
 
 [package]
