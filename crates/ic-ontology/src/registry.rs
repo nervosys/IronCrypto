@@ -227,6 +227,15 @@ const PASSWORD_INDEXED_TABLES: Constraint = Constraint {
     severity: Severity::Serious,
 };
 
+const SHA1_RETIREMENT: Constraint = Constraint {
+    id: "sha1-withdrawn-by-2030",
+    requirement: "Move to HMAC-SHA-256 before 2030-12-31, when NIST withdraws SHA-1 from every \
+                  approved use, HMAC included.",
+    consequence: "After that date it is no longer approved, and NIST has said modules that still \
+                  use SHA-1 will not be permitted for federal purchase.",
+    severity: Severity::Serious,
+};
+
 const NOT_FOR_PASSWORDS: Constraint = Constraint {
     id: "not-for-passwords",
     requirement: "Do not feed a low-entropy password into this function.",
@@ -3318,6 +3327,39 @@ pub static REGISTRY: &[Entry] = &[
         notes: "Collisions take seconds on a laptop. Not implemented, and not planned.",
     },
     // -- MACs ---------------------------------------------------------------
+    Entry {
+        id: "hmac-sha-1",
+        name: "HMAC-SHA-1",
+        aliases: &["hmac-sha1"],
+        summary: "HMAC over SHA-1. Not implemented: listed so that code still using it is \
+                  classified, not guessed, and pointed at HMAC-SHA-256.",
+        class: Class::Mac,
+        family: "HMAC",
+        purposes: &[Purpose::Authentication, Purpose::Integrity],
+        strength: Strength::symmetric(128),
+        fips: FipsStatus::Deprecated,
+        status: ImplStatus::Excluded,
+        standards: &["FIPS 198-1"],
+        params: &NO_PARAMS,
+        constraints: &[SHA1_RETIREMENT, CT_COMPARE, NOT_FOR_PASSWORDS],
+        edges: &[
+            Edge { relation: Relation::BuiltOn, target: "sha-1" },
+            Edge { relation: Relation::SupersededBy, target: "hmac-sha2-256" },
+        ],
+        performance: Performance::Fast,
+        rust_path: "",
+        example: "",
+        notes: "Still acceptable in approved mode today, and scheduled for withdrawal. SP 800-131A \
+                Rev. 2, Table 9: HMAC generation with a key of at least 112 bits is \
+                \"Acceptable\", and its text says \"Any approved hash function may be used\". \
+                HMAC needs SHA-1's pre-image resistance, not the collision resistance that is \
+                broken: SP 800-57 Part 1 Rev. 5, Table 3, gives HMAC with SHA-1 a maximum \
+                security strength of 128 bits. NIST's announcement of 2022-12-15, \"NIST Retires \
+                SHA-1 Cryptographic Algorithm\", says SHA-1 \"should be phased out by Dec. 31, \
+                2030\", that FIPS 180-5 will remove it, and that SP 800-131A will be revised to \
+                reflect the withdrawal; that covers HMAC-SHA-1 too. Not implemented here: \
+                `ic_hash::Sha1Dc` does not implement `Digest`, so it cannot key an HMAC.",
+    },
     Entry {
         id: "hmac-sha2-224",
         name: "HMAC-SHA-224",
