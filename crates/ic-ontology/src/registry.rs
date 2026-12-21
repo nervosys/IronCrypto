@@ -3304,7 +3304,16 @@ pub static REGISTRY: &[Entry] = &[
                 that is half of a collision attack built on any of the 32 known disturbance \
                 vectors is refused rather than hashed, and SHAttered and SHA-1 is a Shambles \
                 are both refused in the tests. It does not implement `Digest`, so it cannot be \
-                put into HMAC, HKDF or a signature.",
+                put into HMAC, HKDF or a signature. \
+                Disallowed here is stricter than NIST for some uses. SP 800-131A Rev. 2, \
+                Table 8, disallows SHA-1 for digital signature generation \"except where \
+                specifically allowed by NIST protocol-specific guidance\", allows signature \
+                verification as legacy use, and still rates \"Non-digital-signature \
+                applications\" Acceptable. This registry marks it Disallowed anyway, because \
+                one status has to cover every use and signatures are where its broken \
+                collision resistance matters. Where SHA-1 sits inside HMAC, the use NIST still \
+                accepts, the hmac-sha-1 entry carries that status (Deprecated, withdrawn by \
+                2030).",
     },
     Entry {
         id: "md5",
