@@ -1186,6 +1186,21 @@ packages available and unyanked, from `ic-core` at 15:33:06 UTC through
 `ic-cli` at 15:33:56 UTC. Each registry checksum matched both the offline
 archive and the archive Cargo produced for publication.
 
+## Notification submission for 0.12.0
+
+On 2026-12-21 the maintainer replied "sent" after the
+[0.12.0 notification](update-0.12.0-as-printed.md) was printed in full.
+The draft covers FrodoKEM-640, FrodoKEM-976 and eFrodoKEM in
+`ic-frodokem`, and the experimental information-theoretic constructions in
+`ic-core` and `ironcrypto`, at `3354b93`. It lists the same repository and
+twenty-six crates.io packages as the 0.11.0 notice.
+
+The linked copy preserves the text as printed, including the placeholders.
+The completed message, actual recipients and sending time were not supplied.
+
+Before the notice, the maintainer chose "Yes, release 0.12.0" when asked
+whether to prepare the release once the notice was settled.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not

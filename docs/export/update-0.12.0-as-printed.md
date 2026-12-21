@@ -1,20 +1,14 @@
-# IronCrypto 0.12.0 notification: DRAFT, NOT SENT
+# IronCrypto 0.12.0 notification as printed
 
-A draft of an updated notification under 15 CFR §742.15(b), for the
-maintainer to review, complete and send before 0.12.0 is published.
-**Nothing in this file has been sent.** Once it is, rename it to
-`update-0.12.0-as-printed.md`, say so at the top, and record the sending in
-`notification.md`.
+On 2026-12-21 the maintainer replied "sent" after the draft below was
+printed in full. It covers the changes through `3354b93`. This copy
+preserves the draft's placeholders. The completed email, its actual
+recipients and its sending time were not supplied.
 
-It starts from the [0.11.0 notice](update-0.11.0-as-printed.md): the same
-repository and twenty-six crates.io packages, no location added. It adds
-the FrodoKEM-640 and FrodoKEM-976 sets and eFrodoKEM, and the experimental
-information-theoretic constructions, which are in the published source
-even though no default build compiles them.
-
-Whether these additions need a notice at all is the maintainer's call;
-`docs/EXPORT.md` sets out why §742.15(b) may not apply, and that reading
-has not been relied on without counsel.
+The last notice covered 0.11.0. This update uses that notice's package
+list and algorithm inventory and adds FrodoKEM-640, FrodoKEM-976 and
+eFrodoKEM, and the experimental information-theoretic constructions, which
+are in the published source although no default build compiles them.
 
 [Previous notice](update-0.11.0-as-printed.md) · [Release records](notification.md) · [Resilience checklist](../RESILIENCE.md)
 
