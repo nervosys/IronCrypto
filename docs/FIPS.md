@@ -346,7 +346,7 @@ validates the module; the code is there, and the status is one line per entry.
 
 ### Cryptographic algorithm self-tests
 
-173 algorithm self-tests in the default build (96 under `--cfg ic_approved_only`),
+170 algorithm self-tests in the default build (173 with `--cfg ic_experimental`, 96 under `--cfg ic_approved_only`),
 one per implemented algorithm except six variants whose computation another test
 covers (listed in `selftest.rs`), run by `initialize()` and individually
 addressable:
@@ -362,7 +362,7 @@ $ ic selftest
   PASS ecdh-p384
   PASS ecdsa-p384-sha384
 
-173 passed, 0 failed; integrity check passed
+170 passed, 0 failed; integrity check passed
 ```
 
 Each test is the algorithm's own `SelfTest::self_test()` — the same code path

@@ -159,10 +159,20 @@ to one that still does not.
 
 ```toml
 [dependencies]
-ironcrypto = "0.11.0"
+ironcrypto = "0.12.0"
 ```
 
-**0.11.0** adds `ic_hash::Sha1Dc` for checking public data against existing
+**0.12.0** adds FrodoKEM-640, FrodoKEM-976 and eFrodoKEM to `ic-frodokem`,
+each reproducing all 100 of its designers' known-answer cases. Like
+FrodoKEM-1344 they are not FIPS approved and are for use only in a hybrid
+with an ECDH share; eFrodoKEM must not take 256 or more ciphertexts to one
+public key. It fixes HKDF-SHA-384 leaving output on the stack in
+unoptimised `no_std` builds without debug information. Experimental offline
+cryptography -- a one-time-pad channel, seeded extraction and threshold
+custody -- is in the source but compiled only with `--cfg ic_experimental`;
+it has had no independent review and is not for real messages.
+
+**0.11.0** added `ic_hash::Sha1Dc` for checking public data against existing
 SHA-1 identifiers, including Git object IDs. It accepts streaming or one-shot
 input and returns an error if it detects a collision. It is excluded from
 approved-only builds and from algorithm recommendations.
@@ -312,18 +322,18 @@ directly if you want a smaller graph:
 
 ```toml
 [dependencies]
-ic-cipher = "0.11.0"  # AES, ChaCha20, the AEADs
-ic-hash = "0.11.0"    # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
-ic-ec = "0.11.0"      # the NIST curves, X25519, Ed25519
-ic-hpke = "0.11.0"    # HPKE, RFC 9180
-ic-sig = "0.11.0"     # verify any signature over an X.509 public key
-ic-lms = "0.11.0"     # verify HSS/LMS hash-based signatures
-ic-xmss = "0.11.0"    # verify XMSS and XMSS^MT hash-based signatures
-ic-slhdsa = "0.11.0"  # SLH-DSA, FIPS 205
+ic-cipher = "0.12.0"  # AES, ChaCha20, the AEADs
+ic-hash = "0.12.0"    # SHA-2, SHA-3, SHAKE, BLAKE2, BLAKE3
+ic-ec = "0.12.0"      # the NIST curves, X25519, Ed25519
+ic-hpke = "0.12.0"    # HPKE, RFC 9180
+ic-sig = "0.12.0"     # verify any signature over an X.509 public key
+ic-lms = "0.12.0"     # verify HSS/LMS hash-based signatures
+ic-xmss = "0.12.0"    # verify XMSS and XMSS^MT hash-based signatures
+ic-slhdsa = "0.12.0"  # SLH-DSA, FIPS 205
 ```
 
 ```console
-$ cargo install ic-cli --version 0.11.0  # the `ic` CLI and MCP server
+$ cargo install ic-cli --version 0.12.0  # the `ic` CLI and MCP server
 ```
 
 **The facade was renamed in 0.2.8.** It was `iron-crypto`, imported as
@@ -400,7 +410,7 @@ one.
 
 | job | product | status |
 |---|---|---|
-| primitives | IronCrypto | public; 0.11.0, with the CNSA 2.0 defaults above |
+| primitives | IronCrypto | public; 0.12.0, with the CNSA 2.0 defaults above |
 | TLS servers and clients | [IronSocketLayer](https://github.com/nervosys/IronSocketLayer), or rustls with `ic_rustls::provider()` | IronSocketLayer: public repository, v0.8.0 tagged; SecP384r1MLKEM1024 in its `cnsa-2` and `post-quantum-hybrid` profiles, not in its default. `ic-rustls`: part of IronCrypto |
 | web stack | [SPINE](https://github.com/nervosys/SPINE) | public, v2.0.2; runs rustls with ring today and is being moved onto `ic-rustls`, CNSA 2.0 first |
 | SSH | IronSecureShell | private repository, in development |
@@ -408,9 +418,9 @@ one.
 | files and signatures | [IronPrivacyGuard](https://github.com/nervosys/IronPrivacyGuard) | public, v0.4.1 released |
 | PKI | [IronPKI](https://github.com/nervosys/IronPKI) | public repository, v0.5.0 tagged |
 | key custody | [IronKeys](https://github.com/nervosys/IronKeys) | public repository, v0.2.0 tagged |
-| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.11.0; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
-| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.11.0; not yet externally reviewed, and not to carry real messages until it is |
-| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.11.0; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
+| key agreement with module lattices ruled out | `ic-frodokem`, in IronCrypto: FrodoKEM-1344, inside the three-way hybrid `ic_hpke::mlkem1024_frodokem1344_p384` | 0.12.0; not FIPS approved, for use only in a hybrid with an ECDH share, and offered by `recommend` only where a policy rules out the smaller hybrids |
+| end-to-end messaging | `ic-ratchet`, in IronCrypto | 0.12.0; not yet externally reviewed, and not to carry real messages until it is |
+| mobile and other non-Rust callers | `ic-ffi`, in IronCrypto: a C ABI over ML-DSA-87, ECDSA P-384 and their composite, with JNI entry points | 0.12.0; its React Native module (`bindings/react-native/`) is unbuilt, untested and unpublished |
 | browser | the web browser in **Interlinked**, our agentic-first desktop command center | in development; not available |
 | VPN | **TUNDRA** | private, in development, not yet reviewed; its default suite is X25519 + ML-KEM-768 over RustCrypto, and it is being moved onto IronCrypto |
 
@@ -549,7 +559,7 @@ and use them correctly, and refuses what it should not do:
 - **Refusals, not silence.** RC4, RC2, IDEA, CAST5, SEED, DSA and P-192 are in
   the ontology as excluded, with reasons; none is implemented.
 - **Self-tests that latch.** `ic_fips::initialize` runs the pre-operational
-  self-tests (`TEST_COUNT` 163, known-answer and pairwise-consistency tests),
+  self-tests (`TEST_COUNT` 170, known-answer and pairwise-consistency tests),
   and a failure latches the module in an error state that refuses service.
 - **A compiled-code constant-time gate.** `scripts/check-ct.py` inspects the
   compiled probes on x86-64, aarch64, thumbv6m, thumbv7em and riscv32imac, and
@@ -1104,7 +1114,7 @@ converting ACVP output.
 ## Honest limits
 
 **This is not a CMVP-validated module.** [FIPS.md](docs/FIPS.md) describes what
-is implemented (approved-mode policy, pre-operational self-tests, 163 algorithm
+is implemented (approved-mode policy, pre-operational self-tests, 170 algorithm
 self-tests (96 in an approved-only build), a latching error state, service indicators) and what
 validation would still require. `ic capabilities` reports
 `fips-validated: false` and will keep reporting it until a certificate exists.

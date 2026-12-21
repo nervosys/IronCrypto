@@ -3,7 +3,7 @@
 All twenty-six crates share a version and are released together, so this covers
 all of them.
 
-## Unreleased
+## 0.12.0
 
 ### Added
 
@@ -40,9 +40,21 @@ all of them.
   `frodokem-1344-shake`, `efrodokem` names `efrodokem-1344-shake`, and
   `frodokem-640` and `frodokem-976` name the SHAKE sets.
 - **Ten self-tests**, one per new set, each the designers' known-answer case
-  0 through key generation, encapsulation and decapsulation: 173 in the
-  default build (96 under `--cfg ic_approved_only`, unchanged), with a new
-  integrity tag.
+  0 through key generation, encapsulation and decapsulation: 170 in the
+  default build (173 with `--cfg ic_experimental`, 96 under
+  `--cfg ic_approved_only`, unchanged), with a new integrity tag.
+- **An ontology entry for HMAC-SHA-1**, `hmac-sha-1` (alias `hmac-sha1`):
+  deprecated, not implemented, and never recommended, with the constraint
+  `sha1-withdrawn-by-2030` and a note quoting SP 800-131A Rev. 2 Table 9,
+  SP 800-57 Part 1 Rev. 5 Table 3 and NIST's 2022 retirement announcement,
+  so that a scanner reading the registry can classify it. The `sha-1`
+  entry's note now says why it stays Disallowed although SP 800-131A Rev. 2
+  Table 8 rates SHA-1 Acceptable for non-signature applications.
+- **The fe64 inversion's composition obligations are proved in Lean**
+  (`scripts/fe64_proof_map/`): all 461 composition postconditions of a
+  round, the 1,466 preconditions of its 75 stages, and normalization's,
+  against IronProof's pinned targets. Proof scripts only; the library is
+  unchanged.
 
 ### Fixed
 
