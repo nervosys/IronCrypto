@@ -4453,6 +4453,22 @@ FEATURE_BUILDS = {
 }
 
 
+# Targets whose probe build also writes the object file, which is read again
+# under the same rules once disassembled (docs/CONSTANT_TIME.md, "The object
+# code"). rustc 1.100 prints, for a few functions, assembly that is not the
+# code it writes to the object: the same build, `--emit=asm` and `--emit=obj`
+# together, lays out some loops differently in the two. What ships is the
+# object, so the text alone is not enough.
+OBJECT_TARGETS = ("x86_64-unknown-linux-gnu", "x86_64-linux-android")
+
+
+def probe_object(target, features=None):
+    """The object file build_probe wrote for `target`, from the same compile
+    as its assembly."""
+    name = target if features is None else f"{target}+{'+'.join(features)}"
+    return build_root() / "probes" / f"{name}.o"
+
+
 def build_probe(target, features=None):
     # A fresh explicit output forces Cargo to rebuild the harness and avoids
     # selecting a stale assembly file left by a prior dependency version.
@@ -4461,6 +4477,7 @@ def build_probe(target, features=None):
     feature = None if features is None else "+".join(features)
     name = target if feature is None else f"{target}+{feature}"
     output = output_dir / f"{name}-{uuid.uuid4().hex}.s"
+    obj = output.with_suffix(".o") if target in OBJECT_TARGETS else None
     target_dir = build_root() if feature is None else build_root() / feature
     extra = {}
     if feature is not None:
@@ -4478,10 +4495,14 @@ def build_probe(target, features=None):
     subprocess.run([
         "cargo", "rustc", "--manifest-path", str(HARNESS / "Cargo.toml"),
         "--release", "--target", target, "--target-dir", str(target_dir),
-        "--", f"--emit=asm={output}", *syntax,
+        "--", *([f"--emit=obj={obj}"] if obj else []), f"--emit=asm={output}", *syntax,
     ], cwd=HARNESS, check=True, **extra)
     if not output.is_file():
         raise ValueError(f"{target}: compiler did not produce the requested assembly")
+    if obj is not None:
+        if not obj.is_file():
+            raise ValueError(f"{target}: compiler did not produce the requested object")
+        obj.replace(output_dir / f"{name}.o")
     assembly = output.read_text(encoding="utf-8")
     output.replace(output_dir / f"{name}.s")
     if apple:
@@ -4514,6 +4535,164 @@ def check_compiler(version, channel):
                          f"(scripts/ct-audit/rust-toolchain.toml), but got: {version}")
 
 
+def disassemble(path):
+    """llvm-objdump's disassembly of an object, with its relocations, from the
+    pinned toolchain. Fails closed without llvm-objdump."""
+    sysroot = Path(subprocess.run(["rustc", "--print", "sysroot"], check=True, cwd=HARNESS,
+                                  capture_output=True, text=True).stdout.strip())
+    tools = sorted((sysroot / "lib/rustlib").glob("*/bin/llvm-objdump*"))
+    if not tools:
+        raise ValueError(f"cannot read {path.name}: llvm-objdump not found "
+                         "(rustup component add llvm-tools)")
+    return subprocess.run([str(tools[0]), "-dr", "--no-show-raw-insn", str(path)],
+                          check=True, capture_output=True, text=True).stdout
+
+
+_X86_WIDTH = {"b": 8, "w": 16, "l": 32, "q": 64}
+# Padding between and inside functions, which the text writes as `.p2align`.
+_X86_PAD = re.compile(r"(?:nop[wlq]?|data16|int3|cs)$")
+
+
+def _x86_signed(value, bits):
+    value %= 1 << 64
+    if bits < 64 and 1 << (bits - 1) <= value < 1 << bits:
+        return value - (1 << bits)
+    return value - (1 << 64) if value >= 1 << 63 else value
+
+
+def _x86_decimal(op, operands):
+    """Hexadecimal immediates and displacements as signed decimal, the way
+    the text prints most of them: `$0xffffffffffffffff` is `$-1`."""
+    bits = _X86_WIDTH.get(op[-1], 64) if re.fullmatch(r"[a-z]+[bwlq]", op) else 64
+    operands = re.sub(r"\$(-?)0x([0-9a-f]+)", lambda m: "$" + str(
+        _x86_signed(int(m[2], 16) * (-1 if m[1] else 1), bits)), operands)
+    return re.sub(r"(?<![\w$])(-?)0x([0-9a-f]+)(?=\()",
+                  lambda m: str(int(m[2], 16) * (-1 if m[1] else 1)), operands)
+
+
+def object_assembly(disassembly):
+    """llvm-objdump's x86-64 disassembly of the probe object, written in the
+    shape of the compiler's assembly, so that everything that reads the text
+    reads it: a `.type` and `.size` round each function, a `.Lobj` label
+    stands at each branch target, a call or jump that a relocation completes
+    names its symbol, and a RIP-relative operand names what it is relocated
+    against, an indirect `callq *(%rip)` included. One section per function
+    means a call to a local function is relocated against `.text.<name>`,
+    which is that function.
+
+    Fails closed: a branch to an address that is not an instruction of its
+    function raises. Comments are dropped, and with them the `#APP` markers
+    round inline assembly, which the text alone has; see `code_differs`.
+    """
+    functions, current = [], None
+    for line in disassembly.splitlines():
+        head = re.fullmatch(r"[0-9a-f]+ <(.+)>:", line.strip())
+        if head:
+            current = (head[1], [])
+            functions.append(current)
+            continue
+        if current is None:
+            continue
+        reloc = re.match(r"\s*[0-9a-f]+:\s+(R_X86_64_\w+)\s+(\S+)", line)
+        if reloc:
+            if not current[1]:
+                raise ValueError(f"{current[0]}: a relocation before any instruction")
+            symbol = re.sub(r"[+-]0x[0-9a-f]+$", "", reloc[2])
+            current[1][-1][3] = (reloc[1], symbol.removeprefix(".text."))
+            continue
+        ins = re.match(r"\s*([0-9a-f]+):\s+(\S+)[ \t]*(.*)$", line)
+        if ins:
+            operands = re.split(r"\s+# ", ins[3], maxsplit=1)[0].strip()
+            current[1].append([int(ins[1], 16), ins[2], operands, None])
+    out = []
+    for n, (name, ins) in enumerate(functions):
+        kept = [i for i in ins if not _X86_PAD.match(i[1])]
+        addresses = [i[0] for i in kept]
+        starts = {i[0] for i in ins}
+        targets, lines = {}, []
+        for addr, op, operands, reloc in kept:
+            if op.startswith(("j", "call")) and not operands.startswith("*"):
+                # An indirect call or jump keeps its operand, through the
+                # branch below: rewriting `callq *(%rip)` to the symbol its
+                # relocation names would make a direct call of it, which is a
+                # different instruction, and `called` and `forbidden` read the
+                # two differently.
+                if reloc:
+                    operands = reloc[1]
+                elif (t := re.fullmatch(r"0x([0-9a-f]+) <[^>]*>", operands)):
+                    at = int(t[1], 16)
+                    # A target in padding is the next instruction.
+                    to = next((a for a in addresses if a >= at), None)
+                    if to is None or at not in starts:
+                        raise ValueError(f"{name}: branch to {at:#x}, not an instruction")
+                    targets[to] = f".Lobj{n}_{to:x}"
+                    operands = targets[to]
+            else:
+                if reloc and "(%rip)" in operands:
+                    symbol = reloc[1] + ("@GOTPCREL" if reloc[0] == "R_X86_64_GOTPCREL" else "")
+                    operands = re.sub(r"(?:-?0x[0-9a-f]+)?\(%rip\)", symbol + "(%rip)", operands)
+                operands = _x86_decimal(op, operands)
+            lines.append((addr, f"\t{op}\t{operands}" if operands else f"\t{op}"))
+        out += [f"\t.type\t{name},@function", f"{name}:"]
+        for addr, text in lines:
+            if addr in targets:
+                out.append(f"{targets[addr]}:")
+            out.append(text)
+        out.append(f"\t.size\t{name}, .Lfunc_end-{name}")
+    return "\n".join(out) + "\n"
+
+
+def _x86_shape(lines):
+    """A function's instructions with what may print differently for the
+    same code made equal: labels as instruction positions, numbers as the
+    bit pattern of their operand's width, RIP-relative operands, padding,
+    comments and `@PLT`."""
+    ins, labels = [], {}
+    for line in lines:
+        text = re.split(r"\s+#", line.strip(), maxsplit=1)[0].strip()
+        if (label := re.fullmatch(r"(\.L[\w$.]+):", text)):
+            labels[label[1]] = len(ins)
+        elif text and not text.startswith((".", "#")) and not text.endswith(":"):
+            op, _, operands = text.partition("\t") if "\t" in text else text.partition(" ")
+            if not _X86_PAD.match(op.strip()):
+                ins.append([op.strip(), operands.strip().removesuffix("@PLT")])
+    for x in ins:
+        if x[1] in labels:
+            x[1] = f"@{labels[x[1]]}"
+            continue
+        operands = re.sub(r"[^\s,()]*\(%rip\)", "RIP", x[1])
+        bits = _X86_WIDTH.get(x[0][-1], 64) if re.fullmatch(r"[a-z]+[bwlq]", x[0]) else 64
+        operands = re.sub(r"\$(-?\d+)", lambda m: "$" + str(int(m[1]) % (1 << bits)), operands)
+        operands = re.sub(r"(?<![\w$%])(-?\d+)(?=\()",
+                          lambda m: str(int(m[1]) % (1 << 64)), operands)
+        x[1] = re.sub(r"\s+", "", operands)
+    return [tuple(x) for x in ins]
+
+
+def code_differs(text, rebuilt, names):
+    """The names whose instructions in `rebuilt` (object_assembly) are not
+    those of the compiler's text. Where they agree, what was read from the
+    text, the `#APP` markers included, was read from the object."""
+    a, b = bodies(text, names), bodies(rebuilt, names)
+    return sorted(n for n in names if _x86_shape(a[n]) != _x86_shape(b[n]))
+
+
+def object_failures(assembly, target, excused, features=None, only=None):
+    """The rules read again on the object build_probe wrote with `assembly`.
+    The wipe rules read the `#APP` markers, which object code has not got,
+    and so stand for the object only where its code is the text's."""
+    rebuilt = object_assembly(disassemble(probe_object(target, features)))
+    found = inspect(rebuilt, target, excused, only=only) + over_ceiling(target, excused)
+    if only is None:
+        found += stack_failures(rebuilt, target)
+    names = tuple(only) if only is not None else symbols_for(target)
+    differ = code_differs(assembly, rebuilt, names)
+    marked = set(X86_WIPED) | set(X86_WIPED_ALL)
+    found += [f"{probe}: the object code is not the text's, and the wipe rule reads "
+              "markers only the text has" for probe in differ if probe in marked]
+    return found, differ
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGETS, action="append")
@@ -4532,6 +4711,13 @@ def main():
                  + wipe_failures(assembly, target) + full_clear_failures(assembly, target)
                  + stack_failures(assembly, target))
         failures.extend(f"{target}: {finding}" for finding in found)
+        if target in OBJECT_TARGETS:
+            excused_obj = collections.Counter()
+            found_obj, differ = object_failures(assembly, target, excused_obj)
+            failures.extend(f"{target} object: {finding}" for finding in found_obj)
+            print(f"{target} object code: {len(symbols_for(target))} probes, "
+                  f"{len(found_obj)} failures; {len(differ)} not the text's code"
+                  + (f" ({', '.join(differ)})" if differ else ""), flush=True)
         wiped = (f", {len(X86_WIPED) + len(X86_WIPED_ALL)} checked for cleared vector registers"
                  if target.startswith("x86_64") else "")
         print(f"{target}: {len(symbols_for(target))} probes{wiped}, {len(found)} failures"
@@ -4549,6 +4735,14 @@ def main():
                      + over_ceiling(target, excused)
                      + full_clear_failures(assembly, target, only=probes))
             failures.extend(f"{target}+{feature}: {finding}" for finding in found)
+            if target in OBJECT_TARGETS:
+                excused_obj = collections.Counter()
+                found_obj, differ = object_failures(assembly, target, excused_obj,
+                                                    features, only=probes)
+                failures.extend(f"{target}+{feature} object: {finding}" for finding in found_obj)
+                print(f"{target}+{feature} object code: {len(probes)} probes, "
+                      f"{len(found_obj)} failures; {len(differ)} not the text's code"
+                      + (f" ({', '.join(differ)})" if differ else ""), flush=True)
             print(f"{target}+{feature}: {len(probes)} probes, {len(found)} failures"
                   + ("; excused by rule: " + ", ".join(
                       f"{' '.join(rule) if isinstance(rule, tuple) else rule} {count}"
