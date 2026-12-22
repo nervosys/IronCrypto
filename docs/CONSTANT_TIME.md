@@ -74,16 +74,60 @@ To move the pin:
 What ships is the object the compiler writes, and the text it prints is not
 always that object. With the pinned rustc 1.100.0, the probe harness built once
 with `--emit=obj` and `--emit=asm` together prints, for 8 of the 329 x86-64
-probes, assembly whose instructions are not the object's: the six ML-DSA bit
-packers (`ct_mldsa_bit_pack_eta2`, `_t0`, `ct_mldsa_bit_unpack_eta2`, `_t0`,
-`_y18`, `_y20`) and the zeroing loops of `ct_p521_adx_mul_scalar` and
-`ct_p521_adx_table_mul`. In each a loop's counter is laid out differently: the
-text counts from 0 and the object from the loop's first offset, with every
-displacement rebased to match. Building with only one of the two emits gives
-the same bytes as building with both, so the difference is between what rustc
-prints and what it writes, not between two builds. IronProof found the same
-divergence in its own recordings (its `TRUST.md`, section 19), which is why
-this check exists.
+probes, assembly whose instructions are not the object's. IronProof counts the
+same build by function rather than by probe and reports 14 of 617, which is not
+a disagreement: the six it adds are the `ic_rsa::uint::ifma` `pow_fixed` and
+`pow2_fixed` instances, functions in the object that no probe here calls out.
+The 8 are the six ML-DSA bit packers (`ct_mldsa_bit_pack_eta2`, `_t0`,
+`ct_mldsa_bit_unpack_eta2`, `_t0`, `_y18`, `_y20`) and the zeroing loops of
+`ct_p521_adx_mul_scalar` and `ct_p521_adx_table_mul`. In each a loop's counter
+is laid out differently: the text counts from 0 and the object from the loop's
+first offset, with every displacement rebased to match. The difference is
+between what rustc prints and what it writes, not between two builds; the
+mechanism is below. IronProof found the same divergence in its own recordings
+(its `TRUST.md`, section 19), which is why this check exists.
+
+The cause is in rustc, and IronProof found it: asked for assembly as well as
+object code, `rustc_codegen_llvm`'s `back/write.rs` prints the assembly from a
+clone of the LLVM module and builds the object from the original, with the
+comment "we must clone the module to produce the asm output if we are also
+producing object code". `LLVMCloneModule` does not preserve use-list order,
+and Loop Strength Reduction reads it, so the two codegen runs agree on the IR
+up to LSR and diverge from there. That accounts for the shape of every
+difference seen here: a loop's induction variable, and nothing else.
+
+Checked here, not taken on report: in IronProof's reduction of the post-LTO
+module for `ct_p521_adx_mul_scalar`, one added `uselistorder` line is the whole
+difference between the two inputs, and the assembly `llc` then produces differs
+on eight lines -- `mov eax, 16` becomes `xor eax, eax`, `cmp rax, 1240` becomes
+`cmp rax, 1224`, and two stores move by 24 bytes. The loop writes the same
+memory either way, which is why the constant-time verdicts on these eight
+probes carry over. Nothing bounds what the same mechanism does to another
+function in another build, which is the reason to keep reading the object
+rather than to stop here.
+
+Isolated away from cargo and from LTO, on one function at `-C opt-level=3 -C
+codegen-units=1` (rust-lang/rust#168026, which IronProof filed with a
+standalone repro): `--emit=asm` alone prints what `--emit=obj` alone writes,
+`--emit=obj` alone is identical to the object of `--emit=asm,obj`, and only
+`--emit=asm,obj`'s text differs from both. So the object never changes; the
+clone only ever affects what is printed, and only when an object is wanted too.
+
+That is also why this audit cannot sidestep the problem by asking for one
+output at a time. Cargo requests an object on every build, and `--emit=asm`
+without `link` silently skips the fat LTO these probes are built with, so
+neither single-output build is the code that ships. An earlier note here
+claimed that emitting one at a time gave the same bytes as emitting both, and
+read that as evidence the difference was not between builds. The conclusion
+was right but the evidence was empty: those builds went through cargo, so the
+assembly-only case was really assembly-and-object and agreed with itself.
+
+A fix is possible and is not applied here: emitting bitcode with
+`-C llvm-args=-preserve-bc-uselistorder` and assembling it with the pinned
+toolchain's own `llc` made the text equal the object across all 617 functions
+of IronProof's build. That would make this audit read the compiled code
+instead of reporting where it differs. It changes how every probe is built, so
+it is its own change, with its own break checks.
 
 So on the two x86-64 targets, `x86_64-unknown-linux-gnu` and
 `x86_64-linux-android` (`OBJECT_TARGETS`), the probe build also writes its
