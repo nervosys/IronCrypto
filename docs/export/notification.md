@@ -1201,6 +1201,23 @@ The completed message, actual recipients and sending time were not supplied.
 Before the notice, the maintainer chose "Yes, release 0.12.0" when asked
 whether to prepare the release once the notice was settled.
 
+## 0.12.0 release authorization and publication
+
+The maintainer chose "Yes, release 0.12.0", and replied "sent" once the
+notice had been printed. Between `3354b93`, the revision the notice covers,
+and the released commit `2c3295f`, the only changes are in
+`docs/export/`. No crate source changed.
+
+The maintainer ran the atomic push. The full pre-push hook passed. GitHub's
+`master` moved from `af39363` to `2c3295f`, and `release-0.12.0` and the
+new tag `v0.12.0` point to the same commit.
+
+After both refs were checked, the maintainer ran `cargo publish --workspace`
+on 2026-12-21. The crates.io API showed all twenty-six packages at 0.12.0,
+available and not yanked. The first upload was `ic-core` at
+23:49:44 UTC and the last was `ic-cli` at 23:50:31 UTC. Each registry
+checksum matched the SHA-256 of the archive Cargo built for publication.
+
 ## Determination
 
 `docs/EXPORT.md` sets out why, since the 2021 amendment, §742.15(b) may not
