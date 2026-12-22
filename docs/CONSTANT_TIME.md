@@ -122,16 +122,17 @@ read that as evidence the difference was not between builds. The conclusion
 was right but the evidence was empty: those builds went through cargo, so the
 assembly-only case was really assembly-and-object and agreed with itself.
 
-A fix is possible and is not applied here: emitting bitcode with
-`-C llvm-args=-preserve-bc-uselistorder` and assembling it with the pinned
-toolchain's own `llc` made the text equal the object across all 617 functions
-of IronProof's build. That would make this audit read the compiled code
-instead of reporting where it differs. It changes how every probe is built, so
-it is its own change, with its own break checks.
-
 So on the two x86-64 targets, `x86_64-unknown-linux-gnu` and
-`x86_64-linux-android` (`OBJECT_TARGETS`), the probe build also writes its
-object, from the same compile, and `check-ct.py` reads it again:
+`x86_64-linux-android` (`OBJECT_TARGETS`), rustc is not asked for assembly.
+The method is IronProof's. The probe build writes the object and, from the same
+compile, its bitcode, with `-C llvm-args=-preserve-bc-uselistorder` so that the
+order LSR reads is kept; the pinned toolchain's own `llc` prints the text from
+that bitcode (`llc_command`). An `llc` whose LLVM version and Rust release are
+not the pinned rustc's is refused (`check_llc`). `llc` must be told what rustc
+sets on its target machine and does not write in the bitcode: the CPU, the
+relocation model, a feature build's features. Those are written down in
+`check-ct.py`, not read back from rustc, so the object is what checks them:
+`check-ct.py` reads it again, and a probe whose object is not its text fails.
 
 1. `llvm-objdump -dr` from the pinned toolchain's `llvm-tools` disassembles it,
    with its relocations, and `object_assembly` writes that back in the shape of
@@ -149,26 +150,43 @@ object, from the same compile, and `check-ct.py` reads it again:
 2. The branch, division, call and loop rules (`inspect`), the excuse ceilings
    and the stack-residue rule are read on that text exactly as on the
    compiler's. A finding is reported as `<target> object: ...`.
-3. The vector-register wipe rules read the `#APP` markers round inline
-   assembly, which an object does not keep. They stand for the object only
-   where its instructions are the text's (`code_differs`, which makes equal
-   only what prints differently for the same code: labels, number bases,
-   relocated operands, padding). A wiped probe whose object differs fails.
+3. Every probe's instructions in the object must be the text's
+   (`code_differs`, which makes equal only what prints differently for the same
+   code: labels, number bases, relocated operands, padding). One that differs
+   fails, whatever the rules found in it. The vector-register wipe rules depend
+   on this most: they read the `#APP` markers round inline assembly, which an
+   object does not keep, so they stand for the object only through the text.
 
 The feature builds (`+avx512f`, `+bmi2+adx`) are read the same way for their
-probes: on the same date `+avx512f` found 0 failures on its one probe with its
-code the text's, and `+bmi2+adx` 0 failures on its four, two of them
-(`ct_p256_ifma_mul_scalar`, `ct_p384_ifma_mul_scalar`) not the text's code.
+probes.
 
-Checked on 2026-12-21, rustc 1.100.0. On `x86_64-unknown-linux-gnu` and on
-`x86_64-linux-android` alike, the object reading found 0 failures on the 329
-probes, as the text reading did, and named the same 8 probes as not the text's
-code on both. The rules excused the same findings per probe and rule in both
-readings, for all 164 pairs, the 8 differing probes included. Planting a `divq`
-or a `jne` in the rebuilt object text failed the probe it was planted in.
+Checked on 2026-12-22, rustc 1.100.0. Probes whose object is not the text read,
+with rustc's printed text and with `llc`'s, and 0 failures in every build:
+
+| Build | Probes | rustc's text | `llc`'s text |
+|---|---|---|---|
+| `x86_64-unknown-linux-gnu` | 329 | 8 | 0 |
+| `x86_64-unknown-linux-gnu+avx512f` | 1 | 0 | 0 |
+| `x86_64-unknown-linux-gnu+bmi2+adx` | 4 | 2 | 0 |
+| `x86_64-linux-android` | 329 | 8 | 0 |
+
+The two under `+bmi2+adx` were `ct_p256_ifma_mul_scalar` and
+`ct_p384_ifma_mul_scalar`. The rules excused the same findings, with the same
+counts, as they did on rustc's text, in all four builds. On the default
+`x86_64-unknown-linux-gnu` build, rustc's text from before the change still
+differs from the new object on the same 8 probes, so the comparison has not
+gone blind; and the objects from before and after it have the same
+instructions in all 329, so asking for bitcode did not change what is compiled.
+That comparison was across two worktrees and ignores the crate hashes in symbol
+names, which depend on the path.
+
 `scripts/test-check-ct.py` holds the conversion to its shape, refuses a branch
-into an instruction, fails a wiped probe whose object differs, and requires the
-object to have been written; removing each of those, one at a time, failed it.
+into an instruction, fails any probe whose object differs, requires the object
+and the bitcode to have been written, holds `llc` to its options and to the
+pinned release, and refuses a build that asks rustc for assembly here; breaking
+each of the checks this method added, one at a time, failed it. On 2026-12-21,
+planting a `divq` or a `jne` in the rebuilt object text failed the probe it was
+planted in.
 
 Not covered: the thumbv6m, thumbv7em, riscv32 and AArch64 targets are still
 read as text only. Their objects need converters of their own, for their

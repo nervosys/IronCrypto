@@ -9,6 +9,7 @@ expected symbol. See docs/CONSTANT_TIME.md for coverage and limitations.
 
 import argparse
 import collections
+import functools
 import os
 from pathlib import Path
 import re
@@ -4453,13 +4454,80 @@ FEATURE_BUILDS = {
 }
 
 
-# Targets whose probe build also writes the object file, which is read again
-# under the same rules once disassembled (docs/CONSTANT_TIME.md, "The object
-# code"). rustc 1.100 prints, for a few functions, assembly that is not the
-# code it writes to the object: the same build, `--emit=asm` and `--emit=obj`
-# together, lays out some loops differently in the two. What ships is the
-# object, so the text alone is not enough.
-OBJECT_TARGETS = ("x86_64-unknown-linux-gnu", "x86_64-linux-android")
+# Targets whose probe text is printed by the toolchain's own llc from the
+# bitcode of the module the object was compiled from, and whose object is then
+# read again under the same rules once disassembled (docs/CONSTANT_TIME.md,
+# "The object code"). Asked for assembly and an object together, rustc prints
+# the assembly from a clone of the module, and the clone loses LLVM's use-list
+# order, which Loop Strength Reduction reads: rustc 1.100 printed, for eight
+# probes, text that was not the code it wrote to the object
+# (rust-lang/rust#168026). Asked for bitcode and an object, it clones nothing,
+# and -preserve-bc-uselistorder keeps the order in the bitcode. What ships is
+# the object, so a probe whose text is not its object's code fails.
+#
+# Each maps to what rustc's target specification sets on the target machine
+# that llc does not read from the bitcode: the CPU and the relocation model.
+# The target features are on every function in the bitcode already; a
+# feature build's are passed again, as rustc passes them to its target
+# machine. A wrong entry here is not silent: its text is not the object's.
+OBJECT_TARGETS = {
+    "x86_64-unknown-linux-gnu": ("x86-64", "pic"),
+    "x86_64-linux-android": ("x86-64", "pic"),
+}
+
+
+def rustc_llvm():
+    """The LLVM version and Rust release of the compiler that answers in the
+    harness directory, from `rustc -vV`."""
+    out = subprocess.run(["rustc", "-vV"], check=True, cwd=HARNESS,
+                         stdout=subprocess.PIPE, text=True).stdout
+    llvm = re.search(r"^LLVM version: (\S+)$", out, re.MULTILINE)
+    release = re.search(r"^release: (\S+)$", out, re.MULTILINE)
+    if not llvm or not release:
+        raise ValueError("rustc -vV names no LLVM version or release")
+    return llvm[1], release[1]
+
+
+def check_llc(version_text, llvm, release):
+    """Refuse an llc that is not the one built with this rustc: the same LLVM
+    version and the same Rust release (`LLVM version 23.1.5-rust-1.100.0-`),
+    so neither an upstream llc of the same version nor another release's,
+    whose code generation may differ, prints the text."""
+    want = f"LLVM version {llvm}-rust-{release}-"
+    if not any(line.strip().startswith(want) for line in version_text.splitlines()):
+        raise ValueError(f"llc is not the one built with rustc {release} (LLVM {llvm}): "
+                         "the probe text would come from another compiler")
+
+
+@functools.lru_cache(maxsize=None)
+def llc_tool():
+    """The llc in the sysroot of the pinned rustc (rustup's llvm-tools), its
+    version checked against that rustc's. Fails closed without it."""
+    sysroot = Path(subprocess.run(["rustc", "--print", "sysroot"], check=True, cwd=HARNESS,
+                                  stdout=subprocess.PIPE, text=True).stdout.strip())
+    tools = sorted(p for p in (sysroot / "lib/rustlib").glob("*/bin/*") if p.stem == "llc")
+    if not tools:
+        raise ValueError("llc not found in the pinned toolchain "
+                         "(`rustup component add llvm-tools`)")
+    version = subprocess.run([str(tools[0]), "--version"], check=True, cwd=HARNESS,
+                             stdout=subprocess.PIPE, text=True).stdout
+    check_llc(version, *rustc_llvm())
+    return str(tools[0])
+
+
+def llc_command(llc, target, features, bitcode, output):
+    """llc printing the text of `bitcode` with the target machine rustc made
+    for it: optimisation level 3 (the harness's release profile), the
+    target's CPU and relocation model, a feature build's features, and what
+    rustc always sets on ELF targets (function and data sections; a trap for
+    `unreachable` but not after a call that does not return). No asm comments,
+    as rustc prints none; GNU syntax, which is what this file reads."""
+    cpu, relocation = OBJECT_TARGETS[target]
+    return [llc, "-O3", f"-mcpu={cpu}", f"-relocation-model={relocation}",
+            *([f"-mattr={','.join(f'+{f}' for f in features)}"] if features else []),
+            "-function-sections", "-data-sections", "-trap-unreachable",
+            "-no-trap-after-noreturn", "-asm-verbose=false",
+            str(bitcode), "-o", str(output)]
 
 
 def probe_object(target, features=None):
@@ -4478,6 +4546,7 @@ def build_probe(target, features=None):
     name = target if feature is None else f"{target}+{feature}"
     output = output_dir / f"{name}-{uuid.uuid4().hex}.s"
     obj = output.with_suffix(".o") if target in OBJECT_TARGETS else None
+    bitcode = output.with_suffix(".bc") if obj is not None else None
     target_dir = build_root() if feature is None else build_root() / feature
     extra = {}
     if feature is not None:
@@ -4492,17 +4561,27 @@ def build_probe(target, features=None):
     # v0`) unless asked for the generic one this file reads. Printing only:
     # the code generated is the same.
     syntax = ["-C", "llvm-args=-aarch64-neon-syntax=generic"] if apple else []
+    # An object target asks for no assembly, so that rustc clones nothing,
+    # and llc prints the text from the bitcode below.
+    emits = ([f"--emit=obj={obj}", f"--emit=llvm-bc={bitcode}",
+              "-C", "llvm-args=-preserve-bc-uselistorder"]
+             if obj is not None else [f"--emit=asm={output}"])
     subprocess.run([
         "cargo", "rustc", "--manifest-path", str(HARNESS / "Cargo.toml"),
         "--release", "--target", target, "--target-dir", str(target_dir),
-        "--", *([f"--emit=obj={obj}"] if obj else []), f"--emit=asm={output}", *syntax,
+        "--", *emits, *syntax,
     ], cwd=HARNESS, check=True, **extra)
-    if not output.is_file():
-        raise ValueError(f"{target}: compiler did not produce the requested assembly")
     if obj is not None:
         if not obj.is_file():
             raise ValueError(f"{target}: compiler did not produce the requested object")
+        if not bitcode.is_file():
+            raise ValueError(f"{target}: compiler did not produce the requested bitcode")
+        subprocess.run(llc_command(llc_tool(), target, features, bitcode, output),
+                       cwd=HARNESS, check=True)
         obj.replace(output_dir / f"{name}.o")
+        bitcode.replace(output_dir / f"{name}.bc")
+    if not output.is_file():
+        raise ValueError(f"{target}: compiler did not produce the requested assembly")
     assembly = output.read_text(encoding="utf-8")
     output.replace(output_dir / f"{name}.s")
     if apple:
@@ -4678,18 +4757,21 @@ def code_differs(text, rebuilt, names):
 
 
 def object_failures(assembly, target, excused, features=None, only=None):
-    """The rules read again on the object build_probe wrote with `assembly`.
-    The wipe rules read the `#APP` markers, which object code has not got,
-    and so stand for the object only where its code is the text's."""
+    """The rules read again on the object build_probe wrote with `assembly`,
+    and every probe whose object code is not that text's. The text is llc's
+    print of the object's own bitcode, so a difference means the text read
+    is not the code that ships: the target machine given to llc is not
+    rustc's, or LLVM printed a module other than the one it compiled. Either
+    way nothing read from that text holds for the object, the wipe rules
+    least of all, since they read `#APP` markers object code has not got."""
     rebuilt = object_assembly(disassemble(probe_object(target, features)))
     found = inspect(rebuilt, target, excused, only=only) + over_ceiling(target, excused)
     if only is None:
         found += stack_failures(rebuilt, target)
     names = tuple(only) if only is not None else symbols_for(target)
     differ = code_differs(assembly, rebuilt, names)
-    marked = set(X86_WIPED) | set(X86_WIPED_ALL)
-    found += [f"{probe}: the object code is not the text's, and the wipe rule reads "
-              "markers only the text has" for probe in differ if probe in marked]
+    found += [f"{probe}: the object code is not the text llc printed from its bitcode"
+              for probe in differ]
     return found, differ
 
 
@@ -4703,6 +4785,9 @@ def main():
                              stdout=subprocess.PIPE, text=True).stdout.strip()
     print(f"probe build: {version} (scripts/ct-audit/rust-toolchain.toml)", flush=True)
     check_compiler(version, pinned_channel())
+    if any(t in OBJECT_TARGETS for t in args.target or TARGETS):
+        print(f"probe text on {', '.join(OBJECT_TARGETS)}: {llc_tool()} on the object's "
+              "bitcode", flush=True)
     failures = []
     for target in args.target or TARGETS:
         excused = collections.Counter()

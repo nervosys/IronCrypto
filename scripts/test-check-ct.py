@@ -19,12 +19,43 @@ def assembly(instruction="ret"):
                      for name in audit.SYMBOLS)
 
 
-def write_object(command):
-    """What the compiler writes besides the assembly: the object, on a target
-    whose object is read too."""
-    for arg in command:
-        if arg.startswith("--emit=obj="):
-            Path(arg.removeprefix("--emit=obj=")).write_bytes(b"")
+def emitted(command, kind):
+    """The path `command` asks rustc to write `kind` to, or None."""
+    return next((Path(a.removeprefix(f"--emit={kind}=")) for a in command
+                 if a.startswith(f"--emit={kind}=")), None)
+
+
+def fake_toolchain(text, outputs=None, obj=True, bitcode=True, printed=True):
+    """A stand-in for cargo and the llc that build_probe runs (llc_tool
+    patched to "llc"): cargo writes the assembly, object and bitcode it is
+    asked for, `obj` and `bitcode` saying whether it manages the last two,
+    and llc prints `text` from the bitcode, which must exist. Each assembly
+    path written is appended to `outputs`, and none may exist beforehand."""
+    def run(command, **_):
+        if command[0] == "llc":
+            source = Path(command[command.index("-o") - 1])
+            if not source.is_file():
+                raise AssertionError("llc ran on bitcode that was not written")
+            out = Path(command[command.index("-o") + 1])
+        else:
+            out = emitted(command, "asm")
+            if obj and emitted(command, "obj"):
+                emitted(command, "obj").write_bytes(b"")
+            if bitcode and emitted(command, "llvm-bc"):
+                emitted(command, "llvm-bc").write_bytes(b"")
+        if out is not None:
+            if out.exists():
+                raise AssertionError(f"{out} existed before it was written")
+            if outputs is not None:
+                outputs.append(out)
+            if printed:
+                out.write_text(text, encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stdout="")
+    return run
+
+
+def no_llc():
+    return mock.patch.object(audit, "llc_tool", return_value="llc")
 
 
 class InspectionTests(unittest.TestCase):
@@ -1103,23 +1134,29 @@ class AdxBuildProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.dict(audit.os.environ, {"CARGO_TARGET_DIR": directory}):
             seen = {}
+            fake = fake_toolchain(assembly())
 
             def compiler(command, **kwargs):
-                seen["flags"] = kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"]
-                seen["dir"] = command[command.index("--target-dir") + 1]
-                Path(command[-1].removeprefix("--emit=asm=")).write_text(
-                    assembly(), encoding="utf-8")
-                write_object(command)
+                if command[0] == "llc":
+                    # The features reach llc's target machine too, as rustc
+                    # gives them to its own.
+                    seen["mattr"] = [a for a in command if a.startswith("-mattr=")]
+                else:
+                    seen["flags"] = kwargs["env"]["CARGO_ENCODED_RUSTFLAGS"]
+                    seen["dir"] = command[command.index("--target-dir") + 1]
+                return fake(command, **kwargs)
 
-            with mock.patch.object(audit.subprocess, "run", side_effect=compiler):
+            with mock.patch.object(audit.subprocess, "run", side_effect=compiler), no_llc():
                 audit.build_probe(self.X86, ("bmi2", "adx"))
             self.assertEqual(seen["flags"], "-Ctarget-feature=+bmi2,+adx")
+            self.assertEqual(seen["mattr"], ["-mattr=+bmi2,+adx"])
             self.assertTrue(seen["dir"].endswith("bmi2+adx"))
             self.assertTrue((Path(directory) / "ct-audit/probes"
                              / f"{self.X86}+bmi2+adx.s").is_file())
-            with mock.patch.object(audit.subprocess, "run", side_effect=compiler):
+            with mock.patch.object(audit.subprocess, "run", side_effect=compiler), no_llc():
                 audit.build_probe(self.X86, ("avx512f",))
             self.assertEqual(seen["flags"], "-Ctarget-feature=+avx512f")
+            self.assertEqual(seen["mattr"], ["-mattr=+avx512f"])
             self.assertTrue(seen["dir"].endswith("avx512f"))
 
 
@@ -2250,15 +2287,9 @@ class BuildTests(unittest.TestCase):
             (stale_dir / "ct_audit-old.s").write_text(assembly(), encoding="utf-8")
             (stale_dir / "ct_audit-older.s").write_text(assembly(), encoding="utf-8")
             outputs = []
+            compiler = fake_toolchain(assembly("jne .L1"), outputs)
 
-            def compiler(command, **kwargs):
-                output = Path(command[-1].removeprefix("--emit=asm="))
-                outputs.append(output)
-                self.assertFalse(output.exists())
-                output.write_text(assembly("jne .L1"), encoding="utf-8")
-                write_object(command)
-
-            with mock.patch.object(audit.subprocess, "run", side_effect=compiler):
+            with mock.patch.object(audit.subprocess, "run", side_effect=compiler), no_llc():
                 for _ in range(2):
                     current = audit.build_probe(audit.TARGETS[0])
                     self.assertEqual(len(audit.inspect(current, audit.TARGETS[0])), len(audit.symbols_for(audit.TARGETS[0])))
@@ -2271,9 +2302,20 @@ class BuildTests(unittest.TestCase):
             latest = Path(directory) / "target/ct-audit/probes" / f"{audit.TARGETS[0]}.s"
             latest.parent.mkdir(parents=True)
             latest.write_text(assembly(), encoding="utf-8")
-            with mock.patch.object(audit.subprocess, "run"):
+            with mock.patch.object(audit.subprocess, "run"), no_llc():
                 with self.assertRaisesRegex(ValueError, "did not produce"):
                     audit.build_probe(audit.TARGETS[0])
+            # The object and bitcode written, and llc printing nothing.
+            with mock.patch.object(audit.subprocess, "run",
+                                   side_effect=fake_toolchain(assembly(), printed=False)), \
+                    no_llc():
+                with self.assertRaisesRegex(ValueError, "did not produce the requested assembly"):
+                    audit.build_probe(audit.TARGETS[0])
+            # On a target whose text rustc prints, rustc printing nothing.
+            with mock.patch.object(audit.subprocess, "run",
+                                   side_effect=fake_toolchain(assembly(), printed=False)):
+                with self.assertRaisesRegex(ValueError, "did not produce the requested assembly"):
+                    audit.build_probe("thumbv7em-none-eabihf")
 
     def test_compiler_failure_is_not_replaced_by_cached_output(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(audit, "ROOT", Path(directory)):
@@ -2445,20 +2487,71 @@ class ToolchainPinTests(unittest.TestCase):
     def test_every_compiler_runs_where_the_pin_is_read(self):
         directories = []
 
-        def run(args, cwd=None, **_):
-            directories.append(cwd)
-            out = next((a for a in args if a.startswith("--emit=asm=")), None)
-            if out:
-                Path(out.removeprefix("--emit=asm=")).write_text(assembly(), encoding="utf-8")
-                write_object(args)
-            return subprocess.CompletedProcess(args, 0, stdout="")
+        fake = fake_toolchain(assembly())
 
-        with tempfile.TemporaryDirectory() as directory,                 mock.patch.object(audit, "build_root", return_value=Path(directory)),                 mock.patch.object(audit.subprocess, "run", side_effect=run):
+        def run(args, cwd=None, **kwargs):
+            directories.append(cwd)
+            return fake(args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory,                 mock.patch.object(audit, "build_root", return_value=Path(directory)),                 mock.patch.object(audit.subprocess, "run", side_effect=run), no_llc():
             audit.build_probe(audit.TARGETS[0])
             with self.assertRaises(ValueError):
                 audit.external_body("thumbv6m-none-eabi", "__aeabi_lmul")
-        self.assertEqual(directories, [audit.HARNESS, audit.HARNESS])
+        # cargo, llc, and external_body's rustc
+        self.assertEqual(directories, [audit.HARNESS, audit.HARNESS, audit.HARNESS])
         self.assertTrue((audit.HARNESS / "rust-toolchain.toml").is_file())
+
+    def test_llc_is_the_pinned_toolchains_and_found_where_the_pin_is_read(self):
+        """llc_tool asks the rustc that answers in the harness directory for
+        its sysroot and version, and takes the llc in that sysroot only if it
+        was built with that rustc."""
+        good = "LLVM (http://llvm.org/):\n  LLVM version 23.1.5-rust-1.100.0-stable\n"
+        vv = "rustc 1.100.0 (0ef1bc386 2026-11-09)\nrelease: 1.100.0\nLLVM version: 23.1.5\n"
+        for llc_version, ok in ((good, True),
+                                (good.replace("rust-1.100.0", "rust-1.101.0"), False)):
+            with self.subTest(llc_version=llc_version), \
+                    tempfile.TemporaryDirectory() as sysroot:
+                tool = Path(sysroot) / "lib/rustlib/x86_64-pc-windows-msvc/bin/llc.exe"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"")
+                (tool.parent / "llvm-objdump.exe").write_bytes(b"")
+                directories = []
+
+                def run(args, cwd=None, **_):
+                    directories.append(cwd)
+                    out = {"--print": sysroot, "--version": llc_version, "-vV": vv}[args[1]]
+                    return subprocess.CompletedProcess(args, 0, stdout=out)
+
+                audit.llc_tool.cache_clear()
+                self.addCleanup(audit.llc_tool.cache_clear)
+                with mock.patch.object(audit.subprocess, "run", side_effect=run):
+                    if ok:
+                        self.assertEqual(audit.llc_tool(), str(tool))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "not the one built with"):
+                            audit.llc_tool()
+                self.assertEqual(directories, [audit.HARNESS] * 3)
+        with tempfile.TemporaryDirectory() as sysroot, \
+                mock.patch.object(audit.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, stdout=sysroot)):
+            audit.llc_tool.cache_clear()
+            with self.assertRaisesRegex(ValueError, "llc not found"):
+                audit.llc_tool()
+
+    def test_only_the_llc_built_with_the_pinned_rustc_is_accepted(self):
+        audit.check_llc("LLVM (http://llvm.org/):\n  LLVM version 23.1.5-rust-1.100.0-stable\n",
+                        "23.1.5", "1.100.0")
+        for version in ("  LLVM version 23.1.5\n",                       # upstream llc
+                        "  LLVM version 23.1.6-rust-1.100.0-stable\n",   # another LLVM
+                        "  LLVM version 23.1.50-rust-1.100.0-stable\n",
+                        "  LLVM version 23.1.5-rust-1.101.0-stable\n",   # another release
+                        "  LLVM version 23.1.5-rust-1.100.00-stable\n", ""):
+            with self.assertRaisesRegex(ValueError, "not the one built with rustc 1.100.0"):
+                audit.check_llc(version, "23.1.5", "1.100.0")
+        with mock.patch.object(audit.subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, stdout="rustc 1.100.0\nrelease: 1.100.0\n")):
+            with self.assertRaisesRegex(ValueError, "names no LLVM version"):
+                audit.rustc_llvm()
 
 
 class ObjectCodeTests(unittest.TestCase):
@@ -2556,44 +2649,85 @@ class ObjectCodeTests(unittest.TestCase):
         self.assertEqual(audit.code_differs(text, audit.object_assembly(rebased), names),
                          ["ct_zero_4"])
 
-    def test_a_wiped_probe_whose_object_is_not_its_text_fails(self):
-        probe = audit.X86_WIPED[0]
+    def test_a_probe_whose_object_is_not_its_text_fails(self):
+        """The text is llc's print of the object's bitcode, so any probe whose
+        object differs fails, wiped or not: the wiped ones because the wipe
+        rules read markers the object has not got, the rest because nothing
+        read from the text then holds for what ships."""
         text = "\n".join(f"\t.type\t{n},@function\n{n}:\n\tretq\n\t.size\t{n}, .Lfunc_end-{n}"
                          for n in audit.symbols_for(self.X86))
+        wiped = audit.X86_WIPED[0]
+        other = next(n for n in audit.symbols_for(self.X86)
+                     if n not in audit.X86_WIPED and n not in audit.X86_WIPED_ALL)
+        changed = ["       0:      \tpxor\t%xmm0, %xmm0", "       4:      \tretq"]
         for dis, expected in ((self.objdump(), []),
-                              (self.objdump({probe: ["       0:      \tpxor\t%xmm0, %xmm0",
-                                                     "       4:      \tretq"]}), [probe])):
+                              (self.objdump({wiped: changed}), [wiped]),
+                              (self.objdump({other: changed}), [other])):
             with self.subTest(expected=expected), \
                     mock.patch.object(audit, "disassemble", return_value=dis), \
                     mock.patch.object(audit, "stack_failures", return_value=[]):
                 found, differ = audit.object_failures(text, self.X86, collections.Counter())
                 self.assertEqual(differ, expected)
-                self.assertEqual([f for f in found if "wipe rule" in f],
-                                 [f"{p}: the object code is not the text's, and the wipe rule "
-                                  "reads markers only the text has" for p in expected])
+                self.assertEqual([f for f in found if "not the text llc printed" in f],
+                                 [f"{p}: the object code is not the text llc printed from its "
+                                  "bitcode" for p in expected])
 
-    def test_the_object_comes_from_the_same_compile_and_must_exist(self):
+    def test_the_text_and_object_come_from_one_compile_without_rustcs_assembly(self):
+        """An object target asks rustc for the object and use-list-preserving
+        bitcode, never for assembly (whose emission clones the module), and
+        llc prints the text from that bitcode; other targets ask for
+        assembly alone. Each output must exist."""
         with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(audit, "build_root", return_value=Path(directory)):
+                mock.patch.object(audit, "build_root", return_value=Path(directory)), no_llc():
             calls = []
+            fake = fake_toolchain(assembly())
 
-            def compiler(command, write=True, **_):
+            def compiler(command, **kwargs):
                 calls.append(command)
-                Path(command[-1].removeprefix("--emit=asm=")).write_text(
-                    assembly(), encoding="utf-8")
-                if write:
-                    write_object(command)
+                return fake(command, **kwargs)
 
             with mock.patch.object(audit.subprocess, "run", side_effect=compiler):
-                audit.build_probe(self.X86)
-                self.assertEqual(sum(a.startswith("--emit=") for a in calls[-1]), 2)
-                self.assertTrue(audit.probe_object(self.X86).is_file())
+                for features in (None, ("bmi2", "adx")):
+                    calls.clear()
+                    audit.build_probe(self.X86, features)
+                    cargo, llc = calls
+                    self.assertEqual(sorted(a.split("=")[0] + "=" + a.split("=")[1]
+                                            for a in cargo if a.startswith("--emit=")),
+                                     ["--emit=llvm-bc", "--emit=obj"])
+                    self.assertIn("llvm-args=-preserve-bc-uselistorder", cargo)
+                    self.assertEqual(llc[0], "llc")
+                    self.assertEqual(Path(llc[llc.index("-o") - 1]).suffix, ".bc")
+                    self.assertTrue(audit.probe_object(self.X86, features).is_file())
+                calls.clear()
                 audit.build_probe("thumbv7em-none-eabihf")
-                self.assertFalse(any(a.startswith("--emit=obj=") for a in calls[-1]))
-            with mock.patch.object(audit.subprocess, "run",
-                                   side_effect=lambda c, **k: compiler(c, write=False, **k)):
-                with self.assertRaisesRegex(ValueError, "did not produce the requested object"):
-                    audit.build_probe(self.X86)
+                (cargo,) = calls
+                self.assertEqual([a for a in cargo if a.startswith("--emit=")][0][:11],
+                                 "--emit=asm=")
+                self.assertEqual(len([a for a in cargo if a.startswith("--emit=")]), 1)
+                self.assertNotIn("llvm-args=-preserve-bc-uselistorder", cargo)
+            for missing, message in ((dict(obj=False), "requested object"),
+                                     (dict(bitcode=False), "requested bitcode")):
+                with self.subTest(missing=missing), mock.patch.object(
+                        audit.subprocess, "run", side_effect=fake_toolchain(assembly(), **missing)):
+                    with self.assertRaisesRegex(ValueError, f"did not produce the {message}"):
+                        audit.build_probe(self.X86)
+
+    def test_llc_is_given_the_target_machine_rustc_made(self):
+        llc = audit.llc_command("llc", self.X86, None, "p.bc", "p.s")
+        for arg in ("-O3", "-mcpu=x86-64", "-relocation-model=pic", "-function-sections",
+                    "-data-sections", "-trap-unreachable", "-no-trap-after-noreturn",
+                    "-asm-verbose=false"):
+            self.assertIn(arg, llc)
+        self.assertEqual(llc[-3:], ["p.bc", "-o", "p.s"])
+        # GNU syntax, which this file reads, and no features a default build
+        # did not ask for
+        self.assertFalse(any("syntax" in a or a.startswith("-mattr") for a in llc))
+        self.assertIn("-mattr=+bmi2,+adx",
+                      audit.llc_command("llc", self.X86, ("bmi2", "adx"), "p.bc", "p.s"))
+        for target in audit.OBJECT_TARGETS:
+            self.assertIn(target, audit.TARGETS)
+        with self.assertRaises(KeyError):
+            audit.llc_command("llc", "thumbv7em-none-eabihf", None, "p.bc", "p.s")
 
 
 if __name__ == "__main__":
