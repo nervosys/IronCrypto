@@ -5,9 +5,12 @@ No external review. Do not use the prototypes for real messages.
 
 ## Checklist
 
-Implemented and unreleased. The packages are numbered, not versioned: none
-has shipped in a release yet, and each will take the version of the release
-that first contains it.
+Implemented. Packages 1 to 4 and the verification below first shipped in
+0.12.0, behind `--cfg ic_experimental`: a release containing them is not a
+release that enables them, and the deployment gates are still open, so
+nothing here is ready for a real message. The packages are numbered, not
+versioned; a later one will take the version of the release that first
+contains it.
 
 - [x] Package 1 — authentication, pad encryption, seeded extraction, entropy accounting, threshold custody and ontology
 - [x] Package 2 — single-use pages, directional channels, crash recovery, rollback detection and exhaustion
@@ -193,19 +196,31 @@ increment each broke the corresponding test in an isolated copy.
 
 ### Local verification record
 
-The workspace run passed 2,421 tests with 53 ignored. Two additional channel
-checks were then run in the focused suite. All seven channel tests passed,
-as did the eighth startup check under `ic_information_only`. All three
-cross-repository tests passed with constructed inputs. The CLI reported 163
-self-tests passed and a matching integrity tag. The approved-only ontology
-and self-test suites passed with the test-only startup bypass.
+Re-measured on 2026-12-22 against 0.12.0 as published, in a clean worktree;
+the figures before that date were taken before FrodoKEM's ten parameter sets
+were added and read low. The workspace run passed 2,426 tests with 53 ignored.
+All eight channel tests passed under `--cfg ic_experimental`, as did the ninth,
+the startup check gated on `ic_information_only`. All three cross-repository
+tests passed with constructed inputs, with `IC_RESILIENCE_BIN` set to an
+`ic_experimental` build of the CLI: without it those two bridge tests fail by
+design rather than skip. The CLI reported 173 self-tests passed and a matching
+integrity tag. The approved-only ontology and self-test suites passed with the
+test-only startup bypass.
 
 The `thumbv7em-none-eabihf` build without default features, formatting checks,
 strict Clippy checks and workspace documentation build passed. The new
 modules had zero `ic lint` findings. The OS entropy provider had the same
-eleven line matches as before the change. The assessment classified 181
-registry entries as affected and five as conditional. It refused all ten
-ordinary intents. Those counts describe this development tree only.
+eleven line matches as before the change. Those four checks were not re-run on
+2026-12-22 and are recorded as of the original run; the pre-push `check.sh` on
+0.12.0 covered the embedded build, formatting, Clippy and the documentation
+build.
+
+Also on 2026-12-22: the inventory reported 196 registry entries, of which the
+`p-equals-np` assessment classified 191 as affected and five as conditional,
+and it refused all ten ordinary intents. The 191 is ten higher than this record
+first said, which is exactly FrodoKEM's ten new sets; an assessment that
+classified fewer entries than the registry holds would be the thing to look
+into. Those counts describe the published 0.12.0 registry.
 
 ### References
 
