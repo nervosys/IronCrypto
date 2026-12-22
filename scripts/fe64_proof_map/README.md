@@ -169,9 +169,18 @@ use trusted checkouts. The harness compiles a temporary Rust program, and
   connecting the 75 round stages (426 Z3-proved conclusions and 124 stage
   preconditions, plus 29 `polynorm` normalizations and 6 direct hypotheses)
   and the standalone `normalize`/`normalize_range` archives remain outside
-  LRAT certification. Independently, `Fe64.listing_spec` and
-  `Fe64.callerOutput` prove the full 21-word stack-frame inversion and caller
-  epilogue directly in Lean without solver premises.
+  LRAT certification. Nonlinear integer arithmetic has no clause form to
+  replay, so these are not pending work on this path: they are out of its
+  reach. They are instead discharged by proof rather than by a solver, in
+  Lean: [`Fe64.round_composition`](RoundCompose.lean) and
+  `Fe64.round_stage_obligations` for the round, and
+  [`Fe64.normalize_composition`](NormalizeCompose.lean) and
+  `Fe64.normalize_range_composition` for the other two targets ("IronProof's
+  composition obligations", above). What is left unchecked here is a single
+  mechanism covering both kinds of query, not the obligations themselves.
+  Independently, `Fe64.listing_spec` and `Fe64.callerOutput` prove the full
+  21-word stack-frame inversion and caller epilogue directly in Lean without
+  solver premises.
 
 ### Why 600 steps suffice
 
