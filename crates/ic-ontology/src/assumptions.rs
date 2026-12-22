@@ -240,11 +240,24 @@ impl Assumption {
     /// that nothing has been published.
     pub const fn findings(self) -> &'static [Finding] {
         match self {
-            Assumption::Rsa | Assumption::EcDiscreteLog | Assumption::FfDiscreteLog => {
-                &[CLASSICAL_PK_2026_12_02, NIST_CLASSICAL_2026_12_03]
-            }
+            Assumption::EcDiscreteLog => &[
+                TENSOR_CONTRACTION_2026_12_02,
+                CLASSICAL_PK_2026_12_02,
+                NIST_CLASSICAL_2026_12_03,
+                ECDLP_L_HALF_2026_12_18,
+            ],
+            // The tensor-contraction result reaches factoring and prime-field
+            // discrete logarithms through the follow-up work its section 1.6
+            // records, not through its own theorems; the L[1/2] line is about
+            // elliptic curves and is not recorded here.
+            Assumption::Rsa | Assumption::FfDiscreteLog => &[
+                TENSOR_CONTRACTION_2026_12_02,
+                CLASSICAL_PK_2026_12_02,
+                NIST_CLASSICAL_2026_12_03,
+            ],
             Assumption::ModuleLwe => &[
                 MODULE_LWE_2026_11_30,
+                TENSOR_CONTRACTION_2026_12_02,
                 LATTICE_GOV_STATEMENT_2026_12_02,
                 NIST_LATTICE_2026_12_03,
             ],
@@ -396,6 +409,85 @@ const MODULE_LWE_2026_11_30: Finding = Finding {
               cuts off an assumption at run time.",
     reaches_implemented_parameters: false,
     sources: LATTICE_2026_11_30_SOURCES,
+};
+
+/// The source for the tensor-contraction finding, pinned: Akshima, Bacho,
+/// Huang, Kiltz, Nishaburi, Nooripoor, Tittelbach and Wiedijk, "A
+/// Subexponential Time Algorithm for Elliptic Curve Discrete Logarithm",
+/// version 1.0, 2026-12-02, read at `subexponential-ecdl.pdf` on `main` of
+/// bochum-crypto/subexponential-ecdl; SHA-256
+/// `784e7f9f958974390e23dcd137c6727e2891e200ec52c002b27ebee7040d2339`
+/// (1,067,206 bytes). The branch is not a pinned revision: the file it serves
+/// may change, and the paper's own version history records versions 0.1
+/// (2026-10-28) and 0.2 (2026-10-29) before this one. Its abstract, its
+/// section 1.4 "Practical impact" and its limitations note carry the figures
+/// quoted here; sections 1.5 and 1.6 and appendices B and C carry the
+/// extensions to other problems.
+const TENSOR_CONTRACTION_2026_12_02_SOURCES: &[&str] =
+    &["https://github.com/bochum-crypto/subexponential-ecdl/blob/main/subexponential-ecdl.pdf"];
+
+const TENSOR_CONTRACTION_2026_12_02: Finding = Finding {
+    date: "2026-12-02",
+    summary: "A subexponential time algorithm for elliptic curve discrete logarithm (Akshima, \
+              Bacho, Huang, Kiltz, Nishaburi, Nooripoor, Tittelbach and Wiedijk, version 1.0): \
+              discrete logarithms on elliptic curves over b-bit prime fields in expected time \
+              2^O(b/(log b)^(1/4)), by encoding index-calculus relation finding over randomly \
+              hashed factor bases as a Boolean tensor network. It covers curves of arbitrary \
+              cofactor and fixed-genus hyperelliptic Jacobians, for any base point of known \
+              order, so it is not restricted to a special family. The authors call the result \
+              asymptotic, conditional and galactic: it assumes a tensor contraction theorem \
+              OpenAI announced and that is under external review, which the paper says also \
+              follows from Anthropic's independent refutation of the exponential time \
+              hypothesis, and with that theorem's parameters a saving needs a network of at \
+              least 2^217 edges against a field of roughly 2^edges. Their crossover estimate \
+              with Pollard's rho is a group order near 2^(2.1*10^16), and they state that it \
+              \"lies far beyond the group sizes of deployed curves such as NIST P-256, NIST \
+              P-521, and Ed25519\" and that for P-256 and Ed25519 the analysis gives no \
+              improvement on rho's roughly 2^128 group operations. The same machinery is \
+              applied in its appendices to Ring-LPN and Module-LWE, and in cited follow-up work \
+              to integer factoring and to discrete logarithms in prime fields, each in time \
+              2^O(n/log n) or 2^O(b/log log b), so one unproven hypothesis bears at once on the \
+              elliptic-curve, prime-field, factoring and module-lattice assumptions, and a \
+              hybrid of two of them is not protected by their independence. No parameter set \
+              this library implements is reached, and it names no classical attack that is \
+              faster at those sizes.",
+    reaches_implemented_parameters: false,
+    sources: TENSOR_CONTRACTION_2026_12_02_SOURCES,
+};
+
+/// The sources for the L[1/2] finding, each an abstract page on a preprint
+/// host, unpinned and not peer reviewed. Both pages declare the work
+/// primarily AI-generated with no part checked by a human. Only the abstract
+/// pages were read, not the papers.
+const ECDLP_L_HALF_2026_12_18_SOURCES: &[&str] = &[
+    "https://hexagonmath.org/2612.03048v1",
+    "https://hexagonmath.org/2612.03842v1",
+];
+
+const ECDLP_L_HALF_2026_12_18: Finding = Finding {
+    date: "2026-12-18",
+    summary: "A line of preprints claiming classical L[1/2] algorithms for elliptic curve \
+              discrete logarithms, independent of the tensor contraction hypothesis: Zhang \
+              claimed L_q[1/2, sqrt(12)] on 2026-12-15, Kiltz L_q[1/2, 2] for arbitrary curves \
+              over F_q on 2026-12-16 by a theta-function sum over a subgroup of E^4, and Wu a \
+              refinement of it on 2026-12-18. These are not index calculus and are not \
+              conditional on a refuted exponential time hypothesis. Each says deployed curves \
+              are out of reach: Kiltz's abstract states that \"Large hidden constants currently \
+              make this attack impractical for NIST P-256 and secp256k1\", Zhang's own rough \
+              estimate for a 256-bit curve is about 2^151 operations against rho's 2^128, and \
+              Wu, whose title offers the constants \"Without Galactic Constants\", gives \
+              exponents of 2^429 for NIST P-256 and 2^329 for secp256k1 and crossovers with rho \
+              at field sizes of 1,920 to 3,520 bits, naming P-256 and Curve25519 in the family \
+              that crosses over at 3,072 bits. So the published figures put these attacks \
+              above, not below, the generic square-root bound at the sizes in use. Their \
+              provenance is weak: both of the pages recorded here are preprints that are not \
+              peer reviewed and that declare themselves primarily AI-generated with no part \
+              checked by a human, and Zhang's states that its bound awaits human review. What \
+              the line shows is a falling constant in the L[1/2] exponent over four days, not a \
+              reachable attack; this library answers post-quantum requests with hybrids and \
+              recommends the highest security level an application can support.",
+    reaches_implemented_parameters: false,
+    sources: ECDLP_L_HALF_2026_12_18_SOURCES,
 };
 
 const NSA_ONCD_CISA_2026_12_02_SOURCES: &[&str] = &[
@@ -1069,6 +1161,71 @@ mod tests {
         }
     }
 
+    /// The December 2026 subexponential elliptic-curve results are recorded
+    /// on the assumption they bear on, and recorded as reaching nothing this
+    /// library implements, which is what each of them says of the deployed
+    /// curves it names. A finding here that claimed otherwise would be an
+    /// event calling for a response, not a documentation change, so the claim
+    /// is pinned rather than left to be read off a flag nobody checks: every
+    /// finding on the three classical public-key assumptions reaches no
+    /// implemented parameter set, and the two summaries keep the figures the
+    /// papers give for the curves in use.
+    #[test]
+    fn the_subexponential_curve_findings_reach_no_implemented_parameters() {
+        for a in [
+            Assumption::Rsa,
+            Assumption::EcDiscreteLog,
+            Assumption::FfDiscreteLog,
+        ] {
+            assert!(
+                a.findings()
+                    .iter()
+                    .all(|f| !f.reaches_implemented_parameters),
+                "{}",
+                a.id()
+            );
+        }
+        let f = Assumption::EcDiscreteLog.findings();
+        let tensor = f
+            .iter()
+            .find(|f| f.sources == TENSOR_CONTRACTION_2026_12_02_SOURCES)
+            .expect("the tensor-contraction result is recorded on ec-discrete-log");
+        assert!(
+            tensor.summary.contains(
+                "\"lies far beyond the group sizes of deployed curves such as NIST P-256, NIST \
+                 P-521, and Ed25519\""
+            ),
+            "the crossover the paper states is quoted"
+        );
+        // One hypothesis, four assumptions: the point of recording it on each
+        // is that a hybrid of two of them does not escape it.
+        for a in [
+            Assumption::Rsa,
+            Assumption::FfDiscreteLog,
+            Assumption::ModuleLwe,
+        ] {
+            assert!(
+                a.findings()
+                    .iter()
+                    .any(|f| f.sources == TENSOR_CONTRACTION_2026_12_02_SOURCES),
+                "{}",
+                a.id()
+            );
+        }
+        let l_half = f
+            .iter()
+            .find(|f| f.sources == ECDLP_L_HALF_2026_12_18_SOURCES)
+            .expect("the L[1/2] line is recorded on ec-discrete-log");
+        for quote in [
+            "\"Large hidden constants currently make this attack impractical for NIST P-256 and \
+             secp256k1\"",
+            "2^429 for NIST P-256",
+            "primarily AI-generated with no part checked by a human",
+        ] {
+            assert!(l_half.summary.contains(quote), "{quote}");
+        }
+    }
+
     #[test]
     fn the_2026_12_02_advisories_are_recorded_on_public_key_and_lattice_assumptions() {
         for a in [
@@ -1079,14 +1236,21 @@ mod tests {
             Assumption::ModuleSis,
         ] {
             let f = a.findings();
+            // Found by its own sources, not by its date: other findings are
+            // dated 2026-12-02 too.
             let adv = f
                 .iter()
-                .find(|entry| entry.date == "2026-12-02")
+                .find(|entry| {
+                    entry
+                        .sources
+                        .iter()
+                        .any(|u| u.contains("/Article/4662430/"))
+                })
                 .unwrap_or_else(|| panic!("{} missing 2026-12-02 advisory", a.id()));
+            assert_eq!(adv.date, "2026-12-02", "{}", a.id());
             assert!(!adv.reaches_implemented_parameters, "{}", a.id());
             assert!(
-                adv.sources.iter().any(|u| u.contains("/Article/4662430/"))
-                    && adv.sources.iter().any(|u| u.contains("/Article/4662453/")),
+                adv.sources.iter().any(|u| u.contains("/Article/4662453/")),
                 "{} missing NSA/ONCD/CISA source URLs",
                 a.id()
             );
