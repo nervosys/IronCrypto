@@ -19,6 +19,14 @@ def assembly(instruction="ret"):
                      for name in audit.SYMBOLS)
 
 
+def write_object(command):
+    """What the compiler writes besides the assembly: the object, on a target
+    whose object is read too."""
+    for arg in command:
+        if arg.startswith("--emit=obj="):
+            Path(arg.removeprefix("--emit=obj=")).write_bytes(b"")
+
+
 class InspectionTests(unittest.TestCase):
     def test_all_probes_are_required(self):
         with self.assertRaisesRegex(ValueError, "missing probe"):
@@ -1101,6 +1109,7 @@ class AdxBuildProbeTests(unittest.TestCase):
                 seen["dir"] = command[command.index("--target-dir") + 1]
                 Path(command[-1].removeprefix("--emit=asm=")).write_text(
                     assembly(), encoding="utf-8")
+                write_object(command)
 
             with mock.patch.object(audit.subprocess, "run", side_effect=compiler):
                 audit.build_probe(self.X86, ("bmi2", "adx"))
@@ -2247,6 +2256,7 @@ class BuildTests(unittest.TestCase):
                 outputs.append(output)
                 self.assertFalse(output.exists())
                 output.write_text(assembly("jne .L1"), encoding="utf-8")
+                write_object(command)
 
             with mock.patch.object(audit.subprocess, "run", side_effect=compiler):
                 for _ in range(2):
@@ -2440,6 +2450,7 @@ class ToolchainPinTests(unittest.TestCase):
             out = next((a for a in args if a.startswith("--emit=asm=")), None)
             if out:
                 Path(out.removeprefix("--emit=asm=")).write_text(assembly(), encoding="utf-8")
+                write_object(args)
             return subprocess.CompletedProcess(args, 0, stdout="")
 
         with tempfile.TemporaryDirectory() as directory,                 mock.patch.object(audit, "build_root", return_value=Path(directory)),                 mock.patch.object(audit.subprocess, "run", side_effect=run):
@@ -2448,6 +2459,141 @@ class ToolchainPinTests(unittest.TestCase):
                 audit.external_body("thumbv6m-none-eabi", "__aeabi_lmul")
         self.assertEqual(directories, [audit.HARNESS, audit.HARNESS])
         self.assertTrue((audit.HARNESS / "rust-toolchain.toml").is_file())
+
+
+class ObjectCodeTests(unittest.TestCase):
+    """The object pass: llvm-objdump's disassembly rebuilt into the text's
+    shape and read under the same rules, and the probes whose object code is
+    not the text's found."""
+
+    X86 = "x86_64-unknown-linux-gnu"
+
+    @staticmethod
+    def objdump(bodies=None):
+        """A disassembly of every x86-64 probe: `ret`, or what `bodies` gives."""
+        bodies = bodies or {}
+        out = ["", "probe.o:\tfile format elf64-x86-64", "", "Disassembly of section .text:"]
+        for name in audit.symbols_for("x86_64-unknown-linux-gnu"):
+            out += ["", f"0000000000000000 <{name}>:"]
+            out += bodies.get(name, ["       0:      \tretq"])
+        return "\n".join(out) + "\n"
+
+    def test_the_rebuilt_text_reads_like_the_compilers(self):
+        dis = self.objdump({"ct_zero_4": [
+            "       0:      \tpushq\t%rbx",
+            "       1:      \tmovabsq\t$0xffffffffffffffff, %rax # imm = 0xFFFFFFFFFFFFFFFF",
+            "       b:      \taddb\t$0xff, %al",
+            "       d:      \tmovdqa\t(%rip), %xmm0           # 0x15 <ct_zero_4+0x15>",
+            "\t\t0000000000000011:  R_X86_64_PC32\t.LCPI7_0-0x4",
+            "      15:      \tcallq\t0x1a <ct_zero_4+0x1a>",
+            "\t\t0000000000000016:  R_X86_64_PLT32\t.text.helper-0x4",
+            "      1a:      \tcallq\t*(%rip)                 # 0x20 <ct_zero_4+0x20>",
+            "\t\t000000000000001c:  R_X86_64_GOTPCREL\tmemset-0x4",
+            "      20:      \tmovq\t$0x0, -0x8(%rsp,%rax)",
+            "      29:      \tnopw\t%cs:(%rax,%rax)",
+            "      33:      \tdecq\t%rax",
+            "      36:      \tjne\t0x20 <ct_zero_4+0x20>",
+            "      38:      \tpopq\t%rbx",
+            "      39:      \tretq",
+        ]})
+        body = audit.bodies(audit.object_assembly(dis), ("ct_zero_4",))["ct_zero_4"]
+        self.assertEqual([l.strip() for l in body], [
+            "pushq\t%rbx",
+            "movabsq\t$-1, %rax",
+            "addb\t$-1, %al",
+            "movdqa\t.LCPI7_0(%rip), %xmm0",
+            "callq\thelper",
+            "callq\t*memset@GOTPCREL(%rip)",
+            ".Lobj{}_20:".format(audit.symbols_for(self.X86).index("ct_zero_4")),
+            "movq\t$0, -8(%rsp,%rax)",
+            "decq\t%rax",
+            "jne\t.Lobj{}_20".format(audit.symbols_for(self.X86).index("ct_zero_4")),
+            "popq\t%rbx",
+            "retq",
+        ])
+
+    def test_a_branch_in_the_object_fails_where_the_text_had_none(self):
+        dis = self.objdump({"ct_zero_4": [
+            "       0:      \ttestq\t%rdi, %rdi",
+            "       3:      \tjne\t0x6 <ct_zero_4+0x6>",
+            "       5:      \tretq",
+            "       6:      \tretq",
+        ]})
+        found = audit.inspect(audit.object_assembly(dis), self.X86)
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("ct_zero_4: jne"), found)
+        self.assertEqual(audit.inspect(audit.object_assembly(self.objdump()), self.X86), [])
+
+    def test_a_branch_into_an_instruction_is_refused(self):
+        dis = self.objdump({"ct_zero_4": [
+            "       0:      \tmovq\t$0x1, %rax",
+            "       7:      \tjmp\t0x2 <ct_zero_4+0x2>",
+        ]})
+        with self.assertRaisesRegex(ValueError, "not an instruction"):
+            audit.object_assembly(dis)
+
+    def test_code_that_prints_alike_is_the_same_and_a_rebased_loop_is_not(self):
+        text = "\n".join(f"\t.type\t{n},@function\n{n}:\n\tretq\n\t.size\t{n}, .Lfunc_end-{n}"
+                         for n in audit.symbols_for(self.X86))
+        loop = ("ct_zero_4:\n\txorl\t%eax, %eax\n\t.p2align\t4\n.LBB3_1:\n"
+                "\tmovq\t$0, 16(%rsp,%rax)\n\taddb\t$255, %al\n\taddq\t$8, %rax\n"
+                "\tcmpq\t$-8, %rax  # imm\n"
+                "\tjne\t.LBB3_1\n\tretq\n")
+        text = text.replace("ct_zero_4:\n\tretq\n", loop)
+        same = self.objdump({"ct_zero_4": [
+            "       0:      \txorl\t%eax, %eax",
+            "       2:      \tnopw\t(%rax,%rax)",
+            "      10:      \tmovq\t$0x0, 0x10(%rsp,%rax)",
+            "      19:      \taddb\t$0xff, %al",
+            "      1b:      \taddq\t$0x8, %rax",
+            "      1d:      \tcmpq\t$-0x8, %rax",
+            "      21:      \tjne\t0x10 <ct_zero_4+0x10>",
+            "      23:      \tretq",
+        ]})
+        names = audit.symbols_for(self.X86)
+        self.assertEqual(audit.code_differs(text, audit.object_assembly(same), names), [])
+        rebased = same.replace("$0x0, 0x10(%rsp,%rax)", "$0x0, 0x8(%rsp,%rax)")
+        self.assertEqual(audit.code_differs(text, audit.object_assembly(rebased), names),
+                         ["ct_zero_4"])
+
+    def test_a_wiped_probe_whose_object_is_not_its_text_fails(self):
+        probe = audit.X86_WIPED[0]
+        text = "\n".join(f"\t.type\t{n},@function\n{n}:\n\tretq\n\t.size\t{n}, .Lfunc_end-{n}"
+                         for n in audit.symbols_for(self.X86))
+        for dis, expected in ((self.objdump(), []),
+                              (self.objdump({probe: ["       0:      \tpxor\t%xmm0, %xmm0",
+                                                     "       4:      \tretq"]}), [probe])):
+            with self.subTest(expected=expected), \
+                    mock.patch.object(audit, "disassemble", return_value=dis), \
+                    mock.patch.object(audit, "stack_failures", return_value=[]):
+                found, differ = audit.object_failures(text, self.X86, collections.Counter())
+                self.assertEqual(differ, expected)
+                self.assertEqual([f for f in found if "wipe rule" in f],
+                                 [f"{p}: the object code is not the text's, and the wipe rule "
+                                  "reads markers only the text has" for p in expected])
+
+    def test_the_object_comes_from_the_same_compile_and_must_exist(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(audit, "build_root", return_value=Path(directory)):
+            calls = []
+
+            def compiler(command, write=True, **_):
+                calls.append(command)
+                Path(command[-1].removeprefix("--emit=asm=")).write_text(
+                    assembly(), encoding="utf-8")
+                if write:
+                    write_object(command)
+
+            with mock.patch.object(audit.subprocess, "run", side_effect=compiler):
+                audit.build_probe(self.X86)
+                self.assertEqual(sum(a.startswith("--emit=") for a in calls[-1]), 2)
+                self.assertTrue(audit.probe_object(self.X86).is_file())
+                audit.build_probe("thumbv7em-none-eabihf")
+                self.assertFalse(any(a.startswith("--emit=obj=") for a in calls[-1]))
+            with mock.patch.object(audit.subprocess, "run",
+                                   side_effect=lambda c, **k: compiler(c, write=False, **k)):
+                with self.assertRaisesRegex(ValueError, "did not produce the requested object"):
+                    audit.build_probe(self.X86)
 
 
 if __name__ == "__main__":

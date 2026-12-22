@@ -69,6 +69,67 @@ To move the pin:
    target it proves has to be re-recorded and re-checked against the new
    assembly.
 
+## The object code
+
+What ships is the object the compiler writes, and the text it prints is not
+always that object. With the pinned rustc 1.100.0, the probe harness built once
+with `--emit=obj` and `--emit=asm` together prints, for 8 of the 329 x86-64
+probes, assembly whose instructions are not the object's: the six ML-DSA bit
+packers (`ct_mldsa_bit_pack_eta2`, `_t0`, `ct_mldsa_bit_unpack_eta2`, `_t0`,
+`_y18`, `_y20`) and the zeroing loops of `ct_p521_adx_mul_scalar` and
+`ct_p521_adx_table_mul`. In each a loop's counter is laid out differently: the
+text counts from 0 and the object from the loop's first offset, with every
+displacement rebased to match. Building with only one of the two emits gives
+the same bytes as building with both, so the difference is between what rustc
+prints and what it writes, not between two builds. IronProof found the same
+divergence in its own recordings (its `TRUST.md`, section 19), which is why
+this check exists.
+
+So on the two x86-64 targets, `x86_64-unknown-linux-gnu` and
+`x86_64-linux-android` (`OBJECT_TARGETS`), the probe build also writes its
+object, from the same compile, and `check-ct.py` reads it again:
+
+1. `llvm-objdump -dr` from the pinned toolchain's `llvm-tools` disassembles it,
+   with its relocations, and `object_assembly` writes that back in the shape of
+   the compiler's text: a `.type` and `.size` round each function, a `.Lobj`
+   label stands at each branch target, a call or a RIP-relative operand names
+   the symbol it is relocated against, and immediates are printed in decimal. A
+   branch to an address that is not the start of an instruction is refused.
+   An indirect call keeps its operand: the text writes
+   `callq *memset@GOTPCREL(%rip)` and the object a `callq *(%rip)` carrying
+   that relocation, and rewriting the second to the bare symbol would make a
+   direct call of it, which `called` and `forbidden` read differently. Writing
+   this check found that mistake in its own converter: three probes
+   (`ct_rsa_cios_2048`, `ct_rsa_cios_8192`, `ct_x448_adx_ladder`) were
+   reported as differing on that one instruction alone, and did not.
+2. The branch, division, call and loop rules (`inspect`), the excuse ceilings
+   and the stack-residue rule are read on that text exactly as on the
+   compiler's. A finding is reported as `<target> object: ...`.
+3. The vector-register wipe rules read the `#APP` markers round inline
+   assembly, which an object does not keep. They stand for the object only
+   where its instructions are the text's (`code_differs`, which makes equal
+   only what prints differently for the same code: labels, number bases,
+   relocated operands, padding). A wiped probe whose object differs fails.
+
+The feature builds (`+avx512f`, `+bmi2+adx`) are read the same way for their
+probes: on the same date `+avx512f` found 0 failures on its one probe with its
+code the text's, and `+bmi2+adx` 0 failures on its four, two of them
+(`ct_p256_ifma_mul_scalar`, `ct_p384_ifma_mul_scalar`) not the text's code.
+
+Checked on 2026-12-21, rustc 1.100.0. On `x86_64-unknown-linux-gnu` and on
+`x86_64-linux-android` alike, the object reading found 0 failures on the 329
+probes, as the text reading did, and named the same 8 probes as not the text's
+code on both. The rules excused the same findings per probe and rule in both
+readings, for all 164 pairs, the 8 differing probes included. Planting a `divq`
+or a `jne` in the rebuilt object text failed the probe it was planted in.
+`scripts/test-check-ct.py` holds the conversion to its shape, refuses a branch
+into an instruction, fails a wiped probe whose object differs, and requires the
+object to have been written; removing each of those, one at a time, failed it.
+
+Not covered: the thumbv6m, thumbv7em, riscv32 and AArch64 targets are still
+read as text only. Their objects need converters of their own, for their
+syntax and relocations, and have not been compared.
+
 ## What it checks
 
 Fifty-one exported probes call the actual implementations on every target,
@@ -341,6 +402,8 @@ not branches and are permitted. The checker does not establish their timing,
 track secret-dependent memory addresses, or measure instruction latency.
 Encoding probes do not automatically detect a return to lookup tables.
 The four-byte helper probes do not cover all buffer lengths or loop forms.
+On x86-64 the rules are read on the object code as well as on the text the
+compiler prints ("The object code"); on the other targets, on the text alone.
 
 Decoding, KWP authentication, coefficient sampling, signing rejection loops,
 curve arithmetic and other functions are outside this gate, and so is RSA's
